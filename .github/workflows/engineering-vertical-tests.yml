@@ -142,6 +142,11 @@ on:
       - "tests/test_ai_provider_fabric.py"
       - "tests/test_adaptive_ai_routing.py"
       - "tests/test_gateway_policy.py"
+      - "services/content_semantic_reviewer.py"
+      - "workflows/post_workflow.py"
+      - "tests/test_content_semantic_reviewer.py"
+      - "tests/test_content_pipeline_semantic_gate.py"
+      - "tests/test_post_workflow_evidence_gate.py"
       - "services/connectors/cloudflare_ai_adapter.py"
       - "tests/test_cloudflare_structured_json_mode.py"
       - "workflows/article_workflow.py"
@@ -537,6 +542,9 @@ jobs:
             tests/test_ai_provider_fabric.py \
             tests/test_adaptive_ai_routing.py \
             tests/test_gateway_policy.py \
+            tests/test_content_semantic_reviewer.py \
+            tests/test_content_pipeline_semantic_gate.py \
+            tests/test_post_workflow_evidence_gate.py \
             tests/test_cloudflare_structured_json_mode.py \
             tests/test_article_workflow.py \
             tests/test_publish_confirmation_contract.py \
