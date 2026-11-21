@@ -471,7 +471,7 @@ def test_native_mission_index_is_read_only_and_uses_only_trusted_workspace(monke
     client = TestClient(app)
     headers = {"Authorization": "Bearer valid-user-session"}
 
-    response = client.get("/missions?limit=2&offset=0", headers=headers)
+    response = client.get("/missions?limit=2&offset=0&workspace_id=ws-attacker-selected", headers=headers)
     assert response.status_code == 200, response.text
     assert response.json()["workspace_id"] == "ws-a"
     assert [item["mission_id"] for item in response.json()["missions"]] == ["mission-owned"]
