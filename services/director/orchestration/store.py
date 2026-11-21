@@ -277,6 +277,7 @@ class MissionRuntimeStore:
             .eq("workspace_id", workspace_id)
             .order("updated_at", desc=True)
             .order("mission_id", desc=True)
+            # PostgREST range end is inclusive; one extra row detects another page.
             .range(int(offset), int(offset) + int(limit))
         )
         response = await self._execute(
