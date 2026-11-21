@@ -442,6 +442,65 @@ def test_native_mission_timeline_uses_trusted_workspace_and_read_only_access(mon
     assert response.json()["events"][0]["event_type"] == "mission.admitted"
 
 
+def test_native_mission_index_is_read_only_and_uses_only_trusted_workspace(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    app = _workspace_context_app(monkeypatch, "ws-a", role="viewer")
+
+    class FakeStore:
+        async def list_workspace_missions(self, *, workspace_id, limit, offset):
+            assert workspace_id == "ws-a"
+            assert limit == 2
+            assert offset == 0
+            return {
+                "missions": [{
+                    "mission_id": "mission-owned",
+                    "workspace_id": "ws-a",
+                    "scope_type": "workspace",
+                    "status": "admitted",
+                    "phase": "admission",
+                    "version": 1,
+                    "task_ids": ["task-a"],
+                }],
+                "limit": limit,
+                "offset": offset,
+                "has_more": False,
+                "next_offset": None,
+            }
+
+    app.state.director_mission_runtime = SimpleNamespace(store=FakeStore())
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer valid-user-session"}
+
+    response = client.get("/missions?limit=2&offset=0", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["workspace_id"] == "ws-a"
+    assert [item["mission_id"] for item in response.json()["missions"]] == ["mission-owned"]
+
+    invalid = client.get("/missions?limit=101", headers=headers)
+    assert invalid.status_code == 422
+
+
+def test_native_mission_index_rejects_unsigned_species_service_context(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    app = _build_director_app(monkeypatch)
+
+    @app.middleware("http")
+    async def platform_context_without_workspace(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="kcpg-service", role="species",
+            species_privileges=True,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    app.state.director_mission_runtime = SimpleNamespace()
+    response = TestClient(app).get(
+        "/missions",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 403
+
+
 def test_native_mission_timeline_rejects_unsigned_species_service_context(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
     app = _build_director_app(monkeypatch)
