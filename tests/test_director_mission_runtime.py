@@ -708,8 +708,7 @@ def test_mission_runtime_store_reads_canonical_task_only_with_workspace_and_miss
     asyncio.run(run())
 
 
-@pytest.mark.asyncio
-async def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounded_pagination():
+def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounded_pagination():
     from types import SimpleNamespace
 
     class Query:
@@ -775,7 +774,8 @@ async def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_
     asyncio.run(run())
 
 
-def test_condition_engine_adapter_is_workspace_verified_advisory_only():
+@pytest.mark.asyncio
+async def test_condition_engine_adapter_is_workspace_verified_advisory_only():
     now = datetime.now(timezone.utc).isoformat()
 
     class FakeConditionEngine:
