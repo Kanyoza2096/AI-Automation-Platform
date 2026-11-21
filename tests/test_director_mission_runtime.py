@@ -737,13 +737,13 @@ def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounde
         def execute(self):
             assert self.filters == [("scope_type", "workspace"), ("workspace_id", "ws-owned")]
             assert self.orders == [("updated_at", True), ("mission_id", True)]
-            assert self.limit_range == (0, 2)
+            assert self.limit_range == (0, 1)
             rows = [
                 {"mission_id": "mission-new", "workspace_id": "ws-owned", "scope_type": "workspace"},
                 {"mission_id": "mission-old", "workspace_id": "ws-owned", "scope_type": "workspace"},
                 {"mission_id": "mission-foreign", "workspace_id": "ws-other", "scope_type": "workspace"},
             ]
-            return SimpleNamespace(data=copy.deepcopy(rows[:3]))
+            return SimpleNamespace(data=copy.deepcopy(rows[:2]))
 
     class Supabase:
         def table(self, name):
