@@ -708,6 +708,72 @@ def test_mission_runtime_store_reads_canonical_task_only_with_workspace_and_miss
     asyncio.run(run())
 
 
+def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounded_pagination():
+    from types import SimpleNamespace
+
+    class Query:
+        def __init__(self, owner):
+            self.owner = owner
+            self.filters = []
+            self.limit_range = None
+            self.orders = []
+
+        def select(self, *args, **kwargs):
+            self.selected = args[0]
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def order(self, key, desc=False):
+            self.orders.append((key, desc))
+            return self
+
+        def range(self, start, end):
+            self.limit_range = (start, end)
+            return self
+
+        def execute(self):
+            assert self.filters == [("scope_type", "workspace"), ("workspace_id", "ws-owned")]
+            assert self.orders == [("updated_at", True), ("mission_id", True)]
+            assert self.limit_range == (0, 1)
+            rows = [
+                {"mission_id": "mission-new", "workspace_id": "ws-owned", "scope_type": "workspace"},
+                {"mission_id": "mission-old", "workspace_id": "ws-owned", "scope_type": "workspace"},
+                {"mission_id": "mission-foreign", "workspace_id": "ws-other", "scope_type": "workspace"},
+            ]
+            return SimpleNamespace(data=copy.deepcopy(rows[:2]))
+
+    class Supabase:
+        def table(self, name):
+            assert name == "director_missions"
+            return Query(self)
+
+    class Backend:
+        supabase = Supabase()
+
+        async def _execute_with_retry(self, operation, fn):
+            assert operation == "list Director missions for trusted workspace"
+            return fn()
+
+    async def run():
+        store = MissionRuntimeStore(Backend())
+        result = await store.list_workspace_missions(
+            workspace_id="ws-owned", limit=1, offset=0
+        )
+        assert [row["mission_id"] for row in result["missions"]] == ["mission-new"]
+        assert result["has_more"] is True
+        assert result["next_offset"] == 1
+        with pytest.raises(ValueError, match="workspace_id_required"):
+            await store.list_workspace_missions(workspace_id="", limit=1)
+        with pytest.raises(ValueError, match="limit_out_of_range"):
+            await store.list_workspace_missions(workspace_id="ws-owned", limit=101)
+
+    import asyncio
+    asyncio.run(run())
+
+
 @pytest.mark.asyncio
 async def test_condition_engine_adapter_is_workspace_verified_advisory_only():
     now = datetime.now(timezone.utc).isoformat()

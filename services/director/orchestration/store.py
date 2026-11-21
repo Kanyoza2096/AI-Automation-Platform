@@ -257,6 +257,43 @@ class MissionRuntimeStore:
         rows = getattr(response, "data", None) or []
         return dict(rows[0]) if rows else None
 
+    async def list_workspace_missions(
+        self, *, workspace_id: str, limit: int = 25, offset: int = 0
+    ) -> dict[str, Any]:
+        """List durable missions in one trusted workspace, newest activity first."""
+        if not str(workspace_id or "").strip():
+            raise ValueError("workspace_id_required_for_mission_list")
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("workspace_mission_list_limit_out_of_range")
+        if not 0 <= int(offset) <= 100_000:
+            raise ValueError("workspace_mission_list_offset_out_of_range")
+        query = (
+            self._store.supabase.table("director_missions")
+            .select(
+                "mission_id,scope_type,workspace_id,plan_id,task_ids,status,phase,"
+                "version,created_at,updated_at"
+            )
+            .eq("scope_type", "workspace")
+            .eq("workspace_id", workspace_id)
+            .order("updated_at", desc=True)
+            .order("mission_id", desc=True)
+            # PostgREST range end is inclusive; one extra row detects another page.
+            .range(int(offset), int(offset) + int(limit))
+        )
+        response = await self._execute(
+            "list Director missions for trusted workspace",
+            lambda: query.execute(),
+        )
+        rows = [dict(row) for row in (getattr(response, "data", None) or [])]
+        has_more = len(rows) > int(limit)
+        return {
+            "missions": rows[:int(limit)],
+            "limit": int(limit),
+            "offset": int(offset),
+            "has_more": has_more,
+            "next_offset": int(offset) + int(limit) if has_more else None,
+        }
+
     async def get_workspace_task(
         self, *, task_id: str, workspace_id: str, mission_id: str
     ) -> dict[str, Any] | None:
