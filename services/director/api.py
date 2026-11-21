@@ -407,6 +407,37 @@ def create_app(director: Director):
             raise HTTPException(403, "A trusted workspace identity is required")
         return workspace_id
 
+    @app.get("/missions")
+    async def list_workspace_missions(
+        request: Request,
+        limit: int = 25,
+        offset: int = 0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List durable missions for the authenticated workspace only."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 100:
+            raise HTTPException(422, "limit must be between 1 and 100")
+        if offset < 0 or offset > 100_000:
+            raise HTTPException(422, "offset must be between 0 and 100000")
+        runtime = _get_mission_runtime()
+        try:
+            result = await runtime.store.list_workspace_missions(
+                workspace_id=workspace_id,
+                limit=limit,
+                offset=offset,
+            )
+            return {
+                "workspace_id": workspace_id,
+                **result,
+            }
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            log.warning("Director workspace mission index read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission index is temporarily unavailable") from exc
+
     @app.get("/missions/{mission_id}/orchestration/timeline")
     async def get_mission_orchestration_timeline(
         mission_id: str,
