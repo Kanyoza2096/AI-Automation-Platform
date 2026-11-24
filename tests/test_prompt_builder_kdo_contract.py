@@ -93,9 +93,18 @@ def test_selected_topic_is_authoritative_over_supporting_axis():
     assert "MUST be about this specific axis" not in block
 
 
-def test_generated_prompt_labels_axis_as_supporting_not_primary():
+def test_generated_prompt_labels_axis_as_supporting_not_primary(monkeypatch):
+    from services import prompt_builder as module
+
+    monkeypatch.setattr(
+        module,
+        "_get_kb_themes",
+        lambda _brand: {"identity": "Belonging and adoption"},
+    )
+    brand = Brand.create_default("default")
+    brand.topic_axes = {"identity": "Belonging and adoption"}
     prompt = PromptBuilder().build_post_prompt(
-        brand=Brand.create_default("default"),
+        brand=brand,
         ai_profile=AIProfile.create_default("default"),
         topic="A grounded example topic",
         structured=False,
