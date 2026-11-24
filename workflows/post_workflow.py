@@ -261,11 +261,6 @@ class KnowledgeContextStep(Step):
         self._repo = knowledge_repo
 
     async def async_run(self, context: dict[str, Any]) -> Any:
-        # Operator disable: no KB source verification or evidence retrieval.
-        # Generation proceeds with an empty source context.
-        context["knowledge_context"] = ""
-        context["knowledge_evidence"] = []
-        return []
         topic = str(context.get("topic") or "").strip()
         if not topic:
             raise StepFailure(
@@ -824,11 +819,8 @@ class ValidateContentStep(Step):
         content_engine=None,
         ai_profile=None,
     ) -> None:
-        # Automated editorial, evidence, and semantic review gates are disabled
-        # by operator decision. Keep constructor compatibility without creating
-        # or invoking reviewer services.
         self._validator = validator
-        self._semantic_reviewer = None
+        self._semantic_reviewer = semantic_reviewer
         self._content_engine = content_engine
         self._ai_profile = ai_profile
 
@@ -871,24 +863,130 @@ class ValidateContentStep(Step):
         )
 
     async def async_run(self, context: dict[str, Any]) -> Any:
-        # Explicitly bypass automated policy/evidence/semantic adjudication.
-        # Technical generation, media readiness, authorization, and canonical
-        # publishing checks remain enforced by their respective stages.
-        result = {
-            "status": "disabled",
-            "approved": None,
-            "review_status": "disabled",
-            "reason": "automated content and evidence review disabled by operator",
+        from services.content_evidence import (
+            validate_caption_evidence,
+            validate_editorial_specificity,
+        )
+
+        caption = str(
+            context.get("caption")
+            or (context.get("content_result") or {}).get("caption")
+            or ""
+        ).strip()
+        if not caption:
+            raise AIValidationError(
+                message="KDO content review cannot approve an empty caption",
+                context={"topic": context.get("topic", "")},
+            )
+        if self._validator is None:
+            raise AIValidationError(
+                message="KDO policy validator is unavailable; publication blocked",
+                context={"topic": context.get("topic", "")},
+            )
+        if self._semantic_reviewer is None:
+            raise AIValidationError(
+                message="Independent semantic reviewer is unavailable; publication blocked",
+                context={"topic": context.get("topic", "")},
+            )
+
+        async def check_candidate(candidate: str):
+            policy = await self._validate_policy(context, candidate)
+            editorial_ok, editorial_reason = validate_editorial_specificity(candidate)
+            if not editorial_ok:
+                raise AIValidationError(
+                    message=f"KDO editorial specificity gate rejected the caption: {editorial_reason}",
+                    context={"topic": context.get("topic", ""), "reason": editorial_reason},
+                )
+            evidence_ok, evidence_reason, supporting_ids = validate_caption_evidence(
+                candidate, context.get("knowledge_evidence") or [],
+            )
+            if not evidence_ok:
+                raise AIValidationError(
+                    message=f"KDO evidence gate rejected the caption: {evidence_reason}",
+                    context={"topic": context.get("topic", ""), "reason": evidence_reason},
+                )
+            review = await self._semantic_review(context, candidate)
+            return policy, {
+                "ok": True,
+                "reason": evidence_reason,
+                "supporting_source_ids": supporting_ids,
+            }, review
+
+        policy_result, evidence_result, semantic_result = await check_candidate(caption)
+        if semantic_result.get("approved") is not True:
+            if context.get("scheduled_caption") is not None:
+                raise AIValidationError(
+                    message="Independent semantic review did not approve caller-supplied scheduled content",
+                    context={"review": semantic_result, "topic": context.get("topic", "")},
+                )
+            if context.get("_semantic_repair_attempted"):
+                raise AIValidationError(
+                    message="Independent semantic review did not approve after the single permitted repair",
+                    context={"review": semantic_result, "topic": context.get("topic", "")},
+                )
+            if self._content_engine is None or not str(context.get("base_prompt") or "").strip():
+                raise AIValidationError(
+                    message="Independent semantic review did not approve and a safe bounded repair is unavailable",
+                    context={"review": semantic_result, "topic": context.get("topic", "")},
+                )
+
+            context["_semantic_repair_attempted"] = True
+            feedback = str(semantic_result.get("reason") or "semantic review rejected the caption")
+            improvements = semantic_result.get("improvements") or []
+            if improvements:
+                feedback += "; improvements: " + "; ".join(str(item) for item in improvements[:8])
+            repair_prompt = GenerateContentStep._build_compliance_repair_prompt(
+                str(context["base_prompt"]), caption, feedback,
+            )
+            repaired = await self._content_engine.generate_post(
+                brand=context.get("brand"),
+                ai_profile=self._ai_profile,
+                topic=context.get("topic", ""),
+                base_prompt=repair_prompt,
+            )
+            repaired_caption = str((repaired or {}).get("caption") or "").strip()
+            if not repaired_caption:
+                raise AIValidationError(
+                    message="KDO semantic repair returned an empty caption",
+                    context={"topic": context.get("topic", "")},
+                )
+            quality_check = getattr(self._content_engine, "_validate_caption_quality", None)
+            if callable(quality_check):
+                quality_ok, quality_reason = quality_check(repaired_caption)
+                if not quality_ok:
+                    raise AIValidationError(
+                        message=f"KDO caption compliance gate rejected semantic repair: {quality_reason}",
+                        context={"topic": context.get("topic", ""), "reason": quality_reason},
+                    )
+            context["caption"] = repaired_caption
+            content_result = context.setdefault("content_result", {})
+            if isinstance(content_result, dict):
+                content_result["caption"] = repaired_caption
+            caption = repaired_caption
+            policy_result, evidence_result, semantic_result = await check_candidate(caption)
+            if semantic_result.get("approved") is not True:
+                raise AIValidationError(
+                    message="Independent semantic review did not approve after the single permitted repair",
+                    context={"review": semantic_result, "topic": context.get("topic", "")},
+                )
+
+        context["caption"] = caption
+        content_result = context.setdefault("content_result", {})
+        if isinstance(content_result, dict):
+            content_result["caption"] = caption
+        context["validation_result"] = policy_result
+        context["evidence_validation"] = evidence_result
+        context["semantic_review"] = semantic_result
+        context["review_result"] = semantic_result
+        context["content_review_status"] = "approved"
+        return {
+            "status": "approved",
+            "approved": True,
+            "review_status": "approved",
+            "validation": policy_result.to_dict() if hasattr(policy_result, "to_dict") else {"approved": True},
+            "evidence_validation": evidence_result,
+            "semantic_review": semantic_result,
         }
-        context["semantic_review"] = result
-        context["review_result"] = result
-        context["evidence_validation"] = {
-            "ok": None,
-            "reason": "automated evidence review disabled by operator",
-            "supporting_source_ids": [],
-        }
-        context["content_review_status"] = "disabled"
-        return result
 
     def run(self, context: dict[str, Any]) -> Any:
         raise RuntimeError(
@@ -975,9 +1073,35 @@ class PublishStep(Step):
         image_bytes = context.get("image_bytes")
         media_artifact: MediaArtifact = context.get("media_artifact")
 
-        # Evidence, editorial, policy, and semantic review gates are disabled.
-        # Caption presence, media integrity, workspace scope, authorization,
-        # and canonical durable publishing remain enforced.
+        # Publication is fail-closed: review must have explicitly approved.
+        validation = context.get("validation_result")
+        evidence = context.get("evidence_validation")
+        semantic = context.get("semantic_review")
+        if context.get("content_review_status") != "approved":
+            raise StepFailure(
+                message="Publishing blocked because content review did not approve",
+                code="publish_validation_not_approved",
+                detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
+            )
+        if not getattr(validation, "is_approved", False):
+            raise StepFailure(
+                message="Publishing blocked because policy validation is not approved",
+                code="publish_validation_not_approved",
+                detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
+            )
+        if not isinstance(evidence, dict) or evidence.get("ok") is not True:
+            raise StepFailure(
+                message="Publishing blocked because evidence validation is not approved",
+                code="publish_evidence_not_approved",
+                detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
+            )
+        if not isinstance(semantic, dict) or semantic.get("approved") is not True:
+            raise StepFailure(
+                message="Publishing blocked because independent semantic review did not approve",
+                code="publish_semantic_review_not_approved",
+                detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
+            )
+
         if not caption:
             raise StepFailure(
                 message="No caption available — cannot publish",
