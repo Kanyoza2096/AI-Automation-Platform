@@ -966,7 +966,7 @@ class ValidateContentStep(Step):
             }, review
 
         policy_result, evidence_result, semantic_result = await check_candidate(caption)
-        if semantic_result.get("approved") is not True:
+        if semantic_result.get("approved") is not True or semantic_result.get("status") != "approved":
             if context.get("scheduled_caption") is not None:
                 raise AIValidationError(
                     message="Independent semantic review did not approve caller-supplied scheduled content",
@@ -1017,7 +1017,7 @@ class ValidateContentStep(Step):
                 content_result["caption"] = repaired_caption
             caption = repaired_caption
             policy_result, evidence_result, semantic_result = await check_candidate(caption)
-            if semantic_result.get("approved") is not True:
+            if semantic_result.get("approved") is not True or semantic_result.get("status") != "approved":
                 raise AIValidationError(
                     message="Independent semantic review did not approve after the single permitted repair",
                     context={"review": semantic_result, "topic": context.get("topic", "")},
@@ -1148,7 +1148,11 @@ class PublishStep(Step):
                 code="publish_evidence_not_approved",
                 detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
             )
-        if not isinstance(semantic, dict) or semantic.get("approved") is not True:
+        if (
+            not isinstance(semantic, dict)
+            or semantic.get("approved") is not True
+            or semantic.get("status") != "approved"
+        ):
             raise StepFailure(
                 message="Publishing blocked because independent semantic review did not approve",
                 code="publish_semantic_review_not_approved",
