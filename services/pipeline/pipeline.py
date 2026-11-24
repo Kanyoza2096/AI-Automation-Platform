@@ -622,12 +622,26 @@ class ReviewerStep(Step):
         self._config = config or PipelineConfig()
 
     async def run_async(self, context: dict[str, Any]) -> Any:
-        # Permanently disabled by the operator. Keep an explicit trace record
-        # without applying automated quality-review blocks.
+        validation = context.get("validation_result")
+        semantic = context.get("semantic_review")
+        if not getattr(validation, "is_approved", False):
+            raise AIValidationError(
+                message="Consolidated content review blocked: policy approval is missing",
+                context={"topic": context.get("topic", "")},
+            )
+        if (
+            not isinstance(semantic, dict)
+            or semantic.get("approved") is not True
+            or semantic.get("status") != "approved"
+        ):
+            raise AIValidationError(
+                message="Consolidated content review blocked: semantic approval is missing",
+                context={"topic": context.get("topic", "")},
+            )
         result = {
-            "status": "disabled",
-            "passed": None,
-            "reason": "content reviewer disabled by operator",
+            "status": "approved",
+            "passed": True,
+            "reason": "policy validation and independent semantic review both approved",
         }
         context["review_result"] = result
         return result
@@ -758,6 +772,12 @@ class PublisherStep(Step):
         if not getattr(validation_result, "is_approved", False):
             raise AIValidationError(
                 message="policy validation approval is missing; publisher refused to publish",
+                context={"topic": context.get("topic", "")},
+            )
+        review_result = context.get("review_result")
+        if not isinstance(review_result, dict) or review_result.get("passed") is not True:
+            raise AIValidationError(
+                message="consolidated content review approval is missing; publisher refused to publish",
                 context={"topic": context.get("topic", "")},
             )
 
@@ -918,8 +938,8 @@ class ContentGenerationPipeline(Workflow):
                 PromptBuilderStep(brand, ai_profile, prompt_builder, config=self._config),
                 LLMStep(content_engine, brand=brand, ai_profile=ai_profile, config=self._config),
                 ValidatorStep(validator=content_validator, config=self._config),
-                ReviewerStep(config=self._config),
                 SemanticReviewStep(semantic_reviewer=semantic_reviewer),
+                ReviewerStep(config=self._config),
                 CardRendererStep(content_engine),
                 PublisherStep(brand, container, config=self._config),
                 AnalyticsStep(analytics_repo, bus, config=self._config),
