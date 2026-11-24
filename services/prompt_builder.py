@@ -868,16 +868,15 @@ class PromptBuilder:
             fresh = [k for k in pool if k != last_used_axis]
             return random.choice(fresh or pool)
 
-        if brand_axes and kb_themes:
-            overlapping = [k for k in brand_axes if k in kb_themes]
-            if overlapping:
-                selected = pick(overlapping)
-                description = brand_axes.get(selected) or kb_themes.get(selected) or ""
-                return selected, str(description)
-
         if kb_themes:
+            # The KB is the complete rotation pool. Brand axes are editorial
+            # hints, not an allow-list: intersecting the two used to collapse
+            # New Nature to its lone shared "identity" axis even though the
+            # KB contained many other themes (prayer, faith, grace, comfort,
+            # worship, fellowship, and more).
             selected = pick(list(kb_themes.keys()))
-            return selected, str(kb_themes.get(selected) or "")
+            description = brand_axes.get(selected) or kb_themes.get(selected) or ""
+            return selected, str(description)
 
         if brand_axes:
             selected = pick(list(brand_axes.keys()))
@@ -891,11 +890,14 @@ class PromptBuilder:
             return ""
         desc_line = f"{axis_description}\n" if axis_description else ""
         return (
-            f'\nTODAY\'S TOPIC AXIS: "{axis_name}"\n'
+            f'\nSUPPORTING EDITORIAL LENS (NOT THE POST TOPIC): "{axis_name}"\n'
             f"{desc_line}\n"
-            f"The post MUST be about this specific axis. Do not blend other "
-            f"axes into it. Do not write a generic statement about the brand. "
-            f"Do not open with a warm-up. Focus entirely on '{axis_name}'.\n"
+            "The selected Topic above is the authoritative subject of this post. "
+            "Address that topic directly and specifically. This axis is only a "
+            "secondary framing hint: use it only if it naturally supports the "
+            "selected topic. If it conflicts with or distracts from the selected "
+            "topic, ignore the axis completely. Never replace the selected topic "
+            "with a generic post about this axis. Do not open with a warm-up.\n"
         )
 
     def build_post_prompt_with_axis(
