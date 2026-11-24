@@ -125,6 +125,7 @@ class ContentSemanticReviewer:
         evidence: list[dict[str, Any]],
         brand: Any,
         platform: str = "facebook",
+        recent_posts: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         raw_workspace_id = getattr(brand, "workspace_id", None)
         if not isinstance(raw_workspace_id, str) or not raw_workspace_id.strip():
@@ -149,6 +150,14 @@ class ContentSemanticReviewer:
             "brand": self._brand_context(brand),
             "caption": caption[:5000],
             "evidence": clean_evidence,
+            "recent_posts": [
+                {
+                    "topic": str(item.get("topic") or "")[:300],
+                    "caption": str(item.get("caption") or "")[:1800],
+                }
+                for item in (recent_posts or [])[:8]
+                if isinstance(item, dict) and str(item.get("caption") or "").strip()
+            ],
         }
         prompt = (
             "You are KDO's independent pre-publication semantic reviewer. "
@@ -170,6 +179,12 @@ class ContentSemanticReviewer:
             "marked supported. Distinguish general textbook facts from claims "
             "about measured outcomes, specific deployments, customer experiences, "
             "or statistics. A specific anecdote or metric requires direct evidence.\n\n"
+            "Topic adherence is mandatory: the caption must directly and specifically "
+            "address the supplied topic throughout. Do not substitute a recurring "
+            "brand theme, a related but different subject, or generic brand messaging. "
+            "Treat a caption that does not fulfil the selected topic as irrelevant and reject it. "
+            "Compare recent published posts when supplied: avoid repeating their central "
+            "claim, example, hook, verse, or practical application. "
             "Score claim_coverage, brand_relevance, originality, audience_value, "
             "and genericity from 0.0 to 1.0. claim_coverage estimates the "
             "proportion of all material factual claims explicitly assessed; "

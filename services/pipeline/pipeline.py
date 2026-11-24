@@ -344,6 +344,44 @@ class KnowledgeStep(Step):
         self._repo = repo
         self._config = config or PipelineConfig()
 
+    async def _load_recent_posts(self) -> list[dict[str, str]]:
+        brand_id = str(getattr(self._brand, "id", "") or "").strip()
+        workspace_id = str(getattr(self._brand, "workspace_id", "") or "").strip()
+        if not brand_id or not workspace_id:
+            return []
+        try:
+            from services.supabase import supabase_service
+            client = supabase_service.service_client or supabase_service.client
+            if client is None:
+                return []
+
+            def _query():
+                return (
+                    client.table("post_history")
+                    .select("topic,content,published_at")
+                    .eq("brand_id", brand_id)
+                    .eq("workspace_id", workspace_id)
+                    .order("published_at", desc=True)
+                    .limit(8)
+                    .execute()
+                )
+
+            response = await asyncio.get_running_loop().run_in_executor(None, _query)
+            return [
+                {
+                    "topic": str(row.get("topic") or "")[:300],
+                    "caption": str(row.get("content") or "")[:1800],
+                }
+                for row in (getattr(response, "data", None) or [])
+                if isinstance(row, dict) and str(row.get("content") or "").strip()
+            ]
+        except Exception as exc:
+            logger.warning(
+                "[Stage 3] Recent brand history unavailable for brand_id=%s: %s",
+                brand_id, exc,
+            )
+            return []
+
     async def run_async(self, context: dict[str, Any]) -> Any:
         topic = context.get("topic", "")
         loop = asyncio.get_event_loop()
@@ -360,15 +398,22 @@ class KnowledgeStep(Step):
                 text = str(getattr(entry, "content", "") or "").strip()
                 if not text:
                     continue
-                facts.append(text)
                 metadata = getattr(entry, "metadata", None)
                 if not isinstance(metadata, dict):
                     metadata = {}
                 source_id = str(
                     metadata.get("source_id") or getattr(entry, "id", "") or ""
                 ).strip()
-                if not source_id:
+                verified_value = metadata.get("verified")
+                verified = (
+                    verified_value is True
+                    or verified_value in (1, "true", "yes", "1", "True")
+                )
+                # Unverified passages must not enter the generation prompt or
+                # become evidence for the independent reviewer.
+                if not verified or not source_id:
                     continue
+                facts.append(f"[source_id={source_id};verified=true]\n{text}")
                 evidence.append({
                     "source_id": source_id,
                     "text": text,
@@ -378,6 +423,7 @@ class KnowledgeStep(Step):
             knowledge_context = "\n".join(facts)
             context["knowledge_context"] = knowledge_context
             context["knowledge_evidence"] = evidence
+            context["recent_posts"] = await self._load_recent_posts()
             logger.info(
                 "[Stage 3] Knowledge retrieved: %d traceable entries.",
                 len(evidence),
@@ -511,19 +557,54 @@ class ValidatorStep(Step):
     name = "validator"
 
     def __init__(self, validator: Optional[ContentValidator] = None, config: PipelineConfig = None) -> None:
-        # Automated content-review gate disabled by operator decision.
-        self._validator = None
+        self._validator = validator
         self._config = config or PipelineConfig()
 
     async def run_async(self, context: dict[str, Any]) -> Any:
-        result = {
-            "status": "disabled",
-            "approved": None,
-            "reason": "automated content validation disabled by operator",
+        if self._validator is None:
+            raise AIValidationError(
+                message="Content policy validator is unavailable; publication blocked",
+                context={"topic": context.get("topic", "")},
+            )
+        content_result = context.get("content_result") or {}
+        content = {
+            "title": content_result.get("title", context.get("topic", "")),
+            "caption": str(context.get("caption") or content_result.get("caption") or ""),
+            "content_type": context.get("content_type", "social_post"),
+            "hashtags": content_result.get("hashtags", []),
+            "media_required": True,
         }
+        if not content["caption"].strip():
+            raise AIValidationError(
+                message="Content policy validation received an empty caption",
+                context={"topic": context.get("topic", "")},
+            )
+        result = await self._validator.validate(
+            content=content,
+            brand=context.get("brand"),
+            platform=context.get("platform", "facebook"),
+            require_media=True,
+            recent_posts=[
+                str(item.get("caption") or "")
+                for item in (context.get("recent_posts") or [])
+                if isinstance(item, dict) and str(item.get("caption") or "").strip()
+            ],
+        )
+        if not result.is_approved:
+            errors = getattr(result, "error_messages", None)
+            if errors is None:
+                errors = [
+                    violation.message
+                    for violation in getattr(result, "violations", [])
+                    if getattr(getattr(violation, "severity", None), "value", None) == "error"
+                ]
+            raise AIValidationError(
+                message=f"Content policy validation did not approve the post (status={result.status.value}): {'; '.join(errors)}",
+                context={"topic": context.get("topic", ""), "errors": errors},
+            )
         context["validation_result"] = result
-        context["content_review_status"] = "disabled"
-        return result
+        context["content_review_status"] = "approved"
+        return result.to_dict() if hasattr(result, "to_dict") else {"approved": True}
 
     def run(self, context: dict[str, Any]) -> Any:
         return asyncio.run(self.run_async(context))
@@ -541,12 +622,26 @@ class ReviewerStep(Step):
         self._config = config or PipelineConfig()
 
     async def run_async(self, context: dict[str, Any]) -> Any:
-        # Permanently disabled by the operator. Keep an explicit trace record
-        # without applying automated quality-review blocks.
+        validation = context.get("validation_result")
+        semantic = context.get("semantic_review")
+        if not getattr(validation, "is_approved", False):
+            raise AIValidationError(
+                message="Consolidated content review blocked: policy approval is missing",
+                context={"topic": context.get("topic", "")},
+            )
+        if (
+            not isinstance(semantic, dict)
+            or semantic.get("approved") is not True
+            or semantic.get("status") != "approved"
+        ):
+            raise AIValidationError(
+                message="Consolidated content review blocked: semantic approval is missing",
+                context={"topic": context.get("topic", "")},
+            )
         result = {
-            "status": "disabled",
-            "passed": None,
-            "reason": "content reviewer disabled by operator",
+            "status": "approved",
+            "passed": True,
+            "reason": "policy validation and independent semantic review both approved",
         }
         context["review_result"] = result
         return result
@@ -572,13 +667,37 @@ class SemanticReviewStep(Step):
         self._semantic_reviewer = semantic_reviewer
 
     async def run_async(self, context: dict[str, Any]) -> Any:
-        # Permanently disabled by the operator: do not invoke the semantic
-        # reviewer and do not block publication on evidence adjudication.
-        result = {
-            "status": "disabled",
-            "approved": None,
-            "reason": "semantic review disabled by operator",
+        caption = str(context.get("caption") or "").strip()
+        brand = context.get("brand")
+        if not caption:
+            raise AIValidationError(
+                message="Independent semantic review received an empty caption",
+                context={"topic": context.get("topic", "")},
+            )
+        if brand is None:
+            raise AIValidationError(
+                message="Independent semantic review requires brand context",
+                context={"topic": context.get("topic", "")},
+            )
+        kwargs = {
+            "caption": caption,
+            "topic": context.get("topic", ""),
+            "evidence": context.get("knowledge_evidence") or [],
+            "brand": brand,
+            "platform": context.get("platform", "facebook"),
         }
+        if context.get("recent_posts") is not None:
+            kwargs["recent_posts"] = context.get("recent_posts") or []
+        result = await self._semantic_reviewer.review(**kwargs)
+        if not isinstance(result, dict) or result.get("approved") is not True or result.get("status") != "approved":
+            reason = (
+                result.get("reason", "reviewer returned no approval")
+                if isinstance(result, dict) else "reviewer returned no valid decision"
+            )
+            raise AIValidationError(
+                message=f"Independent semantic review blocked publication: {reason}",
+                context={"topic": context.get("topic", ""), "review": result},
+            )
         context["semantic_review"] = result
         return result
 
@@ -639,8 +758,28 @@ class PublisherStep(Step):
             raise RuntimeError("Publisher circuit breaker OPEN — too many recent failures")
         
         caption = context.get("caption", "")
-        # Semantic/evidence review is disabled by operator decision.
-        # Preserve media, authorization, and canonical publish controls below.
+        semantic_review = context.get("semantic_review")
+        if (
+            not isinstance(semantic_review, dict)
+            or semantic_review.get("approved") is not True
+            or semantic_review.get("status") != "approved"
+        ):
+            raise AIValidationError(
+                message="semantic approval is missing; publisher refused to publish",
+                context={"topic": context.get("topic", "")},
+            )
+        validation_result = context.get("validation_result")
+        if not getattr(validation_result, "is_approved", False):
+            raise AIValidationError(
+                message="policy validation approval is missing; publisher refused to publish",
+                context={"topic": context.get("topic", "")},
+            )
+        review_result = context.get("review_result")
+        if not isinstance(review_result, dict) or review_result.get("passed") is not True:
+            raise AIValidationError(
+                message="consolidated content review approval is missing; publisher refused to publish",
+                context={"topic": context.get("topic", "")},
+            )
 
         media_artifact: MediaArtifact = context.get("media_artifact")
         image_bytes: Optional[bytes] = None
@@ -799,8 +938,8 @@ class ContentGenerationPipeline(Workflow):
                 PromptBuilderStep(brand, ai_profile, prompt_builder, config=self._config),
                 LLMStep(content_engine, brand=brand, ai_profile=ai_profile, config=self._config),
                 ValidatorStep(validator=content_validator, config=self._config),
-                ReviewerStep(config=self._config),
                 SemanticReviewStep(semantic_reviewer=semantic_reviewer),
+                ReviewerStep(config=self._config),
                 CardRendererStep(content_engine),
                 PublisherStep(brand, container, config=self._config),
                 AnalyticsStep(analytics_repo, bus, config=self._config),

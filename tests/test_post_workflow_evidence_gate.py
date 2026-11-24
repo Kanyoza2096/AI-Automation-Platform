@@ -48,15 +48,13 @@ def test_specific_editorial_caption_passes_style_lint():
     assert validate_editorial_specificity(caption)[0] is True
 
 
-def test_caption_evidence_gate_is_temporarily_disabled():
+def test_caption_evidence_gate_requires_verified_sources():
     ok, reason, sources = validate_caption_evidence(
-        "A canary rollout reduces incident impact by 95%.",
-        [],
+        "A canary rollout reduces incident impact by 95%.", [],
     )
-    assert ok
-    assert "temporarily disabled" in reason
+    assert not ok
+    assert "verified KB source" in reason
     assert sources == []
-
 
 def test_reflective_caption_without_evidence_passes_deterministic_claim_gate():
     ok, reason, sources = validate_caption_evidence(
@@ -78,16 +76,15 @@ def test_conceptual_caption_without_evidence_passes_deterministic_claim_gate():
     assert sources == []
 
 
-def test_canary_example_passes_while_caption_evidence_gate_is_disabled():
+def test_canary_example_without_verified_sources_is_rejected():
     evidence = [{
         "source_id": "kb-canary-unverified",
         "text": "Canary deployments expose a small portion of traffic before a full rollout.",
         "metadata": {"verified": False},
     }]
-    assert validate_caption_evidence(CANARY_STYLE_CAPTION, evidence)[0] is True
+    assert validate_caption_evidence(CANARY_STYLE_CAPTION, evidence)[0] is False
 
-
-def test_metric_claim_passes_while_caption_evidence_gate_is_disabled():
+def test_metric_claim_requires_verified_source():
     evidence = [{
         "source_id": "kb-1",
         "text": "A canary deployment exposed 5% of traffic and reduced the blast radius by 95%.",
@@ -96,28 +93,25 @@ def test_metric_claim_passes_while_caption_evidence_gate_is_disabled():
     assert validate_caption_evidence(
         "A canary deployment exposed 5% of traffic and reduced the blast radius by 95%.",
         evidence,
-    )[0] is True
+    )[0] is False
 
-
-def test_metric_claim_is_not_blocked_by_temporarily_disabled_gate():
+def test_metric_claim_with_unrelated_evidence_is_rejected():
     caption = "A canary deployment exposed 5% of traffic and reduced the blast radius by 95%."
     unrelated_evidence = [{
         "source_id": "kb-unrelated-1",
         "text": "The database query improved by 5ms; the 95% figure refers to a separate cache benchmark.",
         "metadata": {"verified": True},
     }]
-    assert validate_caption_evidence(caption, unrelated_evidence)[0] is True
+    assert validate_caption_evidence(caption, unrelated_evidence)[0] is False
 
-
-def test_metric_claim_with_mismatched_units_passes_while_gate_is_disabled():
+def test_metric_claim_with_mismatched_units_is_rejected():
     caption = "A canary deployment exposed 5% of traffic and reduced the blast radius by 95%."
     evidence = [{
         "source_id": "kb-units-1",
         "text": "A canary deployment reduced latency by 5ms and improved throughput by 95 requests per second.",
         "metadata": {"verified": True},
     }]
-    assert validate_caption_evidence(caption, evidence)[0] is True
-
+    assert validate_caption_evidence(caption, evidence)[0] is False
 
 def test_conceptual_caption_can_use_retrieved_non_metric_evidence():
     evidence = [{
@@ -133,12 +127,10 @@ def test_conceptual_caption_can_use_retrieved_non_metric_evidence():
     assert sources == []
 
 
-def test_knowledge_context_bypasses_source_retrieval_when_disabled():
+def test_knowledge_context_fails_closed_without_repository():
     step = KnowledgeContextStep(_brand(), knowledge_repo=None)
-    context = {"topic": "Kruskal's algorithm"}
-    assert asyncio.run(step.async_run(context)) == []
-    assert context["knowledge_evidence"] == []
-    assert context["knowledge_context"] == ""
+    with pytest.raises(StepFailure, match="Knowledge repository is unavailable"):
+        asyncio.run(step.async_run({"topic": "Kruskal's algorithm"}))
 
 def test_knowledge_context_allows_empty_verified_evidence_for_claim_aware_review(monkeypatch):
     import services.knowledge_base as knowledge_base
@@ -162,31 +154,51 @@ def test_knowledge_context_allows_empty_verified_evidence_for_claim_aware_review
     assert context["knowledge_context"] == ""
 
 
-def test_knowledge_context_does_not_query_repository_when_disabled(monkeypatch):
+def test_knowledge_context_fails_closed_when_repository_lookup_raises(monkeypatch):
     import services.knowledge_base as knowledge_base
-    def unexpected(*args, **kwargs):
-        raise AssertionError("knowledge retrieval must be bypassed")
-    monkeypatch.setattr(knowledge_base, "KnowledgeBase", unexpected)
-    context = {"topic": "Kruskal's algorithm"}
-    assert asyncio.run(KnowledgeContextStep(_brand(), object()).async_run(context)) == []
-    assert context["knowledge_evidence"] == []
 
-def test_content_validation_step_is_disabled():
+    def unexpected(*args, **kwargs):
+        raise RuntimeError("repository lookup unavailable")
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", unexpected)
+    with pytest.raises(StepFailure, match="Knowledge retrieval failed"):
+        asyncio.run(KnowledgeContextStep(_brand(), object()).async_run({
+            "topic": "Kruskal's algorithm",
+        }))
+
+def test_content_validation_step_requires_approval_from_both_reviewers():
     class ReviewRequiredValidator:
         async def validate(self, **kwargs):
-            raise AssertionError("content validator must not be invoked")
-    context = {"caption": "A caption", "topic": "Testing", "content_result": {}, "brand": _brand()}
-    result = asyncio.run(ValidateContentStep(validator=ReviewRequiredValidator()).async_run(context))
-    assert result["status"] == "disabled"
-    assert context["content_review_status"] == "disabled"
+            return _approved_policy_validator()
 
-def test_publish_step_no_longer_requires_content_review_approvals():
+    class Reviewer:
+        async def review(self, **kwargs):
+            return {
+                "approved": True, "status": "approved",
+                "reason": "topic and brand aligned", "claims": [],
+                "supporting_source_ids": [], "scores": {},
+                "rationale": "Specific and useful.", "improvements": [],
+            }
+
+    context = {
+        "caption": "A useful post that addresses the selected testing topic directly.",
+        "topic": "Testing",
+        "content_result": {},
+        "brand": _brand(),
+    }
+    result = asyncio.run(ValidateContentStep(
+        validator=ReviewRequiredValidator(), semantic_reviewer=Reviewer(),
+    ).async_run(context))
+    assert result["status"] == "approved"
+    assert context["content_review_status"] == "approved"
+
+def test_publish_step_requires_content_review_approvals():
     from pathlib import Path
     source = Path("workflows/post_workflow.py").read_text(encoding="utf-8")
     publish = source[source.index("class PublishStep"):source.index("class ", source.index("class PublishStep") + 10)]
-    assert "publish_validation_not_approved" not in publish
-    assert "publish_evidence_not_approved" not in publish
-    assert "publish_semantic_review_not_approved" not in publish
+    assert "publish_validation_not_approved" in publish
+    assert "publish_evidence_not_approved" in publish
+    assert "publish_semantic_review_not_approved" in publish
 
 def _approved_policy_validator():
     return SimpleNamespace(
@@ -199,21 +211,39 @@ def _approved_policy_validator():
     )
 
 
-def test_validate_content_step_does_not_invoke_semantic_reviewer():
-    class SemanticReviewer:
-        async def review(self, **kwargs):
-            raise AssertionError("semantic reviewer must not be invoked")
-    context = {"caption": "A post", "topic": "Kruskal", "content_result": {}, "brand": _brand()}
-    result = asyncio.run(ValidateContentStep(semantic_reviewer=SemanticReviewer()).async_run(context))
-    assert result["status"] == "disabled"
-    assert context["semantic_review"]["status"] == "disabled"
+def test_validate_content_step_invokes_semantic_reviewer():
+    calls = []
 
-def test_validate_content_step_records_disabled_review_state():
-    step = ValidateContentStep()
-    context = {"caption": "A post", "topic": "Kruskal", "content_result": {}, "brand": _brand()}
-    result = asyncio.run(step.async_run(context))
-    assert result["status"] == "disabled"
-    assert context["evidence_validation"]["ok"] is None
+    class Validator:
+        async def validate(self, **kwargs):
+            return _approved_policy_validator()
+
+    class Reviewer:
+        async def review(self, **kwargs):
+            calls.append(kwargs["topic"])
+            return {
+                "approved": True, "status": "approved",
+                "reason": "approved", "claims": [],
+                "supporting_source_ids": [], "scores": {},
+                "rationale": "approved", "improvements": [],
+            }
+
+    context = {
+        "caption": "A concise caption about the selected topic.",
+        "topic": "Testing", "content_result": {}, "brand": _brand(),
+    }
+    asyncio.run(ValidateContentStep(
+        validator=Validator(), semantic_reviewer=Reviewer(),
+    ).async_run(context))
+    assert calls == ["Testing"]
+
+def test_validate_content_step_fails_closed_without_policy_validator():
+    step = ValidateContentStep(validator=None, semantic_reviewer=object())
+    with pytest.raises(Exception, match="policy validator is unavailable"):
+        asyncio.run(step.async_run({
+            "caption": "A post", "topic": "Kruskal",
+            "content_result": {}, "brand": _brand(),
+        }))
 
 def test_prompt_builder_failure_does_not_fall_back_to_internal_prompt(monkeypatch):
     import services.knowledge_base as knowledge_base
@@ -287,13 +317,22 @@ def test_missing_prompt_builder_blocks_generation():
 
 
 
-def test_inconsistent_semantic_reviewer_is_not_invoked():
-    class InconsistentReviewer:
+def test_semantic_reviewer_errors_are_not_silently_approved():
+    class Validator:
+        async def validate(self, **kwargs):
+            return _approved_policy_validator()
+
+    class BrokenReviewer:
         async def review(self, **kwargs):
-            raise AssertionError("semantic reviewer must not be invoked")
-    context = {"caption": "A post", "topic": "Kruskal", "content_result": {}, "brand": _brand()}
-    result = asyncio.run(ValidateContentStep(semantic_reviewer=InconsistentReviewer()).async_run(context))
-    assert result["status"] == "disabled"
+            raise RuntimeError("review service unavailable")
+
+    with pytest.raises(RuntimeError, match="review service unavailable"):
+        asyncio.run(ValidateContentStep(
+            validator=Validator(), semantic_reviewer=BrokenReviewer(),
+        ).async_run({
+            "caption": "A post", "topic": "Kruskal",
+            "content_result": {}, "brand": _brand(),
+        }))
 
 def test_knowledge_context_marks_unverified_sources_for_generation(monkeypatch):
     import services.knowledge_base as knowledge_base
@@ -337,3 +376,29 @@ def test_knowledge_prompt_separates_verified_and_unverified_trust_levels():
     assert "source ID establishes traceability, not trust status" in block
     assert "must not support empirical, numerical, performance, outcome" in block
     assert "\\\\n" not in block
+
+def test_validate_content_step_rejects_inconsistent_semantic_approval_status():
+    class Validator:
+        async def validate(self, **kwargs):
+            return _approved_policy_validator()
+
+    class Reviewer:
+        async def review(self, **kwargs):
+            return {
+                "approved": True,
+                "status": "needs_review",
+                "reason": "inconsistent decision",
+                "claims": [],
+                "supporting_source_ids": [],
+                "scores": {},
+                "rationale": "Inconsistent result.",
+                "improvements": [],
+            }
+
+    with pytest.raises(Exception, match="safe bounded repair is unavailable"):
+        asyncio.run(ValidateContentStep(
+            validator=Validator(), semantic_reviewer=Reviewer(),
+        ).async_run({
+            "caption": "A concise caption about the selected topic.",
+            "topic": "Testing", "content_result": {}, "brand": _brand(),
+        }))
