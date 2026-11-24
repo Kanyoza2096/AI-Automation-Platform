@@ -376,3 +376,29 @@ def test_knowledge_prompt_separates_verified_and_unverified_trust_levels():
     assert "source ID establishes traceability, not trust status" in block
     assert "must not support empirical, numerical, performance, outcome" in block
     assert "\\\\n" not in block
+
+def test_validate_content_step_rejects_inconsistent_semantic_approval_status():
+    class Validator:
+        async def validate(self, **kwargs):
+            return _approved_policy_validator()
+
+    class Reviewer:
+        async def review(self, **kwargs):
+            return {
+                "approved": True,
+                "status": "needs_review",
+                "reason": "inconsistent decision",
+                "claims": [],
+                "supporting_source_ids": [],
+                "scores": {},
+                "rationale": "Inconsistent result.",
+                "improvements": [],
+            }
+
+    with pytest.raises(Exception, match="safe bounded repair is unavailable"):
+        asyncio.run(ValidateContentStep(
+            validator=Validator(), semantic_reviewer=Reviewer(),
+        ).async_run({
+            "caption": "A concise caption about the selected topic.",
+            "topic": "Testing", "content_result": {}, "brand": _brand(),
+        }))
