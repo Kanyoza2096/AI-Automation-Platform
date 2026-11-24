@@ -430,6 +430,13 @@ class JobService:
                 "status": job.status.value,
                 "updated_at": job.updated_at.isoformat(),
             }
+            # mark_published sets these fields before the PUBLISHED transition.
+            # Persist them with the state change so the durable job row carries
+            # the provider receipt and result, not only the terminal status.
+            if job.platform_post_id is not None:
+                update_data["platform_post_id"] = job.platform_post_id
+            if job.result is not None:
+                update_data["result"] = job.result
             if job.started_at:
                 update_data["started_at"] = job.started_at.isoformat()
             if job.completed_at:

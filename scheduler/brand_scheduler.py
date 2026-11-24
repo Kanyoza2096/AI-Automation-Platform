@@ -1699,6 +1699,22 @@ class BrandScheduler:
                 scheduled_post_id=scheduled_post_id,
                 scheduled_caption=scheduled_caption,
             )
+            # The PublishStep invokes these callbacks immediately after a
+            # confirmed provider receipt. This prevents slow analytics/event
+            # delivery from retaining the global cross-brand publish lock or
+            # leaving a successfully published job stuck in RUNNING.
+            wf_kwargs["_release_publish_lock"] = _release_publish_resources
+
+            async def _mark_job_published_early(post_id: str, publish_result: dict) -> None:
+                nonlocal automation_job
+                if automation_job and self._job_service:
+                    automation_job = await self._job_service.mark_published(
+                        automation_job,
+                        post_id=post_id,
+                        result=publish_result,
+                    )
+
+            wf_kwargs["_mark_job_published_early"] = _mark_job_published_early
             result = self._execute_workflow(workflow, wf_kwargs)
 
             # The provider-facing workflow has returned: no external publish
