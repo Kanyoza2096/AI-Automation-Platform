@@ -49,7 +49,7 @@ V1.15 — AXIS PERSISTENCE MATCHES THE RIGHT COLUMN:
 V1.14 — KB-DRIVEN AXIS ROTATION WIRING:
 
   prompt_builder V2.6 draws the rotation pool from the themes in the
-  brand's knowledge base (brand.topic_axes is only a priority hint). Two
+  brand's knowledge base (brand.topic_axes may add descriptions but never filters the pool). Two
   consequences for this workflow:
 
     1. The last-published-axis lookup is no longer gated on
