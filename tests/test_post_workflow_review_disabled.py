@@ -1,25 +1,15 @@
 import asyncio
 
+import pytest
+
 from workflows.post_workflow import ValidateContentStep
 
 
-class ReviewerMustNotRun:
-    async def review(self, **kwargs):
-        raise AssertionError("semantic reviewer must remain disabled")
-
-
-def test_validate_content_step_does_not_invoke_reviewers_or_block():
-    step = ValidateContentStep(semantic_reviewer=ReviewerMustNotRun())
-    context = {
-        "caption": "A post without a verified evidence source.",
-        "topic": "Example topic",
-        "knowledge_evidence": [],
-    }
-
-    result = asyncio.run(step.async_run(context))
-
-    assert result["status"] == "disabled"
-    assert result["review_status"] == "disabled"
-    assert context["semantic_review"]["status"] == "disabled"
-    assert context["content_review_status"] == "disabled"
-    assert context["evidence_validation"]["ok"] is None
+def test_validate_content_step_fails_closed_when_reviewer_is_missing():
+    step = ValidateContentStep(validator=object(), semantic_reviewer=None)
+    with pytest.raises(Exception, match="semantic reviewer is unavailable"):
+        asyncio.run(step.async_run({
+            "caption": "A post without a verified evidence source.",
+            "topic": "Example topic",
+            "content_result": {},
+        }))
