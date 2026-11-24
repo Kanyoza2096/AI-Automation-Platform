@@ -897,6 +897,23 @@ class BrandScheduler:
         self._stop_event.wait(timeout=seconds)
 
     def _run(self) -> None:
+        # One-time operator-directed recovery for a lease whose owning process
+        # was terminated during a deploy. The fingerprint and TTL ceiling must
+        # both match; a fresh lock from a live publisher is never removed.
+        expected_fingerprint = os.getenv(
+            "KDO_RECOVER_ORPHANED_PUBLISH_LOCK_FINGERPRINT", ""
+        ).strip()
+        if expected_fingerprint:
+            recovered = self._distributed_lock.release_if_fingerprint(
+                expected_fingerprint,
+                max_ttl_seconds=1200,
+            )
+            logger.warning(
+                "BrandScheduler '%s': orphaned publish lock recovery result=%s fingerprint=%s",
+                self.brand.name,
+                "released" if recovered else "not_released",
+                expected_fingerprint,
+            )
         self._sleep(30)
         self._recover_on_startup()
         self._retry_dead_letter_queue()
