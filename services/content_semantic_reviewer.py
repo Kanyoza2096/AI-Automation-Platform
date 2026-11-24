@@ -125,6 +125,7 @@ class ContentSemanticReviewer:
         evidence: list[dict[str, Any]],
         brand: Any,
         platform: str = "facebook",
+        recent_posts: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         raw_workspace_id = getattr(brand, "workspace_id", None)
         if not isinstance(raw_workspace_id, str) or not raw_workspace_id.strip():
@@ -149,6 +150,14 @@ class ContentSemanticReviewer:
             "brand": self._brand_context(brand),
             "caption": caption[:5000],
             "evidence": clean_evidence,
+            "recent_posts": [
+                {
+                    "topic": str(item.get("topic") or "")[:300],
+                    "caption": str(item.get("caption") or "")[:1800],
+                }
+                for item in (recent_posts or [])[:8]
+                if isinstance(item, dict) and str(item.get("caption") or "").strip()
+            ],
         }
         prompt = (
             "You are KDO's independent pre-publication semantic reviewer. "
