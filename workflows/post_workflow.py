@@ -260,6 +260,48 @@ class KnowledgeContextStep(Step):
         self._brand = brand
         self._repo = knowledge_repo
 
+    async def _load_recent_posts(self) -> list[dict[str, str]]:
+        """Load a small, tenant-scoped history window for duplicate review."""
+        brand_id = str(getattr(self._brand, "id", "") or "").strip()
+        workspace_id = str(getattr(self._brand, "workspace_id", "") or "").strip()
+        if not brand_id or not workspace_id:
+            return []
+        try:
+            from services.supabase import supabase_service
+            client = supabase_service.service_client or supabase_service.client
+            if client is None:
+                return []
+
+            def _query():
+                return (
+                    client.table("post_history")
+                    .select("topic,content,published_at")
+                    .eq("brand_id", brand_id)
+                    .eq("workspace_id", workspace_id)
+                    .order("published_at", desc=True)
+                    .limit(8)
+                    .execute()
+                )
+
+            response = await asyncio.get_running_loop().run_in_executor(None, _query)
+            rows = getattr(response, "data", None) or []
+            return [
+                {
+                    "topic": str(row.get("topic") or "")[:300],
+                    "caption": str(row.get("content") or "")[:1800],
+                }
+                for row in rows
+                if isinstance(row, dict) and str(row.get("content") or "").strip()
+            ]
+        except Exception as exc:
+            # History is a quality signal, not a source of factual authority.
+            # A history lookup outage must be visible to the reviewer and logs.
+            logger.warning(
+                "PostWorkflow: recent-post history unavailable for brand_id=%s: %s",
+                brand_id, exc,
+            )
+            return []
+
     async def async_run(self, context: dict[str, Any]) -> Any:
         topic = str(context.get("topic") or "").strip()
         if not topic:
@@ -323,6 +365,11 @@ class KnowledgeContextStep(Step):
             # gate publication.
             context["knowledge_context"] = "\n".join(facts)
             context["knowledge_evidence"] = evidence
+            context["recent_posts"] = await self._load_recent_posts()
+            logger.info(
+                "PostWorkflow: loaded %d recent brand posts for editorial comparison brand='%s'",
+                len(context["recent_posts"]), self._brand.name,
+            )
             if evidence:
                 logger.info(
                     "PostWorkflow: KB retrieved %d verified entries for topic='%s' brand='%s'",
@@ -838,6 +885,11 @@ class ValidateContentStep(Step):
             brand=context.get("brand"),
             platform=context.get("platform", "facebook"),
             require_media=True,
+            recent_posts=[
+                str(item.get("caption") or "")
+                for item in (context.get("recent_posts") or [])
+                if isinstance(item, dict) and str(item.get("caption") or "").strip()
+            ],
         )
         if not result.is_approved:
             errors = getattr(result, "error_messages", None)
@@ -860,6 +912,7 @@ class ValidateContentStep(Step):
             evidence=context.get("knowledge_evidence") or [],
             brand=context.get("brand"),
             platform=context.get("platform", "facebook"),
+            recent_posts=context.get("recent_posts") or [],
         )
 
     async def async_run(self, context: dict[str, Any]) -> Any:
