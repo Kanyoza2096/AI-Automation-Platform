@@ -511,19 +511,54 @@ class ValidatorStep(Step):
     name = "validator"
 
     def __init__(self, validator: Optional[ContentValidator] = None, config: PipelineConfig = None) -> None:
-        # Automated content-review gate disabled by operator decision.
-        self._validator = None
+        self._validator = validator
         self._config = config or PipelineConfig()
 
     async def run_async(self, context: dict[str, Any]) -> Any:
-        result = {
-            "status": "disabled",
-            "approved": None,
-            "reason": "automated content validation disabled by operator",
+        if self._validator is None:
+            raise AIValidationError(
+                message="Content policy validator is unavailable; publication blocked",
+                context={"topic": context.get("topic", "")},
+            )
+        content_result = context.get("content_result") or {}
+        content = {
+            "title": content_result.get("title", context.get("topic", "")),
+            "caption": str(context.get("caption") or content_result.get("caption") or ""),
+            "content_type": context.get("content_type", "social_post"),
+            "hashtags": content_result.get("hashtags", []),
+            "media_required": True,
         }
+        if not content["caption"].strip():
+            raise AIValidationError(
+                message="Content policy validation received an empty caption",
+                context={"topic": context.get("topic", "")},
+            )
+        result = await self._validator.validate(
+            content=content,
+            brand=context.get("brand"),
+            platform=context.get("platform", "facebook"),
+            require_media=True,
+            recent_posts=[
+                str(item.get("caption") or "")
+                for item in (context.get("recent_posts") or [])
+                if isinstance(item, dict) and str(item.get("caption") or "").strip()
+            ],
+        )
+        if not result.is_approved:
+            errors = getattr(result, "error_messages", None)
+            if errors is None:
+                errors = [
+                    violation.message
+                    for violation in getattr(result, "violations", [])
+                    if getattr(getattr(violation, "severity", None), "value", None) == "error"
+                ]
+            raise AIValidationError(
+                message=f"Content policy validation did not approve the post (status={result.status.value}): {'; '.join(errors)}",
+                context={"topic": context.get("topic", ""), "errors": errors},
+            )
         context["validation_result"] = result
-        context["content_review_status"] = "disabled"
-        return result
+        context["content_review_status"] = "approved"
+        return result.to_dict() if hasattr(result, "to_dict") else {"approved": True}
 
     def run(self, context: dict[str, Any]) -> Any:
         return asyncio.run(self.run_async(context))
@@ -572,13 +607,37 @@ class SemanticReviewStep(Step):
         self._semantic_reviewer = semantic_reviewer
 
     async def run_async(self, context: dict[str, Any]) -> Any:
-        # Permanently disabled by the operator: do not invoke the semantic
-        # reviewer and do not block publication on evidence adjudication.
-        result = {
-            "status": "disabled",
-            "approved": None,
-            "reason": "semantic review disabled by operator",
+        caption = str(context.get("caption") or "").strip()
+        brand = context.get("brand")
+        if not caption:
+            raise AIValidationError(
+                message="Independent semantic review received an empty caption",
+                context={"topic": context.get("topic", "")},
+            )
+        if brand is None:
+            raise AIValidationError(
+                message="Independent semantic review requires brand context",
+                context={"topic": context.get("topic", "")},
+            )
+        kwargs = {
+            "caption": caption,
+            "topic": context.get("topic", ""),
+            "evidence": context.get("knowledge_evidence") or [],
+            "brand": brand,
+            "platform": context.get("platform", "facebook"),
         }
+        if context.get("recent_posts") is not None:
+            kwargs["recent_posts"] = context.get("recent_posts") or []
+        result = await self._semantic_reviewer.review(**kwargs)
+        if not isinstance(result, dict) or result.get("approved") is not True or result.get("status") != "approved":
+            reason = (
+                result.get("reason", "reviewer returned no approval")
+                if isinstance(result, dict) else "reviewer returned no valid decision"
+            )
+            raise AIValidationError(
+                message=f"Independent semantic review blocked publication: {reason}",
+                context={"topic": context.get("topic", ""), "review": result},
+            )
         context["semantic_review"] = result
         return result
 
@@ -639,8 +698,22 @@ class PublisherStep(Step):
             raise RuntimeError("Publisher circuit breaker OPEN — too many recent failures")
         
         caption = context.get("caption", "")
-        # Semantic/evidence review is disabled by operator decision.
-        # Preserve media, authorization, and canonical publish controls below.
+        semantic_review = context.get("semantic_review")
+        if (
+            not isinstance(semantic_review, dict)
+            or semantic_review.get("approved") is not True
+            or semantic_review.get("status") != "approved"
+        ):
+            raise AIValidationError(
+                message="semantic approval is missing; publisher refused to publish",
+                context={"topic": context.get("topic", "")},
+            )
+        validation_result = context.get("validation_result")
+        if not getattr(validation_result, "is_approved", False):
+            raise AIValidationError(
+                message="policy validation approval is missing; publisher refused to publish",
+                context={"topic": context.get("topic", "")},
+            )
 
         media_artifact: MediaArtifact = context.get("media_artifact")
         image_bytes: Optional[bytes] = None
