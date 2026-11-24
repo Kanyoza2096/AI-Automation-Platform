@@ -344,6 +344,44 @@ class KnowledgeStep(Step):
         self._repo = repo
         self._config = config or PipelineConfig()
 
+    async def _load_recent_posts(self) -> list[dict[str, str]]:
+        brand_id = str(getattr(self._brand, "id", "") or "").strip()
+        workspace_id = str(getattr(self._brand, "workspace_id", "") or "").strip()
+        if not brand_id or not workspace_id:
+            return []
+        try:
+            from services.supabase import supabase_service
+            client = supabase_service.service_client or supabase_service.client
+            if client is None:
+                return []
+
+            def _query():
+                return (
+                    client.table("post_history")
+                    .select("topic,content,published_at")
+                    .eq("brand_id", brand_id)
+                    .eq("workspace_id", workspace_id)
+                    .order("published_at", desc=True)
+                    .limit(8)
+                    .execute()
+                )
+
+            response = await asyncio.get_running_loop().run_in_executor(None, _query)
+            return [
+                {
+                    "topic": str(row.get("topic") or "")[:300],
+                    "caption": str(row.get("content") or "")[:1800],
+                }
+                for row in (getattr(response, "data", None) or [])
+                if isinstance(row, dict) and str(row.get("content") or "").strip()
+            ]
+        except Exception as exc:
+            logger.warning(
+                "[Stage 3] Recent brand history unavailable for brand_id=%s: %s",
+                brand_id, exc,
+            )
+            return []
+
     async def run_async(self, context: dict[str, Any]) -> Any:
         topic = context.get("topic", "")
         loop = asyncio.get_event_loop()
@@ -360,15 +398,22 @@ class KnowledgeStep(Step):
                 text = str(getattr(entry, "content", "") or "").strip()
                 if not text:
                     continue
-                facts.append(text)
                 metadata = getattr(entry, "metadata", None)
                 if not isinstance(metadata, dict):
                     metadata = {}
                 source_id = str(
                     metadata.get("source_id") or getattr(entry, "id", "") or ""
                 ).strip()
-                if not source_id:
+                verified_value = metadata.get("verified")
+                verified = (
+                    verified_value is True
+                    or verified_value in (1, "true", "yes", "1", "True")
+                )
+                # Unverified passages must not enter the generation prompt or
+                # become evidence for the independent reviewer.
+                if not verified or not source_id:
                     continue
+                facts.append(f"[source_id={source_id};verified=true]\n{text}")
                 evidence.append({
                     "source_id": source_id,
                     "text": text,
@@ -378,6 +423,7 @@ class KnowledgeStep(Step):
             knowledge_context = "\n".join(facts)
             context["knowledge_context"] = knowledge_context
             context["knowledge_evidence"] = evidence
+            context["recent_posts"] = await self._load_recent_posts()
             logger.info(
                 "[Stage 3] Knowledge retrieved: %d traceable entries.",
                 len(evidence),
