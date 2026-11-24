@@ -245,10 +245,9 @@ class Brand(KanyozaModel):
 
     topic_axes: Dict[str, str] = Field(
         default_factory=dict,
-        description="DEPRECATED for direction generation but still used as "
-                    "a priority hint by PromptBuilder._select_topic_axis "
-                    "when those axes also exist in the Knowledge Base. "
-                    "Format: {axis_name: one-sentence description}.",
+        description="Optional editorial descriptions for matching Knowledge "
+                    "Base themes. They never restrict the Knowledge Base theme "
+                    "rotation pool. Format: {axis_name: one-sentence description}.",
     )
 
     # Scheduling
