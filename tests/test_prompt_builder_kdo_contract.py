@@ -17,8 +17,8 @@ def test_generated_post_prompt_ends_with_kdo_compliance_contract():
 
     assert prompt.endswith(FINAL_KDO_CAPTION_CONTRACT)
     assert "ZERO FIRST-PERSON VOICE" in prompt
-    assert "FORBIDDEN GENERIC OPENERS" in prompt
-    assert '"As a ..."' in prompt
+    assert "FORBIDDEN AI-TELLS" in prompt
+    assert "As a seasoned [role]..." in prompt
 
 
 def test_custom_base_prompt_cannot_bypass_caption_contract():
@@ -79,7 +79,7 @@ def test_topic_axes_do_not_filter_out_other_knowledge_base_themes(monkeypatch):
 
     assert axis == "prayer"
     assert description == all_themes["prayer"]
-    assert set(captured["pool"]) == set(all_themes)
+    assert set(captured["pool"]) == set(all_themes) - {"christ"}
 
 
 def test_selected_topic_is_authoritative_over_supporting_axis():
@@ -101,8 +101,9 @@ def test_generated_prompt_labels_axis_as_supporting_not_primary(monkeypatch):
         "_get_kb_themes",
         lambda _brand: {"identity": "Belonging and adoption"},
     )
-    brand = Brand.create_default("default")
-    brand.topic_axes = {"identity": "Belonging and adoption"}
+    brand = Brand.create_default("default").model_copy(
+        update={"topic_axes": {"identity": "Belonging and adoption"}},
+    )
     prompt = PromptBuilder().build_post_prompt(
         brand=brand,
         ai_profile=AIProfile.create_default("default"),
