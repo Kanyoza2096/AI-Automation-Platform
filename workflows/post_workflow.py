@@ -1075,6 +1075,41 @@ class PublishStep(Step):
         context["publish_result"] = publish_result
 
         if is_success:
+            # Once Facebook returns a concrete provider receipt, release the
+            # cross-brand publish lock before non-critical history/analytics/
+            # event work. Those follow-up tasks must never block other brands.
+            if provider_post_id:
+                release_lock = context.get("_release_publish_lock")
+                if callable(release_lock):
+                    try:
+                        release_lock()
+                    except Exception as exc:
+                        logger.warning(
+                            "PostWorkflow: publish lock release callback failed "
+                            "after confirmed provider receipt post_id=%s: %s",
+                            provider_post_id, exc,
+                        )
+
+                mark_job_published = context.get("_mark_job_published_early")
+                if callable(mark_job_published):
+                    try:
+                        await asyncio.wait_for(
+                            mark_job_published(str(provider_post_id), publish_result),
+                            timeout=10.0,
+                        )
+                    except asyncio.TimeoutError:
+                        logger.error(
+                            "PostWorkflow: early job receipt persistence timed out "
+                            "after provider success post_id=%s",
+                            provider_post_id,
+                        )
+                    except Exception as exc:
+                        logger.error(
+                            "PostWorkflow: early job receipt persistence failed "
+                            "after provider success post_id=%s: %s",
+                            provider_post_id, exc,
+                        )
+
             context["publish_results"] = {platform: publish_result}
             logger.info(
                 "PostWorkflow: publish succeeded for brand='%s' platform=%s post_id=%s",
@@ -1323,13 +1358,50 @@ class PublishStep(Step):
 
 
 # ── 6. Record Analytics + Emit Events ────────────────────────────────
+POST_PUBLISH_SIDE_EFFECT_TIMEOUT_SECONDS = 5.0
+
+
 class RecordAnalyticsStep(Step):
-    """Record publish metrics to analytics repository."""
+    """Record publish metrics without holding up the provider publish path."""
     name = "record_analytics"
     continue_on_failure = True
 
     def __init__(self, analytics_repo: "AnalyticsRepository") -> None:
         self._repo = analytics_repo
+
+    async def async_run(self, context: dict[str, Any]) -> Any:
+        topic = context.get("topic", "")
+        if context.get("publish_result", {}).get("queued"):
+            return {"recorded": 0, "queued": True}
+
+        publish_results = context.get("publish_results", {})
+        recorded = 0
+        for platform, result in publish_results.items():
+            if not result.get("ok"):
+                continue
+            post_id = result.get("post_id", "")
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._repo.record_post_published,
+                        topic, platform, post_id,
+                    ),
+                    timeout=POST_PUBLISH_SIDE_EFFECT_TIMEOUT_SECONDS,
+                )
+                recorded += 1
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "PostWorkflow: analytics write timed out after provider success "
+                    "platform=%s post_id=%s",
+                    platform, post_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "PostWorkflow: analytics write failed after provider success "
+                    "platform=%s post_id=%s err=%s",
+                    platform, post_id, exc,
+                )
+        return {"recorded": recorded}
 
     def run(self, context: dict[str, Any]) -> Any:
         topic = context.get("topic", "")
@@ -1417,15 +1489,31 @@ class EmitEventStep(Step):
                     "caption_preview": caption,
                 }
 
-            await self._bus.publish(
-                event_name,
-                payload,
-                source="workflow",
-                workspace_id=self._workspace_id,
-                brand_id=self._brand_id,
-                strict_nerve=True,
-            )
-            emitted += 1
+            try:
+                await asyncio.wait_for(
+                    self._bus.publish(
+                        event_name,
+                        payload,
+                        source="workflow",
+                        workspace_id=self._workspace_id,
+                        brand_id=self._brand_id,
+                        strict_nerve=True,
+                    ),
+                    timeout=POST_PUBLISH_SIDE_EFFECT_TIMEOUT_SECONDS,
+                )
+                emitted += 1
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "PostWorkflow: post.published event timed out after provider success "
+                    "brand_id=%s post_id=%s",
+                    self._brand_id, result.get("post_id"),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "PostWorkflow: post.published event failed after provider success "
+                    "brand_id=%s post_id=%s err=%s",
+                    self._brand_id, result.get("post_id"), exc,
+                )
 
         return {"emitted": emitted}
 
