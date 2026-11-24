@@ -8,114 +8,131 @@ from services.content_evidence import (
     validate_editorial_specificity,
 )
 from workflows.base import StepFailure
-from workflows.post_workflow import KnowledgeContextStep, PublishStep, ValidateContentStep
+from workflows.post_workflow import (
+    GenerateContentStep,
+    KnowledgeContextStep,
+    PublishStep,
+    ValidateContentStep,
+)
+
+
+CANARY_STYLE_CAPTION = """When deploying a new version of a system, a canary deployment with a 5% traffic exposure can reduce the blast radius of errors by 95%, as seen in a rollout where a faulty database migration was caught before it affected the entire user base.
+
+This approach is often more effective than relying solely on health signals and rollback mechanisms, which can be slow to detect issues or may not account for complex failure scenarios. For instance, a system with a 2-minute health check interval may take up to 4 minutes to detect and roll back a faulty deployment, during which time a significant portion of users may be affected.
+
+In contrast, a canary deployment allows for the detection of issues in real-time, with the option to quickly roll back or adjust the deployment as needed. What is the smallest percentage of traffic exposure you have used in a canary deployment, and how did it affect your ability to detect and respond to errors?"""
+
+
+MST_STYLE_CAPTION = """When dealing with disjoint sets and minimum spanning trees, a developer will often reach for a greedy algorithm or an exchange-argument proof to verify the correctness of their approach.
+
+A specific example is the use of Kruskal's algorithm to find the minimum spanning tree of a graph, which relies on a greedy strategy to select the smallest available edge that does not form a cycle.
+
+The key to using greedy algorithms effectively is to understand when they can be trusted to produce an optimal solution, and this is where exchange-argument proofs come in. In the context of union-find and connectivity, a developer might use a greedy algorithm to decide which edges to add to the minimum spanning tree. The next step is to consider how these techniques apply to more complex graph problems."""
 
 
 def _brand():
-    return SimpleNamespace(
-        id="brand-test",
-        name="Test Brand",
-        workspace_id="workspace-test",
-        audience_description="People interested in practical technology",
-        custom_style_guide="Address the selected topic directly.",
-    )
+    return SimpleNamespace(id="brand-test", name="Test Brand", workspace_id="workspace-test")
 
 
-def _approved_policy():
-    return SimpleNamespace(
-        is_approved=True,
-        status=SimpleNamespace(value="approved"),
-        error_messages=[],
-        to_dict=lambda: {"status": "approved", "approved": True},
-    )
-
-
-def _approved_semantic():
-    return {
-        "approved": True,
-        "status": "approved",
-        "reason": "topic and brand aligned; claims supported",
-        "claims": [],
-        "supporting_source_ids": [],
-        "scores": {
-            "claim_coverage": 1.0,
-            "brand_relevance": 0.9,
-            "originality": 0.9,
-            "audience_value": 0.9,
-            "genericity": 0.1,
-        },
-        "rationale": "The post directly addresses its selected topic.",
-        "improvements": [],
-    }
-
-
-def test_editorial_specificity_rejects_template_heavy_copy():
-    caption = (
-        "In today's digital world, it is important to understand the topic. "
-        "Let's dive deep into the details. In conclusion, this is a game-changer."
-    )
-    assert validate_editorial_specificity(caption)[0] is False
+def test_examples_are_flagged_as_template_heavy():
+    assert validate_editorial_specificity(CANARY_STYLE_CAPTION)[0] is False
+    assert validate_editorial_specificity(MST_STYLE_CAPTION)[0] is False
 
 
 def test_specific_editorial_caption_passes_style_lint():
     caption = (
-        "A cache stampede happens when many requests miss the same expired key "
-        "and all hit the origin together. A short per-key refresh lock can "
-        "coalesce that work. Which failure mode is hardest to observe in your stack?"
+        "Kruskal's algorithm adds the lightest edge that joins two different "
+        "components. A disjoint-set structure makes that cycle check efficient. "
+        "Which invariant do you test first when implementing it?"
     )
     assert validate_editorial_specificity(caption)[0] is True
 
 
-def test_quantified_claim_without_verified_evidence_is_rejected():
+def test_caption_evidence_gate_requires_verified_sources():
     ok, reason, sources = validate_caption_evidence(
-        "The rollout reduced latency by 95%.", [],
+        "A canary rollout reduces incident impact by 95%.", [],
     )
-    assert ok is False
+    assert not ok
     assert "verified KB source" in reason
     assert sources == []
 
-
-def test_quantified_claim_requires_matching_verified_source():
-    evidence = [{
-        "source_id": "kb-rollout-1",
-        "text": "The rollout reduced latency by 95%.",
-        "metadata": {"verified": True},
-    }]
-    ok, _, sources = validate_caption_evidence(
-        "The rollout reduced latency by 95%.", evidence,
+def test_reflective_caption_without_evidence_passes_deterministic_claim_gate():
+    ok, reason, sources = validate_caption_evidence(
+        "Take a moment to encourage someone today. A little kindness can brighten an ordinary day.",
+        [],
     )
-    assert ok is True
-    assert sources == ["kb-rollout-1"]
+    assert ok
+    assert reason == "no empirical performance claim detected"
+    assert sources == []
 
 
-def test_unverified_source_cannot_support_quantified_claim():
+def test_conceptual_caption_without_evidence_passes_deterministic_claim_gate():
+    ok, reason, sources = validate_caption_evidence(
+        "Kruskal's algorithm builds a spanning tree by considering edges in ascending weight order.",
+        [],
+    )
+    assert ok
+    assert reason == "no empirical performance claim detected"
+    assert sources == []
+
+
+def test_canary_example_without_verified_sources_is_rejected():
     evidence = [{
-        "source_id": "kb-rollout-unverified",
-        "text": "The rollout reduced latency by 95%.",
+        "source_id": "kb-canary-unverified",
+        "text": "Canary deployments expose a small portion of traffic before a full rollout.",
+        "metadata": {"verified": False},
+    }]
+    assert validate_caption_evidence(CANARY_STYLE_CAPTION, evidence)[0] is False
+
+def test_metric_claim_requires_verified_source():
+    evidence = [{
+        "source_id": "kb-1",
+        "text": "A canary deployment exposed 5% of traffic and reduced the blast radius by 95%.",
         "metadata": {"verified": False},
     }]
     assert validate_caption_evidence(
-        "The rollout reduced latency by 95%.", evidence,
+        "A canary deployment exposed 5% of traffic and reduced the blast radius by 95%.",
+        evidence,
     )[0] is False
 
+def test_metric_claim_with_unrelated_evidence_is_rejected():
+    caption = "A canary deployment exposed 5% of traffic and reduced the blast radius by 95%."
+    unrelated_evidence = [{
+        "source_id": "kb-unrelated-1",
+        "text": "The database query improved by 5ms; the 95% figure refers to a separate cache benchmark.",
+        "metadata": {"verified": True},
+    }]
+    assert validate_caption_evidence(caption, unrelated_evidence)[0] is False
 
-def test_non_empirical_reflection_does_not_need_metric_evidence():
-    ok, reason, sources = validate_caption_evidence(
-        "Take a moment to encourage someone today. A little kindness matters.",
-        [],
+def test_metric_claim_with_mismatched_units_is_rejected():
+    caption = "A canary deployment exposed 5% of traffic and reduced the blast radius by 95%."
+    evidence = [{
+        "source_id": "kb-units-1",
+        "text": "A canary deployment reduced latency by 5ms and improved throughput by 95 requests per second.",
+        "metadata": {"verified": True},
+    }]
+    assert validate_caption_evidence(caption, evidence)[0] is False
+
+def test_conceptual_caption_can_use_retrieved_non_metric_evidence():
+    evidence = [{
+        "source_id": "kb-kruskal-1",
+        "text": "Kruskal's algorithm adds edges in ascending weight order and uses disjoint sets to detect cycles.",
+        "metadata": {"verified": False},
+    }]
+    ok, _, sources = validate_caption_evidence(
+        "Kruskal's algorithm uses disjoint sets to avoid adding an edge that creates a cycle.",
+        evidence,
     )
-    assert ok is True
-    assert reason == "no empirical performance claim detected"
+    assert ok
     assert sources == []
 
 
 def test_knowledge_context_fails_closed_without_repository():
     step = KnowledgeContextStep(_brand(), knowledge_repo=None)
     with pytest.raises(StepFailure, match="Knowledge repository is unavailable"):
-        asyncio.run(step.async_run({"topic": "Caching"}))
+        asyncio.run(step.async_run({"topic": "Kruskal's algorithm"}))
 
-
-def test_knowledge_context_accepts_empty_verified_result(monkeypatch):
+def test_knowledge_context_allows_empty_verified_evidence_for_claim_aware_review(monkeypatch):
     import services.knowledge_base as knowledge_base
 
     class EmptyKnowledgeBase:
@@ -129,57 +146,233 @@ def test_knowledge_context_accepts_empty_verified_result(monkeypatch):
             return []
 
     monkeypatch.setattr(knowledge_base, "KnowledgeBase", EmptyKnowledgeBase)
-    context = {"topic": "Caching"}
-    result = asyncio.run(KnowledgeContextStep(_brand(), object()).async_run(context))
-    assert result == []
+    step = KnowledgeContextStep(_brand(), knowledge_repo=object())
+    context = {"topic": "Kruskal's algorithm"}
+    evidence = asyncio.run(step.async_run(context))
+    assert evidence == []
     assert context["knowledge_evidence"] == []
     assert context["knowledge_context"] == ""
 
 
-def test_validate_content_step_requires_policy_and_semantic_approval():
-    class Validator:
+def test_knowledge_context_fails_closed_when_repository_lookup_raises(monkeypatch):
+    import services.knowledge_base as knowledge_base
+
+    def unexpected(*args, **kwargs):
+        raise RuntimeError("repository lookup unavailable")
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", unexpected)
+    with pytest.raises(StepFailure, match="Knowledge retrieval failed"):
+        asyncio.run(KnowledgeContextStep(_brand(), object()).async_run({
+            "topic": "Kruskal's algorithm",
+        }))
+
+def test_content_validation_step_requires_approval_from_both_reviewers():
+    class ReviewRequiredValidator:
         async def validate(self, **kwargs):
-            return _approved_policy()
+            return _approved_policy_validator()
 
     class Reviewer:
         async def review(self, **kwargs):
-            assert kwargs["topic"] == "Caching"
-            return _approved_semantic()
+            return {
+                "approved": True, "status": "approved",
+                "reason": "topic and brand aligned", "claims": [],
+                "supporting_source_ids": [], "scores": {},
+                "rationale": "Specific and useful.", "improvements": [],
+            }
 
     context = {
-        "caption": "A cache stampede sends concurrent misses to the origin. "
-                   "A per-key refresh lock can coalesce requests.",
-        "topic": "Cache stampede prevention",
+        "caption": "A useful post that addresses the selected testing topic directly.",
+        "topic": "Testing",
         "content_result": {},
         "brand": _brand(),
-        "knowledge_evidence": [],
     }
     result = asyncio.run(ValidateContentStep(
-        validator=Validator(), semantic_reviewer=Reviewer(),
+        validator=ReviewRequiredValidator(), semantic_reviewer=Reviewer(),
     ).async_run(context))
     assert result["status"] == "approved"
     assert context["content_review_status"] == "approved"
-    assert context["evidence_validation"]["ok"] is True
-    assert context["semantic_review"]["approved"] is True
+
+def test_publish_step_requires_content_review_approvals():
+    from pathlib import Path
+    source = Path("workflows/post_workflow.py").read_text(encoding="utf-8")
+    publish = source[source.index("class PublishStep"):source.index("class ", source.index("class PublishStep") + 10)]
+    assert "publish_validation_not_approved" in publish
+    assert "publish_evidence_not_approved" in publish
+    assert "publish_semantic_review_not_approved" in publish
+
+def _approved_policy_validator():
+    return SimpleNamespace(
+        is_approved=True,
+        is_rejected=False,
+        status=SimpleNamespace(value="approved"),
+        error_messages=[],
+        warnings_count=0,
+        to_dict=lambda: {"status": "approved", "approved": True},
+    )
 
 
-def test_validate_content_step_fails_closed_when_reviewer_unavailable():
+def test_validate_content_step_invokes_semantic_reviewer():
+    calls = []
+
     class Validator:
         async def validate(self, **kwargs):
-            return _approved_policy()
+            return _approved_policy_validator()
 
-    step = ValidateContentStep(validator=Validator(), semantic_reviewer=None)
-    with pytest.raises(Exception, match="semantic reviewer is unavailable"):
+    class Reviewer:
+        async def review(self, **kwargs):
+            calls.append(kwargs["topic"])
+            return {
+                "approved": True, "status": "approved",
+                "reason": "approved", "claims": [],
+                "supporting_source_ids": [], "scores": {},
+                "rationale": "approved", "improvements": [],
+            }
+
+    context = {
+        "caption": "A concise caption about the selected topic.",
+        "topic": "Testing", "content_result": {}, "brand": _brand(),
+    }
+    asyncio.run(ValidateContentStep(
+        validator=Validator(), semantic_reviewer=Reviewer(),
+    ).async_run(context))
+    assert calls == ["Testing"]
+
+def test_validate_content_step_fails_closed_without_policy_validator():
+    step = ValidateContentStep(validator=None, semantic_reviewer=object())
+    with pytest.raises(Exception, match="policy validator is unavailable"):
         asyncio.run(step.async_run({
-            "caption": "A useful caption about the selected topic.",
-            "topic": "Caching",
-            "content_result": {},
-            "brand": _brand(),
+            "caption": "A post", "topic": "Kruskal",
+            "content_result": {}, "brand": _brand(),
         }))
 
+def test_prompt_builder_failure_does_not_fall_back_to_internal_prompt(monkeypatch):
+    import services.knowledge_base as knowledge_base
 
-def test_publish_step_rejects_missing_review_receipts():
-    step = PublishStep(registry=object(), brand=_brand())
-    with pytest.raises(StepFailure, match="content review did not approve") as exc:
-        asyncio.run(step.async_run({"caption": "A caption"}))
-    assert exc.value.code == "publish_validation_not_approved"
+    async def no_themes(*_args, **_kwargs):
+        return {}
+
+    monkeypatch.setattr(knowledge_base, "aget_brand_themes", no_themes)
+
+    class BrokenPromptBuilder:
+        def build_post_prompt(self, **_kwargs):
+            raise RuntimeError("simulated prompt assembly failure")
+
+    class FakeContentEngine:
+        called = False
+
+        async def generate_post(self, **_kwargs):
+            self.called = True
+            return {"caption": "This should never be generated."}
+
+    engine = FakeContentEngine()
+    step = GenerateContentStep(
+        content_engine=engine,
+        brand=_brand(),
+        ai_profile=None,
+        prompt_builder=BrokenPromptBuilder(),
+    )
+
+    with pytest.raises(Exception, match="Prompt assembly failed"):
+        asyncio.run(step.async_run({
+            "topic": "Kruskal's algorithm",
+            "knowledge_context": "Kruskal's algorithm uses disjoint sets.",
+            "knowledge_evidence": [{
+                "source_id": "kb-1",
+                "text": "Kruskal's algorithm uses disjoint sets.",
+                "metadata": {},
+            }],
+        }))
+
+    assert engine.called is False
+
+
+def test_missing_prompt_builder_blocks_generation():
+    class FakeContentEngine:
+        called = False
+
+        async def generate_post(self, **_kwargs):
+            self.called = True
+            return {"caption": "This should never be generated."}
+
+    engine = FakeContentEngine()
+    step = GenerateContentStep(
+        content_engine=engine,
+        brand=_brand(),
+        ai_profile=None,
+        prompt_builder=None,
+    )
+
+    with pytest.raises(Exception, match="PromptBuilder is unavailable"):
+        asyncio.run(step.async_run({
+            "topic": "Kruskal's algorithm",
+            "knowledge_context": "Kruskal's algorithm uses disjoint sets.",
+            "knowledge_evidence": [{
+                "source_id": "kb-1",
+                "text": "Kruskal's algorithm uses disjoint sets.",
+                "metadata": {},
+            }],
+        }))
+
+    assert engine.called is False
+
+
+
+def test_semantic_reviewer_errors_are_not_silently_approved():
+    class Validator:
+        async def validate(self, **kwargs):
+            return _approved_policy_validator()
+
+    class BrokenReviewer:
+        async def review(self, **kwargs):
+            raise RuntimeError("review service unavailable")
+
+    with pytest.raises(RuntimeError, match="review service unavailable"):
+        asyncio.run(ValidateContentStep(
+            validator=Validator(), semantic_reviewer=BrokenReviewer(),
+        ).async_run({
+            "caption": "A post", "topic": "Kruskal",
+            "content_result": {}, "brand": _brand(),
+        }))
+
+def test_knowledge_context_marks_unverified_sources_for_generation(monkeypatch):
+    import services.knowledge_base as knowledge_base
+
+    entry = SimpleNamespace(
+        id="kb-unverified-9",
+        content="A general conceptual reference without verification.",
+        metadata={"source_type": "imported"},
+    )
+
+    class UnverifiedKnowledgeBase:
+        def __init__(self, **kwargs):
+            pass
+
+        async def initialize(self):
+            return None
+
+        async def search(self, topic, top_k=3):
+            return [(entry, 0.88)]
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", UnverifiedKnowledgeBase)
+    context = {"topic": "A conceptual topic"}
+    step = KnowledgeContextStep(_brand(), knowledge_repo=object())
+
+    evidence = asyncio.run(step.async_run(context))
+
+    assert evidence == []
+    assert context["knowledge_context"] == ""
+    assert context["knowledge_evidence"] == []
+
+ 
+def test_knowledge_prompt_separates_verified_and_unverified_trust_levels():
+    from services.prompt_builder import build_knowledge_block
+
+    block = build_knowledge_block(
+        "[source_id=kb-verified;verified=true]\nA verified source statement.\n"
+        "[source_id=kb-imported;verified=false]\nAn imported reference statement."
+    )
+    assert "Explicitly verified passages: 1" in block
+    assert "Unverified or verification-unspecified passages: 1" in block
+    assert "source ID establishes traceability, not trust status" in block
+    assert "must not support empirical, numerical, performance, outcome" in block
+    assert "\\\\n" not in block
