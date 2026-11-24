@@ -180,6 +180,73 @@ class DistributedLock:
             self.mode = LockMode.UNAVAILABLE
             return False
 
+    def release_if_fingerprint(
+        self,
+        expected_fingerprint: str,
+        *,
+        max_ttl_seconds: Optional[int] = None,
+    ) -> bool:
+        """Release one explicitly identified orphaned lease, never an arbitrary owner.
+
+        This recovery path is intentionally opt-in: callers must provide the
+        expected truncated SHA-1 fingerprint observed in operational logs.
+        A TTL ceiling prevents deleting a fresh lease acquired by a live worker.
+        """
+        expected = str(expected_fingerprint or "").strip().lower()
+        if (
+            len(expected) != 12
+            or any(char not in "0123456789abcdef" for char in expected)
+            or self.redis is None
+        ):
+            return False
+
+        key = f"lock:{self.name}"
+        try:
+            inspection = self.redis.inspect_distributed_lock(key)
+            if not inspection or not inspection.get("exists"):
+                return False
+            if str(inspection.get("owner_fingerprint") or "").lower() != expected:
+                return False
+
+            ttl = inspection.get("ttl_seconds")
+            if max_ttl_seconds is not None:
+                try:
+                    ttl_value = int(ttl)
+                except (TypeError, ValueError):
+                    return False
+                if ttl_value <= 0 or ttl_value > int(max_ttl_seconds):
+                    return False
+
+            current = self.redis.get(key)
+            if current is None:
+                return False
+            token = (
+                current.decode("utf-8")
+                if isinstance(current, (bytes, bytearray))
+                else str(current)
+            )
+            actual = hashlib.sha1(token.encode("utf-8")).hexdigest()[:12]
+            if actual != expected:
+                return False
+
+            compare_and_delete = getattr(self.redis, "compare_and_delete", None)
+            if not callable(compare_and_delete):
+                return False
+            released = bool(compare_and_delete(key, token))
+            if released:
+                logger.warning(
+                    "DistributedLock '%s': recovered orphaned lease "
+                    "owner_fingerprint=%s ttl_seconds=%s",
+                    self.name, expected, ttl,
+                )
+            return released
+        except Exception as exc:
+            logger.warning(
+                "DistributedLock '%s': orphaned lease recovery failed (%s)",
+                self.name, type(exc).__name__,
+            )
+            return False
+
     def release(self) -> None:
         if self.redis is not None and self._lock_holder and self._lock_holder != "thread":
             try:
