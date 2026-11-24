@@ -157,3 +157,22 @@ def test_knowledge_step_excludes_unverified_sources_from_prompt(monkeypatch):
     assert result == []
     assert context["knowledge_context"] == ""
     assert context["knowledge_evidence"] == []
+
+def test_consolidated_reviewer_requires_policy_and_semantic_approval():
+    from services.pipeline.pipeline import ReviewerStep
+
+    context = {
+        "validation_result": SimpleNamespace(is_approved=True),
+        "semantic_review": {"approved": True, "status": "approved"},
+    }
+    result = asyncio.run(ReviewerStep().run_async(context))
+    assert result["status"] == "approved"
+    assert context["review_result"]["passed"] is True
+
+
+def test_consolidated_reviewer_blocks_missing_semantic_approval():
+    from services.pipeline.pipeline import ReviewerStep
+
+    context = {"validation_result": SimpleNamespace(is_approved=True)}
+    with pytest.raises(AIValidationError, match="semantic approval is missing"):
+        asyncio.run(ReviewerStep().run_async(context))
