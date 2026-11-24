@@ -54,7 +54,7 @@ def test_knowledge_step_preserves_traceable_evidence_for_semantic_review(monkeyp
 
     result = asyncio.run(step.run_async(context))
 
-    assert result == [entry.content]
+    assert result == [f"[source_id=kb-canary-1;verified=true]\\n{entry.content}"]
     assert context["knowledge_evidence"][0]["source_id"] == "kb-canary-1"
     assert context["knowledge_evidence"][0]["text"] == entry.content
     assert context["knowledge_evidence"][0]["metadata"]["verified"] is True
@@ -130,3 +130,30 @@ async def test_publisher_refuses_to_publish_without_semantic_approval():
             await step.run_async({"caption": "must not publish"})
 
     publish.assert_not_awaited()
+
+def test_knowledge_step_excludes_unverified_sources_from_prompt(monkeypatch):
+    import services.pipeline.pipeline as pipeline_module
+
+    entry = SimpleNamespace(
+        id="entry-unverified",
+        content="Unverified content must not enter the generation prompt.",
+        metadata={"source_id": "kb-unverified", "verified": False},
+    )
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs):
+            pass
+
+        def search(self, topic, top_k):
+            return [(entry, 0.99)]
+
+    monkeypatch.setattr(pipeline_module, "KnowledgeBase", FakeKnowledgeBase)
+    step = pipeline_module.KnowledgeStep(
+        brand=SimpleNamespace(id="brand-1", workspace_id="workspace-1"),
+        repo=MagicMock(),
+    )
+    context = {"topic": "example"}
+    result = asyncio.run(step.run_async(context))
+    assert result == []
+    assert context["knowledge_context"] == ""
+    assert context["knowledge_evidence"] == []
