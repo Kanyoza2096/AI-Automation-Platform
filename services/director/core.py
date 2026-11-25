@@ -1029,7 +1029,7 @@ class Director:
             log.warning("Director task restore failed: %s", sanitize_error_message(exc))
             return {"restored": 0, "flagged_for_reconciliation": 0, "errors": 1}
 
-        restored = flagged = errors = 0
+        restored = flagged = errors = legacy_capability_count = 0
         for record in records or []:
             try:
                 raw = record.get("payload", record) if isinstance(record, dict) else record
@@ -1045,6 +1045,22 @@ class Director:
                 if isinstance(record, dict) and record.get("scope_type"):
                     raw["scope_type"] = record["scope_type"]
                 fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
+                missing_capability = (
+                    not isinstance(fields.get("capability"), str)
+                    or not fields["capability"].strip()
+                )
+                if missing_capability:
+                    # Older persisted tasks may predate the required capability
+                    # field. Restore them visibly, but hold them in FLAGGED so
+                    # they cannot be scheduled or executed. Do not rewrite the
+                    # source record or infer/graft an execution capability.
+                    fields["capability"] = "legacy_unclassified"
+                    fields["status"] = Status.FLAGGED.value
+                    fields["error"] = "legacy_capability_missing: manual reconciliation required"
+                    fields["result"] = {
+                        "status": "reconciliation_required",
+                        "reason": "Persisted Director task has no capability; automatic execution suppressed",
+                    }
                 fields["sector"] = Sector(fields.get("sector", Sector.SELF.value))
                 fields["authority"] = Authority(fields.get("authority", Authority.SUGGEST.value))
                 fields["risk"] = Risk(fields.get("risk", Risk.MEDIUM.value))
@@ -1054,7 +1070,10 @@ class Director:
                     if isinstance(value, str) and value:
                         fields[key] = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 task = Task(**fields)
-                if task.status == Status.EXECUTING:
+                if missing_capability:
+                    flagged += 1
+                    legacy_capability_count += 1
+                elif task.status == Status.EXECUTING:
                     task.status = Status.FLAGGED
                     task.error = "restart_reconciliation_required: execution outcome is ambiguous"
                     task.result = {
@@ -1069,6 +1088,11 @@ class Director:
                 errors += 1
                 log.warning("Skipping invalid persisted Director task: %s", sanitize_error_message(exc))
 
+        if legacy_capability_count:
+            log.warning(
+                "Director restore held %d legacy task(s) without capability for reconciliation",
+                legacy_capability_count,
+            )
         summary = {"restored": restored, "flagged_for_reconciliation": flagged, "errors": errors}
         log.info("Director task restore: %s", summary)
         return summary
