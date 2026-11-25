@@ -248,10 +248,12 @@ class SelectTopicStep(Step):
 
 # ── 1b. Knowledge Context ─────────────────────────────────────────────
 class KnowledgeContextStep(Step):
-    """Retrieve relevant KB facts for the chosen topic.
+    """Retrieve trusted KB context without making legacy KB availability mandatory.
 
-    Async-native and fail-closed: generation must not proceed without
-    retrieved, traceable knowledge evidence.
+    Unverified passages are excluded from prompts and evidence. If the
+    repository is unavailable or retrieval fails, continue with empty
+    context; policy validation, independent semantic review, and the
+    claim-aware empirical evidence gate remain mandatory before publishing.
     """
     name = "knowledge_context"
     continue_on_failure = False
@@ -311,11 +313,15 @@ class KnowledgeContextStep(Step):
                 detail={"brand_id": getattr(self._brand, "id", None)},
             )
         if self._repo is None:
-            raise StepFailure(
-                message="Knowledge repository is unavailable; refusing ungrounded generation",
-                code="knowledge_repository_unavailable",
-                detail={"brand_id": getattr(self._brand, "id", None), "topic": topic},
+            logger.warning(
+                "PostWorkflow: knowledge repository unavailable for brand='%s'; "
+                "continuing without trusted KB context",
+                self._brand.name,
             )
+            context["knowledge_context"] = ""
+            context["knowledge_evidence"] = []
+            context["recent_posts"] = await self._load_recent_posts()
+            return []
 
         try:
             from services.knowledge_base import KnowledgeBase
@@ -386,18 +392,14 @@ class KnowledgeContextStep(Step):
             raise
         except Exception as exc:
             logger.warning(
-                "PostWorkflow: KB lookup failed for brand='%s': %s",
-                self._brand.name, exc,
+                "PostWorkflow: KB lookup failed for brand='%s' (%s); "
+                "continuing without trusted KB context",
+                self._brand.name, type(exc).__name__,
             )
-            raise StepFailure(
-                message="Knowledge retrieval failed; refusing ungrounded content generation",
-                code="knowledge_retrieval_failed",
-                detail={
-                    "brand_id": getattr(self._brand, "id", None),
-                    "topic": topic,
-                    "exception_type": type(exc).__name__,
-                },
-            ) from exc
+            context["knowledge_context"] = ""
+            context["knowledge_evidence"] = []
+            context["recent_posts"] = await self._load_recent_posts()
+            return []
 
     def run(self, context: dict[str, Any]) -> Any:
         raise RuntimeError(
