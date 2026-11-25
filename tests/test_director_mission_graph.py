@@ -153,7 +153,7 @@ async def test_startup_restore_rebuilds_persisted_mission_graph():
 
 
 @pytest.mark.asyncio
-async def test_restore_holds_legacy_task_without_capability_without_rewriting_record():
+async def test_restore_holds_legacy_task_without_capability_without_rewriting_record(monkeypatch):
     director = Director(supabase_client=None)
     legacy = _task("legacy-missing-capability")
     await director.store.save_task(legacy)
@@ -174,10 +174,8 @@ async def test_restore_holds_legacy_task_without_capability_without_rewriting_re
     executed = []
     async def record(task_id):
         executed.append(task_id)
-    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(restarted, "_execute_with_semaphore", record)
     await restarted._execute_due_async()
-    monkeypatch.undo()
     assert executed == []
 
     # The original record is left untouched; the in-memory hold is not a
