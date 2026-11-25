@@ -246,6 +246,24 @@ class SelectTopicStep(Step):
         return {"topic": topic, "category": cat}
 
 
+class PreviewSelectTopicStep(Step):
+    """Use an operator-supplied preview topic, or the normal configured selector."""
+
+    name = "select_topic"
+
+    def __init__(self, brand, category=None, knowledge_repo=None):
+        self._selector = SelectTopicStep(brand, category, knowledge_repo=knowledge_repo)
+        self._category = category
+
+    def run(self, context: dict[str, Any]) -> Any:
+        topic = str(context.get("topic") or "").strip()
+        if topic:
+            context["topic"] = topic
+            context["category"] = self._category or context.get("category") or "general"
+            return {"topic": topic, "category": context["category"]}
+        return self._selector.run(context)
+
+
 # ── 1b. Knowledge Context ─────────────────────────────────────────────
 class KnowledgeContextStep(Step):
     """Retrieve relevant KB facts for the chosen topic.
@@ -854,6 +872,115 @@ class GenerateContentStep(Step):
         )
 
 
+class PreviewGenerateContentStep(Step):
+    """Generate caption text only; never render media or persist publication state."""
+
+    name = "generate_preview_content"
+
+    def __init__(self, content_engine, brand, ai_profile, prompt_builder):
+        self._engine = content_engine
+        self._brand = brand
+        self._ai_profile = ai_profile
+        self._prompt_builder = prompt_builder
+
+    async def async_run(self, context: dict[str, Any]) -> Any:
+        topic = str(context.get("topic") or "").strip()
+        workspace_id = str(
+            context.get("workspace_id")
+            or getattr(self._brand, "workspace_id", "")
+            or ""
+        ).strip()
+        if not topic or not workspace_id:
+            raise StepFailure(
+                "Post preview requires a concrete workspace and topic",
+                code="post_preview_prerequisites_missing",
+            )
+        if self._prompt_builder is None:
+            raise StepFailure(
+                "PromptBuilder is unavailable; preview generation is blocked",
+                code="post_preview_prompt_builder_unavailable",
+            )
+
+        platform = context.get("platform") or getattr(self._brand, "platform", None) or "facebook"
+        structured = not bool(
+            getattr(self._engine, "_prefers_free_form", lambda *_: True)(
+                self._brand, self._ai_profile
+            )
+        )
+        try:
+            prompt = self._prompt_builder.build_post_prompt(
+                brand=self._brand,
+                ai_profile=self._ai_profile,
+                topic=topic,
+                knowledge_context=context.get("knowledge_context") or None,
+                structured=structured,
+                platform=platform,
+                last_used_axis=None,
+            )
+        except Exception as exc:
+            raise StepFailure(
+                "Preview prompt assembly failed",
+                code="post_preview_prompt_failed",
+                detail={"exception_type": type(exc).__name__},
+            ) from exc
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise StepFailure(
+                "Preview prompt assembly returned an empty prompt",
+                code="post_preview_prompt_empty",
+            )
+
+        context["base_prompt"] = prompt
+        context["prompt_sha256"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        context["prompt_policy_version"] = "kdo-caption-contract-v1"
+        context["preview_mode"] = True
+
+        try:
+            if structured:
+                generated = await self._engine._generate_structured_content(
+                    topic=topic,
+                    prompt=prompt,
+                    workspace_id=workspace_id,
+                )
+                if isinstance(generated, dict):
+                    caption = str(generated.get("caption") or "").strip()
+                    hashtags = generated.get("hashtags") or []
+                else:
+                    caption = str(getattr(generated, "caption", "") or "").strip()
+                    hashtags = getattr(generated, "hashtags", []) or []
+                mode = "structured"
+            else:
+                caption, mode = await asyncio.to_thread(
+                    self._engine._llm_generate_text,
+                    prompt,
+                    temperature=0.75,
+                    max_tokens=400,
+                    workspace_id=workspace_id,
+                )
+                caption = str(caption or "").strip()
+                hashtags = []
+        except Exception as exc:
+            raise StepFailure(
+                "Preview content generation failed",
+                code="post_preview_generation_failed",
+                detail={"exception_type": type(exc).__name__},
+            ) from exc
+
+        if not caption:
+            raise StepFailure(
+                "Preview generation returned an empty caption",
+                code="post_preview_caption_empty",
+            )
+        context["caption"] = caption
+        context["generation_mode"] = str(mode or "unknown")
+        context["content_result"] = {
+            "title": topic,
+            "caption": caption,
+            "hashtags": list(hashtags) if isinstance(hashtags, (list, tuple)) else [],
+            "generation_mode": str(mode or "unknown"),
+        }
+        return {"topic": topic, "caption_chars": len(caption), "mode": str(mode or "unknown")}
+
+
 # ── 3. Validate Content ───────────────────────────────────────────────
 class ValidateContentStep(Step):
     """Validate content, with one evidence-preserving repair after semantic rejection."""
@@ -865,11 +992,13 @@ class ValidateContentStep(Step):
         semantic_reviewer=None,
         content_engine=None,
         ai_profile=None,
+        require_media: bool = True,
     ) -> None:
         self._validator = validator
         self._semantic_reviewer = semantic_reviewer
         self._content_engine = content_engine
         self._ai_profile = ai_profile
+        self._require_media = bool(require_media)
 
     async def _validate_policy(self, context: dict[str, Any], caption: str):
         content_result = context.get("content_result", {})
@@ -878,13 +1007,13 @@ class ValidateContentStep(Step):
             "caption": caption,
             "content_type": context.get("content_type", "social_post"),
             "hashtags": content_result.get("hashtags", []),
-            "media_required": True,
+            "media_required": self._require_media,
         }
         result = await self._validator.validate(
             content=content,
             brand=context.get("brand"),
             platform=context.get("platform", "facebook"),
-            require_media=True,
+            require_media=self._require_media,
             recent_posts=[
                 str(item.get("caption") or "")
                 for item in (context.get("recent_posts") or [])
@@ -967,6 +1096,11 @@ class ValidateContentStep(Step):
 
         policy_result, evidence_result, semantic_result = await check_candidate(caption)
         if semantic_result.get("approved") is not True or semantic_result.get("status") != "approved":
+            if context.get("preview_mode"):
+                raise AIValidationError(
+                    message="Independent semantic review did not approve; preview is blocked without repair",
+                    context={"review": semantic_result, "topic": context.get("topic", "")},
+                )
             if context.get("scheduled_caption") is not None:
                 raise AIValidationError(
                     message="Independent semantic review did not approve caller-supplied scheduled content",
@@ -1097,6 +1231,50 @@ class RenderImageStep(Step):
 
         logger.warning("PostWorkflow: unknown media status: %s", media_artifact.status)
         return media_artifact.to_dict()
+
+
+class PreviewPostStep(Step):
+    """Return a non-publishable, text-only artifact after independent review."""
+
+    name = "preview_post"
+
+    async def async_run(self, context: dict[str, Any]) -> Any:
+        if context.get("content_review_status") != "approved":
+            raise StepFailure(
+                "Preview requires approved content review",
+                code="post_preview_review_not_approved",
+            )
+        evidence = []
+        for item in context.get("knowledge_evidence") or []:
+            if not isinstance(item, dict):
+                continue
+            source_id = str(item.get("source_id") or "").strip()
+            metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+            if source_id:
+                evidence.append({
+                    "source_id": source_id,
+                    "title": str(metadata.get("title") or "")[:200],
+                })
+        validation = context.get("validation_result")
+        validation_payload = (
+            validation.to_dict() if callable(getattr(validation, "to_dict", None))
+            else {"approved": bool(getattr(validation, "is_approved", False))}
+        )
+        preview = {
+            "mode": "preview_only",
+            "publishable": False,
+            "publish_attempted": False,
+            "topic": context.get("topic"),
+            "category": context.get("category"),
+            "platform": context.get("platform"),
+            "caption": context.get("caption"),
+            "evidence_sources": evidence,
+            "validation": validation_payload,
+            "evidence_validation": context.get("evidence_validation"),
+            "review": context.get("semantic_review"),
+        }
+        context["post_preview"] = preview
+        return preview
 
 
 # ── 5. Publish ────────────────────────────────────────────────────────
@@ -1759,5 +1937,40 @@ class PostPublishWorkflow(Workflow):
                     workspace_id=getattr(brand, "workspace_id", None),
                     brand_id=getattr(brand, "id", None),
                 ),
+            ]
+        )
+
+class PostPreviewWorkflow(Workflow):
+    """Isolated text-only post preview with no publish or persistence stages."""
+
+    name = "post_preview"
+
+    def __init__(
+        self,
+        *,
+        content_engine,
+        brand,
+        ai_profile,
+        category=None,
+        content_validator=None,
+        knowledge_repo=None,
+        prompt_builder=None,
+        semantic_reviewer=None,
+    ):
+        super().__init__(
+            steps=[
+                PreviewSelectTopicStep(brand, category, knowledge_repo=knowledge_repo),
+                KnowledgeContextStep(brand, knowledge_repo=knowledge_repo),
+                PreviewGenerateContentStep(
+                    content_engine, brand, ai_profile, prompt_builder,
+                ),
+                ValidateContentStep(
+                    validator=content_validator,
+                    semantic_reviewer=semantic_reviewer,
+                    content_engine=None,
+                    ai_profile=None,
+                    require_media=False,
+                ),
+                PreviewPostStep(),
             ]
         )
