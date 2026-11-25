@@ -5,6 +5,9 @@ on:
     paths:
       - "workflows/post_workflow.py"
       - "workflows/article_workflow.py"
+      - "api/routers/workflows.py"
+      - "tests/test_post_preview_endpoint.py"
+      - "tests/test_post_preview_workflow.py"
       - "services/article_semantic_reviewer.py"
       - "tests/test_article_workflow.py"
       - "services/content_evidence.py"
@@ -61,4 +64,4 @@ jobs:
       - name: Compile staging shadow operator script
         run: python -m py_compile scripts/run_staging_semantic_shadow_eval.py
       - name: Run post workflow evidence gate tests
-        run: python -m pytest -q tests/test_article_workflow.py tests/test_post_workflow_evidence_gate.py tests/test_content_pipeline_semantic_gate.py tests/test_content_semantic_reviewer.py tests/test_gateway_policy.py tests/test_content_semantic_shadow_runner.py tests/test_staging_semantic_shadow_operator.py tests/test_knowledge_base_retrieval.py tests/test_knowledge_repository_fail_closed.py tests/test_knowledge_repository_workspace_scope.py
+        run: python -m pytest -q tests/test_article_workflow.py tests/test_post_workflow_evidence_gate.py tests/test_post_preview_endpoint.py tests/test_post_preview_workflow.py tests/test_content_pipeline_semantic_gate.py tests/test_content_semantic_reviewer.py tests/test_gateway_policy.py tests/test_content_semantic_shadow_runner.py tests/test_staging_semantic_shadow_operator.py tests/test_knowledge_base_retrieval.py tests/test_knowledge_repository_fail_closed.py tests/test_knowledge_repository_workspace_scope.py
