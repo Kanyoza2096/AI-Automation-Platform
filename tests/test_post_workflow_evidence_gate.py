@@ -127,10 +127,19 @@ def test_conceptual_caption_can_use_retrieved_non_metric_evidence():
     assert sources == []
 
 
-def test_knowledge_context_fails_closed_without_repository():
+def test_knowledge_context_continues_without_repository_and_keeps_review_gates(monkeypatch):
     step = KnowledgeContextStep(_brand(), knowledge_repo=None)
-    with pytest.raises(StepFailure, match="Knowledge repository is unavailable"):
-        asyncio.run(step.async_run({"topic": "Kruskal's algorithm"}))
+    async def no_recent_posts():
+        return []
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "Kruskal's algorithm"}
+
+    evidence = asyncio.run(step.async_run(context))
+
+    assert evidence == []
+    assert context["knowledge_context"] == ""
+    assert context["knowledge_evidence"] == []
+    assert context["recent_posts"] == []
 
 def test_knowledge_context_allows_empty_verified_evidence_for_claim_aware_review(monkeypatch):
     import services.knowledge_base as knowledge_base
@@ -154,17 +163,25 @@ def test_knowledge_context_allows_empty_verified_evidence_for_claim_aware_review
     assert context["knowledge_context"] == ""
 
 
-def test_knowledge_context_fails_closed_when_repository_lookup_raises(monkeypatch):
+def test_knowledge_context_continues_when_repository_lookup_fails(monkeypatch):
     import services.knowledge_base as knowledge_base
 
     def unexpected(*args, **kwargs):
         raise RuntimeError("repository lookup unavailable")
 
     monkeypatch.setattr(knowledge_base, "KnowledgeBase", unexpected)
-    with pytest.raises(StepFailure, match="Knowledge retrieval failed"):
-        asyncio.run(KnowledgeContextStep(_brand(), object()).async_run({
-            "topic": "Kruskal's algorithm",
-        }))
+    step = KnowledgeContextStep(_brand(), object())
+    async def no_recent_posts():
+        return []
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "Kruskal's algorithm"}
+
+    evidence = asyncio.run(step.async_run(context))
+
+    assert evidence == []
+    assert context["knowledge_context"] == ""
+    assert context["knowledge_evidence"] == []
+    assert context["recent_posts"] == []
 
 def test_content_validation_step_requires_approval_from_both_reviewers():
     class ReviewRequiredValidator:
