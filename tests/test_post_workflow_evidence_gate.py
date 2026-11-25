@@ -7,7 +7,6 @@ from services.content_evidence import (
     validate_caption_evidence,
     validate_editorial_specificity,
 )
-from workflows.base import StepFailure
 from workflows.post_workflow import (
     GenerateContentStep,
     KnowledgeContextStep,
