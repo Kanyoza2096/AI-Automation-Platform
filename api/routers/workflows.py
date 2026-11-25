@@ -183,8 +183,9 @@ async def preview_post(
 ):
     """Generate a tenant-scoped social caption preview without publication.
 
-    This workflow is text-only and contains no publisher, analytics, event,
-    image-rendering, job-queue, or persistent-post stage.
+    This workflow is text-only and contains no publisher, analytics, post/domain-event,
+    image-rendering, job-queue, or persistent-post stage. Generic workflow
+    progress telemetry remains enabled.
     """
     try:
         from repositories.brand_repository import BrandRepository
