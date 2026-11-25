@@ -1147,6 +1147,7 @@ def _register_workflows(c: ServiceContainer, bindings: list[BindingMetadata]) ->
     from services.content_semantic_reviewer import ContentSemanticReviewer
     from services.pipeline.pipeline import ContentGenerationPipeline
     from workflows.post_workflow import PostPublishWorkflow
+    from workflows.post_workflow import PostPreviewWorkflow
     from workflows.article_workflow import ArticlePublishWorkflow
     from plugins.base import PluginRegistry
 
@@ -1196,6 +1197,18 @@ def _register_workflows(c: ServiceContainer, bindings: list[BindingMetadata]) ->
             container=c,
         )
 
+    def post_preview_workflow_factory(brand, ai_profile, category=None):
+        return PostPreviewWorkflow(
+            content_engine=content_engine,
+            brand=brand,
+            ai_profile=ai_profile,
+            category=category,
+            content_validator=content_validator,
+            knowledge_repo=knowledge_repo,
+            prompt_builder=prompt_builder,
+            semantic_reviewer=semantic_reviewer,
+        )
+
     def article_publish_workflow_factory(brand, ai_profile=None, category=None):
         return ArticlePublishWorkflow(
             brand=brand,
@@ -1207,6 +1220,7 @@ def _register_workflows(c: ServiceContainer, bindings: list[BindingMetadata]) ->
 
     c.register("ContentGenerationPipelineFactory", lambda: content_pipeline_factory, singleton=True)
     c.register("PostPublishWorkflowFactory", lambda: post_publish_workflow_factory, singleton=True)
+    c.register("PostPreviewWorkflowFactory", lambda: post_preview_workflow_factory, singleton=True)
     c.register("ArticlePublishWorkflowFactory", lambda: article_publish_workflow_factory, singleton=True)
 
     bindings.append(
@@ -1221,6 +1235,13 @@ def _register_workflows(c: ServiceContainer, bindings: list[BindingMetadata]) ->
             "PostPublishWorkflowFactory",
             ServiceCriticality.REQUIRED,
             description="Canonical social post publish workflow factory",
+        )
+    )
+    bindings.append(
+        BindingMetadata(
+            "PostPreviewWorkflowFactory",
+            ServiceCriticality.REQUIRED,
+            description="Isolated text-only social post preview workflow",
         )
     )
     bindings.append(
