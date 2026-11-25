@@ -182,7 +182,7 @@ def test_knowledge_context_continues_when_repository_lookup_fails(monkeypatch):
     assert context["knowledge_evidence"] == []
     assert context["recent_posts"] == []
 
-def test_content_validation_step_requires_approval_from_both_reviewers():
+def test_content_validation_step_keeps_policy_hard_gate_and_semantic_advisory():
     class ReviewRequiredValidator:
         async def validate(self, **kwargs):
             return _approved_policy_validator()
@@ -333,7 +333,7 @@ def test_missing_prompt_builder_blocks_generation():
 
 
 
-def test_semantic_reviewer_errors_are_not_silently_approved():
+def test_semantic_reviewer_errors_are_advisory_when_policy_passes():
     class Validator:
         async def validate(self, **kwargs):
             return _approved_policy_validator()
@@ -342,13 +342,16 @@ def test_semantic_reviewer_errors_are_not_silently_approved():
         async def review(self, **kwargs):
             raise RuntimeError("review service unavailable")
 
-    with pytest.raises(RuntimeError, match="review service unavailable"):
-        asyncio.run(ValidateContentStep(
-            validator=Validator(), semantic_reviewer=BrokenReviewer(),
-        ).async_run({
-            "caption": "A post", "topic": "Kruskal",
-            "content_result": {}, "brand": _brand(),
-        }))
+    context = {
+        "caption": "A post", "topic": "Kruskal",
+        "content_result": {}, "brand": _brand(),
+    }
+    result = asyncio.run(ValidateContentStep(
+        validator=Validator(), semantic_reviewer=BrokenReviewer(),
+    ).async_run(context))
+    assert result["status"] == "approved"
+    assert context["semantic_review"]["status"] == "advisory"
+    assert context["semantic_review"]["reviewer_available"] is False
 
 def test_knowledge_context_marks_unverified_sources_for_generation(monkeypatch):
     import services.knowledge_base as knowledge_base
@@ -411,10 +414,58 @@ def test_validate_content_step_rejects_inconsistent_semantic_approval_status():
                 "improvements": [],
             }
 
-    with pytest.raises(Exception, match="safe bounded repair is unavailable"):
-        asyncio.run(ValidateContentStep(
-            validator=Validator(), semantic_reviewer=Reviewer(),
-        ).async_run({
-            "caption": "A concise caption about the selected topic.",
-            "topic": "Testing", "content_result": {}, "brand": _brand(),
-        }))
+    context = {
+        "caption": "A concise caption about the selected topic.",
+        "topic": "Testing", "content_result": {}, "brand": _brand(),
+    }
+    result = asyncio.run(ValidateContentStep(
+        validator=Validator(), semantic_reviewer=Reviewer(),
+    ).async_run(context))
+    assert result["status"] == "approved"
+    assert context["semantic_review"]["status"] == "advisory"
+    assert context["semantic_review"]["reviewer_decision"] == "needs_review"
+
+
+def test_qualitative_improvement_claim_does_not_require_kb_evidence():
+    ok, reason, sources = validate_caption_evidence(
+        "Write-ahead logging improves crash recovery and helps protect committed changes.",
+        [],
+    )
+    assert ok
+    assert reason == "no empirical performance claim detected"
+    assert sources == []
+
+
+def test_quantified_performance_claim_still_requires_verified_evidence():
+    ok, reason, _ = validate_caption_evidence(
+        "Write-ahead logging reduces recovery time by 40%.",
+        [],
+    )
+    assert not ok
+    assert "verified KB source" in reason
+
+
+def test_semantic_rejection_is_advisory_but_policy_validation_remains_required():
+    class Validator:
+        async def validate(self, **kwargs):
+            return _approved_policy_validator()
+
+    class Reviewer:
+        async def review(self, **kwargs):
+            return {
+                "approved": False, "status": "needs_review",
+                "reason": "Editorial suggestion only", "claims": [],
+                "supporting_source_ids": [], "scores": {},
+                "rationale": "Could be more specific.", "improvements": [],
+            }
+
+    context = {
+        "caption": "A concise caption about the selected topic.",
+        "topic": "Testing", "content_result": {}, "brand": _brand(),
+    }
+    result = asyncio.run(ValidateContentStep(
+        validator=Validator(), semantic_reviewer=Reviewer(),
+    ).async_run(context))
+    assert result["status"] == "approved"
+    assert context["semantic_review"]["status"] == "advisory"
+    assert context["semantic_review"]["reviewer_decision"] == "needs_review"

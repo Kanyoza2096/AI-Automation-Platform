@@ -32,13 +32,16 @@ _UNIT_PATTERN = "|".join(
     sorted((re.escape(u) for u in _UNIT_ALIASES), key=len, reverse=True)
 )
 
+# Require a measurable quantity before invoking the evidence gate.
+# Qualitative language such as "improves reliability" or "reduces complexity"
+# is ordinary explanatory copy, not a numeric empirical claim. Explicit
+# percentages, durations, rates and metric values remain source-gated.
 _METRIC_LANGUAGE = re.compile(
-    r"\b(?:reduc(?:e|es|ed|tion)|drop(?:ped)?|decreas(?:e|es|ed)|increas(?:e|es|ed)|"
-    r"improv(?:e|es|ed|ement)|cut|save(?:d)?|faster|slower|latency|throughput|"
-    r"response time|error rate|success rate|uptime|blast radius|traffic exposure|"
-    r"detect(?:ion)? time|roll(?:back| back)|recovery time|failure rate|"
-    r"percent(?:age)?|"
-    r"\d+(?:\.\d+)?(?:\s*-\s*|\s*)(?:" + _UNIT_PATTERN + r")(?=\s|[.,;:!?)]|$))",
+    r"\b(?:\d+(?:\.\d+)?\s*%|"
+    r"\d+(?:\.\d+)?(?:\s*-\s*|\s*)(?:" + _UNIT_PATTERN + r")(?=\s|[.,;:!?)]|$)|"
+    r"(?:latency|throughput|uptime|error rate|success rate|response time|"
+    r"recovery time|failure rate|traffic exposure|blast radius)\s*"
+    r"(?:of|at|by|to|is|was|=)\s*\d+(?:\.\d+)?)",
     re.IGNORECASE,
 )
 
