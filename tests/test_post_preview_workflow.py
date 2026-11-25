@@ -53,7 +53,7 @@ def test_preview_workflow_has_no_publish_media_analytics_or_event_steps():
         prompt_builder=object(),
         semantic_reviewer=object(),
     )
-    names = [step.name for step in workflow.steps]
+    names = [step.name for step in workflow._steps]
     assert names == [
         "select_topic",
         "knowledge_context",
