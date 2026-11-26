@@ -1,0 +1,73 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from services.director.orchestration.worker_loop import run_spawned_wave
+from services.director.orchestration.state_machine import MissionTransitionRejected
+
+
+class FakeRuntime:
+    def __init__(self, agent_statuses=None):
+        self.statuses = agent_statuses or {"a": "spawned", "b": "spawned"}
+        self.task_ids = ["t1", "t2"]
+        self.version = 1
+        self.calls = []
+
+    async def load_snapshot(self, *, mission_id, workspace_id):
+        return SimpleNamespace(
+            state_snapshot={"agents": {
+                key: {"status": status, "task_id": "t1" if key == "a" else "t2"}
+                for key, status in self.statuses.items()
+            }},
+            task_ids=self.task_ids,
+            version=self.version,
+        )
+
+    async def execute_agent(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(status="completed", summary="evidence", confidence=0.8,
+                              evidence=[{"ref": "e"}], limitations=[])
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_runs_only_persisted_spawned_agents_and_is_advisory():
+    runtime = FakeRuntime()
+    result = await run_spawned_wave(
+        runtime, mission_id="m", workspace_id="w", agent_ids=["a", "b"],
+        objectives={"a": "inspect", "b": "compare"},
+        idempotency_prefix="worker-run-01", correlation_id="correlation-01",
+    )
+    assert result["status"] == "completed"
+    assert len(runtime.calls) == 2
+    assert result["authority"] == "advisory_only"
+    assert result["external_actions_permitted"] is False
+    assert result["task_approval_or_verification_performed"] is False
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_rejects_agent_not_spawned():
+    runtime = FakeRuntime({"a": "running"})
+    with pytest.raises(MissionTransitionRejected, match="spawned_agents_only"):
+        await run_spawned_wave(
+            runtime, mission_id="m", workspace_id="w", agent_ids=["a"],
+            objectives={"a": "inspect"}, idempotency_prefix="worker-run-01",
+            correlation_id="correlation-01",
+        )
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_rejects_missing_objective_and_over_capacity():
+    runtime = FakeRuntime()
+    with pytest.raises(MissionTransitionRejected, match="objective_required"):
+        await run_spawned_wave(
+            runtime, mission_id="m", workspace_id="w", agent_ids=["a"],
+            objectives={}, idempotency_prefix="worker-run-01",
+            correlation_id="correlation-01",
+        )
+    with pytest.raises(MissionTransitionRejected, match="agent_count_out_of_range"):
+        await run_spawned_wave(
+            runtime, mission_id="m", workspace_id="w", agent_ids=["a", "b", "c", "d", "e"],
+            objectives={key: "inspect" for key in ["a", "b", "c", "d", "e"]},
+            idempotency_prefix="worker-run-01", correlation_id="correlation-01",
+        )
