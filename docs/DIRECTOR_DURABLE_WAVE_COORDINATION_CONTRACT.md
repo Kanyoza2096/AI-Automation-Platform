@@ -6,7 +6,20 @@
 
 ## 1. Current gap
 
-The worker-wave helper currently uses a process-local `asyncio.Lock`. That prevents overlapping calls only inside one process. It does not establish durable admission, idempotent replay, or restart recovery across multiple instances. Mission event versioning protects commits, but it is not a complete durable wave/run contract.
+The worker-wave helper currently uses a process-local `asyncio.Lock`. That prevents overlapping calls only inside one process. It does not establish durable admission, idempotent replay, or restart recovery across multiple instances.
+
+### Verified active-database findings (read-only inspection)
+
+The active KDO production project was inspected read-only on 2026-11-26:
+- Applied migrations include Director mission schema/runtime migrations 175–181, trigger hardening 183, task cancellation sync 184, and later admission/approval hardening migrations 188–190.
+- `director_missions` is a versioned mission aggregate with `state_snapshot`, task IDs, status and phase.
+- `director_mission_events` is append-only and has unique indexes on `(mission_id, idempotency_key)` and `(mission_id, sequence_number)`.
+- `append_director_mission_event` locks the mission row using `SELECT ... FOR UPDATE`, checks idempotency fingerprint conflicts, and atomically appends an event while advancing the mission version/snapshot.
+- `append_director_mission_event_with_task_sync` composes that event append with canonical task status synchronization in one transaction.
+- `stage_director_mission_v2` creates the mission aggregate and its initial admission event.
+- No dedicated durable worker-wave/run table or wave-admission/agent-claim RPC was found in the inspected mission schema.
+
+**Important interpretation:** the existing mission row lock serializes mission-event commits. It does not reserve a wave across the external adapter-call interval, nor does it atomically claim a set of spawned agents. Event idempotency is not equivalent to worker-run idempotency: a replayed event response reports the mission's current version/status, not necessarily a complete immutable worker-wave result. A separate durable wave/run contract is therefore still required.
 
 ## 2. Goals and invariants
 
@@ -16,9 +29,9 @@ The worker-wave helper currently uses a process-local `asyncio.Lock`. That preve
 - Concurrent wave admission for the same mission is serialized at the database layer, including waves selecting different agents.
 - Agent dispatch ownership and state must be durable and attempt-specific; a process-local lock is only an optimization.
 - Restart recovery may assess and reconcile records but may not blindly re-run an adapter. If invocation outcome is uncertain, classify it as unknown and hold.
-- workspace scope and persisted spawned-agent checks are enforced server-side.
-- bounded concurrency, timeouts and agent/token ceilings are enforced server-side, not solely in the API process.
-- unsupported database contracts or failed durable writes reject execution.
+- Workspace scope and persisted spawned-agent checks are enforced server-side.
+- Bounded concurrency, timeouts and agent/token ceilings are enforced server-side, not solely in the API process.
+- Unsupported database contracts or failed durable writes reject execution.
 
 ## 3. Canonical identity and fingerprint
 
@@ -72,9 +85,9 @@ Preserve established mission limits: at most 8 agents in total, 4 active concurr
 - Crash windows between durable admission, dispatch claim, adapter invocation and result commit.
 - Cancellation and timeout do not trigger unsafe replay.
 - Restart reconciliation and lease expiration yield a recovery candidate, not automatic dispatch.
-- workspace/mission/task/agent scope isolation.
-- limits at boundary and exceeded.
-- unavailable RPC/schema fails closed.
+- Workspace/mission/task/agent scope isolation.
+- Limits at boundary and exceeded.
+- Unavailable RPC/schema fails closed.
 
 ## 8. Sequence and release gates
 
