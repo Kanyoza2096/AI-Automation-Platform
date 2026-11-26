@@ -181,21 +181,6 @@ async def _run_wave_locked(
                     timeout_seconds=timeout,
                     director_id=director_id,
                 )
-                status = "completed" if contribution.status == "completed" else "failed"
-                summary = {
-                    "status": contribution.status,
-                    "summary": str(contribution.summary or "")[:2000],
-                    "confidence": contribution.confidence,
-                    "evidence_count": len(contribution.evidence or []),
-                    "limitations": list(contribution.limitations or [])[:20],
-                }
-                await runtime.store.finish_worker_wave_agent(
-                    workspace_id=workspace_id, mission_id=mission_id,
-                    wave_id=wave_id, agent_id=agent_id,
-                    status=status, result_summary=summary,
-                    stop_reason=None if status == "completed" else "advisory_contribution_not_completed",
-                )
-                return {"agent_id": agent_id, "status": contribution.status, **summary}
             except asyncio.TimeoutError:
                 await runtime.store.finish_worker_wave_agent(
                     workspace_id=workspace_id, mission_id=mission_id,
@@ -212,6 +197,29 @@ async def _run_wave_locked(
                     stop_reason=f"advisory_adapter_failed:{type(exc).__name__}",
                 )
                 return {"agent_id": agent_id, "status": "failed", "reason": type(exc).__name__}
+
+            status = "completed" if contribution.status == "completed" else "failed"
+            summary = {
+                "status": contribution.status,
+                "summary": str(contribution.summary or "")[:2000],
+                "confidence": contribution.confidence,
+                "evidence_count": len(contribution.evidence or []),
+                "limitations": list(contribution.limitations or [])[:20],
+            }
+            try:
+                await runtime.store.finish_worker_wave_agent(
+                    workspace_id=workspace_id, mission_id=mission_id,
+                    wave_id=wave_id, agent_id=agent_id,
+                    status=status, result_summary=summary,
+                    stop_reason=None if status == "completed" else "advisory_contribution_not_completed",
+                )
+            except Exception:
+                # The adapter returned, but durable acknowledgement is uncertain.
+                # Leave the persisted claim unresolved for reconciliation; never
+                # relabel it failed or invoke the adapter a second time.
+                return {"agent_id": agent_id, "status": "outcome_unknown",
+                        "reason": "durable_result_acknowledgement_unknown", **summary}
+            return {"agent_id": agent_id, "status": contribution.status, **summary}
 
     results = await asyncio.gather(*(execute(agent_id) for agent_id in selected))
     final_snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
