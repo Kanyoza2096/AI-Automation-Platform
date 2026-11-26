@@ -165,3 +165,47 @@ async def test_worker_loop_rejects_overlapping_wave_for_same_mission():
     release.set()
     result = await first
     assert result["status"] == "completed"
+
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_replay_never_redispatches_agents():
+    runtime = FakeRuntime(replay=True)
+    result = await run_spawned_wave(
+        runtime, mission_id="m-replay", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-replay",
+        correlation_id="correlation-replay",
+    )
+    assert result["replayed"] is True
+    assert result["wave_id"] == "wave-1"
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_requires_durable_agent_claim():
+    runtime = FakeRuntime(claim=False)
+    result = await run_spawned_wave(
+        runtime, mission_id="m-claim", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-claim",
+        correlation_id="correlation-claim",
+    )
+    assert runtime.calls == []
+    assert result["results"][0]["status"] == "not_started"
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_timeout_is_persisted_as_unknown():
+    runtime = FakeRuntime()
+
+    async def timeout_execute(**kwargs):
+        runtime.calls.append(kwargs)
+        raise asyncio.TimeoutError()
+
+    runtime.execute_agent = timeout_execute
+    result = await run_spawned_wave(
+        runtime, mission_id="m-timeout", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-timeout",
+        correlation_id="correlation-timeout",
+    )
+    assert runtime.store.agent_results["a"] == "outcome_unknown"
+    assert result["status"] == "needs_reconciliation"
