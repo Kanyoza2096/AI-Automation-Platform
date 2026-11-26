@@ -203,3 +203,44 @@ def test_failure_intelligence_classifies_provider_timeout_from_failed_step():
     assert diagnosis["category"] == "provider_availability"
     assert diagnosis["recovery_policy"]["execution_mode"] == "retry_candidate"
     assert diagnosis["recovery_policy"]["automatic_execution"] is False
+
+
+def test_job_stats_health_degrades_when_single_active_job_reaches_six_hours():
+    service = JobStatsService(supabase_client=object())
+    service.get_stats = lambda brand_id=None: {
+        "status_counts": {"STALE": 1, "FAILED": 0},
+        "active_jobs": 1,
+        "oldest_active_minutes": service.HEALTH_DEGRADED_OLDEST_MINUTES,
+    }
+
+    result = service.health_check()
+
+    assert result["status"] == "degraded"
+    assert "oldest_active_minutes=360" in result["reason"]
+
+
+def test_job_stats_health_remains_healthy_below_six_hour_age_warning():
+    service = JobStatsService(supabase_client=object())
+    service.get_stats = lambda brand_id=None: {
+        "status_counts": {"STALE": 1, "FAILED": 0},
+        "active_jobs": 1,
+        "oldest_active_minutes": service.HEALTH_DEGRADED_OLDEST_MINUTES - 1,
+    }
+
+    result = service.health_check()
+
+    assert result["status"] == "healthy"
+
+
+def test_job_stats_health_is_unhealthy_at_twenty_four_hours():
+    service = JobStatsService(supabase_client=object())
+    service.get_stats = lambda brand_id=None: {
+        "status_counts": {"STALE": 1, "FAILED": 0},
+        "active_jobs": 1,
+        "oldest_active_minutes": service.HEALTH_UNHEALTHY_OLDEST_MINUTES,
+    }
+
+    result = service.health_check()
+
+    assert result["status"] == "unhealthy"
+    assert "oldest_active_minutes=1440" in result["reason"]

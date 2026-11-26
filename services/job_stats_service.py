@@ -132,6 +132,9 @@ class JobStatsService:
     HEALTH_DEGRADED_FAILED = 10
     HEALTH_UNHEALTHY_STALE = 20
     HEALTH_UNHEALTHY_FAILED = 50
+    # A single active job older than 6 hours is worth operator attention;
+    # the 24-hour boundary remains the severe/unhealthy threshold.
+    HEALTH_DEGRADED_OLDEST_MINUTES = 6 * 60
     HEALTH_UNHEALTHY_OLDEST_MINUTES = 24 * 60  # 24 hours
 
     def __init__(
@@ -453,9 +456,9 @@ class JobStatsService:
           reported healthy for over a week because status was a constant.
 
         Thresholds (class constants above):
-          - unhealthy: >=20 STALE, >=50 FAILED, or oldest_active > 24h
-          - degraded:  >=5 STALE or >=10 FAILED
-          - healthy:   below both
+          - unhealthy: >=20 STALE, >=50 FAILED, or oldest active >= 24h
+          - degraded:  >=5 STALE, >=10 FAILED, or oldest active >= 6h
+          - healthy:   below all thresholds
 
         The 'reason' field names the specific threshold that tripped,
         so /health/detailed is self-diagnosing.
@@ -516,6 +519,7 @@ class JobStatsService:
                 }
 
         stuck_too_long = oldest_minutes >= self.HEALTH_UNHEALTHY_OLDEST_MINUTES
+        ageing_too_long = oldest_minutes >= self.HEALTH_DEGRADED_OLDEST_MINUTES
         self._request_director_job_recovery(failed, failure_intelligence)
 
         if (
@@ -534,13 +538,17 @@ class JobStatsService:
                 ),
             }
 
-        if stale >= self.HEALTH_DEGRADED_STALE or failed >= self.HEALTH_DEGRADED_FAILED:
+        if (
+            stale >= self.HEALTH_DEGRADED_STALE
+            or failed >= self.HEALTH_DEGRADED_FAILED
+            or ageing_too_long
+        ):
             return {
                 "status": "degraded",
                 "stats": stats,
                 **({"failure_intelligence": failure_intelligence} if failure_intelligence is not None else {}),
                 "reason": (
-                    f"job backlog growing: stale={stale} failed={failed} "
+                    f"job backlog ageing/growing: stale={stale} failed={failed} "
                     f"active={active_jobs} "
                     f"oldest_active_minutes={oldest_minutes:.0f}"
                 ),
