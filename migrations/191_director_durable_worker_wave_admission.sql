@@ -208,9 +208,9 @@ BEGIN
         v_agent_snapshot := v_mission.state_snapshot -> 'agents' -> v_agent_id;
         IF v_agent_snapshot IS NULL
            OR v_agent_snapshot ->> 'status' <> 'spawned'
-           OR v_agent_snapshot ->> 'task_id' <> v_task_id
-           OR v_agent_snapshot ->> 'engine_id' <> (v_agent ->> 'engine_id')
-           OR v_agent_snapshot ->> 'capability' <> (v_agent ->> 'capability') THEN
+           OR v_agent_snapshot ->> 'task_id' IS DISTINCT FROM v_task_id
+           OR v_agent_snapshot ->> 'engine_id' IS DISTINCT FROM (v_agent ->> 'engine_id')
+           OR v_agent_snapshot ->> 'capability' IS DISTINCT FROM (v_agent ->> 'capability') THEN
             RAISE EXCEPTION 'director_worker_wave_requires_persisted_spawned_agent';
         END IF;
 
