@@ -79,14 +79,15 @@ async def test_worker_loop_runs_only_persisted_spawned_agents_and_is_advisory():
 
 
 @pytest.mark.asyncio
-async def test_worker_loop_rejects_agent_not_spawned():
-    runtime = FakeRuntime({"a": "running"})
-    with pytest.raises(MissionTransitionRejected, match="spawned_agents_only"):
-        await run_spawned_wave(
-            runtime, mission_id="m", workspace_id="w", agent_ids=["a"],
-            objectives={"a": "inspect"}, idempotency_prefix="worker-run-01",
-            correlation_id="correlation-01",
-        )
+async def test_worker_loop_allows_completed_agent_to_reach_durable_replay_check():
+    runtime = FakeRuntime({"a": "completed"}, replay=True)
+    result = await run_spawned_wave(
+        runtime, mission_id="m-replay", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-01",
+        correlation_id="correlation-01",
+    )
+    assert result["replayed"] is True
+    assert runtime.calls == []
 
 
 @pytest.mark.asyncio
