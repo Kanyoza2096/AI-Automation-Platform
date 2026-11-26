@@ -101,8 +101,8 @@ async def _run_wave_locked(
 
     for agent_id in selected:
         agent = agents.get(agent_id) or {}
-        if agent.get("status") != "spawned":
-            raise MissionTransitionRejected("worker_run_requires_spawned_agents_only")
+        if not agent:
+            raise MissionTransitionRejected("worker_run_agent_not_found")
         task_id = str(agent.get("task_id") or "")
         if task_id not in set(snapshot.task_ids):
             raise MissionTransitionRejected("worker_run_agent_task_out_of_scope")
@@ -176,7 +176,7 @@ async def _run_wave_locked(
                     agent_id=agent_id,
                     objective=normalized_objectives[agent_id],
                     inputs=normalized_inputs[agent_id],
-                    idempotency_prefix=f"{idempotency_prefix}:{agent_id}",
+                    idempotency_prefix=f"wave:{wave_id}:{hashlib.sha256(agent_id.encode('utf-8')).hexdigest()[:32]}",
                     correlation_id=correlation_id,
                     timeout_seconds=timeout,
                     director_id=director_id,
