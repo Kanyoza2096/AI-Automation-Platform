@@ -15,6 +15,19 @@ from .state_machine import MissionTransitionRejected
 MAX_AGENTS_PER_RUN = 4
 MAX_RUN_SECONDS = 120.0
 
+# Process-local guard: durable agent status/version transitions remain the cross-process
+# protection. This guard additionally prevents overlapping wave requests in one worker.
+_MISSION_WAVE_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+def _mission_wave_lock(workspace_id: str, mission_id: str) -> asyncio.Lock:
+    key = (workspace_id, mission_id)
+    lock = _MISSION_WAVE_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _MISSION_WAVE_LOCKS[key] = lock
+    return lock
+
 
 async def run_spawned_wave(
     runtime: MissionOrchestrationRuntime,
@@ -55,6 +68,24 @@ async def run_spawned_wave(
     if set(inputs_by_agent or {}) - set(selected):
         raise MissionTransitionRejected("worker_run_inputs_outside_selected_agents")
 
+    lock = _mission_wave_lock(workspace_id, mission_id)
+    if lock.locked():
+        raise MissionTransitionRejected("worker_wave_already_running_for_mission")
+    async with lock:
+        return await _run_wave_locked(
+            runtime, mission_id=mission_id, workspace_id=workspace_id,
+            selected=selected, objectives=objectives, inputs_by_agent=inputs_by_agent,
+            idempotency_prefix=idempotency_prefix, correlation_id=correlation_id,
+            timeout=timeout, director_id=director_id,
+        )
+
+
+async def _run_wave_locked(
+    runtime: MissionOrchestrationRuntime, *, mission_id: str, workspace_id: str,
+    selected: list[str], objectives: Mapping[str, str],
+    inputs_by_agent: Mapping[str, Mapping[str, Any]] | None,
+    idempotency_prefix: str, correlation_id: str, timeout: float, director_id: str,
+) -> dict[str, Any]:
     snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
     agents = snapshot.state_snapshot.get("agents") or {}
     for agent_id in selected:
