@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import math
 from typing import Any, Mapping, Sequence
 
 from .runtime import MissionOrchestrationRuntime
@@ -52,11 +53,13 @@ async def run_spawned_wave(
     """
     if not workspace_id or not mission_id:
         raise MissionTransitionRejected("workspace_mission_identity_required")
-    if not idempotency_prefix.strip() or len(idempotency_prefix) > 120:
+    idempotency_prefix = str(idempotency_prefix or "").strip()
+    if not idempotency_prefix or len(idempotency_prefix) > 120:
         raise MissionTransitionRejected("worker_run_identity_invalid")
     if not correlation_id.strip() or len(correlation_id) > 128:
         raise MissionTransitionRejected("worker_run_correlation_invalid")
-    if isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
+    if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(float(timeout_seconds)) or timeout_seconds <= 0):
         raise MissionTransitionRejected("worker_run_timeout_invalid")
     timeout = min(float(timeout_seconds), MAX_RUN_SECONDS)
     selected = [str(value).strip() for value in agent_ids if str(value).strip()]
