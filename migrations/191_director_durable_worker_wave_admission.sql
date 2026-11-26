@@ -279,3 +279,206 @@ REVOKE ALL ON FUNCTION public.admit_director_worker_wave(TEXT, TEXT, TEXT, TEXT,
     FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.admit_director_worker_wave(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB)
     TO service_role;
+
+
+CREATE OR REPLACE FUNCTION public.claim_director_worker_wave_agent(
+    p_workspace_id TEXT,
+    p_mission_id TEXT,
+    p_wave_id UUID,
+    p_agent_id TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE
+    v_wave public.director_worker_waves%ROWTYPE;
+    v_agent public.director_worker_wave_agents%ROWTYPE;
+BEGIN
+    IF p_workspace_id IS NULL OR p_mission_id IS NULL OR p_wave_id IS NULL
+       OR p_agent_id IS NULL OR length(p_agent_id) NOT BETWEEN 1 AND 128 THEN
+        RAISE EXCEPTION 'director_worker_wave_claim_identity_invalid';
+    END IF;
+
+    PERFORM 1 FROM public.director_missions
+     WHERE mission_id = p_mission_id AND scope_type = 'workspace'
+       AND workspace_id = p_workspace_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_worker_wave_mission_not_found';
+    END IF;
+
+    SELECT * INTO v_wave FROM public.director_worker_waves
+     WHERE wave_id = p_wave_id AND mission_id = p_mission_id
+       AND workspace_id = p_workspace_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_worker_wave_not_found';
+    END IF;
+
+    IF v_wave.status NOT IN ('admitted', 'running') THEN
+        RETURN jsonb_build_object('claimed', FALSE, 'status', v_wave.status);
+    END IF;
+
+    UPDATE public.director_worker_wave_agents
+       SET status = 'dispatching', claimed_at = NOW(), updated_at = NOW()
+     WHERE wave_id = p_wave_id AND mission_id = p_mission_id
+       AND agent_id = p_agent_id AND status = 'reserved'
+     RETURNING * INTO v_agent;
+
+    IF NOT FOUND THEN
+        SELECT * INTO v_agent FROM public.director_worker_wave_agents
+         WHERE wave_id = p_wave_id AND mission_id = p_mission_id
+           AND agent_id = p_agent_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'director_worker_wave_agent_not_found';
+        END IF;
+        RETURN jsonb_build_object('claimed', FALSE, 'status', v_agent.status,
+                                  'attempt_id', v_agent.attempt_id);
+    END IF;
+
+    UPDATE public.director_worker_waves
+       SET status = 'running', updated_at = NOW()
+     WHERE wave_id = p_wave_id;
+
+    RETURN jsonb_build_object('claimed', TRUE, 'status', 'dispatching',
+                              'attempt_id', v_agent.attempt_id);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.finish_director_worker_wave_agent(
+    p_workspace_id TEXT,
+    p_mission_id TEXT,
+    p_wave_id UUID,
+    p_agent_id TEXT,
+    p_status TEXT,
+    p_result_summary JSONB DEFAULT '{}'::jsonb,
+    p_stop_reason TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE
+    v_agent public.director_worker_wave_agents%ROWTYPE;
+BEGIN
+    IF p_status NOT IN ('completed', 'failed', 'outcome_unknown', 'not_started')
+       OR jsonb_typeof(COALESCE(p_result_summary, '{}'::jsonb)) <> 'object'
+       OR (p_stop_reason IS NOT NULL AND length(p_stop_reason) > 500) THEN
+        RAISE EXCEPTION 'director_worker_wave_agent_result_invalid';
+    END IF;
+
+    -- Lock the canonical mission first to preserve the admission/claim lock order.
+    PERFORM 1 FROM public.director_missions
+     WHERE mission_id = p_mission_id AND scope_type = 'workspace'
+       AND workspace_id = p_workspace_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_worker_wave_mission_not_found';
+    END IF;
+
+    UPDATE public.director_worker_wave_agents
+       SET status = p_status, result_summary = COALESCE(p_result_summary, '{}'::jsonb),
+           stop_reason = left(p_stop_reason, 500),
+           finished_at = NOW(), updated_at = NOW()
+     WHERE wave_id = p_wave_id AND mission_id = p_mission_id
+       AND agent_id = p_agent_id AND status = 'dispatching'
+     RETURNING * INTO v_agent;
+
+    IF NOT FOUND THEN
+        SELECT * INTO v_agent FROM public.director_worker_wave_agents
+         WHERE wave_id = p_wave_id AND mission_id = p_mission_id
+           AND agent_id = p_agent_id;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'director_worker_wave_agent_not_found';
+        END IF;
+        RETURN jsonb_build_object('updated', FALSE, 'status', v_agent.status);
+    END IF;
+
+    RETURN jsonb_build_object('updated', TRUE, 'status', v_agent.status);
+END;
+$function$;
+
+CREATE OR REPLACE FUNCTION public.finalize_director_worker_wave(
+    p_workspace_id TEXT,
+    p_mission_id TEXT,
+    p_wave_id UUID,
+    p_result_summary JSONB DEFAULT '{}'::jsonb,
+    p_stop_reason TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $function$
+DECLARE
+    v_wave public.director_worker_waves%ROWTYPE;
+    v_total INTEGER;
+    v_completed INTEGER;
+    v_failed INTEGER;
+    v_unknown INTEGER;
+    v_pending INTEGER;
+    v_status TEXT;
+BEGIN
+    PERFORM 1 FROM public.director_missions
+     WHERE mission_id = p_mission_id AND scope_type = 'workspace'
+       AND workspace_id = p_workspace_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_worker_wave_mission_not_found';
+    END IF;
+
+    SELECT * INTO v_wave FROM public.director_worker_waves
+     WHERE wave_id = p_wave_id AND mission_id = p_mission_id
+       AND workspace_id = p_workspace_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_worker_wave_not_found';
+    END IF;
+
+    SELECT count(*),
+           count(*) FILTER (WHERE status = 'completed'),
+           count(*) FILTER (WHERE status = 'failed'),
+           count(*) FILTER (WHERE status = 'outcome_unknown'),
+           count(*) FILTER (WHERE status IN ('reserved', 'dispatching', 'running'))
+      INTO v_total, v_completed, v_failed, v_unknown, v_pending
+      FROM public.director_worker_wave_agents
+     WHERE wave_id = p_wave_id;
+
+    IF v_pending > 0 THEN
+        v_status := 'running';
+    ELSIF v_unknown > 0 THEN
+        v_status := 'needs_reconciliation';
+    ELSIF v_completed = v_total THEN
+        v_status := 'completed';
+    ELSIF v_completed > 0 THEN
+        v_status := 'partial';
+    ELSE
+        v_status := 'failed';
+    END IF;
+
+    UPDATE public.director_worker_waves
+       SET status = v_status,
+           result_summary = COALESCE(p_result_summary, '{}'::jsonb),
+           stop_reason = left(p_stop_reason, 500),
+           updated_at = NOW()
+     WHERE wave_id = p_wave_id;
+
+    RETURN jsonb_build_object('wave_id', p_wave_id, 'status', v_status,
+                              'total_agents', v_total, 'completed_agents', v_completed,
+                              'failed_agents', v_failed, 'unknown_agents', v_unknown,
+                              'pending_agents', v_pending);
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.claim_director_worker_wave_agent(TEXT, TEXT, UUID, TEXT)
+    FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.finish_director_worker_wave_agent(TEXT, TEXT, UUID, TEXT, TEXT, JSONB, TEXT)
+    FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.finalize_director_worker_wave(TEXT, TEXT, UUID, JSONB, TEXT)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_director_worker_wave_agent(TEXT, TEXT, UUID, TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.finish_director_worker_wave_agent(TEXT, TEXT, UUID, TEXT, TEXT, JSONB, TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.finalize_director_worker_wave(TEXT, TEXT, UUID, JSONB, TEXT) TO service_role;
