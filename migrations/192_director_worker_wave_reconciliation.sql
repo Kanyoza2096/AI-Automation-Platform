@@ -157,8 +157,7 @@ BEGIN
       INTO v_total, v_completed, v_failed, v_reserved,
            v_dispatching, v_running, v_unknown
       FROM public.director_worker_wave_agents
-     WHERE wave_id = p_wave_id AND mission_id = p_mission_id
-     FOR UPDATE;
+     WHERE wave_id = p_wave_id AND mission_id = p_mission_id;
 
     IF v_total = 0 THEN
         RAISE EXCEPTION 'director_worker_wave_has_no_agents';
