@@ -312,7 +312,11 @@ class MissionRuntimeStore:
             elif "outcome_unknown" in statuses:
                 classification = "outcome_unknown"
             elif "reserved" in statuses:
-                classification = "not_dispatched"
+                classification = (
+                    "partial_not_dispatched"
+                    if statuses & {"completed", "failed"}
+                    else "not_dispatched"
+                )
             else:
                 classification = "review_required"
             wave["agents"] = agents
