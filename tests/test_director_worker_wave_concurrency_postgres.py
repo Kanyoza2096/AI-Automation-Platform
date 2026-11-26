@@ -8,9 +8,18 @@ import threading
 import uuid
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 import pytest
 
-DSN = os.environ["DIRECTOR_WAVE_TEST_DSN"]
+DSN = os.environ.get("DIRECTOR_WAVE_TEST_DSN", "")
+# Schema reset is destructive: require explicit opt-in and a disposable target.
+if os.environ.get("DIRECTOR_WAVE_ALLOW_SCHEMA_RESET") != "1":
+    pytest.skip("Destructive schema reset not explicitly enabled", allow_module_level=True)
+if not DSN:
+    pytest.skip("DIRECTOR_WAVE_TEST_DSN not set", allow_module_level=True)
+params = conninfo_to_dict(DSN)
+if params.get("dbname") != "wave-tests" or params.get("host") not in ("localhost", "127.0.0.1", "::1"):
+    pytest.skip("Refusing destructive tests outside local wave-tests database", allow_module_level=True)
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MIGRATIONS = [
     ROOT / "migrations/191_director_durable_worker_wave_admission.sql",
