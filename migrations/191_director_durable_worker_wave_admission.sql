@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS public.director_worker_wave_agents (
     mission_id TEXT NOT NULL REFERENCES public.director_missions(mission_id) ON DELETE RESTRICT,
     agent_id TEXT NOT NULL CHECK (length(agent_id) BETWEEN 1 AND 128),
     task_id TEXT NOT NULL CHECK (length(task_id) BETWEEN 1 AND 128),
+    engine_id TEXT NOT NULL CHECK (length(engine_id) BETWEEN 1 AND 100),
+    capability TEXT NOT NULL CHECK (length(capability) BETWEEN 1 AND 120),
     objective_sha256 TEXT NOT NULL CHECK (objective_sha256 ~ '^[0-9a-f]{64}$'),
     input_sha256 TEXT NOT NULL CHECK (input_sha256 ~ '^[0-9a-f]{64}$'),
     estimated_tokens INTEGER NOT NULL CHECK (estimated_tokens BETWEEN 0 AND 12000),
@@ -181,7 +183,7 @@ BEGIN
     FOR v_agent IN SELECT value FROM jsonb_array_elements(p_agents)
     LOOP
         IF jsonb_typeof(v_agent) <> 'object'
-           OR NOT (v_agent ?& ARRAY['agent_id','task_id','objective_sha256','input_sha256','estimated_tokens']) THEN
+           OR NOT (v_agent ?& ARRAY['agent_id','task_id','engine_id','capability','objective_sha256','input_sha256','estimated_tokens']) THEN
             RAISE EXCEPTION 'director_worker_wave_agent_contract_invalid';
         END IF;
 
@@ -190,6 +192,8 @@ BEGIN
 
         IF v_agent_id IS NULL OR length(v_agent_id) NOT BETWEEN 1 AND 128
            OR v_task_id IS NULL OR length(v_task_id) NOT BETWEEN 1 AND 128
+           OR COALESCE(v_agent ->> 'engine_id', '') = '' OR length(v_agent ->> 'engine_id') > 100
+           OR COALESCE(v_agent ->> 'capability', '') = '' OR length(v_agent ->> 'capability') > 120
            OR (v_agent ->> 'objective_sha256') !~ '^[0-9a-f]{64}$'
            OR (v_agent ->> 'input_sha256') !~ '^[0-9a-f]{64}$'
            OR (v_agent ->> 'estimated_tokens') !~ '^[0-9]+$'
@@ -204,7 +208,9 @@ BEGIN
         v_agent_snapshot := v_mission.state_snapshot -> 'agents' -> v_agent_id;
         IF v_agent_snapshot IS NULL
            OR v_agent_snapshot ->> 'status' <> 'spawned'
-           OR v_agent_snapshot ->> 'task_id' <> v_task_id THEN
+           OR v_agent_snapshot ->> 'task_id' <> v_task_id
+           OR v_agent_snapshot ->> 'engine_id' <> (v_agent ->> 'engine_id')
+           OR v_agent_snapshot ->> 'capability' <> (v_agent ->> 'capability') THEN
             RAISE EXCEPTION 'director_worker_wave_requires_persisted_spawned_agent';
         END IF;
 
@@ -256,11 +262,12 @@ BEGIN
     RETURNING wave_id INTO v_wave_id;
 
     INSERT INTO public.director_worker_wave_agents (
-        wave_id, mission_id, agent_id, task_id, objective_sha256,
+        wave_id, mission_id, agent_id, task_id, engine_id, capability, objective_sha256,
         input_sha256, estimated_tokens, attempt_id, status
     )
     SELECT
         v_wave_id, p_mission_id, value ->> 'agent_id', value ->> 'task_id',
+        value ->> 'engine_id', value ->> 'capability',
         value ->> 'objective_sha256', value ->> 'input_sha256',
         (value ->> 'estimated_tokens')::INTEGER,
         v_wave_id::TEXT || ':' || (value ->> 'agent_id'),
