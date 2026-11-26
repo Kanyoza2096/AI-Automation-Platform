@@ -7,17 +7,50 @@ from services.director.orchestration.worker_loop import run_spawned_wave
 from services.director.orchestration.state_machine import MissionTransitionRejected
 
 
+class FakeStore:
+    def __init__(self, *, replay=False, claim=True):
+        self.replay = replay
+        self.claim = claim
+        self.agent_results = {}
+        self.admissions = []
+
+    async def admit_worker_wave(self, **kwargs):
+        self.admissions.append(kwargs)
+        return {"wave_id": "wave-1", "status": "completed" if self.replay else "admitted",
+                "replayed": self.replay}
+
+    async def claim_worker_wave_agent(self, **kwargs):
+        return {"claimed": self.claim, "status": "dispatching" if self.claim else "completed"}
+
+    async def finish_worker_wave_agent(self, *, agent_id, status, **kwargs):
+        self.agent_results[agent_id] = status
+        return {"updated": True, "status": status}
+
+    async def finalize_worker_wave(self, **kwargs):
+        statuses = list(self.agent_results.values())
+        status = "completed" if statuses and all(item == "completed" for item in statuses) else (
+            "needs_reconciliation" if "outcome_unknown" in statuses else "partial"
+        )
+        return {"status": status}
+
+
 class FakeRuntime:
-    def __init__(self, agent_statuses=None):
+    def __init__(self, agent_statuses=None, *, replay=False, claim=True):
         self.statuses = agent_statuses or {"a": "spawned", "b": "spawned"}
         self.task_ids = ["t1", "t2"]
         self.version = 1
         self.calls = []
+        self.store = FakeStore(replay=replay, claim=claim)
+
+    @staticmethod
+    def _bounded_input_mapping(values):
+        return dict(values or {})
 
     async def load_snapshot(self, *, mission_id, workspace_id):
         return SimpleNamespace(
             state_snapshot={"agents": {
-                key: {"status": status, "task_id": "t1" if key == "a" else "t2"}
+                key: {"status": status, "task_id": "t1" if key == "a" else "t2",
+                      "estimated_tokens": 1500}
                 for key, status in self.statuses.items()
             }},
             task_ids=self.task_ids,
