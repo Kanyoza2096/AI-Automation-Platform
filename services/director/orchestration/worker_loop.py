@@ -117,6 +117,8 @@ async def _run_wave_locked(
         reservations.append({
             "agent_id": agent_id,
             "task_id": task_id,
+            "engine_id": str(agent.get("engine_id") or ""),
+            "capability": str(agent.get("capability") or ""),
             "objective_sha256": _sha256_json(objective),
             "input_sha256": _sha256_json(bounded_inputs),
             "estimated_tokens": estimated_tokens,
