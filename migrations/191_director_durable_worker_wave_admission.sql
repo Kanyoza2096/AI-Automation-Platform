@@ -5,7 +5,7 @@
 
 CREATE TABLE IF NOT EXISTS public.director_worker_waves (
     wave_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    mission_id TEXT NOT NULL REFERENCES public.director_missions(mission_id) ON DELETE RESTRICT,
+    mission_id TEXT NOT NULL,
     workspace_id TEXT NOT NULL,
     idempotency_key TEXT NOT NULL CHECK (length(idempotency_key) BETWEEN 1 AND 120),
     request_fingerprint TEXT NOT NULL CHECK (request_fingerprint ~ '^[0-9a-f]{64}$'),
@@ -235,12 +235,7 @@ BEGIN
         RAISE EXCEPTION 'director_worker_wave_task_concurrency_limit_exceeded';
     END IF;
 
-    IF v_estimated_tokens + v_total_tokens - COALESCE((
-        SELECT sum((value ->> 'estimated_tokens')::INTEGER)
-          FROM jsonb_each(COALESCE(v_mission.state_snapshot -> 'agents', '{}'::jsonb))
-         WHERE value ->> 'status' NOT IN ('spawned', 'running')
-           AND (value ->> 'estimated_tokens') ~ '^[0-9]+$'
-    ), 0) > 12000 THEN
+    IF v_total_tokens > 12000 THEN
         RAISE EXCEPTION 'director_worker_wave_total_token_limit_exceeded';
     END IF;
 
