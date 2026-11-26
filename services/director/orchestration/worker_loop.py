@@ -66,8 +66,7 @@ async def run_spawned_wave(
     async def execute(agent_id: str) -> dict[str, Any]:
         async with semaphore:
             try:
-                contribution = await asyncio.wait_for(
-                    runtime.execute_agent(
+                contribution = await runtime.execute_agent(
                         mission_id=mission_id,
                         workspace_id=workspace_id,
                         agent_id=agent_id,
@@ -77,8 +76,6 @@ async def run_spawned_wave(
                         correlation_id=correlation_id,
                         timeout_seconds=timeout,
                         director_id=director_id,
-                    ),
-                    timeout=timeout,
                 )
                 return {
                     "agent_id": agent_id,
