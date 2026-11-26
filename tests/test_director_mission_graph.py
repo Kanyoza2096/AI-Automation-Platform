@@ -153,6 +153,38 @@ async def test_startup_restore_rebuilds_persisted_mission_graph():
 
 
 @pytest.mark.asyncio
+async def test_restore_holds_legacy_task_without_capability_without_rewriting_record(monkeypatch):
+    director = Director(supabase_client=None)
+    legacy = _task("legacy-missing-capability")
+    await director.store.save_task(legacy)
+    stored = director.store.tasks[legacy.id]
+    stored.pop("capability")
+
+    restarted = Director(supabase_client=None)
+    restarted.store = director.store
+    result = await restarted._restore_tasks()
+
+    restored = restarted.tasks[legacy.id]
+    assert result == {"restored": 1, "flagged_for_reconciliation": 1, "errors": 0}
+    assert restored.capability == "legacy_unclassified"
+    assert restored.status == Status.FLAGGED
+    assert "manual reconciliation required" in restored.error
+    assert restored.result["status"] == "reconciliation_required"
+
+    executed = []
+    async def record(task_id):
+        executed.append(task_id)
+    monkeypatch.setattr(restarted, "_execute_with_semaphore", record)
+    await restarted._execute_due_async()
+    assert executed == []
+
+    # The original record is left untouched; the in-memory hold is not a
+    # schema repair or a production-record rewrite.
+    assert "capability" not in stored
+    assert stored["status"] == Status.PLANNED.value
+
+
+@pytest.mark.asyncio
 async def test_restore_flags_in_flight_task_to_prevent_duplicate_side_effect():
     director = Director(supabase_client=None)
     in_flight = _task("ambiguous", Status.EXECUTING)
