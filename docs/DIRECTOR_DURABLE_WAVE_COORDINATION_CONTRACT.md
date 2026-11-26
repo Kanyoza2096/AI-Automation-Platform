@@ -99,3 +99,18 @@ Preserve established mission limits: at most 8 agents in total, 4 active concurr
 6. Feature remains disabled until integration validation and rollout review.
 
 No migration, production activation, merge, deploy, task approval, verification, publishing, KCPG, Action Kernel, or other external actions are part of the design contract.
+
+
+## 9. Current implementation draft (PR #411)
+
+The feature branch now contains a first additive implementation draft:
+- `director_worker_waves` stores durable wave identity, immutable request fingerprint, status, selected IDs, result summary and a three-minute recovery lease.
+- `director_worker_wave_agents` stores per-agent reservation, persisted engine/capability assignment, objective/input hashes, attempt identity and dispatch/result status.
+- `admit_director_worker_wave` locks the mission row, validates the workspace mission and persisted spawned-agent assignment, checks limits, handles same-key replay/fingerprint conflict, and reserves all selected agents atomically.
+- A partial unique index permits only one active wave per mission across service instances.
+- Claim, finish and finalize RPCs are service-role-only. Direct table access is read-only for service_role.
+- The Python worker path uses durable admission and per-agent claims. A replay returns the stored wave receipt without invoking adapters again.
+- Timeouts or lost result acknowledgements are left unresolved for reconciliation; they are not automatically retried.
+- `assess_stale_worker_waves` is read-only. It classifies expired waves as `outcome_unknown`, `not_dispatched`, or `review_required` and explicitly never authorizes retry.
+
+**Unvalidated draft:** SQL has not been applied to a disposable database, Python tests have not been executed, CI has not been verified, and production remains unchanged. In particular, crash-window tests, database concurrency tests and full restart reconciliation still need implementation and execution before rollout.
