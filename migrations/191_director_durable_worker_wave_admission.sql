@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS public.director_worker_waves (
     stop_reason TEXT CHECK (stop_reason IS NULL OR length(stop_reason) <= 500),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    lease_expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '3 minutes'),
+    lease_expires_at TIMESTAMPTZ DEFAULT (NOW() + INTERVAL '3 minutes'),
     CONSTRAINT director_worker_waves_mission_idempotency_key
         UNIQUE (mission_id, idempotency_key),
     CONSTRAINT director_worker_waves_scope_fk
