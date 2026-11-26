@@ -71,3 +71,33 @@ async def test_worker_loop_rejects_missing_objective_and_over_capacity():
             objectives={key: "inspect" for key in ["a", "b", "c", "d", "e"]},
             idempotency_prefix="worker-run-01", correlation_id="correlation-01",
         )
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_rejects_duplicate_agent_ids_before_execution():
+    runtime = FakeRuntime()
+    with pytest.raises(MissionTransitionRejected, match="duplicate_agent_ids"):
+        await run_spawned_wave(
+            runtime, mission_id="m", workspace_id="w", agent_ids=["a", "a"],
+            objectives={"a": "inspect"}, idempotency_prefix="worker-run-01",
+            correlation_id="correlation-01",
+        )
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_requires_exact_objective_and_input_scope():
+    runtime = FakeRuntime()
+    with pytest.raises(MissionTransitionRejected, match="objectives_must_match"):
+        await run_spawned_wave(
+            runtime, mission_id="m", workspace_id="w", agent_ids=["a"],
+            objectives={"a": "inspect", "b": "extra"}, idempotency_prefix="worker-run-01",
+            correlation_id="correlation-01",
+        )
+    with pytest.raises(MissionTransitionRejected, match="inputs_outside_selected"):
+        await run_spawned_wave(
+            runtime, mission_id="m", workspace_id="w", agent_ids=["a"],
+            objectives={"a": "inspect"}, inputs_by_agent={"b": {"x": 1}},
+            idempotency_prefix="worker-run-01", correlation_id="correlation-01",
+        )
+    assert runtime.calls == []
