@@ -101,3 +101,34 @@ async def test_worker_loop_requires_exact_objective_and_input_scope():
             idempotency_prefix="worker-run-01", correlation_id="correlation-01",
         )
     assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_rejects_overlapping_wave_for_same_mission():
+    runtime = FakeRuntime()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_execute(**kwargs):
+        runtime.calls.append(kwargs)
+        started.set()
+        await release.wait()
+        return SimpleNamespace(status="completed", summary="evidence", confidence=0.8,
+                              evidence=[{"ref": "e"}], limitations=[])
+
+    runtime.execute_agent = slow_execute
+    first = asyncio.create_task(run_spawned_wave(
+        runtime, mission_id="concurrent-m", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-first",
+        correlation_id="correlation-01",
+    ))
+    await started.wait()
+    with pytest.raises(MissionTransitionRejected, match="already_running"):
+        await run_spawned_wave(
+            runtime, mission_id="concurrent-m", workspace_id="w", agent_ids=["b"],
+            objectives={"b": "inspect"}, idempotency_prefix="worker-run-second",
+            correlation_id="correlation-02",
+        )
+    release.set()
+    result = await first
+    assert result["status"] == "completed"
