@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS public.director_worker_wave_agents (
     status TEXT NOT NULL DEFAULT 'reserved'
         CHECK (status IN ('reserved', 'dispatching', 'running', 'completed', 'failed',
                           'outcome_unknown', 'cancelled', 'not_started')),
-    attempt_id TEXT NOT NULL CHECK (length(attempt_id) BETWEEN 1 AND 160),
+    attempt_id TEXT NOT NULL CHECK (length(attempt_id) BETWEEN 1 AND 200),
     result_summary JSONB NOT NULL DEFAULT '{}'::jsonb
         CHECK (jsonb_typeof(result_summary) = 'object'),
     stop_reason TEXT CHECK (stop_reason IS NULL OR length(stop_reason) <= 500),
@@ -66,6 +66,8 @@ ALTER TABLE public.director_worker_waves ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.director_worker_wave_agents ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.director_worker_waves FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON TABLE public.director_worker_wave_agents FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.director_worker_waves TO service_role;
+GRANT SELECT ON TABLE public.director_worker_wave_agents TO service_role;
 
 CREATE OR REPLACE FUNCTION public.admit_director_worker_wave(
     p_workspace_id TEXT,
