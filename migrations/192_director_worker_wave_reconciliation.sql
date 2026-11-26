@@ -143,6 +143,10 @@ BEGIN
                                   'replayed', FALSE, 'recovery', 'lease_not_expired');
     END IF;
 
+    PERFORM 1 FROM public.director_worker_wave_agents
+     WHERE wave_id = p_wave_id AND mission_id = p_mission_id
+     FOR UPDATE;
+
     SELECT count(*),
            count(*) FILTER (WHERE status = 'completed'),
            count(*) FILTER (WHERE status = 'failed'),
@@ -187,7 +191,11 @@ BEGIN
            AND status = 'reserved';
     END IF;
 
-    v_status := CASE WHEN v_completed > 0 THEN 'partial' ELSE 'failed' END;
+    v_status := CASE
+        WHEN v_completed = v_total THEN 'completed'
+        WHEN v_completed > 0 THEN 'partial'
+        ELSE 'failed'
+    END;
     UPDATE public.director_worker_waves
        SET status = v_status,
            stop_reason = CASE
