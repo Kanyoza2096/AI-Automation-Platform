@@ -44,9 +44,16 @@ async def run_spawned_wave(
     if isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
         raise MissionTransitionRejected("worker_run_timeout_invalid")
     timeout = min(float(timeout_seconds), MAX_RUN_SECONDS)
-    selected = list(dict.fromkeys(str(value).strip() for value in agent_ids if str(value).strip()))
+    selected = [str(value).strip() for value in agent_ids if str(value).strip()]
+    if len(selected) != len(set(selected)):
+        raise MissionTransitionRejected("worker_run_duplicate_agent_ids")
     if not selected or len(selected) > MAX_AGENTS_PER_RUN:
         raise MissionTransitionRejected("worker_run_agent_count_out_of_range")
+
+    if set(objectives or {}) != set(selected):
+        raise MissionTransitionRejected("worker_run_objectives_must_match_selected_agents")
+    if set(inputs_by_agent or {}) - set(selected):
+        raise MissionTransitionRejected("worker_run_inputs_outside_selected_agents")
 
     snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
     agents = snapshot.state_snapshot.get("agents") or {}
