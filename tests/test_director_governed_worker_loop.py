@@ -50,6 +50,7 @@ class FakeRuntime:
         return SimpleNamespace(
             state_snapshot={"agents": {
                 key: {"status": status, "task_id": "t1" if key == "a" else "t2",
+                      "engine_id": "content_intelligence", "capability": "research",
                       "estimated_tokens": 1500}
                 for key, status in self.statuses.items()
             }},
