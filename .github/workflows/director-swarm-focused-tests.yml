@@ -18,6 +18,7 @@ on:
       - "migrations/191_director_durable_worker_wave_admission.sql"
       - "migrations/192_director_worker_wave_reconciliation.sql"
       - "migrations/193_director_worker_wave_finish_state_guard.sql"
+      - "tests/test_director_worker_wave_concurrency_postgres.py"
       - ".github/workflows/director-swarm-focused-tests.yml"
   push:
     branches:
@@ -108,3 +109,34 @@ jobs:
                       sys.exit("Production schema contract incomplete; no writes were performed.")
           print("Read-only production database contract check passed.")
           PY
+
+  worker-wave-postgres-concurrency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: wave-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wave-tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PostgreSQL test driver
+        run: python -m pip install "psycopg[binary]" pytest
+      - name: Run actual-migration multi-session tests
+        env:
+          DIRECTOR_WAVE_TEST_DSN: postgresql://postgres:test-password@localhost:5432/wave-tests
+        run: python -m pytest -q tests/test_director_worker_wave_concurrency_postgres.py
