@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS public.director_worker_waves (
     stop_reason TEXT CHECK (stop_reason IS NULL OR length(stop_reason) <= 500),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    lease_expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '3 minutes'),
     CONSTRAINT director_worker_waves_mission_idempotency_key
         UNIQUE (mission_id, idempotency_key),
     CONSTRAINT director_worker_waves_scope_fk
@@ -341,7 +342,8 @@ BEGIN
     END IF;
 
     UPDATE public.director_worker_waves
-       SET status = 'running', updated_at = NOW()
+       SET status = 'running', updated_at = NOW(),
+           lease_expires_at = NOW() + INTERVAL '3 minutes'
      WHERE wave_id = p_wave_id;
 
     RETURN jsonb_build_object('claimed', TRUE, 'status', 'dispatching',
@@ -465,7 +467,9 @@ BEGIN
        SET status = v_status,
            result_summary = COALESCE(p_result_summary, '{}'::jsonb),
            stop_reason = left(p_stop_reason, 500),
-           updated_at = NOW()
+           updated_at = NOW(),
+           lease_expires_at = CASE WHEN v_status IN ('completed', 'partial', 'failed')
+                                   THEN NULL ELSE NOW() END
      WHERE wave_id = p_wave_id;
 
     RETURN jsonb_build_object('wave_id', p_wave_id, 'status', v_status,
