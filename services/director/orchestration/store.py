@@ -236,7 +236,7 @@ class MissionRuntimeStore:
         status: str, result_summary: Mapping[str, Any] | None = None,
         stop_reason: str | None = None,
     ) -> dict[str, Any]:
-        if status not in {"completed", "failed", "outcome_unknown", "not_started"}:
+        if status not in {"completed", "failed", "outcome_unknown"}:
             raise ValueError("worker_wave_agent_terminal_status_invalid")
         params = {
             "p_workspace_id": workspace_id, "p_mission_id": mission_id,
