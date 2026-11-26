@@ -271,6 +271,32 @@ class MissionRuntimeStore:
             raise MissionRuntimeStoreError("worker_wave_finalize_unacknowledged")
         return payload
 
+    async def reconcile_worker_wave(
+        self, *, workspace_id: str, mission_id: str, wave_id: str,
+    ) -> dict[str, Any]:
+        """Close only expired waves whose remaining agents are provably undispatched.
+
+        Possible adapter invocations remain held for operator reconciliation;
+        this operation never retries or cancels adapter work.
+        """
+        if not workspace_id or not mission_id or not wave_id:
+            raise ValueError("worker_wave_reconciliation_identity_required")
+        params = {
+            "p_workspace_id": workspace_id,
+            "p_mission_id": mission_id,
+            "p_wave_id": wave_id,
+        }
+        response = await self._execute(
+            "reconcile expired Director worker wave",
+            lambda: self._store.supabase.rpc(
+                "reconcile_director_worker_wave", params
+            ).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("worker_wave_reconciliation_unacknowledged")
+        return payload
+
     async def assess_stale_worker_waves(
         self, *, workspace_id: str, limit: int = 20,
     ) -> list[dict[str, Any]]:
