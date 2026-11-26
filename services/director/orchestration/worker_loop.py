@@ -6,6 +6,8 @@ module intentionally does not select tools, admit tasks, or grant authority.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from typing import Any, Mapping, Sequence
 
 from .runtime import MissionOrchestrationRuntime
@@ -80,6 +82,11 @@ async def run_spawned_wave(
         )
 
 
+def _sha256_json(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 async def _run_wave_locked(
     runtime: MissionOrchestrationRuntime, *, mission_id: str, workspace_id: str,
     selected: list[str], objectives: Mapping[str, str],
@@ -88,54 +95,144 @@ async def _run_wave_locked(
 ) -> dict[str, Any]:
     snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
     agents = snapshot.state_snapshot.get("agents") or {}
+    normalized_objectives: dict[str, str] = {}
+    normalized_inputs: dict[str, Mapping[str, Any]] = {}
+    reservations: list[dict[str, Any]] = []
+
     for agent_id in selected:
         agent = agents.get(agent_id) or {}
         if agent.get("status") != "spawned":
             raise MissionTransitionRejected("worker_run_requires_spawned_agents_only")
-        if agent.get("task_id") not in set(snapshot.task_ids):
+        task_id = str(agent.get("task_id") or "")
+        if task_id not in set(snapshot.task_ids):
             raise MissionTransitionRejected("worker_run_agent_task_out_of_scope")
-        objective = str((objectives or {}).get(agent_id) or "").strip()
+        objective = str((objectives or {}).get(agent_id) or "").strip()[:4000]
         if not objective:
             raise MissionTransitionRejected("worker_run_objective_required_per_agent")
+        raw_inputs = (inputs_by_agent or {}).get(agent_id) or {}
+        bounded_inputs = runtime._bounded_input_mapping(raw_inputs)
+        estimated_tokens = int(agent.get("estimated_tokens", 0) or 0)
+        normalized_objectives[agent_id] = objective
+        normalized_inputs[agent_id] = bounded_inputs
+        reservations.append({
+            "agent_id": agent_id,
+            "task_id": task_id,
+            "objective_sha256": _sha256_json(objective),
+            "input_sha256": _sha256_json(bounded_inputs),
+            "estimated_tokens": estimated_tokens,
+        })
+
+    fingerprint_payload = {
+        "contract": "director-worker-wave/v1",
+        "workspace_id": workspace_id,
+        "mission_id": mission_id,
+        "correlation_id": correlation_id,
+        "agents": sorted(reservations, key=lambda item: item["agent_id"]),
+        "timeout_seconds": timeout,
+    }
+    request_fingerprint = _sha256_json(fingerprint_payload)
+    admission = await runtime.store.admit_worker_wave(
+        workspace_id=workspace_id,
+        mission_id=mission_id,
+        idempotency_key=idempotency_prefix,
+        request_fingerprint=request_fingerprint,
+        correlation_id=correlation_id,
+        agents=reservations,
+    )
+    wave_id = str(admission["wave_id"])
+    if admission.get("replayed"):
+        # A retry of the HTTP request must never redispatch an existing wave.
+        return {
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "wave_id": wave_id,
+            "status": admission.get("status", "unknown"),
+            "results": [],
+            "replayed": True,
+            "mission_version": snapshot.version,
+            "authority": "advisory_only",
+            "external_actions_permitted": False,
+            "task_approval_or_verification_performed": False,
+        }
 
     semaphore = asyncio.Semaphore(MAX_AGENTS_PER_RUN)
-    results: list[dict[str, Any]] = []
 
     async def execute(agent_id: str) -> dict[str, Any]:
         async with semaphore:
-            try:
-                contribution = await runtime.execute_agent(
-                        mission_id=mission_id,
-                        workspace_id=workspace_id,
-                        agent_id=agent_id,
-                        objective=str(objectives[agent_id]).strip()[:4000],
-                        inputs=(inputs_by_agent or {}).get(agent_id) or {},
-                        idempotency_prefix=f"{idempotency_prefix}:{agent_id}",
-                        correlation_id=correlation_id,
-                        timeout_seconds=timeout,
-                        director_id=director_id,
-                )
+            claim = await runtime.store.claim_worker_wave_agent(
+                workspace_id=workspace_id, mission_id=mission_id,
+                wave_id=wave_id, agent_id=agent_id,
+            )
+            if not claim.get("claimed"):
                 return {
                     "agent_id": agent_id,
+                    "status": "not_started",
+                    "reason": "durable_agent_claim_not_acquired",
+                }
+            try:
+                contribution = await runtime.execute_agent(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    agent_id=agent_id,
+                    objective=normalized_objectives[agent_id],
+                    inputs=normalized_inputs[agent_id],
+                    idempotency_prefix=f"{idempotency_prefix}:{agent_id}",
+                    correlation_id=correlation_id,
+                    timeout_seconds=timeout,
+                    director_id=director_id,
+                )
+                status = "completed" if contribution.status == "completed" else "failed"
+                summary = {
                     "status": contribution.status,
                     "summary": str(contribution.summary or "")[:2000],
                     "confidence": contribution.confidence,
                     "evidence_count": len(contribution.evidence or []),
                     "limitations": list(contribution.limitations or [])[:20],
                 }
+                await runtime.store.finish_worker_wave_agent(
+                    workspace_id=workspace_id, mission_id=mission_id,
+                    wave_id=wave_id, agent_id=agent_id,
+                    status=status, result_summary=summary,
+                    stop_reason=None if status == "completed" else "advisory_contribution_not_completed",
+                )
+                return {"agent_id": agent_id, "status": contribution.status, **summary}
             except asyncio.TimeoutError:
+                await runtime.store.finish_worker_wave_agent(
+                    workspace_id=workspace_id, mission_id=mission_id,
+                    wave_id=wave_id, agent_id=agent_id, status="outcome_unknown",
+                    result_summary={"status": "timeout"},
+                    stop_reason="adapter_timeout_outcome_requires_reconciliation",
+                )
                 return {"agent_id": agent_id, "status": "timeout", "reason": "worker_run_timeout"}
             except Exception as exc:
+                await runtime.store.finish_worker_wave_agent(
+                    workspace_id=workspace_id, mission_id=mission_id,
+                    wave_id=wave_id, agent_id=agent_id, status="failed",
+                    result_summary={"error_type": type(exc).__name__},
+                    stop_reason=f"advisory_adapter_failed:{type(exc).__name__}",
+                )
                 return {"agent_id": agent_id, "status": "failed", "reason": type(exc).__name__}
 
     results = await asyncio.gather(*(execute(agent_id) for agent_id in selected))
     final_snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+    wave_summary = {
+        "results": results,
+        "mission_version": final_snapshot.version,
+        "authority": "advisory_only",
+        "external_actions_permitted": False,
+    }
+    finalized = await runtime.store.finalize_worker_wave(
+        workspace_id=workspace_id, mission_id=mission_id,
+        wave_id=wave_id, result_summary=wave_summary,
+    )
     return {
         "mission_id": mission_id,
         "workspace_id": workspace_id,
-        "status": "completed" if all(item["status"] == "completed" for item in results) else "partial",
+        "wave_id": wave_id,
+        "status": finalized.get("status", "needs_reconciliation"),
         "results": results,
         "mission_version": final_snapshot.version,
+        "replayed": False,
         "authority": "advisory_only",
         "external_actions_permitted": False,
         "task_approval_or_verification_performed": False,
