@@ -79,3 +79,17 @@ async def test_reconcile_worker_wave_fails_closed_without_rpc_acknowledgement():
             mission_id="mission-1",
             wave_id="wave-123",
         )
+
+
+@pytest.mark.asyncio
+async def test_finish_worker_wave_agent_rejects_not_started_transition():
+    store = MissionRuntimeStore(FakeDirectorStore(SimpleNamespace(data={})))
+
+    with pytest.raises(ValueError, match="worker_wave_agent_terminal_status_invalid"):
+        await store.finish_worker_wave_agent(
+            workspace_id="workspace-1",
+            mission_id="mission-1",
+            wave_id="wave-123",
+            agent_id="agent-1",
+            status="not_started",
+        )
