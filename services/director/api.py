@@ -133,6 +133,15 @@ class MissionAgentExecuteBody(BaseModel):
     timeout_seconds: float = Field(default=75.0, gt=0, le=180)
 
 
+class MissionWorkerWaveBody(BaseModel):
+    agent_ids: list[str] = Field(..., min_length=1, max_length=4)
+    objectives: dict[str, str] = Field(..., min_length=1, max_length=4)
+    inputs_by_agent: dict[str, dict] = Field(default_factory=dict)
+    idempotency_prefix: str = Field(..., min_length=8, max_length=120)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+    timeout_seconds: float = Field(default=120.0, gt=0, le=120)
+
+
 class MissionTaskRecoveryReviewBody(BaseModel):
     decision: str = Field(..., pattern="^(hold|request_reconciliation)$")
     reason: str = Field(..., min_length=1, max_length=1000)
@@ -655,6 +664,41 @@ def create_app(director: Director):
             log.warning("Director swarm assessment/registration failed: %s", type(exc).__name__)
             raise HTTPException(503, "Director swarm assessment could not be confirmed") from exc
 
+    @app.post("/missions/{mission_id}/orchestration/worker-wave")
+    async def run_mission_worker_wave(
+        mission_id: str, body: MissionWorkerWaveBody, request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Run a bounded batch of already spawned advisory specialists."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        if len(set(body.agent_ids)) != len(body.agent_ids):
+            raise HTTPException(422, "Duplicate agent IDs are not allowed")
+        if set(body.objectives) != set(body.agent_ids):
+            raise HTTPException(422, "Objectives must match selected agent IDs exactly")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            agents = snapshot.state_snapshot.get("agents") or {}
+            for agent_id in body.agent_ids:
+                agent = agents.get(agent_id) or {}
+                task = director.tasks.get(str(agent.get("task_id") or ""))
+                if task is None or task.mission_id != mission_id or not _task_in_workspace(task, request):
+                    raise HTTPException(404, "Mission agent not found")
+                _require_workspace_task_operator(task, request)
+            from .orchestration.worker_loop import run_spawned_wave
+            result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
+                agent_ids=body.agent_ids, objectives=body.objectives, inputs_by_agent=body.inputs_by_agent,
+                idempotency_prefix=body.idempotency_prefix, correlation_id=body.correlation_id,
+                timeout_seconds=body.timeout_seconds, director_id=_trusted_actor(request))
+            return {"accepted": True, **result}
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director bounded worker wave failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Bounded worker wave could not be confirmed") from exc
     @app.post("/missions/{mission_id}/orchestration/agents/{agent_id}/execute")
     async def execute_mission_agent(
         mission_id: str,
