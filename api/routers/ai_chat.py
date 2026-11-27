@@ -775,8 +775,8 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
             comparison_lines.extend(f"- {json.dumps(value, ensure_ascii=False) if isinstance(value, dict) else str(value)}" for value in values)
         else:
             comparison_lines.append("- None established by the structured comparison.")
-    reply = ("**Director collaboration synthesis**\\n\\n" + str(final_result.text or "")
-             + "".join(sections) + "\\n".join(structured_lines + comparison_lines))
+    reply = ("**Director collaboration synthesis**\n\n" + str(final_result.text or "")
+             + "".join(sections) + "\n".join(structured_lines + comparison_lines))
     return reply[:16000], final_result, consultations, evidence_comparison, recommendation
 
 async def _run_engine_followups(gateway, db, workspace_id, objective, engines, consultations, run_id):
