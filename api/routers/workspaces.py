@@ -148,20 +148,41 @@ async def list_workspaces(
         )
         # Deduplicate and keep only accepted memberships. Pending invitations
         # (accepted_at IS NULL) do not confer visibility.
-        member_ws_ids = sorted({
-            r["workspace_id"]
+        visible_ws_ids = {
+            str(r["workspace_id"])
             for r in (memberships.data or [])
             if r.get("workspace_id") and r.get("accepted_at") is not None
-        })
+        }
 
-        if not member_ws_ids:
+        # Workspace ownership is also an authoritative visibility grant. The
+        # Supabase JWT resolver accepts owner_email as an ownership proof, so
+        # discovery must use the same verified email or owners can authenticate
+        # into a workspace that the inventory endpoint then hides. Use only the
+        # email from the validated RequestContext; never accept a query/header
+        # email or an untrusted client-supplied workspace list.
+        caller_email = (ctx.user_email or "").strip().casefold()
+        if caller_email:
+            owned = await _async_wrap(
+                lambda: supabase_service.client.table("workspaces")
+                .select("id")
+                .eq("owner_email", caller_email)
+                .execute()
+            )
+            visible_ws_ids.update(
+                str(r["id"])
+                for r in (owned.data or [])
+                if r.get("id")
+            )
+
+        if not visible_ws_ids:
             return _ok({"workspaces": []})
 
-        # 2. Fetch the workspace rows for those IDs.
+        # 2. Fetch only rows authorized by accepted membership or verified
+        # ownership. This remains an explicit ID-scoped query, never a tenant dump.
         result = await _async_wrap(
             lambda: supabase_service.client.table("workspaces")
             .select("*")
-            .in_("id", member_ws_ids)
+            .in_("id", sorted(visible_ws_ids))
             .execute()
         )
         return _ok({"workspaces": result.data or []})
