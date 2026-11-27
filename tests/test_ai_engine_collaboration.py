@@ -105,6 +105,9 @@ def test_director_collaboration_runs_read_only_consults_then_synthesis(monkeypat
     assert "Guardian consultation" in reply
     assert "Ai Brain consultation" in reply
     assert "advisory from ai_chat" in reply
+    assert "Authoritative structured Director recommendation" in reply
+    assert "Structured evidence comparison" in reply
+    assert "no execution permitted" in reply.lower()
     assert [item["engine"] for item in consultations] == ["guardian", "ai_brain"]
     assert all(item["status"] == "completed" for item in consultations)
     assert result.provider == "test-provider"
