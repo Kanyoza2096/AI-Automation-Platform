@@ -36,7 +36,7 @@ class AutomationJobDiagnosticsMissionAdapter:
         allowed_categories = {
             "caption_quality", "voice_compliance", "evidence_grounding",
             "semantic_validation", "gateway_caller_policy",
-            "provider_availability", "unclassified",
+            "provider_availability", "unclassified", "stale_backlog",
         }
         if not isinstance(category, str) or category not in allowed_categories:
             raise ValueError("automation_job_failure_category_required")
@@ -78,7 +78,7 @@ class AutomationJobDiagnosticsMissionAdapter:
                 workspace_id=None,
                 scope_type="platform",
                 status="partial",
-                summary=f"No current failed jobs remain classified as {category}.",
+                summary=f"No current jobs remain classified as {category}.",
                 findings=["The original failure category is no longer present in the fresh snapshot."],
                 recommendations=["Reconcile the original job IDs against canonical job state before considering any recovery."],
                 limitations=["This specialist has read-only authority and cannot retry or quarantine jobs."],
@@ -113,7 +113,7 @@ class AutomationJobDiagnosticsMissionAdapter:
         ).hexdigest()[:24]
         count = min(max(int(details.get("count") or 0), 0), 500)
         findings = [
-            f"Fresh snapshot reports {count} failed jobs in category '{category}'.",
+            f"Fresh snapshot reports {count} jobs in category '{category}'.",
             f"{len(current_ids)} current job identifiers are available for bounded reconciliation.",
         ]
         for sample in samples:
@@ -134,6 +134,12 @@ class AutomationJobDiagnosticsMissionAdapter:
             "Re-read each candidate's canonical status and attempt history before any retry decision.",
             "Keep permanent failures quarantined and preserve the original failure evidence.",
         ]
+        if category == "stale_backlog":
+            recommendations = [
+                "Reconcile provider-side post identity and publish receipts before considering any replay.",
+                "Do not requeue a stale job when external publication outcome is unknown.",
+                "Preserve the job and its evidence until its execution state is proven.",
+            ]
         recommended_action = details.get("recommended_action")
         if isinstance(recommended_action, str) and recommended_action.strip():
             recommendations.append(
@@ -163,6 +169,7 @@ class AutomationJobDiagnosticsMissionAdapter:
             limitations=[
                 "No job state was changed.",
                 "No retry, quarantine, publish, or publication replay was performed.",
+                "Stale and retry-pending jobs require provider-receipt reconciliation before any state transition.",
             ],
             confidence=0.8 if current_ids else 0.6,
             source_metadata={
