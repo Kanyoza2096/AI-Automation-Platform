@@ -20,17 +20,21 @@ FINGERPRINT_FIELDS = (
 
 
 def _fingerprint(
-    context: Mapping[str, Any], *, generated_at_override: str | None = None
+    context: Mapping[str, Any], *, generated_at_override: str | None = None,
+    workspace_provenance: Mapping[str, Any] | None = None,
 ) -> str:
     values = {key: context.get(key) for key in FINGERPRINT_FIELDS}
     if generated_at_override is not None:
         values["generated_at"] = generated_at_override
-    payload = json.dumps(
-        values,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
+    payload_value = {
+        "context": values,
+        "workspace_provenance": ({
+            "run_id": workspace_provenance.get("run_id"),
+            "workspace_id": workspace_provenance.get("workspace_id"),
+            "sha256": workspace_provenance.get("sha256"),
+        } if isinstance(workspace_provenance, Mapping) else None),
+    }
+    payload = json.dumps(payload_value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -159,9 +163,37 @@ def verify_strategic_plan(
         else:
             checks["context_freshness"] = "pass"
 
+    objective = plan.get("objective") if isinstance(plan.get("objective"), Mapping) else {}
+    source_run_id = objective.get("source_collaboration_run_id")
+    workspace_provenance = objective.get("source_collaboration_provenance")
+    if source_run_id is not None:
+        valid_provenance = (
+            isinstance(source_run_id, str) and bool(source_run_id.strip())
+            and isinstance(workspace_provenance, Mapping)
+            and workspace_provenance.get("schema_version") == "kdo.director.collaboration-provenance.v1"
+            and workspace_provenance.get("run_id") == source_run_id
+            and isinstance(workspace_provenance.get("workspace_id"), str)
+            and bool(workspace_provenance.get("workspace_id"))
+            and isinstance(workspace_provenance.get("sha256"), str)
+            and len(workspace_provenance.get("sha256", "")) == 64
+            and all(char in "0123456789abcdef" for char in workspace_provenance.get("sha256", ""))
+        )
+        if not valid_provenance:
+            errors.append("workspace_collaboration_provenance_invalid")
+            checks["workspace_provenance_binding"] = "fail"
+        else:
+            checks["workspace_provenance_binding"] = "pass"
+    else:
+        if workspace_provenance is not None:
+            errors.append("workspace_collaboration_provenance_orphaned")
+            checks["workspace_provenance_binding"] = "fail"
+        else:
+            checks["workspace_provenance_binding"] = "not_applicable"
+
     expected_fingerprint = _fingerprint(
         context,
         generated_at_override=plan.get("source_context_generated_at"),
+        workspace_provenance=workspace_provenance if isinstance(workspace_provenance, Mapping) else None,
     )
     if plan.get("source_context_fingerprint") != expected_fingerprint:
         warnings.append("plan_context_fingerprint_mismatch")
