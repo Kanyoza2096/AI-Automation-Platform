@@ -59,6 +59,7 @@ from .models import (
     Decision,
     Observation,
     SupabaseErrorClassifier,
+    Status,
     Task,
 )
 
