@@ -426,8 +426,8 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
         for item in (data.get("agreements") or [])[:8]:
             if not isinstance(item, dict):
                 continue
-            engines = [value for value in item.get("engines", []) if value in valid_engines]
-            refs = [value for value in item.get("evidence_refs", []) if value in evidence_refs]
+            engines = [value for value in (item.get("engines") if isinstance(item.get("engines"), list) else []) if isinstance(value, str) and value in valid_engines]
+            refs = [value for value in (item.get("evidence_refs") if isinstance(item.get("evidence_refs"), list) else []) if isinstance(value, str) and value in evidence_refs]
             referenced_engines = {value.split(":", 1)[0] for value in refs}
             if len(set(engines)) >= 2 and len(referenced_engines.intersection(engines)) >= 2:
                 agreements.append({"claim": str(item.get("claim") or "")[:500], "engines": list(dict.fromkeys(engines)), "evidence_refs": list(dict.fromkeys(refs))[:8]})
@@ -436,10 +436,10 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
             if not isinstance(item, dict):
                 continue
             positions = []
-            for position in (item.get("positions") or [])[:4]:
-                if not isinstance(position, dict) or position.get("engine") not in valid_engines:
+            for position in (item.get("positions") if isinstance(item.get("positions"), list) else [])[:4]:
+                if not isinstance(position, dict) or not isinstance(position.get("engine"), str) or position.get("engine") not in valid_engines:
                     continue
-                refs = [value for value in position.get("evidence_refs", []) if value in evidence_refs and value.startswith(f"{position['engine']}:")]
+                refs = [value for value in (position.get("evidence_refs") if isinstance(position.get("evidence_refs"), list) else []) if isinstance(value, str) and value in evidence_refs and value.startswith(f"{position['engine']}:")]
                 if refs:
                     positions.append({"engine": position["engine"], "position": str(position.get("position") or "")[:500], "evidence_refs": list(dict.fromkeys(refs))[:8]})
             if len({position["engine"] for position in positions}) >= 2:
@@ -534,12 +534,12 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
                     "unresolved_questions": [], "success_criteria": [], "constraints": [],
                     "authority": "none", "diagnostics": diagnostics}
         data = result.data
-        supporting = list(dict.fromkeys([name for name in (data.get("supporting_engines") or []) if name in valid_engines]))
+        supporting = list(dict.fromkeys([name for name in (data.get("supporting_engines") if isinstance(data.get("supporting_engines"), list) else []) if isinstance(name, str) and name in valid_engines]))
         actions = []
-        for item in (data.get("priority_actions") or [])[:6]:
-            if not isinstance(item, dict) or item.get("suggested_engine") not in valid_engines:
+        for item in (data.get("priority_actions") if isinstance(data.get("priority_actions"), list) else [])[:6]:
+            if not isinstance(item, dict) or not isinstance(item.get("suggested_engine"), str) or item.get("suggested_engine") not in valid_engines:
                 continue
-            refs = [value for value in (item.get("evidence_refs") or []) if value in allowed_refs and value.startswith(f"{item['suggested_engine']}:")]
+            refs = [value for value in (item.get("evidence_refs") if isinstance(item.get("evidence_refs"), list) else []) if isinstance(value, str) and value in allowed_refs and value.startswith(f"{item['suggested_engine']}:")]
             actions.append({
                 "action": str(item.get("action") or "")[:500],
                 "rationale": str(item.get("rationale") or "")[:700],
