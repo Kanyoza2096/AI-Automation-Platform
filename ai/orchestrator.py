@@ -323,15 +323,15 @@ def create_default_orchestrator() -> AIOrchestrator:
     except Exception as exc:
         logger.debug("AIOrchestrator: Groq not found: %s", exc)
 
-    # 4. Mistral
+    # 4. OpenRouter (opt-in; free model IDs only)
     try:
-        from ai.providers.mistral_provider import MistralProvider
-        mistral = MistralProvider()
-        if mistral.is_available():
-            providers.append(mistral)
-            logger.info("AIOrchestrator: registered Mistral (OpenRouter)")
+        from ai.providers.openrouter_provider import OpenRouterProvider
+        openrouter = OpenRouterProvider()
+        if openrouter.is_available():
+            providers.append(openrouter)
+            logger.info("AIOrchestrator: registered OpenRouter free-model route")
     except Exception as exc:
-        logger.debug("AIOrchestrator: Mistral not found: %s", exc)
+        logger.debug("AIOrchestrator: OpenRouter not configured: %s", exc)
 
     if not providers:
         logger.warning("AIOrchestrator: NO providers registered!")
