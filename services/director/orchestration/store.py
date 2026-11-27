@@ -298,7 +298,7 @@ class MissionRuntimeStore:
         return payload
 
     async def assess_stale_worker_waves(
-        self, *, workspace_id: str, limit: int = 20,
+        self, *, workspace_id: str, mission_id: str | None = None, limit: int = 20,
     ) -> list[dict[str, Any]]:
         """Read-only assessment of expired worker-wave leases; never redispatches."""
         if not str(workspace_id or "").strip():
@@ -315,6 +315,8 @@ class MissionRuntimeStore:
             .order("lease_expires_at")
             .limit(int(limit))
         )
+        if mission_id:
+            query = query.eq("mission_id", mission_id)
         response = await self._execute(
             "assess stale Director worker waves", lambda: query.execute()
         )
@@ -325,6 +327,7 @@ class MissionRuntimeStore:
             agent_query = (
                 self._store.supabase.table("director_worker_wave_agents")
                 .select("*")
+                .eq("mission_id", str(wave["mission_id"]))
                 .eq("wave_id", str(wave["wave_id"]))
                 .order("created_at")
             )
@@ -350,6 +353,62 @@ class MissionRuntimeStore:
             wave["automatic_retry_permitted"] = False
             assessments.append(wave)
         return assessments
+
+    async def list_worker_waves(
+        self, *, workspace_id: str, mission_id: str, limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        """List wave metadata for one trusted workspace/mission without exposing request payloads."""
+        if not str(workspace_id or "").strip() or not str(mission_id or "").strip():
+            raise ValueError("worker_wave_list_scope_required")
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("worker_wave_list_limit_out_of_range")
+        query = (
+            self._store.supabase.table("director_worker_waves")
+            .select("wave_id,mission_id,workspace_id,status,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
+            .eq("workspace_id", workspace_id)
+            .eq("mission_id", mission_id)
+            .order("updated_at", desc=True)
+            .limit(int(limit))
+        )
+        response = await self._execute(
+            "list scoped Director worker waves", lambda: query.execute()
+        )
+        return [dict(row) for row in (getattr(response, "data", None) or [])]
+
+    async def get_worker_wave(
+        self, *, workspace_id: str, mission_id: str, wave_id: str,
+    ) -> dict[str, Any] | None:
+        """Read one wave and its bounded agent records, scoped through the owning mission."""
+        if not all(str(value or "").strip() for value in (workspace_id, mission_id, wave_id)):
+            raise ValueError("worker_wave_detail_scope_required")
+        query = (
+            self._store.supabase.table("director_worker_waves")
+            .select("wave_id,mission_id,workspace_id,status,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
+            .eq("workspace_id", workspace_id)
+            .eq("mission_id", mission_id)
+            .eq("wave_id", wave_id)
+            .limit(1)
+        )
+        response = await self._execute(
+            "read scoped Director worker wave", lambda: query.execute()
+        )
+        rows = getattr(response, "data", None) or []
+        if not rows:
+            return None
+        wave = dict(rows[0])
+        agent_query = (
+            self._store.supabase.table("director_worker_wave_agents")
+            .select("wave_id,mission_id,agent_id,task_id,engine_id,capability,estimated_tokens,status,result_summary,stop_reason,claimed_at,finished_at,created_at,updated_at")
+            .eq("mission_id", mission_id)
+            .eq("wave_id", wave_id)
+            .order("created_at")
+            .limit(4)
+        )
+        agent_response = await self._execute(
+            "read scoped Director worker-wave agents", lambda: agent_query.execute()
+        )
+        wave["agents"] = [dict(item) for item in (getattr(agent_response, "data", None) or [])]
+        return wave
 
     async def approve_workspace_task_atomic(
         self,
