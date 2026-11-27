@@ -203,3 +203,21 @@ def test_director_structured_stages_use_gateway_supported_signature():
     assert comparison["status"] == "available"
     assert recommendation["status"] == "available"
     assert recommendation["authority"] == "none"
+
+
+def test_structured_stage_recovery_retries_once_and_requires_complete_keys():
+    class RecoveryGateway:
+        def __init__(self):
+            self.calls = 0
+        async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
+                                           temperature, max_tokens, required_keys,
+                                           caller, response_schema):
+            self.calls += 1
+            return SimpleNamespace(ok=True, data={key: [] for key in required_keys}, provider="test", model="recovered")
+    gateway = RecoveryGateway()
+    schema = {"type": "object"}
+    keys = ["agreements", "disagreements", "unresolved_questions", "limitations"]
+    result = asyncio.run(ai_chat._retry_structured_stage(gateway, "task", schema, keys, "workspace-a", "test"))
+    assert result.ok is True
+    assert result.data.keys() == set(keys)
+    assert gateway.calls == 1
