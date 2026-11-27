@@ -124,8 +124,32 @@ async def list_workspaces(
     try:
         from core.request_context import require_request_context
         ctx = require_request_context()
+        # KCPG's ordinary REST proxy authenticates to this backend with its
+        # server-side species credential and supplies the already-validated
+        # active workspace in X-Workspace-ID. RequestContextMiddleware verifies
+        # that workspace exists before binding it. For this machine context,
+        # return exactly that one workspace; never enumerate the platform.
+        if ctx.species_privileges:
+            selected_workspace_id = (ctx.workspace_id or "").strip()
+            if not selected_workspace_id or selected_workspace_id == "platform":
+                return _ok({"workspaces": []})
+            from services.supabase import supabase_service
+            if supabase_service and supabase_service.client:
+                selected = await _async_wrap(
+                    lambda: supabase_service.client.table("workspaces")
+                    .select("*")
+                    .eq("id", selected_workspace_id)
+                    .limit(1)
+                    .execute()
+                )
+                return _ok({"workspaces": selected.data or []})
+            from repositories.workspace_repository import WorkspaceRepository
+            repo = await _async_wrap(container.resolve, WorkspaceRepository)
+            ws = await _async_wrap(repo.find_by_id, selected_workspace_id)
+            return _ok({"workspaces": [ws.model_dump(mode="json")] if ws else []})
+
         caller_user_id = (ctx.principal_id or "").strip()
-        if not caller_user_id or caller_user_id in ("anonymous", "species"):
+        if not caller_user_id or caller_user_id == "anonymous":
             raise HTTPException(status_code=403, detail="Authenticated identity is required")
 
         from services.supabase import supabase_service
