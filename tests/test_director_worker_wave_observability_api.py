@@ -68,7 +68,7 @@ def _wave():
             "capability": "read_only", "status": "outcome_unknown", "estimated_tokens": 1200,
             "objective_sha256": "secret-hash", "input_sha256": "secret-hash",
             "attempt_id": "secret-attempt",
-            "result_summary": {"summary": "Bounded advisory summary.", "evidence_refs": [{"id": "e-1", "type": "source", "url": "https://example.test/?token=secret"}]},
+            "result_summary": {"summary": "Bounded advisory summary with Bearer abc123 and token=secret and https://example.test/?token=secret.", "evidence_refs": [{"id": "e-1", "type": "source", "url": "https://example.test/?token=secret"}, "https://example.test/?token=secret"]},
         }],
     }
 
@@ -102,7 +102,9 @@ def test_worker_wave_detail_hides_private_hashes_and_attempt_identity(monkeypatc
     assert response.status_code == 200
     payload = response.json()["wave"]
     agent = payload["agents"][0]
-    assert agent["result_summary"]["summary"] == "Bounded advisory summary."
+    assert "abc123" not in agent["result_summary"]["summary"]
+    assert "token=secret" not in agent["result_summary"]["summary"]
+    assert "https://example.test" not in agent["result_summary"]["summary"]
     assert agent["result_summary"]["evidence_refs"] == [{"id": "e-1", "type": "source"}]
     assert "objective_sha256" not in agent
     assert "input_sha256" not in agent
