@@ -270,8 +270,6 @@ def test_job_stats_dispatches_old_stale_retry_backlog_to_director():
 
 def test_job_stats_does_not_dispatch_fresh_retry_pending_backlog():
     service = JobStatsService(supabase_client=object())
-    captured = []
-    service._request_director_job_recovery = lambda failed, intelligence, **kwargs: captured.append(kwargs)
     service.get_stats = lambda brand_id=None: {
         "status_counts": {"FAILED": 0, "STALE": 0, "RETRY_PENDING": 1},
         "active_jobs": 1,
@@ -281,4 +279,4 @@ def test_job_stats_does_not_dispatch_fresh_retry_pending_backlog():
     result = service.health_check()
 
     assert result["status"] == "healthy"
-    assert captured == []
+    assert service._recovery_dispatch_active is False
