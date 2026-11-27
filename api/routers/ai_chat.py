@@ -348,6 +348,33 @@ def _structured_stage_diagnostics(result, stage):
     }
 
 
+async def _retry_structured_stage(gateway, prompt, schema, required_keys, workspace_id, stage):
+    """One bounded recovery attempt for incomplete structured provider output."""
+    recovery_prompt = (
+        "Return ONLY one complete JSON object matching the supplied schema. "
+        "Every required key must be present with the correct type. Do not use markdown, "
+        "omit fields, or add commentary. This is a recovery attempt; preserve uncertainty "
+        "and do not invent evidence.\n\n"
+        f"REQUIRED KEYS: {json.dumps(required_keys)}\n"
+        f"SCHEMA: {json.dumps(schema, separators=(',', ':'))}\n"
+        f"ORIGINAL TASK: {prompt[:9000]}"
+    )
+    try:
+        result = await gateway.complete_async_structured(
+            recovery_prompt, schema_hint=json.dumps(schema, separators=(',', ':')),
+            workspace_id=workspace_id, temperature=0.0, max_tokens=4000,
+            required_keys=required_keys, caller="director", response_schema=schema,
+        )
+        if result.ok and isinstance(result.data, dict) and all(key in result.data for key in required_keys):
+            return result
+        logger.warning("Director structured recovery failed for %s: %s", stage,
+                       _structured_stage_diagnostics(result, stage + "_recovery"))
+        return result
+    except Exception as exc:
+        logger.warning("Director structured recovery exception for %s: %s", stage, type(exc).__name__)
+        return None
+
+
 async def _compare_engine_evidence(gateway, workspace_id, objective, consultations):
     """Produce a bounded, structured comparison; never invent evidence references."""
     completed = [item for item in consultations if item.get("status") == "completed"]
@@ -414,6 +441,8 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
             caller="director",
             response_schema=schema,
         )
+        if not result.ok or not isinstance(result.data, dict) or not all(key in (result.data or {}) for key in ["agreements", "disagreements", "unresolved_questions", "limitations"]):
+            result = await _retry_structured_stage(gateway, prompt, schema, ["agreements", "disagreements", "unresolved_questions", "limitations"], workspace_id, "evidence_comparison") or result
         if not result.ok or not isinstance(result.data, dict):
             diagnostics = _structured_stage_diagnostics(result, "evidence_comparison")
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
@@ -523,6 +552,8 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
             caller="director",
             response_schema=schema,
         )
+        if not result.ok or not isinstance(result.data, dict) or not all(key in (result.data or {}) for key in ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"]):
+            result = await _retry_structured_stage(gateway, prompt, schema, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], workspace_id, "director_recommendation") or result
         if not result.ok or not isinstance(result.data, dict):
             diagnostics = _structured_stage_diagnostics(result, "director_recommendation")
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
