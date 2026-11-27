@@ -18,14 +18,18 @@ def _fingerprint(value: Any, *, workspace_provenance: Mapping[str, Any] | None =
     # The platform snapshot and workspace collaboration evidence have distinct
     # scopes. Bind both explicitly so a plan cannot be detached from the
     # workspace/run evidence that informed its objective.
-    payload_value = {
-        "context": value,
-        "workspace_provenance": ({
-            "run_id": workspace_provenance.get("run_id"),
-            "workspace_id": workspace_provenance.get("workspace_id"),
-            "sha256": workspace_provenance.get("sha256"),
-        } if isinstance(workspace_provenance, Mapping) else None),
-    }
+    if isinstance(workspace_provenance, Mapping):
+        payload_value = {
+            "context": value,
+            "workspace_provenance": {
+                "run_id": workspace_provenance.get("run_id"),
+                "workspace_id": workspace_provenance.get("workspace_id"),
+                "sha256": workspace_provenance.get("sha256"),
+            },
+        }
+    else:
+        # Preserve fingerprints for legacy platform-only plans.
+        payload_value = value
     payload = json.dumps(payload_value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
