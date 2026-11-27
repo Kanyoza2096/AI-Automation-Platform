@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Request, HTTPException
+import re as _re_mod
 import uuid as _uuid_mod
 from typing import Optional
 from api.dependencies import *
