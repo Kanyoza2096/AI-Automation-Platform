@@ -37,8 +37,12 @@ class OpenRouterProvider(AIProvider):
     def __init__(self) -> None:
         self.api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
         self.base_url = "https://openrouter.ai/api/v1"
-        self.model = _free_model_from_env()
+        self._model = _free_model_from_env()
         self.timeout = max(5.0, min(float(os.getenv("OPENROUTER_TIMEOUT", "20")), 45.0))
+
+    @property
+    def model(self) -> str:
+        return self._model
 
     @property
     def capabilities(self) -> set[ProviderCapability]:
