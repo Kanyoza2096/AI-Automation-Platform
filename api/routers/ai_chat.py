@@ -383,7 +383,7 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
         f"{item.get('engine')}:{table}"
         for item in completed
         for table, status in ((item.get("sources") or {}).get("status") or {}).items()
-        if isinstance(table, str) and isinstance(status, dict) and status.get("status") == "available"
+        if isinstance(table, str) and isinstance(status, dict) and status.get("status") in {"available", "empty"}
     }
     if len(completed) < 2:
         return {
@@ -496,7 +496,7 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
         f"{item.get('engine')}:{table}"
         for item in completed
         for table, status in ((item.get("sources") or {}).get("status") or {}).items()
-        if isinstance(table, str) and isinstance(status, dict) and status.get("status") == "available"
+        if isinstance(table, str) and isinstance(status, dict) and status.get("status") in {"available", "empty"}
     }
     schema = {
         "type": "object",
