@@ -16,6 +16,13 @@ on:
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
       - "tests/test_director_engagement_by_hour_detector.py"
+      - "tests/test_director_worker_wave_reconciliation_store.py"
+      - "tests/test_director_worker_wave_observability_store.py"
+      - "tests/test_director_worker_wave_observability_api.py"
+      - "migrations/191_director_durable_worker_wave_admission.sql"
+      - "migrations/192_director_worker_wave_reconciliation.sql"
+      - "migrations/193_director_worker_wave_finish_state_guard.sql"
+      - "tests/test_director_worker_wave_concurrency_postgres.py"
       - ".github/workflows/director-swarm-focused-tests.yml"
   push:
     branches:
@@ -65,3 +72,80 @@ jobs:
           python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm"
           python -m pytest -q tests/test_director_mission_runtime.py -k "agent or swarm"
           python -m pytest -q tests/test_director_engagement_by_hour_detector.py
+          python -m pytest -q tests/test_director_worker_wave_reconciliation_store.py
+          python -m pytest -q tests/test_director_worker_wave_observability_store.py tests/test_director_worker_wave_observability_api.py
+
+  production-db-readonly-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install PostgreSQL driver
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]"
+      - name: Verify secret and worker-wave schema without writes
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import psycopg
+
+          dsn = os.environ.get("SUPABASE_DB_URL", "")
+          if not dsn:
+              sys.exit("SUPABASE_DB_URL is missing or unavailable to this workflow.")
+
+          with psycopg.connect(dsn, connect_timeout=15, sslmode="require") as conn:
+              with conn.cursor() as cur:
+                  cur.execute("""
+                      SELECT
+                        to_regclass('public.director_worker_waves') IS NOT NULL,
+                        to_regclass('public.director_worker_wave_agents') IS NOT NULL,
+                        to_regprocedure('public.admit_director_worker_wave(text,text,text,text,text,jsonb)') IS NOT NULL,
+                        to_regprocedure('public.claim_director_worker_wave_agent(text,text,uuid,text)') IS NOT NULL,
+                        to_regprocedure('public.reconcile_director_worker_wave(text,text,uuid)') IS NOT NULL,
+                        to_regprocedure('public.finish_director_worker_wave_agent(text,text,uuid,text,text,jsonb,text)') IS NOT NULL,
+                        to_regprocedure('public.finalize_director_worker_wave(text,text,uuid,jsonb,text)') IS NOT NULL
+                  """)
+                  state = cur.fetchone()
+                  labels = (
+                      "worker waves table", "worker-wave agents table", "admit RPC",
+                      "claim RPC", "reconcile RPC", "finish RPC", "finalize RPC"
+                  )
+                  for label, present in zip(labels, state):
+                      print(f"{label}: {'present' if present else 'MISSING'}")
+                  if not all(state):
+                      sys.exit("Production schema contract incomplete; no writes were performed.")
+          print("Read-only production database contract check passed.")
+          PY
+
+  worker-wave-postgres-concurrency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: wave-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wave-tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PostgreSQL test driver
+        run: python -m pip install "psycopg[binary]" pytest
+      - name: Run actual-migration multi-session tests
+        env:
+          DIRECTOR_WAVE_TEST_DSN: postgresql://postgres:test-password@localhost:5432/wave-tests
+          DIRECTOR_WAVE_ALLOW_SCHEMA_RESET: "1"
+        run: python -m pytest -q tests/test_director_worker_wave_concurrency_postgres.py

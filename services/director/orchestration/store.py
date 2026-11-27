@@ -6,6 +6,7 @@ writes directly to director_missions or director_mission_events.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 from ..utils import safe
@@ -183,6 +184,231 @@ class MissionRuntimeStore:
             ).execute(),
         )
         return self._payload(response)
+
+    async def admit_worker_wave(
+        self, *, workspace_id: str, mission_id: str, idempotency_key: str,
+        request_fingerprint: str, correlation_id: str, agents: Sequence[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """Atomically reserve a bounded wave of already-spawned advisory agents."""
+        if not workspace_id or not mission_id or not correlation_id:
+            raise ValueError("worker_wave_scope_and_correlation_required")
+        if not idempotency_key or len(idempotency_key) > 120:
+            raise ValueError("worker_wave_idempotency_key_invalid")
+        if len(request_fingerprint) != 64:
+            raise ValueError("worker_wave_fingerprint_must_be_sha256_hex")
+        if not 1 <= len(agents) <= 4:
+            raise ValueError("worker_wave_agent_count_out_of_range")
+        params = {
+            "p_workspace_id": workspace_id,
+            "p_mission_id": mission_id,
+            "p_idempotency_key": idempotency_key,
+            "p_request_fingerprint": request_fingerprint,
+            "p_correlation_id": correlation_id,
+            "p_agents": safe(list(agents)),
+        }
+        response = await self._execute(
+            "admit durable Director worker wave",
+            lambda: self._store.supabase.rpc("admit_director_worker_wave", params).execute(),
+        )
+        payload = self._payload(response)
+        if not payload or not payload.get("wave_id"):
+            raise MissionRuntimeStoreError("worker_wave_admission_unacknowledged")
+        return payload
+
+    async def claim_worker_wave_agent(
+        self, *, workspace_id: str, mission_id: str, wave_id: str, agent_id: str,
+    ) -> dict[str, Any]:
+        params = {
+            "p_workspace_id": workspace_id, "p_mission_id": mission_id,
+            "p_wave_id": wave_id, "p_agent_id": agent_id,
+        }
+        response = await self._execute(
+            "claim durable Director worker wave agent",
+            lambda: self._store.supabase.rpc("claim_director_worker_wave_agent", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("worker_wave_agent_claim_unacknowledged")
+        return payload
+
+    async def finish_worker_wave_agent(
+        self, *, workspace_id: str, mission_id: str, wave_id: str, agent_id: str,
+        status: str, result_summary: Mapping[str, Any] | None = None,
+        stop_reason: str | None = None,
+    ) -> dict[str, Any]:
+        if status not in {"completed", "failed", "outcome_unknown"}:
+            raise ValueError("worker_wave_agent_terminal_status_invalid")
+        params = {
+            "p_workspace_id": workspace_id, "p_mission_id": mission_id,
+            "p_wave_id": wave_id, "p_agent_id": agent_id, "p_status": status,
+            "p_result_summary": safe(dict(result_summary or {})),
+            "p_stop_reason": str(stop_reason)[:500] if stop_reason else None,
+        }
+        response = await self._execute(
+            "finish durable Director worker wave agent",
+            lambda: self._store.supabase.rpc("finish_director_worker_wave_agent", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("worker_wave_agent_finish_unacknowledged")
+        return payload
+
+    async def finalize_worker_wave(
+        self, *, workspace_id: str, mission_id: str, wave_id: str,
+        result_summary: Mapping[str, Any] | None = None, stop_reason: str | None = None,
+    ) -> dict[str, Any]:
+        params = {
+            "p_workspace_id": workspace_id, "p_mission_id": mission_id,
+            "p_wave_id": wave_id, "p_result_summary": safe(dict(result_summary or {})),
+            "p_stop_reason": str(stop_reason)[:500] if stop_reason else None,
+        }
+        response = await self._execute(
+            "finalize durable Director worker wave",
+            lambda: self._store.supabase.rpc("finalize_director_worker_wave", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("worker_wave_finalize_unacknowledged")
+        return payload
+
+    async def reconcile_worker_wave(
+        self, *, workspace_id: str, mission_id: str, wave_id: str,
+    ) -> dict[str, Any]:
+        """Close only expired waves whose remaining agents are provably undispatched.
+
+        Possible adapter invocations remain held for operator reconciliation;
+        this operation never retries or cancels adapter work.
+        """
+        if not workspace_id or not mission_id or not wave_id:
+            raise ValueError("worker_wave_reconciliation_identity_required")
+        params = {
+            "p_workspace_id": workspace_id,
+            "p_mission_id": mission_id,
+            "p_wave_id": wave_id,
+        }
+        response = await self._execute(
+            "reconcile expired Director worker wave",
+            lambda: self._store.supabase.rpc(
+                "reconcile_director_worker_wave", params
+            ).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("worker_wave_reconciliation_unacknowledged")
+        return payload
+
+    async def assess_stale_worker_waves(
+        self, *, workspace_id: str, mission_id: str | None = None, limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """Read-only assessment of expired worker-wave leases; never redispatches."""
+        if not str(workspace_id or "").strip():
+            raise ValueError("workspace_id_required_for_worker_wave_recovery")
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("worker_wave_recovery_limit_out_of_range")
+        cutoff = datetime.now(timezone.utc).isoformat()
+        query = (
+            self._store.supabase.table("director_worker_waves")
+            .select("*")
+            .eq("workspace_id", workspace_id)
+            .in_("status", ["admitted", "running", "cancel_requested", "needs_reconciliation"])
+            .lt("lease_expires_at", cutoff)
+            .order("lease_expires_at")
+            .limit(int(limit))
+        )
+        if mission_id:
+            query = query.eq("mission_id", mission_id)
+        response = await self._execute(
+            "assess stale Director worker waves", lambda: query.execute()
+        )
+        waves = getattr(response, "data", None) or []
+        assessments: list[dict[str, Any]] = []
+        for row in waves:
+            wave = dict(row)
+            agent_query = (
+                self._store.supabase.table("director_worker_wave_agents")
+                .select("*")
+                .eq("mission_id", str(wave["mission_id"]))
+                .eq("wave_id", str(wave["wave_id"]))
+                .order("created_at")
+            )
+            agent_response = await self._execute(
+                "read stale Director worker wave agents", lambda q=agent_query: q.execute()
+            )
+            agents = [dict(item) for item in (getattr(agent_response, "data", None) or [])]
+            statuses = {str(item.get("status") or "") for item in agents}
+            if statuses & {"dispatching", "running"}:
+                classification = "outcome_unknown"
+            elif "outcome_unknown" in statuses:
+                classification = "outcome_unknown"
+            elif "reserved" in statuses:
+                classification = (
+                    "partial_not_dispatched"
+                    if statuses & {"completed", "failed"}
+                    else "not_dispatched"
+                )
+            else:
+                classification = "review_required"
+            wave["agents"] = agents
+            wave["recovery_classification"] = classification
+            wave["automatic_retry_permitted"] = False
+            assessments.append(wave)
+        return assessments
+
+    async def list_worker_waves(
+        self, *, workspace_id: str, mission_id: str, limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        """List wave metadata for one trusted workspace/mission without exposing request payloads."""
+        if not str(workspace_id or "").strip() or not str(mission_id or "").strip():
+            raise ValueError("worker_wave_list_scope_required")
+        if not 1 <= int(limit) <= 100:
+            raise ValueError("worker_wave_list_limit_out_of_range")
+        query = (
+            self._store.supabase.table("director_worker_waves")
+            .select("wave_id,mission_id,workspace_id,status,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
+            .eq("workspace_id", workspace_id)
+            .eq("mission_id", mission_id)
+            .order("updated_at", desc=True)
+            .limit(int(limit))
+        )
+        response = await self._execute(
+            "list scoped Director worker waves", lambda: query.execute()
+        )
+        return [dict(row) for row in (getattr(response, "data", None) or [])]
+
+    async def get_worker_wave(
+        self, *, workspace_id: str, mission_id: str, wave_id: str,
+    ) -> dict[str, Any] | None:
+        """Read one wave and its bounded agent records, scoped through the owning mission."""
+        if not all(str(value or "").strip() for value in (workspace_id, mission_id, wave_id)):
+            raise ValueError("worker_wave_detail_scope_required")
+        query = (
+            self._store.supabase.table("director_worker_waves")
+            .select("wave_id,mission_id,workspace_id,status,selected_agent_ids,estimated_tokens,result_summary,stop_reason,created_at,updated_at,lease_expires_at")
+            .eq("workspace_id", workspace_id)
+            .eq("mission_id", mission_id)
+            .eq("wave_id", wave_id)
+            .limit(1)
+        )
+        response = await self._execute(
+            "read scoped Director worker wave", lambda: query.execute()
+        )
+        rows = getattr(response, "data", None) or []
+        if not rows:
+            return None
+        wave = dict(rows[0])
+        agent_query = (
+            self._store.supabase.table("director_worker_wave_agents")
+            .select("wave_id,mission_id,agent_id,task_id,engine_id,capability,estimated_tokens,status,result_summary,stop_reason,claimed_at,finished_at,created_at,updated_at")
+            .eq("mission_id", mission_id)
+            .eq("wave_id", wave_id)
+            .order("created_at")
+            .limit(4)
+        )
+        agent_response = await self._execute(
+            "read scoped Director worker-wave agents", lambda: agent_query.execute()
+        )
+        wave["agents"] = [dict(item) for item in (getattr(agent_response, "data", None) or [])]
+        return wave
 
     async def approve_workspace_task_atomic(
         self,
