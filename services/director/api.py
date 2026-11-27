@@ -458,9 +458,9 @@ def create_app(director: Director):
         else:
             status = str(value.get("status") or "")
             wave["recovery_assessment"] = {
-                "classification": "not_applicable" if status in {"completed", "partial", "failed"} else "lease_active",
+                "classification": "not_applicable" if status in {"completed", "partial", "failed"} else "assessment_unavailable",
                 "automatic_retry_permitted": False,
-                "explanation": "Read-only view; no dispatch, retry, or reconciliation action was performed.",
+                "explanation": "No read-only recovery classification was confirmed; no dispatch, retry, or reconciliation action was performed.",
             }
         wave["advisory_only"] = True
         wave["external_action_authority_granted"] = False
