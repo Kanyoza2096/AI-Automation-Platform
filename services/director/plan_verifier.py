@@ -26,14 +26,18 @@ def _fingerprint(
     values = {key: context.get(key) for key in FINGERPRINT_FIELDS}
     if generated_at_override is not None:
         values["generated_at"] = generated_at_override
-    payload_value = {
-        "context": values,
-        "workspace_provenance": ({
-            "run_id": workspace_provenance.get("run_id"),
-            "workspace_id": workspace_provenance.get("workspace_id"),
-            "sha256": workspace_provenance.get("sha256"),
-        } if isinstance(workspace_provenance, Mapping) else None),
-    }
+    if isinstance(workspace_provenance, Mapping):
+        payload_value = {
+            "context": values,
+            "workspace_provenance": {
+                "run_id": workspace_provenance.get("run_id"),
+                "workspace_id": workspace_provenance.get("workspace_id"),
+                "sha256": workspace_provenance.get("sha256"),
+            },
+        }
+    else:
+        # Preserve fingerprints for legacy platform-only plans.
+        payload_value = values
     payload = json.dumps(payload_value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
