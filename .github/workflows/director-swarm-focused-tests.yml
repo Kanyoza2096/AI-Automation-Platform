@@ -6,7 +6,6 @@ on:
       - "services/director/orchestration/**"
       - "services/director/api.py"
       - "services/director/proposals.py"
-      - "services/director/proposals.py"
       - "core/event_consumer.py"
       - "services/job_stats_service.py"
       - "tests/test_event_consumer_platform_recovery.py"
@@ -17,7 +16,6 @@ on:
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
       - "tests/test_director_engagement_by_hour_detector.py"
-      - "tests/test_director_engagement_by_hour_detector.py"
       - ".github/workflows/director-swarm-focused-tests.yml"
   push:
     branches:
@@ -26,6 +24,8 @@ on:
     paths:
       - "services/director/orchestration/**"
       - "services/director/api.py"
+      - "services/director/proposals.py"
+      - "tests/test_director_engagement_by_hour_detector.py"
       - "tests/test_director_swarm_assessment.py"
       - "tests/test_director_swarm_planning.py"
       - "tests/test_director_mission_state_machine.py"
