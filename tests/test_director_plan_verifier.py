@@ -268,3 +268,53 @@ def test_missing_target_or_verification_method_is_rejected():
 
     assert report["verdict"] == "rejected"
     assert "target_missing:step_1" in report["errors"]
+
+
+
+def test_workspace_collaboration_provenance_is_bound_into_plan_fingerprint():
+    now = datetime.now(timezone.utc)
+    context = _context(now)
+    provenance = {
+        "schema_version": "kdo.director.collaboration-provenance.v1",
+        "run_id": "run-123",
+        "workspace_id": "ws-alpha",
+        "sha256": "a" * 64,
+    }
+    plan = _plan(context)
+    plan["objective"].update({
+        "source_collaboration_run_id": "run-123",
+        "source_collaboration_provenance": provenance,
+    })
+    plan["source_context_fingerprint"] = _fingerprint(
+        context, workspace_provenance=provenance
+    )
+
+    report = verify_strategic_plan(plan, context, now=now)
+    assert report["verdict"] == "verified_for_governance_review"
+    assert report["checks"]["workspace_provenance_binding"] == "pass"
+
+    plan["objective"]["source_collaboration_provenance"] = {
+        **provenance, "workspace_id": "ws-other"
+    }
+    report = verify_strategic_plan(plan, context, now=now)
+    assert report["verdict"] == "replan_required"
+    assert "plan_context_fingerprint_mismatch" in report["warnings"]
+
+
+def test_workspace_collaboration_provenance_must_match_source_run():
+    now = datetime.now(timezone.utc)
+    context = _context(now)
+    plan = _plan(context)
+    plan["objective"].update({
+        "source_collaboration_run_id": "run-123",
+        "source_collaboration_provenance": {
+            "schema_version": "kdo.director.collaboration-provenance.v1",
+            "run_id": "different-run",
+            "workspace_id": "ws-alpha",
+            "sha256": "b" * 64,
+        },
+    })
+
+    report = verify_strategic_plan(plan, context, now=now)
+    assert report["verdict"] == "rejected"
+    assert "workspace_collaboration_provenance_invalid" in report["errors"]
