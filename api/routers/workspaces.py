@@ -68,7 +68,28 @@ async def create_workspace(
         requested_owner = (body.owner or "").strip().lower()
         caller_email = (ctx.user_email or "").strip().lower()
         if ctx.species_privileges:
-            owner_email = requested_owner or None
+            # KCPG's service credential is the transport identity, not the
+            # human owner. Resolve ownership from the already validated active
+            # workspace in the database; never trust body.owner from the client.
+            active_workspace_id = (ctx.workspace_id or "").strip()
+            if not active_workspace_id or active_workspace_id == "platform":
+                raise HTTPException(status_code=403, detail="Workspace creation requires an active owned workspace")
+            from services.supabase import supabase_service
+            if not (supabase_service and supabase_service.client):
+                raise HTTPException(status_code=503, detail="Workspace ownership source is unavailable")
+            active_owner = await _async_wrap(
+                lambda: supabase_service.client.table("workspaces")
+                .select("owner_email")
+                .eq("id", active_workspace_id)
+                .limit(1)
+                .execute()
+            )
+            owner_email = (
+                str(active_owner.data[0].get("owner_email") or "").strip().casefold()
+                if active_owner.data else ""
+            )
+            if not owner_email:
+                raise HTTPException(status_code=403, detail="Active workspace has no verified owner")
         else:
             if not caller_email:
                 raise HTTPException(status_code=403, detail="Workspace creation requires an authenticated user identity")
@@ -137,6 +158,29 @@ async def list_workspaces(
                 return _ok({"workspaces": []})
             from services.supabase import supabase_service
             if supabase_service and supabase_service.client:
+                # Resolve the human owner from the gateway-validated active
+                # workspace, then return only that owner's workspaces. This
+                # avoids exposing other tenants while allowing the inventory
+                # to show newly created workspaces that are not active yet.
+                active = await _async_wrap(
+                    lambda: supabase_service.client.table("workspaces")
+                    .select("owner_email")
+                    .eq("id", selected_workspace_id)
+                    .limit(1)
+                    .execute()
+                )
+                owner_email = (
+                    str(active.data[0].get("owner_email") or "").strip().casefold()
+                    if active.data else ""
+                )
+                if owner_email:
+                    owned = await _async_wrap(
+                        lambda: supabase_service.client.table("workspaces")
+                        .select("*")
+                        .eq("owner_email", owner_email)
+                        .execute()
+                    )
+                    return _ok({"workspaces": owned.data or []})
                 selected = await _async_wrap(
                     lambda: supabase_service.client.table("workspaces")
                     .select("*")
