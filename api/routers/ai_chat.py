@@ -348,6 +348,26 @@ def _structured_stage_diagnostics(result, stage):
     }
 
 
+def _structured_payload_is_valid(result, required_keys, schema):
+    """Require provider success, every required key, and schema-compatible root/array shapes."""
+    if not getattr(result, "ok", False) or not isinstance(getattr(result, "data", None), dict):
+        return False
+    data = result.data
+    if not all(key in data for key in required_keys):
+        return False
+    properties = schema.get("properties") or {}
+    for key in required_keys:
+        expected = properties.get(key, {}).get("type")
+        value = data.get(key)
+        if expected == "array" and not isinstance(value, list):
+            return False
+        if expected == "string" and not isinstance(value, str):
+            return False
+        if expected == "object" and not isinstance(value, dict):
+            return False
+    return True
+
+
 async def _retry_structured_stage(gateway, prompt, schema, required_keys, workspace_id, stage):
     """One bounded recovery attempt for incomplete structured provider output."""
     recovery_prompt = (
@@ -365,7 +385,7 @@ async def _retry_structured_stage(gateway, prompt, schema, required_keys, worksp
             workspace_id=workspace_id, temperature=0.0, max_tokens=4000,
             required_keys=required_keys, caller="director", response_schema=schema,
         )
-        if result.ok and isinstance(result.data, dict) and all(key in result.data for key in required_keys):
+        if _structured_payload_is_valid(result, required_keys, schema):
             return result
         logger.warning("Director structured recovery failed for %s: %s", stage,
                        _structured_stage_diagnostics(result, stage + "_recovery"))
@@ -441,9 +461,9 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
             caller="director",
             response_schema=schema,
         )
-        if not result.ok or not isinstance(result.data, dict) or not all(key in (result.data or {}) for key in ["agreements", "disagreements", "unresolved_questions", "limitations"]):
+        if not _structured_payload_is_valid(result, ["agreements", "disagreements", "unresolved_questions", "limitations"], schema):
             result = await _retry_structured_stage(gateway, prompt, schema, ["agreements", "disagreements", "unresolved_questions", "limitations"], workspace_id, "evidence_comparison") or result
-        if not result.ok or not isinstance(result.data, dict):
+        if not _structured_payload_is_valid(result, ["agreements", "disagreements", "unresolved_questions", "limitations"], schema):
             diagnostics = _structured_stage_diagnostics(result, "evidence_comparison")
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
             return {"status": "unavailable", "agreements": [], "disagreements": [],
@@ -552,9 +572,9 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
             caller="director",
             response_schema=schema,
         )
-        if not result.ok or not isinstance(result.data, dict) or not all(key in (result.data or {}) for key in ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"]):
+        if not _structured_payload_is_valid(result, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], schema):
             result = await _retry_structured_stage(gateway, prompt, schema, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], workspace_id, "director_recommendation") or result
-        if not result.ok or not isinstance(result.data, dict):
+        if not _structured_payload_is_valid(result, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], schema):
             diagnostics = _structured_stage_diagnostics(result, "director_recommendation")
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
             return {"status": "unavailable", "headline": "Recommendation unavailable",
