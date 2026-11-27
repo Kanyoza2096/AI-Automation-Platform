@@ -14,6 +14,14 @@ class FakeQuery:
     def eq(self, *_args):
         return self
 
+    def in_(self, column, values):
+        if column == "status":
+            self.rows = [
+                row for row in self.rows
+                if row.get("status") in set(values)
+            ]
+        return self
+
     def order(self, *_args, **_kwargs):
         return self
 
