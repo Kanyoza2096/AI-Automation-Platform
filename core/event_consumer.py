@@ -201,15 +201,13 @@ class EventConsumer:
         except Exception:
             logger.exception("Failed to release event claim id=%s", event_id)
 
-    def _handle_director_job_recovery_request(self, payload: Dict[str, Any]) -> bool:
-        """Idempotently admit an advisory platform recovery mission.
-
-        This stage never retries/quarantines jobs and never replays publication.
-        Admitted diagnosis tasks remain approval_required; Director may run only
-        their separate read-only advisory specialists, never task execution actions.
-        """
+    @staticmethod
+    def _is_valid_director_job_recovery_request(payload: Dict[str, Any]) -> bool:
+        """Validate both recovery triggers without granting execution authority."""
+        if not isinstance(payload, dict):
+            return False
         trigger = payload.get("trigger")
-        stale_backlog_request = trigger == "automation_job_stale_backlog"
+        stale_backlog = trigger == "automation_job_stale_backlog"
         if (
             trigger not in {
                 "automation_job_failure_threshold",
@@ -219,37 +217,41 @@ class EventConsumer:
             or payload.get("automatic_retry") is not False
             or payload.get("publication_replay_allowed") is not False
         ):
+            return False
+
+        def valid_count(value: Any) -> bool:
+            return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+        failed = payload.get("failed_jobs")
+        stale = payload.get("stale_jobs", 0)
+        retry_pending = payload.get("retry_pending_jobs", 0)
+        age = payload.get("oldest_active_minutes", 0)
+        if (
+            not str(payload.get("correlation_id") or "").strip()
+            or not valid_count(failed)
+            or not valid_count(stale)
+            or not valid_count(retry_pending)
+            or isinstance(age, bool)
+            or not isinstance(age, (int, float))
+            or age < 0
+        ):
+            return False
+        if stale_backlog:
+            return stale + retry_pending > 0 and age >= 360
+        return failed >= 9
+
+    def _handle_director_job_recovery_request(self, payload: Dict[str, Any]) -> bool:
+        """Idempotently admit an advisory platform recovery mission.
+
+        This stage never retries/quarantines jobs and never replays publication.
+        Admitted diagnosis tasks remain approval_required; Director may run only
+        their separate read-only advisory specialists, never task execution actions.
+        """
+        if not self._is_valid_director_job_recovery_request(payload):
             logger.error("Rejecting malformed or unsafe Director recovery request")
             return True
-
+        stale_backlog_request = payload.get("trigger") == "automation_job_stale_backlog"
         correlation_id = str(payload.get("correlation_id") or "").strip()
-        failed_jobs = payload.get("failed_jobs")
-        stale_jobs = payload.get("stale_jobs", 0)
-        retry_pending_jobs = payload.get("retry_pending_jobs", 0)
-        oldest_active_minutes = payload.get("oldest_active_minutes", 0)
-        valid_count = lambda value: isinstance(value, int) and not isinstance(value, bool) and value >= 0
-        if (
-            not correlation_id
-            or not valid_count(failed_jobs)
-            or not valid_count(stale_jobs)
-            or not valid_count(retry_pending_jobs)
-            or isinstance(oldest_active_minutes, bool)
-            or not isinstance(oldest_active_minutes, (int, float))
-            or oldest_active_minutes < 0
-            or (
-                stale_backlog_request
-                and (
-                    stale_jobs + retry_pending_jobs < 1
-                    or oldest_active_minutes < 360
-                )
-            )
-            or (
-                not stale_backlog_request
-                and failed_jobs < 9
-            )
-        ):
-            logger.error("Rejecting Director recovery request with invalid identity/threshold")
-            return True
 
         intelligence = payload.get("failure_intelligence")
         if not isinstance(intelligence, dict) or intelligence.get("status") != "available":
