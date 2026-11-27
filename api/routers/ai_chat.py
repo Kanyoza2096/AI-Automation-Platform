@@ -383,7 +383,7 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
         f"{item.get('engine')}:{table}"
         for item in completed
         for table, status in ((item.get("sources") or {}).get("status") or {}).items()
-        if isinstance(table, str) and isinstance(status, dict) and status.get("status") == "available"
+        if isinstance(table, str) and isinstance(status, dict) and status.get("status") in {"available", "empty"}
     }
     if len(completed) < 2:
         return {
@@ -496,7 +496,7 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
         f"{item.get('engine')}:{table}"
         for item in completed
         for table, status in ((item.get("sources") or {}).get("status") or {}).items()
-        if isinstance(table, str) and isinstance(status, dict) and status.get("status") == "available"
+        if isinstance(table, str) and isinstance(status, dict) and status.get("status") in {"available", "empty"}
     }
     schema = {
         "type": "object",
@@ -743,7 +743,40 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
             f"({exchange['status']})\nQuestion: {exchange.get('question') or 'Unavailable'}\n"
             f"Response: {exchange.get('answer') or 'No usable response'}"
         )
-    reply = "**Director collaboration synthesis**\n\n" + str(final_result.text or "") + "".join(sections)
+    structured_lines = ["\n\n---\n**Authoritative structured Director recommendation**"]
+    structured_lines.append(f"**Status:** {recommendation.get('status', 'unavailable')}")
+    structured_lines.append(f"**Assessment:** {recommendation.get('headline') or 'No validated headline'}")
+    structured_lines.append(str(recommendation.get('recommendation') or 'No structured recommendation available.'))
+    if recommendation.get("priority_actions"):
+        structured_lines.append("**Priority actions**")
+        for item in recommendation["priority_actions"]:
+            refs = ", ".join(item.get("evidence_refs") or []) or "No validated evidence reference"
+            structured_lines.append(
+                f"- {item.get('action') or 'Unspecified'} — {item.get('rationale') or 'No rationale supplied'} "
+                f"(engine: {item.get('suggested_engine')}; evidence: {refs}; success signal: {item.get('success_signal') or 'Unspecified'})"
+            )
+    for label, key in (("Risks", "risks"), ("Unresolved questions", "unresolved_questions"),
+                       ("Success criteria", "success_criteria"), ("Constraints", "constraints")):
+        values = recommendation.get(key) or []
+        if values:
+            structured_lines.append(f"**{label}**")
+            structured_lines.extend(f"- {value}" for value in values)
+    structured_lines.append(
+        "**Governance:** Advisory only. No strategic plan created; no mission staged; "
+        "no execution permitted. A separate verified strategic-plan and governed-admission process is required."
+    )
+    comparison_lines = ["\n\n**Structured evidence comparison**"]
+    comparison_lines.append(f"Status: {evidence_comparison.get('status', 'unavailable')}")
+    for label, key in (("Agreements", "agreements"), ("Disagreements", "disagreements"),
+                       ("Unresolved questions", "unresolved_questions"), ("Limitations", "limitations")):
+        values = evidence_comparison.get(key) or []
+        comparison_lines.append(f"**{label}:**")
+        if values:
+            comparison_lines.extend(f"- {json.dumps(value, ensure_ascii=False) if isinstance(value, dict) else str(value)}" for value in values)
+        else:
+            comparison_lines.append("- None established by the structured comparison.")
+    reply = ("**Director collaboration synthesis**\n\n" + str(final_result.text or "")
+             + "".join(sections) + "\n".join(structured_lines + comparison_lines))
     return reply[:16000], final_result, consultations, evidence_comparison, recommendation
 
 async def _run_engine_followups(gateway, db, workspace_id, objective, engines, consultations, run_id):

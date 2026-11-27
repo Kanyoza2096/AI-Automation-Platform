@@ -105,6 +105,9 @@ def test_director_collaboration_runs_read_only_consults_then_synthesis(monkeypat
     assert "Guardian consultation" in reply
     assert "Ai Brain consultation" in reply
     assert "advisory from ai_chat" in reply
+    assert "Authoritative structured Director recommendation" in reply
+    assert "Structured evidence comparison" in reply
+    assert "no execution permitted" in reply.lower()
     assert [item["engine"] for item in consultations] == ["guardian", "ai_brain"]
     assert all(item["status"] == "completed" for item in consultations)
     assert result.provider == "test-provider"
@@ -203,6 +206,34 @@ def test_director_structured_stages_use_gateway_supported_signature():
     assert comparison["status"] == "available"
     assert recommendation["status"] == "available"
     assert recommendation["authority"] == "none"
+
+
+def test_empty_successful_sources_are_valid_evidence_references():
+    class EmptyEvidenceGateway:
+        async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
+                                           temperature, max_tokens, required_keys,
+                                           caller, response_schema):
+            if "agreements" in required_keys:
+                assert '"ai_brain:workforce_events"' in prompt
+                data = {"agreements": [], "disagreements": [], "unresolved_questions": [], "limitations": []}
+            else:
+                data = {
+                    "headline": "Evidence incomplete", "recommendation": "Defer readiness.",
+                    "priority_actions": [], "supporting_engines": ["guardian", "ai_brain"],
+                    "risks": [], "unresolved_questions": [], "success_criteria": [], "constraints": [],
+                }
+            return SimpleNamespace(ok=True, data=data, provider="test", model="test")
+
+    consultations = [
+        {"engine": "guardian", "status": "completed", "consultation": "Evidence present.",
+         "sources": {"status": {"daily_summaries": {"status": "available", "records": 1}}}},
+        {"engine": "ai_brain", "status": "completed", "consultation": "No workforce events found.",
+         "sources": {"status": {"workforce_events": {"status": "empty", "records": 0}}}},
+    ]
+    comparison = asyncio.run(ai_chat._compare_engine_evidence(
+        EmptyEvidenceGateway(), "workspace-a", "Assess evidence", consultations
+    ))
+    assert comparison["status"] == "available"
 
 
 def test_structured_stage_recovery_retries_once_and_requires_complete_keys():
