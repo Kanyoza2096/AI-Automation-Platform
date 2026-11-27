@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from typing import Dict, Mapping, Optional
 
 # FastAPI's dependency injection recognizes starlette.requests.Request.
@@ -367,6 +368,104 @@ def create_app(director: Director):
                         detail="Director mutation requires operator role or above",
                     )
 
+    def _worker_wave_observability_enabled() -> bool:
+        return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def _safe_evidence_refs(value):
+        if not isinstance(value, list):
+            return []
+        refs = []
+        for item in value[:10]:
+            if isinstance(item, str):
+                refs.append(item[:250])
+            elif isinstance(item, Mapping):
+                cleaned = {}
+                for key in ("id", "ref", "kind", "type", "label"):
+                    candidate = item.get(key)
+                    if isinstance(candidate, (str, int)) and str(candidate).strip():
+                        cleaned[key] = str(candidate)[:200]
+                if cleaned:
+                    refs.append(cleaned)
+        return refs
+
+    def _safe_wave_summary(value):
+        if not isinstance(value, Mapping):
+            return {}
+        result = {}
+        summary = value.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            result["summary"] = summary.strip()[:2000]
+        refs = _safe_evidence_refs(value.get("evidence_refs"))
+        if refs:
+            result["evidence_refs"] = refs
+        for key in ("completed_count", "failed_count", "unknown_count", "reserved_count"):
+            count = value.get(key)
+            if isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= 4:
+                result[key] = count
+        return result
+
+    def _safe_stop_reason(value):
+        if not isinstance(value, str):
+            return None
+        token = value.split(":", 1)[0].strip()
+        return token[:80] if re.fullmatch(r"[A-Za-z0-9_]{1,80}", token) else None
+
+    def _safe_wave_agent(value):
+        if not isinstance(value, Mapping):
+            return {}
+        agent = {}
+        for key in ("agent_id", "task_id", "engine_id", "capability", "status", "estimated_tokens", "created_at", "updated_at", "claimed_at", "finished_at"):
+            candidate = value.get(key)
+            if candidate is not None:
+                agent[key] = candidate
+        agent["result_summary"] = _safe_wave_summary(value.get("result_summary"))
+        agent["stop_reason_code"] = _safe_stop_reason(value.get("stop_reason"))
+        return agent
+
+    def _safe_wave(value, *, detail=False, recovery=None):
+        if not isinstance(value, Mapping):
+            return {}
+        wave = {}
+        for key in ("wave_id", "mission_id", "status", "estimated_tokens", "created_at", "updated_at", "lease_expires_at"):
+            candidate = value.get(key)
+            if candidate is not None:
+                wave[key] = candidate
+        selected = value.get("selected_agent_ids")
+        wave["selected_agent_count"] = len(selected) if isinstance(selected, list) else 0
+        wave["result_summary"] = _safe_wave_summary(value.get("result_summary"))
+        wave["stop_reason_code"] = _safe_stop_reason(value.get("stop_reason"))
+        if detail:
+            agents = value.get("agents")
+            wave["agents"] = [_safe_wave_agent(item) for item in agents[:4]] if isinstance(agents, list) else []
+            wave["resource_limits"] = {
+                "wave_agents_max": 4,
+                "mission_agents_max": 8,
+                "concurrent_agents_max": 4,
+                "agents_per_task_max": 3,
+                "estimated_tokens_max": 12000,
+            }
+        if recovery:
+            wave["recovery_assessment"] = {
+                "classification": recovery.get("recovery_classification"),
+                "automatic_retry_permitted": False,
+                "explanation": {
+                    "not_dispatched": "Only reserved agents remain; this is evidence of no dispatch, not permission to retry.",
+                    "partial_not_dispatched": "Completed work exists and remaining agents are reserved; any further action requires a separate governed decision.",
+                    "outcome_unknown": "Dispatch or execution may have occurred; preserve the hold and do not retry automatically.",
+                    "review_required": "The evidence does not establish a safe recovery outcome; operator review is required.",
+                }.get(recovery.get("recovery_classification"), "No automatic recovery action is permitted."),
+            }
+        else:
+            status = str(value.get("status") or "")
+            wave["recovery_assessment"] = {
+                "classification": "not_applicable" if status in {"completed", "partial", "failed"} else "lease_active",
+                "automatic_retry_permitted": False,
+                "explanation": "Read-only view; no dispatch, retry, or reconciliation action was performed.",
+            }
+        wave["advisory_only"] = True
+        wave["external_action_authority_granted"] = False
+        return wave
+
     def _mission_runtime_enabled() -> bool:
         return (os.getenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -485,6 +584,92 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission timeline read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission timeline is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/orchestration/worker-waves")
+    async def list_mission_worker_waves(
+        mission_id: str,
+        request: Request,
+        limit: int = 25,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read a workspace-scoped, sanitized worker-wave index; never dispatches or reconciles."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if not _worker_wave_observability_enabled():
+            raise HTTPException(404, "Director worker-wave observability is disabled")
+        if limit < 1 or limit > 100:
+            raise HTTPException(422, "limit must be between 1 and 100")
+        runtime = _get_mission_runtime()
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            waves = await runtime.store.list_worker_waves(
+                workspace_id=workspace_id, mission_id=mission_id, limit=limit
+            )
+            stale = await runtime.store.assess_stale_worker_waves(
+                workspace_id=workspace_id, mission_id=mission_id, limit=100
+            )
+            assessments = {str(item.get("wave_id")): item for item in stale if isinstance(item, Mapping)}
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "limit": limit,
+                "waves": [
+                    _safe_wave(
+                        item,
+                        recovery=assessments.get(str(item.get("wave_id"))),
+                    )
+                    for item in waves
+                ],
+                "read_only": True,
+                "automatic_retry_permitted": False,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director worker-wave index read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Worker-wave index is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/orchestration/worker-waves/{wave_id}")
+    async def get_mission_worker_wave(
+        mission_id: str,
+        wave_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read a single workspace-scoped wave and sanitized agent detail."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if not _worker_wave_observability_enabled():
+            raise HTTPException(404, "Director worker-wave observability is disabled")
+        runtime = _get_mission_runtime()
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            wave = await runtime.store.get_worker_wave(
+                workspace_id=workspace_id, mission_id=mission_id, wave_id=wave_id
+            )
+            if not wave:
+                raise HTTPException(404, "Worker wave not found")
+            stale = await runtime.store.assess_stale_worker_waves(
+                workspace_id=workspace_id, mission_id=mission_id, limit=100
+            )
+            assessment = next(
+                (item for item in stale if str(item.get("wave_id")) == str(wave_id)),
+                None,
+            )
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "wave": _safe_wave(wave, detail=True, recovery=assessment),
+                "read_only": True,
+                "automatic_retry_permitted": False,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director worker-wave detail read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Worker-wave detail is temporarily unavailable") from exc
 
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/assign")
     async def assign_mission_task(
