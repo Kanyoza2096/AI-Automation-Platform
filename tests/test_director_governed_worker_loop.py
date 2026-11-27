@@ -7,17 +7,51 @@ from services.director.orchestration.worker_loop import run_spawned_wave
 from services.director.orchestration.state_machine import MissionTransitionRejected
 
 
+class FakeStore:
+    def __init__(self, *, replay=False, claim=True):
+        self.replay = replay
+        self.claim = claim
+        self.agent_results = {}
+        self.admissions = []
+
+    async def admit_worker_wave(self, **kwargs):
+        self.admissions.append(kwargs)
+        return {"wave_id": "wave-1", "status": "completed" if self.replay else "admitted",
+                "replayed": self.replay}
+
+    async def claim_worker_wave_agent(self, **kwargs):
+        return {"claimed": self.claim, "status": "dispatching" if self.claim else "completed"}
+
+    async def finish_worker_wave_agent(self, *, agent_id, status, **kwargs):
+        self.agent_results[agent_id] = status
+        return {"updated": True, "status": status}
+
+    async def finalize_worker_wave(self, **kwargs):
+        statuses = list(self.agent_results.values())
+        status = "completed" if statuses and all(item == "completed" for item in statuses) else (
+            "needs_reconciliation" if "outcome_unknown" in statuses else "partial"
+        )
+        return {"status": status}
+
+
 class FakeRuntime:
-    def __init__(self, agent_statuses=None):
+    def __init__(self, agent_statuses=None, *, replay=False, claim=True):
         self.statuses = agent_statuses or {"a": "spawned", "b": "spawned"}
         self.task_ids = ["t1", "t2"]
         self.version = 1
         self.calls = []
+        self.store = FakeStore(replay=replay, claim=claim)
+
+    @staticmethod
+    def _bounded_input_mapping(values):
+        return dict(values or {})
 
     async def load_snapshot(self, *, mission_id, workspace_id):
         return SimpleNamespace(
             state_snapshot={"agents": {
-                key: {"status": status, "task_id": "t1" if key == "a" else "t2"}
+                key: {"status": status, "task_id": "t1" if key == "a" else "t2",
+                      "engine_id": "content_intelligence", "capability": "research",
+                      "estimated_tokens": 1500}
                 for key, status in self.statuses.items()
             }},
             task_ids=self.task_ids,
@@ -46,14 +80,15 @@ async def test_worker_loop_runs_only_persisted_spawned_agents_and_is_advisory():
 
 
 @pytest.mark.asyncio
-async def test_worker_loop_rejects_agent_not_spawned():
-    runtime = FakeRuntime({"a": "running"})
-    with pytest.raises(MissionTransitionRejected, match="spawned_agents_only"):
-        await run_spawned_wave(
-            runtime, mission_id="m", workspace_id="w", agent_ids=["a"],
-            objectives={"a": "inspect"}, idempotency_prefix="worker-run-01",
-            correlation_id="correlation-01",
-        )
+async def test_worker_loop_allows_completed_agent_to_reach_durable_replay_check():
+    runtime = FakeRuntime({"a": "completed"}, replay=True)
+    result = await run_spawned_wave(
+        runtime, mission_id="m-replay", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-01",
+        correlation_id="correlation-01",
+    )
+    assert result["replayed"] is True
+    assert runtime.calls == []
 
 
 @pytest.mark.asyncio
@@ -132,3 +167,47 @@ async def test_worker_loop_rejects_overlapping_wave_for_same_mission():
     release.set()
     result = await first
     assert result["status"] == "completed"
+
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_replay_never_redispatches_agents():
+    runtime = FakeRuntime(replay=True)
+    result = await run_spawned_wave(
+        runtime, mission_id="m-replay", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-replay",
+        correlation_id="correlation-replay",
+    )
+    assert result["replayed"] is True
+    assert result["wave_id"] == "wave-1"
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_requires_durable_agent_claim():
+    runtime = FakeRuntime(claim=False)
+    result = await run_spawned_wave(
+        runtime, mission_id="m-claim", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-claim",
+        correlation_id="correlation-claim",
+    )
+    assert runtime.calls == []
+    assert result["results"][0]["status"] == "not_started"
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_timeout_is_persisted_as_unknown():
+    runtime = FakeRuntime()
+
+    async def timeout_execute(**kwargs):
+        runtime.calls.append(kwargs)
+        raise asyncio.TimeoutError()
+
+    runtime.execute_agent = timeout_execute
+    result = await run_spawned_wave(
+        runtime, mission_id="m-timeout", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-timeout",
+        correlation_id="correlation-timeout",
+    )
+    assert runtime.store.agent_results["a"] == "outcome_unknown"
+    assert result["status"] == "needs_reconciliation"
