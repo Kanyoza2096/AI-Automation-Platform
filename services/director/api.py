@@ -377,7 +377,8 @@ def create_app(director: Director):
         refs = []
         for item in value[:10]:
             if isinstance(item, str):
-                refs.append(item[:250])
+                if not re.match(r"https?://", item.strip(), re.IGNORECASE):
+                    refs.append(item[:250])
             elif isinstance(item, Mapping):
                 cleaned = {}
                 for key in ("id", "ref", "kind", "type", "label"):
@@ -394,7 +395,11 @@ def create_app(director: Director):
         result = {}
         summary = value.get("summary")
         if isinstance(summary, str) and summary.strip():
-            result["summary"] = summary.strip()[:2000]
+            summary_text = summary.strip()[:2000]
+            summary_text = re.sub(r"(?i)\\bBearer\\s+[^\\s]+", "Bearer [redacted]", summary_text)
+            summary_text = re.sub(r"(?i)\\b(api[_-]?key|token|password|secret)\\s*[:=]\\s*[^\\s,;]+", r"\\1=[redacted]", summary_text)
+            summary_text = re.sub(r"https?://\\S+", "[external-reference]", summary_text, flags=re.IGNORECASE)
+            result["summary"] = summary_text
         refs = _safe_evidence_refs(value.get("evidence_refs"))
         if refs:
             result["evidence_refs"] = refs
