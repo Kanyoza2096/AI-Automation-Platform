@@ -252,3 +252,40 @@ def test_structured_stage_recovery_retries_once_and_requires_complete_keys():
     assert result.ok is True
     assert result.data.keys() == set(keys)
     assert gateway.calls == 1
+
+
+
+def test_structured_payload_validation_rejects_missing_and_wrong_typed_fields():
+    schema = {"type": "object", "properties": {
+        "headline": {"type": "string"},
+        "risks": {"type": "array"},
+    }}
+    required = ["headline", "risks"]
+    assert not ai_chat._structured_payload_is_valid(
+        SimpleNamespace(ok=True, data={"headline": "Ready"}), required, schema
+    )
+    assert not ai_chat._structured_payload_is_valid(
+        SimpleNamespace(ok=True, data={"headline": "Ready", "risks": "none"}), required, schema
+    )
+    assert not ai_chat._structured_payload_is_valid(
+        SimpleNamespace(ok=False, data={"headline": "Ready", "risks": []}), required, schema
+    )
+    assert ai_chat._structured_payload_is_valid(
+        SimpleNamespace(ok=True, data={"headline": "Defer", "risks": []}), required, schema
+    )
+
+
+def test_structured_recovery_rejects_wrong_typed_required_fields():
+    class WrongTypeRecoveryGateway:
+        async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
+                                           temperature, max_tokens, required_keys,
+                                           caller, response_schema):
+            return SimpleNamespace(ok=True, data={key: "not-an-array" for key in required_keys},
+                                   provider="test", model="invalid")
+    schema = {"type": "object", "required": ["risks"],
+              "properties": {"risks": {"type": "array"}}}
+    result = asyncio.run(ai_chat._retry_structured_stage(
+        WrongTypeRecoveryGateway(), "task", schema, ["risks"], "workspace-a", "test"
+    ))
+    assert result.ok is True
+    assert not ai_chat._structured_payload_is_valid(result, ["risks"], schema)
