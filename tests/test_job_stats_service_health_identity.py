@@ -244,3 +244,41 @@ def test_job_stats_health_is_unhealthy_at_twenty_four_hours():
 
     assert result["status"] == "unhealthy"
     assert "oldest_active_minutes=1440" in result["reason"]
+
+
+def test_job_stats_dispatches_old_stale_retry_backlog_to_director():
+    service = JobStatsService(supabase_client=object())
+    captured = []
+    service._request_director_job_recovery = lambda failed, intelligence, **kwargs: captured.append(
+        (failed, intelligence, kwargs)
+    )
+    service.get_stats = lambda brand_id=None: {
+        "status_counts": {"FAILED": 0, "STALE": 1, "RETRY_PENDING": 1},
+        "active_jobs": 2,
+        "oldest_active_minutes": 24 * 60,
+    }
+
+    result = service.health_check()
+
+    assert result["status"] == "unhealthy"
+    assert len(captured) == 1
+    assert captured[0][0] == 0
+    assert captured[0][2]["stale"] == 1
+    assert captured[0][2]["retry_pending"] == 1
+    assert captured[0][2]["oldest_active_minutes"] == 24 * 60
+
+
+def test_job_stats_does_not_dispatch_fresh_retry_pending_backlog():
+    service = JobStatsService(supabase_client=object())
+    captured = []
+    service._request_director_job_recovery = lambda failed, intelligence, **kwargs: captured.append(kwargs)
+    service.get_stats = lambda brand_id=None: {
+        "status_counts": {"FAILED": 0, "STALE": 0, "RETRY_PENDING": 1},
+        "active_jobs": 1,
+        "oldest_active_minutes": 30,
+    }
+
+    result = service.health_check()
+
+    assert result["status"] == "healthy"
+    assert captured == []
