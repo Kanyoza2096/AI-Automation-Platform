@@ -13,42 +13,50 @@ router = APIRouter()
 
 @router.get("/schedule")
 async def get_schedule(
+    request: Request,
     container=Depends(get_container),
     _auth: bool = Depends(require_auth),
 ):
-    """Get scheduler configuration from BrandSchedulerManager.
+    """Return scheduler status only for brands owned by the active workspace.
 
-    Shape contract — the frontend's LiveResourceList expects `schedule` to
-    be an ARRAY. Two prior versions broke this contract:
-
-      1. v1 called `manager.get_status()`, which doesn't exist. The
-         AttributeError was caught by _safe_err and returned a 500 with a
-         generic "Internal server error" — the Scheduler page showed
-         "Backend unreachable" with no diagnostic.
-
-      2. v2 (this file's predecessor) returned
-             {"schedule": {"health": ..., "brands": [...], "totals": ...}}
-         — `schedule` was an OBJECT containing `brands`. The frontend's
-         listKeys searched for an array at `response.schedule` and found
-         an object. It fell through the remaining listKeys (`slots`,
-         `items`, `data`, `results`, `jobs`), none of which exist. The
-         page correctly showed "No records from backend" while the
-         endpoint was returning two running brand schedulers.
-
-    v3 (this version) returns `schedule` as a flat array of per-brand
-    status dicts, matching the frontend's expectation. Health and totals
-    move to the top level so callers that need them aren't broken — they
-    just have to fetch `response.health` and `response.totals` instead of
-    `response.schedule.health` and `response.schedule.totals`.
+    BrandSchedulerManager is a process-wide scheduler registry. Its
+    get_all_status() method is intentionally global for internal worker
+    coordination, so this API boundary must intersect it with the
+    authenticated workspace's authoritative BrandRepository records.
+    Never trust a workspace id supplied by the browser for this filter.
     """
     try:
         from scheduler.brand_scheduler import BrandSchedulerManager
+        from repositories.brand_repository import BrandRepository
+
+        workspace_id = await require_workspace(request)
+        brand_repo = await _async_wrap(container.resolve, BrandRepository)
+        workspace_brands = await _async_wrap(
+            brand_repo.find_by_workspace, workspace_id,
+        )
+        workspace_brand_ids = {brand.id for brand in workspace_brands}
+
         manager = await _async_wrap(container.resolve, BrandSchedulerManager)
+        all_status = await _async_wrap(manager.get_all_status)
+        scoped_status = [
+            status for status in all_status
+            if isinstance(status, dict)
+            and status.get("brand_id") in workspace_brand_ids
+        ]
+
+        # Keep health and totals scoped to this response; manager-wide
+        # aggregates could reveal activity belonging to another workspace.
+        running = sum(1 for status in scoped_status if status.get("running") is True)
         return _ok({
-            "schedule": manager.get_all_status(),
-            "health": manager.health_check(),
-            "totals": manager.get_stats(),
+            "schedule": scoped_status,
+            "workspace_id": workspace_id,
+            "totals": {
+                "brands": len(scoped_status),
+                "running": running,
+            },
         })
+    except HTTPException:
+        raise
     except Exception as exc:
         return _safe_err(exc, "GET /api/v1/schedule")
 
