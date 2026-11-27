@@ -335,6 +335,19 @@ async def _persist_collaboration_progress(db, workspace_id, run_id, consultation
     }).eq("id", run_id).eq("workspace_id", workspace_id).execute())
 
 
+def _structured_stage_diagnostics(result, stage):
+    """Expose safe provider metadata without leaking prompts or model output."""
+    return {
+        "stage": stage,
+        "reason_code": str(getattr(result, "reason", "") or "unspecified")[:100],
+        "provider": str(getattr(result, "provider", "") or "")[:80] or None,
+        "model": str(getattr(result, "model", "") or "")[:120] or None,
+        "finish_reason": str(getattr(result, "finish_reason", "") or "")[:40] or None,
+        "request_id": str(getattr(result, "request_id", "") or "")[:40] or None,
+        "attempted_routes": [str(value)[:160] for value in (getattr(result, "attempted", []) or [])[:4]],
+    }
+
+
 async def _compare_engine_evidence(gateway, workspace_id, objective, consultations):
     """Produce a bounded, structured comparison; never invent evidence references."""
     completed = [item for item in consultations if item.get("status") == "completed"]
@@ -397,14 +410,17 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
             workspace_id=workspace_id,
             capability="structured_json",
             temperature=0.1,
-            max_tokens=1400,
+            max_tokens=2200,
             required_keys=["agreements", "disagreements", "unresolved_questions", "limitations"],
             caller="director",
             response_schema=schema,
         )
         if not result.ok or not isinstance(result.data, dict):
+            diagnostics = _structured_stage_diagnostics(result, "evidence_comparison")
+            logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
             return {"status": "unavailable", "agreements": [], "disagreements": [],
-                    "unresolved_questions": [], "limitations": ["Structured evidence comparison was unavailable."]}
+                    "unresolved_questions": [], "limitations": ["Structured evidence comparison was unavailable."],
+                    "diagnostics": diagnostics}
         data = result.data
         agreements = []
         for item in (data.get("agreements") or [])[:8]:
@@ -436,10 +452,12 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
             "limitations": [str(value)[:300] for value in (data.get("limitations") or [])[:8]],
             "evidence_reference_policy": "Only workspace source-table references supplied to the comparison are retained; source availability is not proof of a claim.",
         }
-    except Exception:
-        logger.warning("Director collaboration evidence comparison unavailable", exc_info=True)
+    except Exception as exc:
+        logger.warning("Director collaboration evidence comparison unavailable: %s", type(exc).__name__, exc_info=True)
         return {"status": "unavailable", "agreements": [], "disagreements": [],
-                "unresolved_questions": [], "limitations": ["Structured evidence comparison could not be completed."]}
+                "unresolved_questions": [], "limitations": ["Structured evidence comparison could not be completed."],
+                "diagnostics": {"stage": "evidence_comparison", "reason_code": "unexpected_exception",
+                                "exception_type": type(exc).__name__}}
 
 
 async def _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison):
@@ -502,17 +520,19 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
             workspace_id=workspace_id,
             capability="structured_json",
             temperature=0.1,
-            max_tokens=1600,
+            max_tokens=2400,
             required_keys=["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"],
             caller="director",
             response_schema=schema,
         )
         if not result.ok or not isinstance(result.data, dict):
+            diagnostics = _structured_stage_diagnostics(result, "director_recommendation")
+            logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
             return {"status": "unavailable", "headline": "Recommendation unavailable",
                     "recommendation": "Director could not produce a structured recommendation from this collaboration.",
                     "priority_actions": [], "supporting_engines": [], "risks": [],
                     "unresolved_questions": [], "success_criteria": [], "constraints": [],
-                    "authority": "none"}
+                    "authority": "none", "diagnostics": diagnostics}
         data = result.data
         supporting = list(dict.fromkeys([name for name in (data.get("supporting_engines") or []) if name in valid_engines]))
         actions = []
@@ -541,9 +561,11 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
             "strategic_plan_created": False, "mission_staged": False, "execution_permitted": False,
             "governance_boundary": "Explicit operator action is required to create a strategic plan; plan verification and separate governed mission admission are required before any mission can be staged.",
         }
-    except Exception:
-        logger.warning("Director consolidated recommendation unavailable", exc_info=True)
+    except Exception as exc:
+        logger.warning("Director consolidated recommendation unavailable: %s", type(exc).__name__, exc_info=True)
         return {"status": "unavailable", "headline": "Recommendation unavailable",
+                "diagnostics": {"stage": "director_recommendation", "reason_code": "unexpected_exception",
+                                "exception_type": type(exc).__name__},
                 "recommendation": "Director could not complete structured recommendation generation.",
                 "priority_actions": [], "supporting_engines": [], "risks": [],
                 "unresolved_questions": [], "success_criteria": [], "constraints": [],
