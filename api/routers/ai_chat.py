@@ -873,7 +873,8 @@ async def ai_chat(
     if operation not in {"list", "load", "chat", "collaboration_list", "collaboration_load"}:
         raise HTTPException(status_code=422, detail="Unsupported conversation operation")
     engine = str(context.get("engine") or "general").strip().lower()
-    if engine not in _VALID_ENGINES:
+    include_all_engines = context.get("include_all_engines") is True
+    if engine not in _VALID_ENGINES and not (operation == "list" and include_all_engines):
         raise HTTPException(status_code=422, detail="Unsupported conversation engine")
     if operation in {"collaboration_list", "collaboration_load"} and engine != "director":
         raise HTTPException(status_code=422, detail="Collaboration records are available only through the Director engine")
@@ -921,14 +922,16 @@ async def ai_chat(
         return _ok({"collaboration_run": runs[0], "persistence": "supabase_workspace_scoped", "execution_authority": "none"})
 
     if operation == "list":
-        result = await _db_call(lambda: db.table("ai_conversations")
-            .select("id,engine,title,created_at,updated_at")
+        query = db.table("ai_conversations") \
+            .select("id,engine,title,created_at,updated_at") \
             .eq("workspace_id", workspace_id)
-            .eq("engine", engine)
+        if not include_all_engines:
+            query = query.eq("engine", engine)
+        result = await _db_call(lambda: query
             .order("updated_at", desc=True)
             .limit(50)
             .execute())
-        return _ok({"conversations": _rows(result), "persistence": "supabase", "execution_authority": "none"})
+        return _ok({"conversations": _rows(result), "persistence": "supabase_workspace_scoped", "execution_authority": "none"})
 
     if operation == "load":
         if not conversation_id or len(conversation_id) > 64:
@@ -937,12 +940,11 @@ async def ai_chat(
             .select("id,engine,title,created_at,updated_at")
             .eq("id", conversation_id)
             .eq("workspace_id", workspace_id)
-            .eq("engine", engine)
             .limit(1)
             .execute())
         conversations = _rows(conv_result)
         if not conversations:
-            raise HTTPException(status_code=404, detail="Conversation not found for this engine")
+            raise HTTPException(status_code=404, detail="Conversation not found in this workspace")
         messages_result = await _db_call(lambda: db.table("ai_conversation_messages")
             .select("id,role,content,provider,model,created_at")
             .eq("conversation_id", conversation_id)
