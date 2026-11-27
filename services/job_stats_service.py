@@ -366,14 +366,19 @@ class JobStatsService:
         full_stats = self.get_stats(brand_id=brand_id)
         return full_stats.get("status_counts", {})
 
-    def _request_director_job_recovery(self, failed: int, failure_intelligence: dict | None) -> None:
+    def _request_director_job_recovery(self, failed: int, failure_intelligence: dict | None, *, stale: int = 0, retry_pending: int = 0, oldest_active_minutes: float = 0) -> None:
         """Send one bounded, advisory recovery request to the Director.
 
         This is a dispatch signal only: it never mutates/retries automation jobs.
         The Director/recovery consumer must inspect the evidence and use the
         canonical governed job path for any approved retry.
         """
-        if failed < self.HEALTH_RECOVERY_DISPATCH_FAILED:
+        stale_backlog_triggered = (
+            (stale > 0 or retry_pending > 0)
+            and oldest_active_minutes >= self.HEALTH_DEGRADED_OLDEST_MINUTES
+        )
+        failed_backlog_triggered = failed >= self.HEALTH_RECOVERY_DISPATCH_FAILED
+        if not failed_backlog_triggered and not stale_backlog_triggered:
             with self._recovery_dispatch_lock:
                 self._recovery_dispatch_active = False
             return
@@ -396,8 +401,14 @@ class JobStatsService:
 
         correlation_id = f"job-recovery-{uuid.uuid4().hex}"
         payload = {
-            "trigger": "automation_job_failure_threshold",
+            "trigger": (
+                "automation_job_failure_threshold"
+                if failed_backlog_triggered else "automation_job_stale_backlog"
+            ),
             "failed_jobs": int(failed),
+            "stale_jobs": int(stale),
+            "retry_pending_jobs": int(retry_pending),
+            "oldest_active_minutes": float(oldest_active_minutes),
             "dispatch_threshold": self.HEALTH_RECOVERY_DISPATCH_FAILED,
             "degraded_threshold": self.HEALTH_DEGRADED_FAILED,
             "requested_by": "job_stats_service",
@@ -508,7 +519,19 @@ class JobStatsService:
         # A malformed FAILED count must never trigger another query or escape
         # the fail-closed health response.
         failure_intelligence = None
-        if failed > 0:
+        retry_pending = status_counts.get("RETRY_PENDING", 0) or 0
+        try:
+            retry_pending = int(retry_pending)
+            if retry_pending < 0:
+                raise ValueError("negative retry_pending count")
+        except (TypeError, ValueError, OverflowError):
+            return {
+                "status": "unknown",
+                "error": "invalid_stats_payload: malformed RETRY_PENDING count",
+                "stats": None,
+                "reason": "job statistics were returned but could not be interpreted safely",
+            }
+        if failed > 0 or stale > 0 or retry_pending > 0:
             try:
                 failure_intelligence = self.get_failure_intelligence()
             except Exception as exc:
@@ -520,7 +543,13 @@ class JobStatsService:
 
         stuck_too_long = oldest_minutes >= self.HEALTH_UNHEALTHY_OLDEST_MINUTES
         ageing_too_long = oldest_minutes >= self.HEALTH_DEGRADED_OLDEST_MINUTES
-        self._request_director_job_recovery(failed, failure_intelligence)
+        self._request_director_job_recovery(
+            failed,
+            failure_intelligence,
+            stale=stale,
+            retry_pending=retry_pending,
+            oldest_active_minutes=oldest_minutes,
+        )
 
         if (
             stale >= self.HEALTH_UNHEALTHY_STALE
@@ -699,10 +728,55 @@ class JobStatsService:
                     "attempt_count": item.get("attempt_count"),
                     "max_attempts": item.get("max_attempts"),
                 })
+        # Include stuck non-terminal work in the same Director diagnostic cohort.
+        # This is evidence-only: the consumer/adapter cannot mutate or replay jobs.
+        backlog_result = shared.execute(
+            lambda c: c.table("automation_jobs")
+            .select("job_id,status,last_error_code,attempt_count,max_attempts,updated_at,platform_post_id,result")
+            .in_("status", ["STALE", "RETRY_PENDING"])
+            .order("updated_at", desc=False)
+            .limit(100)
+            .execute()
+        )
+        backlog_jobs = backlog_result.data or []
+        if backlog_jobs:
+            categories["stale_backlog"] = {
+                "count": len(backlog_jobs),
+                "recommended_action": (
+                    "Reconcile each job against provider receipts and canonical execution history. "
+                    "Do not replay publication when external outcome is uncertain."
+                ),
+                "job_ids": [
+                    str(job.get("job_id")) for job in backlog_jobs[:20]
+                    if job.get("job_id")
+                ],
+                "recovery_proposals": [],
+                "failure_samples": [
+                    {
+                        "job_id": job.get("job_id"),
+                        "last_error_code": job.get("last_error_code"),
+                        "failed_steps": [],
+                        "attempt_count": job.get("attempt_count"),
+                        "max_attempts": job.get("max_attempts"),
+                        "status": job.get("status"),
+                        "updated_at": job.get("updated_at"),
+                        "has_provider_post_id": bool(job.get("platform_post_id")),
+                        "has_publish_result": bool(
+                            isinstance(job.get("result"), dict)
+                            and any(key in job["result"] for key in (
+                                "publish_result", "publish_action", "platform_post_id",
+                                "action_execution_id",
+                            ))
+                        ),
+                    }
+                    for job in backlog_jobs[:20]
+                ],
+            }
         return {
             "status": "available",
             "total_failed_jobs_inspected": len(classified),
             "categories": categories,
+            "stale_backlog_count": len(backlog_jobs),
             "unclassified_count": categories.get("unclassified", {}).get("count", 0),
         }
 
