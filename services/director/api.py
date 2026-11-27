@@ -396,9 +396,9 @@ def create_app(director: Director):
         summary = value.get("summary")
         if isinstance(summary, str) and summary.strip():
             summary_text = summary.strip()[:2000]
-            summary_text = re.sub(r"(?i)\\bBearer\\s+[^\\s]+", "Bearer [redacted]", summary_text)
-            summary_text = re.sub(r"(?i)\\b(api[_-]?key|token|password|secret)\\s*[:=]\\s*[^\\s,;]+", r"\\1=[redacted]", summary_text)
-            summary_text = re.sub(r"https?://\\S+", "[external-reference]", summary_text, flags=re.IGNORECASE)
+            summary_text = re.sub(r"(?i)\bBearer\s+[^\s]+", "Bearer [redacted]", summary_text)
+            summary_text = re.sub(r"(?i)\b(api[_-]?key|token|password|secret)\s*[:=]\s*[^\s,;]+", r"\1=[redacted]", summary_text)
+            summary_text = re.sub(r"https?://\S+", "[external-reference]", summary_text, flags=re.IGNORECASE)
             result["summary"] = summary_text
         refs = _safe_evidence_refs(value.get("evidence_refs"))
         if refs:
