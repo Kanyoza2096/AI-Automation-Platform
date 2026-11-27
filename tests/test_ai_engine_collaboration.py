@@ -145,3 +145,61 @@ def test_collaboration_unavailable_consultation_is_not_a_negative_finding(monkey
     )
     assert consultations[0]["status"] == "unavailable"
     assert "not treated as a negative finding" in reply
+
+
+def test_director_structured_stages_use_gateway_supported_signature():
+    class StrictStructuredGateway:
+        async def complete_async_structured(
+            self, prompt, *, schema_hint, workspace_id, temperature,
+            max_tokens, required_keys, caller, response_schema,
+        ):
+            assert workspace_id == "workspace-a"
+            assert caller == "director"
+            assert response_schema["type"] == "object"
+            if "agreements" in required_keys:
+                data = {
+                    "agreements": [],
+                    "disagreements": [],
+                    "unresolved_questions": [],
+                    "limitations": [],
+                }
+            else:
+                data = {
+                    "headline": "Assessment complete",
+                    "recommendation": "Continue advisory validation.",
+                    "priority_actions": [],
+                    "supporting_engines": ["guardian", "ai_brain"],
+                    "risks": [],
+                    "unresolved_questions": [],
+                    "success_criteria": ["Both stages return validated structured data."],
+                    "constraints": ["Advisory only; no execution authority."],
+                }
+            return SimpleNamespace(
+                ok=True, data=data, provider="test-provider", model="test-model",
+                reason=None, finish_reason="stop", request_id="structured-test",
+            )
+
+    consultations = [
+        {
+            "engine": engine,
+            "status": "completed",
+            "consultation": f"{engine} advisory",
+            "sources": {
+                "partial": False,
+                "status": {f"{engine}_records": {"status": "available", "records": 1}},
+            },
+        }
+        for engine in ("guardian", "ai_brain")
+    ]
+    gateway = StrictStructuredGateway()
+
+    comparison = asyncio.run(ai_chat._compare_engine_evidence(
+        gateway, "workspace-a", "Assess readiness", consultations
+    ))
+    recommendation = asyncio.run(ai_chat._build_director_recommendation(
+        gateway, "workspace-a", "Assess readiness", consultations, comparison
+    ))
+
+    assert comparison["status"] == "available"
+    assert recommendation["status"] == "available"
+    assert recommendation["authority"] == "none"
