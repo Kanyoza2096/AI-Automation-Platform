@@ -61,7 +61,7 @@ def _fixture():
         for n in range(10):
             post_id = f"post-{hour}-{n}"
             published = f"2026-11-26T{hour:02d}:00:00+00:00"
-            history.append({"id": post_id, "facebook_post_id": f"fb-{post_id}", "published_at": published})
+            history.append({"id": post_id, "facebook_post_id": f"fb-{post_id}", "published_at": published, "workspace_id": "ws-a", "brand_id": "brand-a"})
             values = {9: (5, 1, 0), 10: (10, 2, 1), 11: (1, 0, 0)}[hour]
             metrics.append({
                 "post_id": post_id,
