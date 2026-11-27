@@ -1,0 +1,42 @@
+name: Escalation Consumer Focused Tests
+
+on:
+  pull_request:
+    paths:
+      - "services/workforce/consumers/escalation_consumer.py"
+      - "tests/test_escalation_consumer_dedup.py"
+      - ".github/workflows/escalation-consumer-focused-tests.yml"
+  push:
+    branches:
+      - staging
+    paths:
+      - "services/workforce/consumers/escalation_consumer.py"
+      - "tests/test_escalation_consumer_dedup.py"
+      - ".github/workflows/escalation-consumer-focused-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: escalation-consumer-focused-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  escalation-consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: \${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+      - name: Run escalation deduplication regressions
+        run: |
+          python -m pytest -q tests/test_escalation_consumer_dedup.py
+          python -m pytest -q tests/test_event_envelope_consumers.py
