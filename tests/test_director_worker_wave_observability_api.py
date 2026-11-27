@@ -10,9 +10,12 @@ def _app(monkeypatch, fake_store):
     monkeypatch.setenv("KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED", "1")
     from services.director import Director, create_app
     app = create_app(Director(supabase_client=None))
+    async def load_snapshot(**kwargs):
+        return SimpleNamespace(state_snapshot={})
+
     app.state.director_mission_runtime = SimpleNamespace(
         store=fake_store,
-        load_snapshot=lambda **kwargs: None,
+        load_snapshot=load_snapshot,
     )
 
     @app.middleware("http")
@@ -28,8 +31,9 @@ def _app(monkeypatch, fake_store):
 
 
 class FakeStore:
-    def __init__(self, wave):
+    def __init__(self, wave, stale=None):
         self.wave = wave
+        self.stale = stale or []
         self.calls = []
 
     async def list_worker_waves(self, **kwargs):
@@ -44,7 +48,7 @@ class FakeStore:
 
     async def assess_stale_worker_waves(self, **kwargs):
         self.calls.append(("assess", kwargs))
-        return []
+        return self.stale
 
 
 def _wave():
@@ -89,7 +93,7 @@ def test_worker_wave_index_is_read_only_and_sanitized(monkeypatch):
 
 
 def test_worker_wave_detail_hides_private_hashes_and_attempt_identity(monkeypatch):
-    fake = FakeStore(_wave())
+    fake = FakeStore(_wave(), stale=[{"wave_id": "wave-a", "recovery_classification": "outcome_unknown"}])
     client = TestClient(_app(monkeypatch, fake))
     response = client.get(
         "/missions/mission-a/orchestration/worker-waves/wave-a",
@@ -105,6 +109,8 @@ def test_worker_wave_detail_hides_private_hashes_and_attempt_identity(monkeypatc
     assert "attempt_id" not in agent
     assert "idempotency_key" not in payload
     assert payload["resource_limits"]["mission_agents_max"] == 8
+    assert payload["recovery_assessment"]["classification"] == "outcome_unknown"
+    assert payload["recovery_assessment"]["automatic_retry_permitted"] is False
     assert payload["external_action_authority_granted"] is False
 
 
