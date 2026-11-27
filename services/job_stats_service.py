@@ -519,7 +519,19 @@ class JobStatsService:
         # A malformed FAILED count must never trigger another query or escape
         # the fail-closed health response.
         failure_intelligence = None
-        if failed > 0:
+        retry_pending = status_counts.get("RETRY_PENDING", 0) or 0
+        try:
+            retry_pending = int(retry_pending)
+            if retry_pending < 0:
+                raise ValueError("negative retry_pending count")
+        except (TypeError, ValueError, OverflowError):
+            return {
+                "status": "unknown",
+                "error": "invalid_stats_payload: malformed RETRY_PENDING count",
+                "stats": None,
+                "reason": "job statistics were returned but could not be interpreted safely",
+            }
+        if failed > 0 or stale > 0 or retry_pending > 0:
             try:
                 failure_intelligence = self.get_failure_intelligence()
             except Exception as exc:
@@ -535,7 +547,7 @@ class JobStatsService:
             failed,
             failure_intelligence,
             stale=stale,
-            retry_pending=int(status_counts.get("RETRY_PENDING", 0) or 0),
+            retry_pending=retry_pending,
             oldest_active_minutes=oldest_minutes,
         )
 
