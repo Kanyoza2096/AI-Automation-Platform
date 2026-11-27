@@ -123,15 +123,56 @@ class EngagementByHourDetector(Detector):
             try:
                 posts_resp = (
                     supabase.table("post_history")
-                    .select("id, published_at, engagement_likes, engagement_comments, engagement_shares")
+                    .select("id, facebook_post_id, published_at")
                     .eq("workspace_id", workspace_id)
                     .eq("brand_id", brand_id)
                     .gte("published_at", iso(since))
                     .execute()
                 )
-                posts = posts_resp.data or []
-            except Exception:
+                history_posts = posts_resp.data or []
+            except Exception as exc:
+                log.warning("engagement detector: post-history query failed: %s", type(exc).__name__)
                 continue
+
+            if len(history_posts) < 30:
+                continue
+
+            try:
+                metrics_resp = (
+                    supabase.table("post_engagement")
+                    .select("post_id, facebook_post_id, likes, comments, shares, fetched_at")
+                    .eq("workspace_id", workspace_id)
+                    .eq("brand_id", brand_id)
+                    .gte("post_created_at", iso(since))
+                    .order("fetched_at", desc=True)
+                    .execute()
+                )
+                metric_rows = metrics_resp.data or []
+            except Exception as exc:
+                log.warning("engagement detector: post-engagement query failed: %s", type(exc).__name__)
+                continue
+
+            # Keep the newest fetched snapshot per local/platform post identity.
+            metrics_by_key: Dict[str, dict] = {}
+            for metric in metric_rows:
+                for key in (metric.get("post_id"), metric.get("facebook_post_id")):
+                    if key and str(key) not in metrics_by_key:
+                        metrics_by_key[str(key)] = metric
+
+            posts = []
+            for history_post in history_posts:
+                metric = (
+                    metrics_by_key.get(str(history_post.get("id") or ""))
+                    or metrics_by_key.get(str(history_post.get("facebook_post_id") or ""))
+                )
+                if not metric:
+                    continue
+                posts.append({
+                    **history_post,
+                    "engagement_likes": metric.get("likes"),
+                    "engagement_comments": metric.get("comments"),
+                    "engagement_shares": metric.get("shares"),
+                })
 
             if len(posts) < 30:
                 continue
