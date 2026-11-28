@@ -670,7 +670,11 @@ class GenerateContentStep(Step):
         if supplied_caption is None:
             if normalized_quality_reason:
                 repair_reason = normalized_quality_reason
-            elif candidate_caption.strip() and _caption_ends_with_question(candidate_caption):
+            elif (
+                candidate_caption.strip()
+                and result.get("publishable") is not False
+                and _caption_ends_with_question(candidate_caption)
+            ):
                 repair_reason = (
                     "professional_post_closure: the final sentence must be a "
                     "complete declarative or exclamatory statement, never a question"
