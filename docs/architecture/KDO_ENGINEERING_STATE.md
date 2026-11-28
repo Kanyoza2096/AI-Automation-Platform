@@ -21,7 +21,18 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Initial handoff snapshot. Re-verify repository, PRs, deployment and production state before acting; this document is not a live health feed.
+- **State confidence:** Re-verified against GitHub source/PR metadata for this session; this is still not a live runtime-health assertion.
+
+### 1A. Current repository and collaboration evidence (2026-11-28)
+- `staging` HEAD: `ae6b35b07373f074990ee4d9401f57029d301061`.
+- Agent D's previous registration PR #442 is open/draft, two commits ahead and six behind `staging`; GitHub reports it non-mergeable. Its docs-only branch is being replaced by a clean assessment branch based on the current `staging` head.
+- Agent B's PR #441 is open/draft and explicitly blocked on Phase 0. PR #419 is still open/unmerged and covers durable worker-wave/runtime work; do not infer it has been promoted to `staging` or deployed.
+- Collaboration PRs #277, #278 and #279 are merged; structured-collaboration fixes #430, #431 and #437 are also merged. These provide bounded follow-ups, evidence comparison/recommendation and structured-output safeguards, but they do not prove the Phase 0 acceptance gate.
+- Source inspection on `staging` confirms the legacy `ai_chat.py` collaboration store/path and the separate durable mission event path. The mission path already has correlated question/answer events, bounded rounds, handoff state, evidence references and disagreement state, with workspace-authenticated API routes and focused tests.
+- Phase 0 readiness is inconsistent across shared documents: the active work register lists `KDO-P0-001` as NOT STARTED, while this file's gate tracker says IN PROGRESS / NOT RE-VERIFIED. Agent A must reconcile the authoritative status and publish evidence before downstream implementation.
+- Agent B and Agent C are designated owners but the active work register still lists their Phase 1 and Phase 4 tasks as NOT STARTED. No explicit A/B/C interface agreement is evidenced in the inspected PR/branch artifacts.
+- No Phase 3 runtime change or test execution was performed in this assessment. A non-overlapping implementation slice is not yet confirmed; cross-path convergence touches A/B, message/disagreement contracts touch B, and timeout/recovery touches B/C.
+
 
 ## 2. Current task checklist
 
@@ -69,9 +80,17 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
+| 2026-11-28 | Phase 3 collaboration baseline and dependency gate | Agent D assessment branch / PR pending | Read-only source and PR inspection; no tests executed and no runtime changes | Assessment in progress; implementation blocked pending A/B/C coordination and Phase 0/1/2/4 readiness |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
 ## 5. Active work snapshot
+
+- **KDO-P3-001 — Phase 3 collaboration:** Agent D (ChatGPT), IN PROGRESS for read-only assessment only; runtime implementation is BLOCKED pending Phase 0 readiness and explicit A/B/C interface coordination. Current branch: `agent-d/phase3-collaboration-assessment-current`. The canonical mission event journal and legacy Director collaboration path are both present, but end-to-end convergence is not established.
+- **Phase 0 discrepancy:** active work register says `KDO-P0-001` is NOT STARTED; this state file says the gate is IN PROGRESS / NOT RE-VERIFIED. Agent A must reconcile.
+- **Agent B boundary:** PR #441 is open/draft and blocked on Phase 0; PR #419 remains open/unmerged with worker-wave/runtime scope. Agent D will not modify mission state machine/runtime/store or worker-wave contracts until Agent B confirms the boundary.
+- **Agent C boundary:** Phase 4 task remains NOT STARTED in the active register; no Agent C branch/contract confirmation was found. Agent D will not modify timeout/recovery/handoff failure semantics until Agent C confirms the interface.
+
+
 
 The active work register is authoritative for ownership. If no owner is recorded there, do not assume a task is unclaimed until checking open PRs/issues and recent commits.
 
@@ -80,12 +99,13 @@ The active work register is authoritative for ownership. If no owner is recorded
 | Item | Severity | Evidence | Owner | Next action | Status |
 |---|---|---|---|---|---|
 | Uncertain consultation dispatch / reconciliation | High | Previously reported by project owner; reproduce and inspect current implementation | Unassigned | Trace transaction and reconcile before retry | Needs verification |
-| Swarm runtime readiness | High | Earlier durable runtime work existed in PR #419; current merge/deploy status unknown | Unassigned | Reconcile PR, branch and deployed commit | Needs verification |
+| Swarm runtime readiness / Phase 1 overlap | High | PR #419 remains open/unmerged; PR #441 is open/draft and explicitly blocked on Phase 0 | Agent B | Confirm Phase 0 gate, reconcile #419 and publish the Phase 1 contract boundary before Agent D edits mission runtime | Blocked / needs verification |
+| Phase 3 implementation readiness | High | Mission and legacy collaboration paths are separate; no A/B/C interface sign-off or dependency-ready evidence is recorded | Agent D with Agents A/B/C | Keep read-only; obtain P0 reconciliation and explicit message/evidence/timeout contract agreement before implementation | Blocked |
 | Mission Control acceptance | Medium | Roadmap requires six user-visible capabilities and separate admission transition | Unassigned | Verify actual UI against Phase 7 checklist | Not established |
 
 ## 7. Current handoff / next action
 
-**Next action:** perform a read-only audit of the current `staging` branch, open PRs and deployed service to establish the exact state of Phase 0 and related dependencies. Then claim one bounded P0 task in `KDO_ACTIVE_WORK_REGISTER.md`.
+**Next action:** Agent A must reconcile the Phase 0 register/state discrepancy and publish the consultation-reliability gate evidence. Agent B and Agent C must confirm the mission/message and timeout/recovery interface boundaries. Agent D continues the Phase 3 source/test matrix but must not implement shared runtime contracts until those dependency and coordination gates are evidenced.
 
 **Do not:** repeat an uncertain dispatch without reconciliation; mark a phase complete without evidence; modify production data, secrets, security settings, publishing schedules or brand status without explicit authorization.
 
