@@ -34,7 +34,7 @@
 
 - Phase 0 readiness is inconsistent across shared documents: the active work register lists `KDO-P0-001` as NOT STARTED, while this file's gate tracker says IN PROGRESS / NOT RE-VERIFIED. No Agent A-labelled current branch or active Agent A-owned readiness PR was identified. The historical `director-live-consultation-progress` branch is 2 commits ahead / 780 behind `staging` and linked to merged PR #276; it is not current readiness evidence. Agent A must reconcile the authoritative status and publish evidence before downstream implementation.
 - Agent B and Agent C are designated owners but the active work register still lists their Phase 1 and Phase 4 tasks as NOT STARTED. No explicit A/B/C interface agreement is evidenced in the inspected PR/branch artifacts.
-- No Phase 3 runtime change or test execution was performed in this assessment. The Vercel status check on an earlier PR #443 head reported failure; the latest head's Vercel check is pending at final verification. The cause of the earlier failure was not diagnosed, and neither status is treated as an automated test result. A non-overlapping implementation slice is not yet confirmed; cross-path convergence touches A/B, message/disagreement contracts touch B, and timeout/recovery touches B/C.
+- No Phase 3 runtime change or test execution was performed in this assessment. The Vercel status check is an external preview check; its status can change as the PR head advances. No preview failure cause is diagnosed here, and this check is not treated as an automated test result. A non-overlapping implementation slice is not yet confirmed; cross-path convergence touches A/B, message/disagreement contracts touch B, and timeout/recovery touches B/C.
 
 
 ## 2. Current task checklist
