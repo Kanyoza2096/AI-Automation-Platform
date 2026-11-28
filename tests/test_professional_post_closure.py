@@ -3,7 +3,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from workflows.post_workflow import ValidateContentStep, _caption_ends_with_question
+from workflows.post_workflow import (
+    GenerateContentStep,
+    ValidateContentStep,
+    _caption_ends_with_question,
+)
 
 
 @pytest.mark.parametrize(
@@ -55,3 +59,14 @@ def test_validate_content_blocks_question_ending_before_other_review():
             "content_result": {},
         }))
     assert validator.calls == 0
+
+
+def test_compliance_repair_prompt_explicitly_repairs_question_closure():
+    prompt = GenerateContentStep._build_compliance_repair_prompt(
+        "Base prompt with professional closure policy.",
+        "A useful post. What would you choose?",
+        "professional_post_closure: final sentence must not be a question",
+    )
+    assert "final sentence must not be a question" in prompt
+    assert "questions may remain naturally in the body" in prompt
+    assert "A useful post. What would you choose?" in prompt
