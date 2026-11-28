@@ -1,0 +1,196 @@
+# KDO Swarm Mission — Roadmap to the Final Architecture
+
+**Status:** Authoritative architecture direction  
+**Repository:** Kanyoza2096/AI-Automation-Platform  
+**Last established roadmap:** 2026-11-28  
+**Change control:** Update only through an explicit, reviewed roadmap change.
+
+## 1. Mission
+
+Evolve Kanyoza Digital Organism (KDO) incrementally into a governed, adaptive, resilient, traceable and budget-conscious AI operating system. This is an evolution of existing KDO infrastructure—not a rewrite or replacement.
+
+The system must coordinate intelligence, agents, native engines, connected tools and organisations while preserving clear boundaries between reasoning, recommendation, authorization and execution.
+
+## 2. Target architecture
+
+Organisational Goals & Requests  
+→ Intelligence & Context  
+→ AI Brain  
+→ Director Orchestration  
+→ Adaptive Swarm Runtime  
+→ Agent & Task Execution  
+→ Native Engines & Connected Tools  
+→ Evidence, Outcomes & Telemetry  
+→ OODA feedback to Intelligence and Director
+
+**Governance & Mission Admission** gate authorised execution. **Resource & Policy Control** apply across the lifecycle.
+
+### Component responsibilities
+
+- **Intelligence & Context:** organisation knowledge, workspace context, authoritative observations and evidence retrieval.
+- **AI Brain:** reason, analyse, decompose objectives, assess complexity and propose strategies. Intelligence does not confer execution authority.
+- **Director:** coordinate consultations, engines and agents; manage collaboration; compare evidence; synthesize recommendations. Director coordination does not bypass engine-native capabilities or governance.
+- **Adaptive Swarm Runtime:** mission/task lifecycle, task graphs, dependencies, assignment, ownership, bounded concurrency, leases, persistence, cancellation and recovery.
+- **Agents:** bounded specialist workers with explicit roles, task ownership, scoped context and traceable outputs.
+- **Native Engines & Connected Tools:** retain specialised execution capabilities; expose clear contracts and evidence to orchestration.
+- **Governance & Mission Admission:** permissions, policies, approvals, risk controls, audit, scope, expiry and revocation. Recommendation and admission are separate steps.
+- **Resource & Policy Control:** budgets, quotas, provider routing, concurrency, context limits, retry budgets and stop conditions.
+- **Evidence, Outcomes & Telemetry:** provenance, task events, observations, outputs, errors, costs, outcomes and uncertainty.
+- **OODA:** observe, orient, decide and act through verified operational feedback. Learning must not silently alter governance or authority.
+
+## 3. Ten implementation phases and acceptance gates
+
+### Phase 0 — Stabilise the intelligence foundation
+- [ ] Structured, schema-validated consultation outputs.
+- [ ] Reconcile uncertain dispatch outcomes before any retry; preserve idempotency.
+- [ ] Persist consultation results and transaction identity.
+- [ ] Coordinate AI Brain, OODA and Content Engine consultations with explicit progress.
+- [ ] Workspace-scoped context retrieval and evidence.
+- [ ] Distinguish successful zero-record observations from failed/unavailable observations.
+- [ ] Publish authoritative statuses: completed, failed, uncertain, partial, skipped and not established as appropriate.
+- [ ] Classify evidence as verified, inferred, unknown or contradicted.
+- [ ] Attach provenance to recommendations and outputs.
+
+**Gate:** persisted results; completion distinct from failure; idempotent reconciliation; evidence classification; recommendations with provenance. Do not advance on a UI-only success signal.
+
+### Phase 1 — Swarm Runtime foundation
+- [ ] Canonical mission and task models with stable identifiers.
+- [ ] Agent and mission lifecycle state machines.
+- [ ] Dependencies, assignment, ownership and bounded concurrency.
+- [ ] Integrate existing native engines through explicit contracts.
+- [ ] Persist state across process restarts.
+- [ ] Prevent duplicate execution and reconcile leases/worker restarts.
+- [ ] Derive mission state from task outcomes, not optimistic assumptions.
+
+**Gate:** tasks have identity, status, owner and evidence; dependencies are enforced; independent task tracking and restart persistence work; duplicate execution is controlled; mission state reflects actual outcomes.
+
+### Phase 2 — Adaptive swarm sizing
+- [ ] Assess complexity, independent subproblems, dependencies, evidence needs and risk.
+- [ ] Consider marginal value of another agent and available resources.
+- [ ] Decompose work and select specialist roles.
+- [ ] Spawn agents conditionally; avoid unnecessary swarms for simple work.
+- [ ] Enforce maximum swarm size, depth, concurrency and budgets.
+- [ ] Detect overlapping/duplicated assignments.
+- [ ] Record why the selected swarm size and roles are justified.
+- [ ] Stop or shrink the swarm when additional agents no longer add value.
+
+**Gate:** simple tasks remain simple; complex tasks expand when justified; roles are distinct; duplication is detected; bounds and rationale are visible.
+
+### Phase 3 — Engine and agent collaboration
+- [ ] Structured agent-to-agent and engine-to-engine messages.
+- [ ] Director-managed coordination, follow-up questions and handoffs.
+- [ ] Shared, workspace-scoped evidence/context exchange.
+- [ ] Evidence-gap follow-ups and clarification loops.
+- [ ] Detect and surface agreement, disagreement and contradictions.
+- [ ] Preserve provenance for messages, claims and synthesis.
+- [ ] Prevent duplicated work and uncontrolled communication loops.
+
+**Gate:** relevant exchanges and follow-ups are traceable; evidence gaps trigger useful questions; duplication is controlled; contradictions are surfaced; workspace isolation is preserved.
+
+### Phase 4 — Failure recovery and evidence-aware degradation
+- [ ] Classify transient, permanent, policy, timeout, provider, dependency and uncertain failures.
+- [ ] Bound retries by count, time and budget; use backoff where appropriate.
+- [ ] Support timeout, cancellation, lease expiry and safe recovery.
+- [ ] Retain successful specialist results when other agents fail.
+- [ ] Synthesize partial results only with explicit completeness and confidence limits.
+- [ ] Track mission health as Healthy, Degraded, Failed or Unestablished.
+- [ ] Block readiness when critical evidence is missing.
+- [ ] Make recovery idempotent and observable.
+
+**Gate:** retries are bounded; exhaustion is explicit; successful evidence survives partial failure; gaps are disclosed; safe partial synthesis works; critical gaps block readiness.
+
+### Phase 5 — Resource and cost intelligence
+- [ ] Measure tokens/provider usage and cost per task, mission and workspace where available.
+- [ ] Enforce per-mission and per-workspace budgets.
+- [ ] Apply provider quotas, concurrency and routing policies.
+- [ ] Use context minimisation and evidence reuse/cache safely.
+- [ ] Make spawning and fallback decisions budget-aware.
+- [ ] Stop or seek approval on budget exhaustion.
+- [ ] Expose resource use and cost rationale.
+
+**Gate:** budgets are enforceable and measurable; agent count is bounded; fallback is controlled; exhaustion stops safely; cost strategy is observable.
+
+### Phase 6 — Governance and mission admission
+- [ ] Enforce workspace authority and tenant boundaries.
+- [ ] Scope agent and tool permissions to task and purpose.
+- [ ] Separate Director recommendations from strategic-plan approval and mission admission.
+- [ ] Require approvals for sensitive/high-impact actions.
+- [ ] Audit authorization, approvals, decisions and execution.
+- [ ] Support approval expiry and effective revocation.
+- [ ] Ensure no agent, engine or Director path bypasses Action Kernel/governance.
+
+**Gate:** no bypass; approvals are scoped and auditable; sensitive actions require appropriate authorization; revocation is effective; execution boundaries are enforced.
+
+### Phase 7 — Mission Control observability
+- [ ] Mission objective, status and lifecycle.
+- [ ] Agent roster and dynamically spawned agents.
+- [ ] Task graph, dependencies, ownership and progress.
+- [ ] Visual collaboration execution timeline.
+- [ ] Live consultation progress for each engine.
+- [ ] Engine-to-engine and agent-to-agent follow-up visibility.
+- [ ] Evidence comparison, agreement and disagreement detection.
+- [ ] Retry/recovery history, resources and failure explanations.
+- [ ] Director consolidated recommendation.
+- [ ] Separate governed transition from recommendation to strategic plan and mission admission.
+
+**Gate:** UI reflects persisted authoritative state; failed/retried work is inspectable; health is truthful; evidence and recommendations are traceable; admission remains a distinct governed action. Collaboration remains advisory unless separately admitted.
+
+### Phase 8 — OODA adaptation and learning
+- [ ] Evaluate outcomes against objectives.
+- [ ] Learn from verified signals, not unverified claims.
+- [ ] Detect recurring failure patterns and resource inefficiencies.
+- [ ] Improve strategy, decomposition and priorities using evidence.
+- [ ] Incorporate explicit human feedback.
+- [ ] Trace every adaptation to supporting evidence.
+- [ ] Prevent learning from silently changing permissions, policies or authority.
+
+**Gate:** outcome evaluation exists; learning uses verified outcomes; adaptations are traceable; governance cannot be silently changed.
+
+### Phase 9 — Ecosystem scale
+- [ ] Multi-organisation orchestration with strict tenant isolation.
+- [ ] Organisation-specific policies and resource boundaries.
+- [ ] Explicit authorization for cross-organisation coordination.
+- [ ] Distributed coordination and audit.
+- [ ] Enterprise agent and integration capability monitoring.
+- [ ] Ecosystem-wide health and failure visibility.
+- [ ] Scale without weakening governance or evidence requirements.
+
+**Gate:** isolation, explicit authorization, auditability, distributed coordination, policy boundaries and observable ecosystem health are demonstrated.
+
+## 4. Priority order
+
+| Priority | Focus | Dependency |
+|---|---|---|
+| P0 | Collaboration and consultation reliability | Phase 0 |
+| P1 | Durable Swarm Runtime | Phase 1 |
+| P2 | Adaptive swarm sizing | Phase 2 |
+| P3 | Engine/agent collaboration | Phase 3 |
+| P4 | Resilience and partial failure | Phase 4 |
+| P5 | Resource/cost intelligence | Phase 5 |
+| P6 | Governance and admission | Phase 6 |
+| P7 | Mission Control observability | Phase 7 |
+| P8 | OODA adaptation | Phase 8 |
+| P9 | Ecosystem scale | Phase 9 |
+
+Prioritize dependency gates over visually impressive features. A phase is not complete until its acceptance gate is evidenced.
+
+## 5. Permanent architecture rules
+
+1. Intelligence is not authority.
+2. Director coordinates; native engines retain their specialised execution capabilities.
+3. Spawn agents only when justified by task complexity and value.
+4. Every mission/task must have traceable identity and lifecycle.
+5. Distinguish evidence, inference, unknown and contradiction.
+6. Partial failure is a first-class outcome; never assume all agents succeed.
+7. Enforce budgets, concurrency and stopping conditions.
+8. Recommendation, strategic planning, admission and execution are separate governed transitions.
+9. Learning is evidence-based and cannot silently change governance.
+10. Preserve tenant/workspace boundaries and auditability.
+11. Evolve existing infrastructure incrementally; do not rebuild working systems without an explicit architectural decision.
+12. Never claim completion, tests, deployment or production verification without evidence.
+
+## 6. Delivery method
+
+For each milestone: inspect existing implementation → identify gap → define narrow task → claim ownership → implement incrementally → run focused and regression tests → review diff/security/governance → merge through the agreed branch workflow → verify deployment and runtime evidence → update engineering state and checklist.
+
+If a gate fails, record the blocker and evidence, fix the dependency, and do not mark the phase complete. The roadmap defines the destination; the engineering state file defines current reality.
