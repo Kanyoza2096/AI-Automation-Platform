@@ -58,7 +58,11 @@ guides, custom prompts, retrieved passages, examples, and topic instructions.
    material. A technical concept from a retrieved reference may itself
    support a conceptual explanation; numerical or empirical claims require
    a verified knowledge-base source with a stable source ID.
-5. KEEP THE OUTPUT CONTRACT. Return only the requested caption or JSON
+5. PROFESSIONAL POST CLOSURE. Every post must end with a complete,
+   purposeful statement, relevant takeaway, or appropriate call to action.
+   The final sentence must not be a question. Do not use generic engagement
+   bait or force a call to action where it does not fit.
+6. KEEP THE OUTPUT CONTRACT. Return only the requested caption or JSON
    shape. Do not include this checklist or compliance commentary.
 
 Before returning, silently scan the entire caption—including quotations,
@@ -151,17 +155,17 @@ preference. Sentences may vary in length; fragments are allowed.
 Avoid corporate verbs ("leverage", "optimize", "deploy", "enable",
 "scale") unless the topic is literally about those operations.
 
-8. CLOSE WITH A SPECIFIC QUESTION.
-The post must close with a specific question directed at the reader
-that invites a real reply — not rhetorical, not "What do you think?",
-not "Let me know your thoughts!", not a summary of the point. The
-question should be one the reader has an actual opinion about, based
-on their own experience. Forbidden closes:
-  - "What do you think?" (too generic)
-  - "Let me know your thoughts!" (says nothing)
-  - "Follow for more content like this."
-  - "Next step is to..." (fabricated case-study close)
-  - Any sentence that sounds like a summary of the post.
+8. PROFESSIONAL CLOSURE — NO QUESTION ENDINGS.
+End with a complete, purposeful statement that reinforces the post's
+central point. Choose the most suitable close for the content:
+  - Educational: a practical takeaway the reader can apply.
+  - Business: a credible value proposition or relevant call to action.
+  - Inspirational: a meaningful concluding statement.
+  - Informational: the key implication or concise conclusion.
+  - Promotional: a clear, appropriate invitation to explore the offer.
+Never make the final sentence a question. Avoid generic engagement bait,
+forced calls to action, abrupt endings, and repetitive closing formulas.
+Questions may appear naturally earlier in the post when useful.
 
 9. EMOJI, IF USED, MUST BE SPECIFIC.
 An emoji may appear only when it carries meaning — it points at the
@@ -280,9 +284,8 @@ PLATFORM CONTRACT — Facebook.
   carry the hook because Facebook truncates at ~250 characters behind
   "See more".
 - Opening: the first line is the hook. Make it count.
-- Closing: the consequence of the point, FOLLOWED BY a specific
-  question directed at the reader that invites a real reply. Not
-  rhetorical. Not "What do you think?".
+- Closing: a purposeful concluding statement or relevant call to action.
+  The final sentence must not be a question.
 - Hashtags: the publishing layer appends 1-3 brand hashtags
   automatically. Do not produce hashtags yourself.
 - Emoji: occasional, meaningful.
@@ -306,8 +309,8 @@ PLATFORM CONTRACT — LinkedIn.
   each. No headers, no bold section titles.
 - Opening: the first two lines appear in the preview. They must carry
   the hook. Do not use the first line as a warm-up.
-- Closing: the consequence of the point, FOLLOWED BY a specific
-  question directed at the reader that invites a real reply.
+- Closing: a clear professional conclusion or relevant call to action.
+  The final sentence must not be a question.
 - Hashtags: the publishing layer appends 3-5 brand hashtags
   automatically. Do not produce hashtags yourself.
 - Emoji: at most one per 100 words, only when meaningful.
@@ -330,8 +333,8 @@ PLATFORM CONTRACT — Twitter / X.
 - Length: 240 characters max per tweet. If the idea needs more, thread.
 - Structure: one idea per tweet. Do not use "1/14" notation.
 - Opening: the first tweet must stand alone as a claim or a question.
-- Closing: the last tweet lands the consequence or asks a specific
-  question.
+- Closing: the last tweet lands a clear consequence or memorable claim.
+  The final sentence must not be a question.
 - Hashtags: the publishing layer appends 1-2 brand hashtags.
   Do not produce hashtags yourself.
 - Emoji: 0-1 per tweet, only when meaningful.
@@ -354,8 +357,8 @@ PLATFORM CONTRACT — Instagram.
 - Structure: line breaks between thoughts. The first 125 characters
   are the preview.
 - Opening: the first line is the entire visible preview.
-- Closing: the consequence of the point, FOLLOWED BY a specific
-  question.
+- Closing: a meaningful concluding statement or relevant call to action.
+  The final sentence must not be a question.
 - Hashtags: the publishing layer appends brand + topic hashtags
   automatically, up to 30 for this platform. Do not produce hashtags
   yourself.
@@ -401,7 +404,7 @@ PLATFORM CONTRACT — Blog / long-form.
 - Structure: sections flow into each other, one argument per section.
   Headers must carry information ("The 340ms threshold" not "Section 2").
 - Opening: a hook in the first paragraph. Do not summarize the post.
-- Closing: a specific question or a clear offer.
+- Closing: a clear conclusion or relevant offer. Never end with a question.
 - Emoji: usually none.
 """.strip(),
     )
@@ -558,8 +561,9 @@ LENGTH BUDGET:
   study, a project, or a named tool that is not in the passages,
   write the shorter version. A grounded 100-word caption beats a
   fabricated 200-word one.
-- The caption MUST end at a sentence boundary (period, question mark,
-  or exclamation point). Do not end mid-sentence or with an ellipsis.
+- The caption MUST end with a complete declarative or exclamatory
+  sentence (period or exclamation point). Never end with a question mark
+  or ellipsis.
 
 STRUCTURE:
 - Target {spec.min_paragraphs}-{spec.max_paragraphs} paragraphs.
@@ -593,7 +597,7 @@ Shape:
 - Open with the specific fact, claim, or observation. Not a definition.
   Not a general truth. Not a warm-up.
 - One idea, developed. Not a survey. Not two sides of a debate.
-- End with the consequence, then a specific question for the reader.
+- End with a purposeful statement, practical takeaway, or relevant call to action. Never end with a question.
 
 Voice:
 - Third person. No "I", no "we", no "our".
