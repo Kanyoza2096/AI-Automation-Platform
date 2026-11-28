@@ -1,5 +1,31 @@
 # KDO Swarm Mission — Roadmap to the Final Architecture
 
+## Permanent strategic constitution — final destination
+
+**KDO's final architecture is fixed as a Universal Digital Organism.** Kanyoza Digital Organism is a universal, intelligent, adaptive and governed Digital Organism capable of understanding, managing, coordinating and continuously improving almost any type of organisation or complex operation.
+
+This is the permanent architectural destination for KDO. It is not a temporary product experiment or a roadmap option. Every human contributor, AI agent, subsystem and future implementation must align with it.
+
+- **Initial commercial entry point:** businesses and organisations.
+- **Long-term scope:** adapt to almost any organisational environment and complex operation.
+- **Future ecosystem:** allow developers and organisations to build and operate their own governed digital organisms on KDO architecture.
+- **Core differentiator:** persistent organisational intelligence, specialised coordinated agents and native engines, governed operational execution, continuous awareness, evidence-based adaptation and measurable outcomes—not merely multi-agent chat.
+
+The universal core must remain sector- and organisation-neutral. Each organisation supplies its own identity, goals, knowledge, memory, policies, agents, workflows, resources and performance measures through bounded configuration and specialised domain/sector capabilities. The organism metaphor does not authorize uncontrolled autonomy or duplicate execution authorities.
+
+**Architecture change control:** no agent may redefine, replace, narrow or independently fork this final destination. Agents may propose technical improvements that preserve it. A material change to the final architecture requires explicit approval from the project owner and a reviewed update to this constitution and all dependent documents. Ordinary implementation details, phase sequencing and acceptance checklists may evolve without changing the destination.
+
+
+## Permanent destination and product evolution
+
+The ten engineering phases below are the implementation path to the final architecture; they do not redefine or replace it.
+
+- **Stage 1 — Organisational intelligence:** establish reliable context, reasoning, orchestration, durable missions, governed execution and measurable operational outcomes. This is the current engineering and initial commercial focus.
+- **Stage 2 — Universal adaptability:** support different organisational identities, objectives, policies, knowledge, specialist capabilities, workflows and operating environments through reusable configuration and sector-neutral core contracts.
+- **Stage 3 — Digital organism ecosystem:** provide governed extension and developer capabilities so other organisations and developers can create and operate their own digital organisms on the KDO platform.
+
+All three stages serve the same fixed final architecture. Do not build a business-only core or a chatbot-only product.
+
 **Status:** Authoritative architecture direction  
 **Repository:** Kanyoza2096/AI-Automation-Platform  
 **Last established roadmap:** 2026-11-28  
