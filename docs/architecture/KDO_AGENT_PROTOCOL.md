@@ -1,5 +1,23 @@
 # KDO Multi-Agent Engineering Protocol
 
+## 0. Mandatory adherence to KDO's permanent final architecture
+
+KDO's fixed final destination is the **Universal Digital Organism**: a universal, intelligent, adaptive and governed Digital Organism capable of understanding, managing, coordinating and continuously improving almost any type of organisation or complex operation.
+
+Every agent must treat `README.md`, `docs/architecture/KDO_CANONICAL_ARCHITECTURE.md` and `docs/architecture/KDO_SWARM_MISSION_ROADMAP.md` as the governing architectural direction. The destination is not open for independent redesign by agents.
+
+- Do not redefine KDO as only a chatbot, agent marketplace, social-publishing tool or business-only automation product.
+- Build a sector- and organisation-neutral core with bounded organisation profiles and specialised domain/sector capabilities.
+- Preserve persistent organisational context, intelligence, Director coordination, adaptive swarm runtime, native engines, governed execution, evidence, telemetry, OODA adaptation and measurable outcomes.
+- Treat businesses and organisations as the initial commercial entry point; preserve the universal long-term scope and future developer/organisation ecosystem.
+- Technical proposals may improve how the architecture is implemented, but must preserve its identity, invariants and final destination.
+- A material change to the final architecture requires explicit project-owner approval and a reviewed update to the governing documents. No agent may unilaterally change it.
+- If an assigned task conflicts with this constitution, stop and report the conflict to the coordinating Director; do not silently reinterpret the architecture.
+
+**Coordination model:** Agent A is the Phase 0 engineering owner and coordinating Director/supervisor for Agents B–E. Agent A tracks submitted progress and evidence, coordinates dependencies and overlap, and synchronizes shared documentation. Each specialist remains responsible for reporting its own work. Coordination is not a claim of continuous autonomous monitoring; progress must be supported by agent reports, repository evidence, tests and runtime verification.
+
+**Designated specialist responsibilities:** Agent A — Phase 0 intelligence/consultation reliability and overall coordination; Agent B — Phase 1 Swarm Runtime/task lifecycle; Agent C — Phase 4 failure recovery/evidence-aware degradation; Agent D — Phase 3 engine/agent collaboration; Agent E — Phase 6 governance/mission admission. Designation does not imply an agent has accepted, started or completed a task; status must be recorded truthfully in the active work register.
+
 **Applies to:** every AI agent, coding agent, engineer and engineering conversation contributing to KDO.
 
 ## 1. Mandatory onboarding
