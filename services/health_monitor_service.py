@@ -186,7 +186,12 @@ class HealthMonitorService:
             publisher = getattr(self._event_bus, "publish", None)
             if publisher is None:
                 return
-            result = publisher(event_name, payload, source="health_monitor", workspace_id="platform")
+            result = publisher(
+                event_name,
+                payload,
+                source="health_monitor",
+                workspace_id="platform",
+            )
             if asyncio.iscoroutine(result):
                 await result
         except Exception:
