@@ -64,6 +64,9 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 ## 5. Active work snapshot
 
+- **KDO-P3-D-001 — Phase 3 collaboration audit/interface coordination:** Agent D (ChatGPT), IN PROGRESS; assessment branch `agent-d/phase3-collaboration-assessment`. Ownership registered in the Agent D branch of `docs/architecture/KDO_ACTIVE_WORK_REGISTER.md`; no runtime implementation or tests claimed. Read-only inspection confirms existing mission journal question/answer/handoff/evidence/disagreement state, Director runtime methods and question/answer API routes, alongside a separate legacy `ai_chat.py` collaboration flow. Remaining work: finish source-backed capability/test matrix, coordinate contracts with Agents A/B/C, and identify the smallest non-duplicative implementation slice. Phase 0 dependency remains IN PROGRESS / NOT RE-VERIFIED; Agent B's Phase 1 remains blocked on that gate.
+
+
 The active work register is authoritative for ownership. If no owner is recorded there, do not assume a task is unclaimed until checking open PRs/issues and recent commits.
 
 ## 6. Risks and blockers
