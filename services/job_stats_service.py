@@ -132,6 +132,8 @@ class JobStatsService:
     HEALTH_DEGRADED_FAILED = 10
     HEALTH_UNHEALTHY_STALE = 20
     HEALTH_UNHEALTHY_FAILED = 50
+    HEALTH_DEGRADED_RETRY_PENDING = 5
+    HEALTH_UNHEALTHY_RETRY_PENDING = 20
     # A single active job older than 6 hours is worth operator attention;
     # the 24-hour boundary remains the severe/unhealthy threshold.
     HEALTH_DEGRADED_OLDEST_MINUTES = 6 * 60
@@ -554,6 +556,7 @@ class JobStatsService:
         if (
             stale >= self.HEALTH_UNHEALTHY_STALE
             or failed >= self.HEALTH_UNHEALTHY_FAILED
+            or retry_pending >= self.HEALTH_UNHEALTHY_RETRY_PENDING
             or stuck_too_long
         ):
             return {
@@ -561,7 +564,7 @@ class JobStatsService:
                 "stats": stats,
                 **({"failure_intelligence": failure_intelligence} if failure_intelligence is not None else {}),
                 "reason": (
-                    f"job backlog: stale={stale} failed={failed} "
+                    f"job backlog: stale={stale} failed={failed} retry_pending={retry_pending} "
                     f"active={active_jobs} "
                     f"oldest_active_minutes={oldest_minutes:.0f}"
                 ),
@@ -570,6 +573,7 @@ class JobStatsService:
         if (
             stale >= self.HEALTH_DEGRADED_STALE
             or failed >= self.HEALTH_DEGRADED_FAILED
+            or retry_pending >= self.HEALTH_DEGRADED_RETRY_PENDING
             or ageing_too_long
         ):
             return {
@@ -577,7 +581,7 @@ class JobStatsService:
                 "stats": stats,
                 **({"failure_intelligence": failure_intelligence} if failure_intelligence is not None else {}),
                 "reason": (
-                    f"job backlog ageing/growing: stale={stale} failed={failed} "
+                    f"job backlog ageing/growing: stale={stale} failed={failed} retry_pending={retry_pending} "
                     f"active={active_jobs} "
                     f"oldest_active_minutes={oldest_minutes:.0f}"
                 ),

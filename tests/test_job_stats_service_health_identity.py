@@ -280,3 +280,35 @@ def test_job_stats_does_not_dispatch_fresh_retry_pending_backlog():
 
     assert result["status"] == "healthy"
     assert service._recovery_dispatch_active is False
+
+
+def test_job_stats_health_degrades_when_retry_pending_backlog_reaches_threshold():
+    service = JobStatsService(supabase_client=object())
+    service.get_stats = lambda brand_id=None: {
+        "status_counts": {"STALE": 0, "FAILED": 0, "RETRY_PENDING": service.HEALTH_DEGRADED_RETRY_PENDING},
+        "active_jobs": service.HEALTH_DEGRADED_RETRY_PENDING,
+        "oldest_active_minutes": 0,
+    }
+    service.get_failure_intelligence = lambda: None
+    service._request_director_job_recovery = lambda *args, **kwargs: None
+
+    result = service.health_check()
+
+    assert result["status"] == "degraded"
+    assert "retry_pending=" in result["reason"]
+
+
+def test_job_stats_health_is_unhealthy_when_retry_pending_backlog_reaches_severe_threshold():
+    service = JobStatsService(supabase_client=object())
+    service.get_stats = lambda brand_id=None: {
+        "status_counts": {"STALE": 0, "FAILED": 0, "RETRY_PENDING": service.HEALTH_UNHEALTHY_RETRY_PENDING},
+        "active_jobs": service.HEALTH_UNHEALTHY_RETRY_PENDING,
+        "oldest_active_minutes": 0,
+    }
+    service.get_failure_intelligence = lambda: None
+    service._request_director_job_recovery = lambda *args, **kwargs: None
+
+    result = service.health_check()
+
+    assert result["status"] == "unhealthy"
+    assert "retry_pending=" in result["reason"]
