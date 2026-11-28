@@ -22,6 +22,7 @@
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
 | KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | UNASSIGNED | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P1-B-001 | P1 / Phase 1 | Own and deliver the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | agent-b/phase1-swarm-runtime-ownership (ownership PR pending) | BLOCKED — Phase 0 gate not passed | 2026-11-28 |
 
 ## 3. Task detail and checklist
 
@@ -45,6 +46,42 @@
 - [ ] Recommend one bounded next implementation task with acceptance criteria.
 
 **Completion report:** pending. No implementation or runtime verification is claimed by registering this audit task.
+
+### KDO-P1-B-001 — Agent B: Swarm Runtime foundation
+- **Priority / roadmap phase:** P1 / Phase 1
+- **Owner / agent:** Agent B (ChatGPT)
+- **Created / last updated:** 2026-11-28
+- **Status:** BLOCKED — Phase 0 acceptance gate remains IN PROGRESS / NOT RE-VERIFIED
+- **Branch / PR:** `agent-b/phase1-swarm-runtime-ownership` / ownership-registration PR pending
+- **Objective:** Deliver a reliable, durable and observable multi-agent mission/task runtime by extending existing KDO mission primitives and Director contracts.
+- **Scope:** Canonical mission/task model audit; lifecycle state machines; dependency graph validation and execution ordering; agent assignment and task ownership; bounded parallel execution/concurrency; restart persistence; idempotent task/attempt execution; native-engine adapter integration; traceable task IDs, owners, statuses, correlation IDs and evidence.
+- **Explicit exclusions:** No AI Brain or Director rebuild; no parallel mutable mission store; no bypass of governance, Action Kernel, KCPG, permissions, approvals, audit or tenant isolation; no production schema/data changes or runtime feature activation without required authorization; no external publishing/actions.
+- **Dependencies:** Phase 0 gate must be evidenced as PASSED; coordinate with PR #419 and related issues #407, #409 and #414 to avoid duplicate worker-wave/runtime work.
+- **Acceptance criteria:** Canonical IDs and lifecycle states are explicit; dependencies reject missing nodes/cycles and prevent premature execution; assignment/ownership is durable and workspace-scoped; concurrency and resource bounds are enforced across workers; restart/recovery preserves truthful task/mission outcomes; duplicate dispatch is prevented or reconciled using stable idempotency identity; native engines are invoked only through registered contracts; partial failure is represented accurately; focused and regression tests pass; deployment/runtime verification is separately evidenced.
+
+**Work checklist**
+- [ ] Complete Phase 0 gate dependency or obtain an explicit roadmap-approved exception.
+- [ ] Reconcile current staging source, migrations, tests, PRs and deployed state for all Phase 1 primitives.
+- [ ] Map existing `director_missions`, `director_tasks`, event journal, state machine, runtime, adapters and durable worker-wave records.
+- [ ] Identify exact gaps without duplicating PR #419 or issues #407/#409/#414.
+- [ ] Propose narrow implementation slices and acceptance tests before code changes.
+- [ ] Implement canonical task dependency and ordering semantics where absent.
+- [ ] Verify assignment, ownership, concurrency, idempotency and restart recovery.
+- [ ] Run focused tests and relevant regression suites.
+- [ ] Review governance, workspace isolation, audit, migration and failure-path implications.
+- [ ] Obtain review and merge through the agreed branch workflow.
+- [ ] Verify deployment and runtime behavior separately.
+- [ ] Update Engineering State and Phase 1 roadmap gate with evidence.
+- [ ] Release ownership or record the next bounded task.
+
+**Completion evidence**
+- Commit SHA: pending
+- PR URL: pending
+- Test commands/results: pending
+- Deployment reference: pending
+- Runtime verification: pending
+- Remaining risks / follow-up: Phase 0 gate and overlap with existing durable Director worker-wave work.
+- Handoff owner / next task: Agent B retains Phase 1 ownership; next step is Phase 0 gate clearance and Phase 1 gap analysis.
 
 ## 4. New task template
 
