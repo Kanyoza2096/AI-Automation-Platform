@@ -21,12 +21,12 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Initial handoff snapshot. Re-verify repository, PRs, deployment and production state before acting; this document is not a live health feed.
+- **State confidence:** Reconciliation checkpoint updated 2026-11-28 from repository source/doc reads and PR/issue metadata. Persisted-run/runtime observations below are sourced from issue #444's earlier read-only inspection, not re-queried in this documentation update. This is not a live health feed.
 
 ## 2. Current task checklist
 
 ### P0 / Phase 0 — consultation reliability
-- [ ] Inspect current consultation dispatch and transaction lifecycle in the active branch.
+- [x] Inspect source policy and relevant Director collaboration source paths (partial trace; lifecycle not fully established).
 - [ ] Reproduce and trace the reported `ai.chat` uncertain-dispatch condition.
 - [ ] Reconcile existing transaction state before any retry; prove idempotency.
 - [ ] Verify structured outputs and durable persisted consultation results.
@@ -38,7 +38,7 @@
 - [ ] Record evidence and gate decision below.
 
 ### Cross-cutting current checks
-- [ ] Reconcile open PRs and active branches with the current `staging` head.
+- [x] Reconcile relevant P0 PR/issue metadata: issue #444 and draft PR #445; broader PR baseline remains pending.
 - [ ] Verify status of previously reported PR #419 (durable swarm coordination/Mission Control API); do not assume it is merged or deployed.
 - [ ] Verify status of PR #421 (stale backlog diagnostics); do not assume it is merged or deployed.
 - [ ] Verify deployment status of PR #351 (Facebook publish receipt persistence); do not assume it is live without checking.
@@ -50,7 +50,7 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT RE-VERIFIED | Current task checklist above; gate requires persisted outcomes, idempotent reconciliation and evidence provenance |
+| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | Issue #444: 10 terminal persisted runs (4 completed, 6 partial; 0 running) in prior inspection; structured-output failures and correlation gaps; reconciliation/restart recovery unproven. PR #445 draft, unmerged, tests not run. |
 | 1 — Swarm Runtime | NOT ESTABLISHED | Verify durable task lifecycle, ownership, dependencies, restart persistence and duplicate controls |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
 | 3 — Collaboration | NOT ESTABLISHED | Verify structured exchanges, follow-ups, disagreement detection and provenance |
@@ -69,7 +69,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
+| 2026-11-28 | P0 reconciliation checkpoint | Issue #444; draft PR #445 | Source/PR metadata rechecked; aggregate runtime evidence carried from prior issue inspection, not refreshed here | P0 remains NOT PASSED; documentation reconciliation proposed in review PR |
 
 ## 5. Active work snapshot
 
@@ -85,7 +85,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 ## 7. Current handoff / next action
 
-**Next action:** perform a read-only audit of the current `staging` branch, open PRs and deployed service to establish the exact state of Phase 0 and related dependencies. Then claim one bounded P0 task in `KDO_ACTIVE_WORK_REGISTER.md`.
+**Next action:** continue the bounded P0 investigation tracked in issue #444: verify dispatch reconciliation/idempotency and persisted outcome recovery; validate structured fallback and correlation; run focused tests; reconcile deployment evidence; then decide the gate. This checkpoint does not claim runtime re-verification.
 
 **Do not:** repeat an uncertain dispatch without reconciliation; mark a phase complete without evidence; modify production data, secrets, security settings, publishing schedules or brand status without explicit authorization.
 
@@ -104,4 +104,4 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 ## 9. Change history
 
-- 2026-11-28: Initial shared state created. Current phase and task list are an onboarding baseline, not a claim that live systems have just been inspected.
+- 2026-11-28: Initial shared state created. Current phase and task list are an onboarding baseline, not a claim that live systems have just been inspected.\n- 2026-11-28: Reconciliation checkpoint proposed via PR; source/PR metadata rechecked, while runtime evidence remains explicitly dated to prior read-only inspection.
