@@ -7,6 +7,15 @@
 **Last initialized:** 2026-11-28  
 **Update rule:** Every agent must update this file when it claims, completes, blocks or hands off work. Never turn an assumption into a verified fact.
 
+## Permanent architecture and coordination mandate
+
+- **Final architecture:** Universal Digital Organism — universal, intelligent, adaptive and governed; capable of understanding, managing, coordinating and continuously improving almost any organisation or complex operation.
+- **Commercial sequence:** businesses/organisations first; universal adaptability next; developer and organisation ecosystem later.
+- **Architecture status:** destination fixed by project owner; implementation remains phased and evidence-gated. Technical implementation may evolve; the final destination may not be independently redefined by agents.
+- **Coordinating Director:** Agent A (ChatGPT) owns Phase 0 and coordinates/supervises Agents B–E. Agent A tracks reported progress, dependencies, conflicts and evidence, and updates shared documentation. This is not continuous background monitoring; agent reports and verifiable repository/runtime evidence are required.
+- **Specialist allocation:** B — Phase 1 Swarm Runtime; C — Phase 4 Failure Recovery; D — Phase 3 Collaboration; E — Phase 6 Governance. Designation is not evidence of acceptance or progress; consult the active work register.
+- **Governing documents:** README, canonical architecture, swarm roadmap, agent protocol, engineering state and active work register must remain aligned. The agent protocol controls how changes and exceptions are handled.
+
 ## 1. Current position
 
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
