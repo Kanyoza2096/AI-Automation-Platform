@@ -24,7 +24,7 @@
 | KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P1-001 | P1 / Phase 1 | Assess and establish durable Swarm Runtime and task lifecycle | Agent B (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
-| KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (ChatGPT) | agent-d/phase3-collaboration-assessment-current / PR pending | IN PROGRESS | 2026-11-28 |
+| KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (ChatGPT) | agent-d/phase3-collaboration-assessment-current / PR #443 | IN PROGRESS | 2026-11-28 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 
 ## 2A. Permanent architecture and coordination
@@ -70,7 +70,7 @@ Every agent must read the permanent constitution and four coordination documents
 - **Owner / agent:** Agent D (ChatGPT).
 - **Created / last updated:** 2026-11-28.
 - **Status:** IN PROGRESS — read-only assessment; runtime implementation is BLOCKED pending dependency readiness and interface coordination.
-- **Branch / PR:** `agent-d/phase3-collaboration-assessment-current` / PR pending.
+- **Branch / PR:** `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443).
 - **Baseline:** `staging` HEAD `ae6b35b07373f074990ee4d9401f57029d301061` at the time of this assessment.
 - **Objective:** converge useful Director/engine/agent collaboration on KDO's existing mission/event/evidence primitives without duplicating a bus, mission store, adapter registry or Swarm Runtime.
 - **Verified existing foundations:**
