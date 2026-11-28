@@ -551,8 +551,12 @@ class GenerateContentStep(Step):
             "by developing additional distinct points already supported by the "
             "provided source material. Do not pad, repeat, or invent details. "
             "If the sources cannot support the required length, do not fabricate "
-            "content; the workflow will reject the draft. Return only the corrected "
-            "caption, with no explanation."
+            "content; the workflow will reject the draft. When the validation "
+            "feedback identifies professional_post_closure, rewrite only the "
+            "closing sentence as a complete declarative or exclamatory statement; "
+            "the final sentence must not be a question, while questions may remain "
+            "naturally in the body. Return only the corrected caption, with no "
+            "explanation."
         )
 
     async def async_run(self, context: dict[str, Any]) -> Any:
@@ -666,6 +670,11 @@ class GenerateContentStep(Step):
         if supplied_caption is None:
             if normalized_quality_reason:
                 repair_reason = normalized_quality_reason
+            elif candidate_caption.strip() and _caption_ends_with_question(candidate_caption):
+                repair_reason = (
+                    "professional_post_closure: the final sentence must be a "
+                    "complete declarative or exclamatory statement, never a question"
+                )
             elif candidate_caption.strip():
                 from services.content_evidence import (
                     validate_caption_evidence,
