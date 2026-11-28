@@ -131,7 +131,7 @@ def _caption_ends_with_question(caption: str) -> bool:
     """Return True when the final sentence is a question, ignoring hashtag tails."""
     body = _TRAILING_HASHTAGS_RE.sub("", str(caption or "").strip()).rstrip()
     # Ignore closing quotation, bracket, and markdown delimiters.
-    body = re.sub(r"""["'”’»\\)\\]\\}*_~]+$""", "", body).rstrip()
+    body = re.sub(r"""["'”’»)\\]}*_~]+$""", "", body).rstrip()
     return body.endswith("?")
 
 
