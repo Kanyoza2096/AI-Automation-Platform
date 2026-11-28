@@ -127,6 +127,14 @@ logger = logging.getLogger(__name__)
 # rejected as truncated.
 _TRAILING_HASHTAGS_RE = re.compile(r"(?:\s*#\w+)+$")
 
+def _caption_ends_with_question(caption: str) -> bool:
+    """Return True when the final sentence is a question, ignoring hashtag tails."""
+    body = _TRAILING_HASHTAGS_RE.sub("", str(caption or "").strip()).rstrip()
+    # Ignore closing quotation, bracket, and markdown delimiters.
+    body = re.sub(r"""["'”’»\\)\\]\\}*_~]+$""", "", body).rstrip()
+    return body.endswith("?")
+
+
 def _build_publish_audit_metadata(
     context: dict[str, Any],
     *,
@@ -932,6 +940,14 @@ class ValidateContentStep(Step):
             raise AIValidationError(
                 message="KDO content review cannot approve an empty caption",
                 context={"topic": context.get("topic", "")},
+            )
+        if _caption_ends_with_question(caption):
+            raise AIValidationError(
+                message="KDO editorial standard requires a purposeful non-question closing sentence",
+                context={
+                    "topic": context.get("topic", ""),
+                    "editorial_rule": "professional_post_closure",
+                },
             )
         if self._validator is None:
             raise AIValidationError(
