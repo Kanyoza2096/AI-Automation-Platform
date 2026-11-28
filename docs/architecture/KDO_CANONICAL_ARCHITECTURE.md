@@ -1,4 +1,49 @@
-# KDO Canonical Architecture
+# KDO Canonical Architecture — Universal Digital Organism
+
+## Permanent strategic constitution — final destination
+
+**KDO's final architecture is fixed as a Universal Digital Organism.** Kanyoza Digital Organism is a universal, intelligent, adaptive and governed Digital Organism capable of understanding, managing, coordinating and continuously improving almost any type of organisation or complex operation.
+
+This is the permanent architectural destination for KDO. It is not a temporary product experiment or a roadmap option. Every human contributor, AI agent, subsystem and future implementation must align with it.
+
+- **Initial commercial entry point:** businesses and organisations.
+- **Long-term scope:** adapt to almost any organisational environment and complex operation.
+- **Future ecosystem:** allow developers and organisations to build and operate their own governed digital organisms on KDO architecture.
+- **Core differentiator:** persistent organisational intelligence, specialised coordinated agents and native engines, governed operational execution, continuous awareness, evidence-based adaptation and measurable outcomes—not merely multi-agent chat.
+
+The universal core must remain sector- and organisation-neutral. Each organisation supplies its own identity, goals, knowledge, memory, policies, agents, workflows, resources and performance measures through bounded configuration and specialised domain/sector capabilities. The organism metaphor does not authorize uncontrolled autonomy or duplicate execution authorities.
+
+**Architecture change control:** no agent may redefine, replace, narrow or independently fork this final destination. Agents may propose technical improvements that preserve it. A material change to the final architecture requires explicit approval from the project owner and a reviewed update to this constitution and all dependent documents. Ordinary implementation details, phase sequencing and acceptance checklists may evolve without changing the destination.
+
+
+## 0. Universal organism architecture
+
+KDO is one universal organism platform with organisation-specific instances/configurations—not a collection of unrelated sector applications. The shared organism core provides cognition, context and memory, Director orchestration, adaptive swarm runtime, governed action, durable execution, verification/reconciliation, evidence, telemetry and adaptation. Organisation profiles and sector packs configure domain identity, goals, knowledge, policies, specialist capabilities, workflows and measures without duplicating core authority.
+
+The intended operating loop is:
+
+```text
+Organisational objective / request
+  -> identity, context, knowledge and memory
+  -> AI Brain: reason, interpret, decompose and assess complexity
+  -> Director: coordinate engines and adaptive specialist swarm
+  -> mission/task runtime: assign, execute, track and recover
+  -> native engines and governed connected tools
+  -> evidence, receipts, outcomes, telemetry and verification
+  -> OODA: observe, orient, decide, act and evaluate
+  -> updated organisational context and strategy
+```
+
+Governance and mission admission gate consequential actions. Resource and policy controls apply throughout. Recommendations, strategic plans, mission admission, authorization and execution remain distinct transitions. Adaptation uses verified evidence and cannot silently change policy, permissions or authority.
+
+The final architecture has three complementary views:
+1. **Universal organism view:** the enduring identity and lifecycle of KDO across organisational environments.
+2. **Engineering view:** the core, connector fabric, organisation/sector specialisations, external world and cross-cutting observability.
+3. **Operational view:** the ten-phase Swarm Mission roadmap, governed execution loop and measurable outcomes.
+
+The remainder of this document specifies the engineering invariants that implement this final architecture. The organism is a conceptual and architectural model, not permission to create duplicate runtime subsystems.
+
+---
 
 **Status:** Governing architecture specification
 **Scope:** Kanyoza Digital Organism (KDO) core, connector fabric, sector packs, external providers, observability, and operator control.
