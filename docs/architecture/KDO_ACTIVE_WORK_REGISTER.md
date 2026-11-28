@@ -79,6 +79,16 @@ Every agent must read the permanent constitution and four coordination documents
   3. `MissionOrchestrationRuntime.ask_engine`, `answer_engine_question` and `resolve_disagreement` use the canonical mission event journal. The workspace-authenticated Director API exposes `POST /missions/{mission_id}/orchestration/messages` and `POST /missions/{mission_id}/orchestration/messages/{message_id}/answer`, plus a workspace-scoped mission timeline.
   4. Existing tests cover question/answer correlation and round bounds (`tests/test_director_mission_state_machine.py`), runtime question/answer plus evidence aggregation (`tests/test_director_mission_runtime.py`), and authenticated workspace/operator route handling (`tests/test_director_auth_boundary.py`).
   5. Recent structured-collaboration fixes #430, #431 and #437 are merged. They improve structured gateway invocation, bounded recovery and output validation; they do not by themselves establish the full Phase 0 gate.
+- **Test coverage matrix (source-inspected; not executed in this session):**
+  | Area | Existing automated coverage | Remaining gap to validate |
+  |---|---|---|
+  | Legacy Director collaboration | `tests/test_ai_engine_collaboration.py` covers allowlisting, a two-engine read-only consultation/synthesis run, unavailable evidence, successful-empty evidence, structured gateway signature, one bounded structured recovery and payload types. | No explicit three/four-engine fan-out assertion or isolated assertion of follow-up question/answer provenance and durable persistence was found in this test file. |
+  | Durable question/answer | `test_engine_question_requires_correlated_answer_and_bounded_rounds`; `test_native_engine_execution_requires_persisted_approval_and_records_full_lifecycle`; `test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assigned_actor`. | The tested runtime exchange is one source/recipient pair; no dedicated three-plus-engine fan-out, duplicate message replay, or cross-workspace answer-replay test was found in the inspected files. |
+  | Disagreement | `test_engine_cannot_resolve_disagreement_or_escalate_execution_authority` checks that an engine cannot resolve a disagreement. | The transition currently accepts a disagreement ID and summary without requiring two attributed positions and task-bound evidence references; detection provenance is not established by this test. |
+  | Handoffs | State machine implements `task.handoff.requested` and `task.handoff.accepted`. | No dedicated test referencing those handoff event types was found in the inspected test set. |
+  | Timeout/recovery | `test_native_engine_invocation_timeout_preserves_uncertain_attempt_without_hanging` covers native task execution timeout; the runtime answer path also uses a bounded adapter timeout. | No focused message-answer timeout/reconciliation test was found; this boundary belongs with Agent C and must not be changed by Agent D without coordination. |
+  | Workspace/auth | Mission message route tests assert trusted workspace binding and derive the sender from the assigned engine. | Explicit cross-workspace replay attempts for a persisted message still need targeted coverage if the owners agree the route contract is in scope. |
+- **Environment caveat:** the historical Phase 0 audit/architecture documents describe a separate staging Supabase project and a production/staging migration-history divergence. This session did not re-verify the current staging database project or its schema; do not infer database parity or run schema mutations from the connected production KDO project.
 - **Confirmed coordination/dependency state:**
   - **Agent A / Phase 0:** the active register lists `KDO-P0-001` as NOT STARTED, while Engineering State marks the Phase 0 gate IN PROGRESS / NOT RE-VERIFIED. No Agent A branch or explicit readiness/contract confirmation was found in the inspected branch/PR set. Agent A must reconcile this status and publish the P0 gate evidence.
   - **Agent B / Phase 1:** `KDO-P1-001` is designated but NOT STARTED in the active register. PR #441 is open/draft and explicitly blocked on Phase 0. PR #419 remains open and unmerged with durable worker-wave/runtime scope. Mission state machine, runtime, store, worker-wave and task-lifecycle changes are therefore excluded until Agent B confirms the boundary.
@@ -95,7 +105,7 @@ Every agent must read the permanent constitution and four coordination documents
 - [x] Re-check `staging` HEAD, Agent D PR/branch state and relevant Agent B/runtime PRs.
 - [x] Trace existing legacy and durable mission collaboration source paths.
 - [x] Identify existing collaboration tests and explicit dependency/overlap blockers.
-- [ ] Complete the remaining source-backed capability/test matrix.
+- [x] Complete the initial source-backed capability/test matrix and record uncovered tests/contract gaps.
 - [ ] Obtain explicit interface-boundary confirmation from Agents A, B and C.
 - [ ] Obtain evidence that required Phase 0/1/2/4 dependencies are ready or formally waived.
 - [ ] Select and register one non-overlapping implementation slice.
