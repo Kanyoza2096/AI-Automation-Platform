@@ -25,11 +25,28 @@ Multi-tenant governed autonomous execution platform with a canonical Action Kern
 
 GitHub and Render adapters are pre-added behind the Connector Fabric. They provide repository/issue/PR/workflow operations and Render service/deployment operations, with read-only defaults, explicit mutation/high-risk gates, Action Kernel registration helpers, canonical receipt handling, and reconciliation-oriented status checks. See `docs/architecture/GITHUB_RENDER_ADAPTERS.md`. They are implemented and locally tested; live credentials and production staging certification are not implied.
 
-## Canonical architecture
+## KDO final architecture — Universal Digital Organism
 
-The governing architecture is documented in `docs/architecture/KDO_CANONICAL_ARCHITECTURE.md`. The KDO Core is sector-neutral; the Connector Fabric separates receipt protocol, action contracts, and provider adapters; sector packs provide domain specialization; and Observability + Mission Control are cross-cutting.
+## Permanent strategic constitution — final destination
+
+**KDO's final architecture is fixed as a Universal Digital Organism.** Kanyoza Digital Organism is a universal, intelligent, adaptive and governed Digital Organism capable of understanding, managing, coordinating and continuously improving almost any type of organisation or complex operation.
+
+This is the permanent architectural destination for KDO. It is not a temporary product experiment or a roadmap option. Every human contributor, AI agent, subsystem and future implementation must align with it.
+
+- **Initial commercial entry point:** businesses and organisations.
+- **Long-term scope:** adapt to almost any organisational environment and complex operation.
+- **Future ecosystem:** allow developers and organisations to build and operate their own governed digital organisms on KDO architecture.
+- **Core differentiator:** persistent organisational intelligence, specialised coordinated agents and native engines, governed operational execution, continuous awareness, evidence-based adaptation and measurable outcomes—not merely multi-agent chat.
+
+The universal core must remain sector- and organisation-neutral. Each organisation supplies its own identity, goals, knowledge, memory, policies, agents, workflows, resources and performance measures through bounded configuration and specialised domain/sector capabilities. The organism metaphor does not authorize uncontrolled autonomy or duplicate execution authorities.
+
+**Architecture change control:** no agent may redefine, replace, narrow or independently fork this final destination. Agents may propose technical improvements that preserve it. A material change to the final architecture requires explicit approval from the project owner and a reviewed update to this constitution and all dependent documents. Ordinary implementation details, phase sequencing and acceptance checklists may evolve without changing the destination.
+
+KDO's canonical architecture is specified in `docs/architecture/KDO_CANONICAL_ARCHITECTURE.md`; the implementation roadmap and acceptance gates are in `docs/architecture/KDO_SWARM_MISSION_ROADMAP.md`. The KDO Core remains sector-neutral; the Connector Fabric provides governed external connectivity; organisation profiles and sector packs provide bounded specialisation; and Observability + Mission Control provide cross-cutting operational awareness.
 
 The core correctness property for consequential external execution is the **Receipt Propagation Invariant**. See `docs/architecture/RECEIPT_PROPAGATION_INVARIANT.md`.
+
+**Every agent must follow:** `docs/architecture/KDO_AGENT_PROTOCOL.md`, maintain ownership in `docs/architecture/KDO_ACTIVE_WORK_REGISTER.md`, and keep `docs/architecture/KDO_ENGINEERING_STATE.md` synchronized.
 
 ## Quick start
 
