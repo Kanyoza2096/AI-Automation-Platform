@@ -24,7 +24,7 @@
 | KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P1-001 | P1 / Phase 1 | Assess and establish durable Swarm Runtime and task lifecycle | Agent B (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
-| KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (ChatGPT) | agent-d/phase3-collaboration-assessment-current / PR pending | IN PROGRESS | 2026-11-28 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 
 ## 2A. Permanent architecture and coordination
@@ -64,6 +64,52 @@ Every agent must read the permanent constitution and four coordination documents
 - [ ] Recommend one bounded next implementation task with acceptance criteria.
 
 **Completion report:** pending. No implementation or runtime verification is claimed by registering this audit task.
+
+### KDO-P3-001 — Phase 3 collaboration assessment and integration gate
+- **Priority / roadmap phase:** P3 / Phase 3 — Engine and agent collaboration.
+- **Owner / agent:** Agent D (ChatGPT).
+- **Created / last updated:** 2026-11-28.
+- **Status:** IN PROGRESS — read-only assessment; runtime implementation is BLOCKED pending dependency readiness and interface coordination.
+- **Branch / PR:** `agent-d/phase3-collaboration-assessment-current` / PR pending.
+- **Baseline:** `staging` HEAD `ae6b35b07373f074990ee4d9401f57029d301061` at the time of this assessment.
+- **Objective:** converge useful Director/engine/agent collaboration on KDO's existing mission/event/evidence primitives without duplicating a bus, mission store, adapter registry or Swarm Runtime.
+- **Verified existing foundations:**
+  1. The legacy `api/routers/ai_chat.py` collaboration path already performs bounded multi-engine consultations, one follow-up round, structured evidence comparison and recommendation, and persists runs in the workspace-scoped `director_collaboration_runs` store. Its earlier feature PRs #277, #278 and #279 are merged.
+  2. The durable `MissionStateMachine` already models `engine.question.asked`, `engine.answer.received`, `engine.challenge.raised`, `engine.evidence.submitted`, disagreement detection/resolution, task handoffs, pending questions, reasoning rounds and evidence references.
+  3. `MissionOrchestrationRuntime.ask_engine`, `answer_engine_question` and `resolve_disagreement` use the canonical mission event journal. The workspace-authenticated Director API exposes `POST /missions/{mission_id}/orchestration/messages` and `POST /missions/{mission_id}/orchestration/messages/{message_id}/answer`, plus a workspace-scoped mission timeline.
+  4. Existing tests cover question/answer correlation and round bounds (`tests/test_director_mission_state_machine.py`), runtime question/answer plus evidence aggregation (`tests/test_director_mission_runtime.py`), and authenticated workspace/operator route handling (`tests/test_director_auth_boundary.py`).
+  5. Recent structured-collaboration fixes #430, #431 and #437 are merged. They improve structured gateway invocation, bounded recovery and output validation; they do not by themselves establish the full Phase 0 gate.
+- **Confirmed coordination/dependency state:**
+  - **Agent A / Phase 0:** the active register lists `KDO-P0-001` as NOT STARTED, while Engineering State marks the Phase 0 gate IN PROGRESS / NOT RE-VERIFIED. No Agent A branch or explicit readiness/contract confirmation was found in the inspected branch/PR set. Agent A must reconcile this status and publish the P0 gate evidence.
+  - **Agent B / Phase 1:** `KDO-P1-001` is designated but NOT STARTED in the active register. PR #441 is open/draft and explicitly blocked on Phase 0. PR #419 remains open and unmerged with durable worker-wave/runtime scope. Mission state machine, runtime, store, worker-wave and task-lifecycle changes are therefore excluded until Agent B confirms the boundary.
+  - **Agent C / Phase 4:** `KDO-P4-001` is designated but NOT STARTED. No Agent C branch or explicit timeout/recovery contract confirmation was found in the inspected branch/PR set. Timeout, cancellation, uncertain-outcome and recovery semantics remain excluded until Agent C confirms the interface.
+  - **Phase 2:** adaptive sizing and duplicate-work controls are still NOT ESTABLISHED in Engineering State; no dependency-ready sign-off was found.
+  - No direct interface agreement or readiness sign-off from Agents A, B or C is currently evidenced in repository artifacts.
+- **Non-overlap decision:** no implementation slice is yet confirmed safe from overlap. Legacy-to-mission convergence touches Agent A's consultation/evidence lifecycle and Agent B's mission journal/runtime. Durable message/disagreement contract changes touch Agent B's state machine. Timeout/handoff recovery touches Agent C and Agent B. Do not start runtime changes until the owners confirm boundaries and the required gates are ready.
+- **Potential narrow Phase 3 gap to validate after coordination:** the mission state machine's disagreement-detected transition currently requires a disagreement ID and summary but does not itself require a pair of engine positions with task-bound evidence references. This is a candidate contract/test improvement, not an approved change; it touches the shared mission state machine and must be explicitly cleared with Agent B first.
+- **Explicit exclusions:** no AI Brain, Director or Swarm Runtime rebuild; no parallel message bus, mission store, adapter registry or event journal; no Action Kernel/KCPG, permissions or approval bypass; no production data/schema/config mutation; no publishing or external actions.
+- **Implementation gate:** remain read-only until (1) Agent A reconciles and evidences Phase 0 readiness, (2) Agent B confirms the mission/event contract boundary and Phase 1 overlap, (3) Agent C confirms timeout/recovery semantics, and (4) Agent A/Director records the cross-agent coordination decision.
+
+**Work checklist**
+- [x] Read the four governing architecture/coordination documents on the current branch.
+- [x] Re-check `staging` HEAD, Agent D PR/branch state and relevant Agent B/runtime PRs.
+- [x] Trace existing legacy and durable mission collaboration source paths.
+- [x] Identify existing collaboration tests and explicit dependency/overlap blockers.
+- [ ] Complete the remaining source-backed capability/test matrix.
+- [ ] Obtain explicit interface-boundary confirmation from Agents A, B and C.
+- [ ] Obtain evidence that required Phase 0/1/2/4 dependencies are ready or formally waived.
+- [ ] Select and register one non-overlapping implementation slice.
+- [ ] Implement only the agreed bounded scope and add focused automated tests.
+- [ ] Run focused and regression tests; review workspace isolation, idempotency, provenance and advisory-only authority.
+- [ ] Obtain review; merge, deploy and verify only as separately authorized/evidenced.
+
+**Completion evidence**
+- Runtime files changed: none.
+- Tests executed in this assessment: none (read-only/documentation update only).
+- Existing test files inspected: `tests/test_director_mission_state_machine.py`, `tests/test_director_mission_runtime.py`, `tests/test_director_auth_boundary.py`.
+- Deployment/runtime verification: none.
+- Remaining blocker: Phase 0 readiness discrepancy and missing A/B/C interface confirmations.
+- Handoff: Agent A to reconcile P0 status; Agents B/C to confirm their contract boundaries; Agent D retains Phase 3 assessment ownership and does not edit shared runtime contracts meanwhile.
 
 ## 4. New task template
 
