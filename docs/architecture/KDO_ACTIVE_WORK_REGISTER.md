@@ -21,7 +21,26 @@
 
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
-| KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | UNASSIGNED | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P1-001 | P1 / Phase 1 | Assess and establish durable Swarm Runtime and task lifecycle | Agent B (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
+
+## 2A. Permanent architecture and coordination
+
+**Final destination:** KDO is a Universal Digital Organism: universal, intelligent, adaptive and governed, capable of understanding, managing, coordinating and continuously improving almost any organisation or complex operation. This destination is fixed by the project owner. Agents may improve implementation but may not independently redefine it. Material architectural changes require explicit owner approval and reviewed updates to the governing documents.
+
+**Agent A / Director:** owns Phase 0 and coordinates Agents B–E; tracks submitted progress, dependencies, overlap, evidence and documentation. Agent A is not a claim of continuous background monitoring. Reports and repository/runtime evidence are required.
+
+**Designated ownership (acceptance and progress must be confirmed):**
+- Agent A — Phase 0: AI Brain and consultation reliability; coordinating Director.
+- Agent B — Phase 1: Swarm Runtime and task lifecycle.
+- Agent C — Phase 4: failure recovery and evidence-aware degradation.
+- Agent D — Phase 3: engine and agent collaboration.
+- Agent E — Phase 6: governance and mission admission.
+
+Every agent must read the permanent constitution and four coordination documents before implementation. Designated tasks remain NOT STARTED until the respective agent confirms ownership and begins work. Each task has one implementation owner; dependencies and integration are coordinated by Agent A.
 
 ## 3. Task detail and checklist
 
