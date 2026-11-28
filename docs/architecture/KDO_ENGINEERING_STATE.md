@@ -25,13 +25,13 @@
 
 ### 1A. Current repository and collaboration evidence (2026-11-28)
 - `staging` HEAD: `ae6b35b07373f074990ee4d9401f57029d301061`.
-- Agent D's previous registration PR #442 is open/draft, two commits ahead and six behind `staging`; GitHub reports it non-mergeable. Its docs-only branch is being replaced by a clean assessment branch based on the current `staging` head.
+- Agent D's previous registration PR #442 has been closed and superseded by PR #443 because its docs-only branch was two commits ahead and six behind `staging` and GitHub reported it non-mergeable. Replacement PR #443 is based on the current `staging` head (four commits ahead, zero behind; GitHub reports mergeable).
 - Agent B's PR #441 is open/draft and explicitly blocked on Phase 0. PR #419 is still open/unmerged and covers durable worker-wave/runtime work; do not infer it has been promoted to `staging` or deployed.
 - Collaboration PRs #277, #278 and #279 are merged; structured-collaboration fixes #430, #431 and #437 are also merged. These provide bounded follow-ups, evidence comparison/recommendation and structured-output safeguards, but they do not prove the Phase 0 acceptance gate.
 - Source inspection on `staging` confirms the legacy `ai_chat.py` collaboration store/path and the separate durable mission event path. The mission path already has correlated question/answer events, bounded rounds, handoff state, evidence references and disagreement state, with workspace-authenticated API routes and focused tests.
 - Phase 0 readiness is inconsistent across shared documents: the active work register lists `KDO-P0-001` as NOT STARTED, while this file's gate tracker says IN PROGRESS / NOT RE-VERIFIED. Agent A must reconcile the authoritative status and publish evidence before downstream implementation.
 - Agent B and Agent C are designated owners but the active work register still lists their Phase 1 and Phase 4 tasks as NOT STARTED. No explicit A/B/C interface agreement is evidenced in the inspected PR/branch artifacts.
-- No Phase 3 runtime change or test execution was performed in this assessment. A non-overlapping implementation slice is not yet confirmed; cross-path convergence touches A/B, message/disagreement contracts touch B, and timeout/recovery touches B/C.
+- No Phase 3 runtime change or test execution was performed in this assessment. The Vercel status check on PR #443 currently reports failure; the cause was not diagnosed and this is not treated as a test result. A non-overlapping implementation slice is not yet confirmed; cross-path convergence touches A/B, message/disagreement contracts touch B, and timeout/recovery touches B/C.
 
 
 ## 2. Current task checklist
