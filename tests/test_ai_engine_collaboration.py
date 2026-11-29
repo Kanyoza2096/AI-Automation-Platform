@@ -242,7 +242,7 @@ def test_structured_stage_recovery_retries_once_and_requires_complete_keys():
             self.calls = 0
         async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
                                            temperature, max_tokens, required_keys,
-                                           caller, response_schema):
+                                           caller, response_schema, correlation_id=None):
             self.calls += 1
             return SimpleNamespace(ok=True, data={key: [] for key in required_keys}, provider="test", model="recovered")
     gateway = RecoveryGateway()
@@ -279,7 +279,7 @@ def test_structured_recovery_rejects_wrong_typed_required_fields():
     class WrongTypeRecoveryGateway:
         async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
                                            temperature, max_tokens, required_keys,
-                                           caller, response_schema):
+                                           caller, response_schema, correlation_id=None):
             return SimpleNamespace(ok=True, data={key: "not-an-array" for key in required_keys},
                                    provider="test", model="invalid")
     schema = {"type": "object", "required": ["risks"],
