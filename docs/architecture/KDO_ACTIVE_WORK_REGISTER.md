@@ -21,7 +21,7 @@
 
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
-| KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | Issue #444; PR #445 (separate event-contract fix) | IN PROGRESS | 2026-11-28 |
 | KDO-P1-001 | P1 / Phase 1 | Assess and establish durable Swarm Runtime and task lifecycle | Agent B (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
@@ -63,7 +63,7 @@ Every agent must read the permanent constitution and four coordination documents
 - [ ] Record verified facts, assumptions, unknowns and blockers in engineering state.
 - [ ] Recommend one bounded next implementation task with acceptance criteria.
 
-**Completion report:** pending. No implementation or runtime verification is claimed by registering this audit task.
+**Current evidence checkpoint (2026-11-28):** issue #444 records aggregate persisted collaboration evidence and structured-output route diagnostics from prior inspection; correlation attribution is incomplete. Source policy and PR #445 contract fix are under review. Dispatch idempotency/reconciliation and restart recovery remain unestablished. Phase 0 is NOT PASSED. PR #445 is draft, unmerged, and its tests were not executed by the author.\n\n**Completion report:** pending. No implementation or runtime verification is claimed by this checkpoint.
 
 ## 4. New task template
 
