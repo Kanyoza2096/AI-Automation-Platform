@@ -170,6 +170,46 @@ def assess_mission_health(
             evidence_ids.append(event_id)
 
     statuses = {task_id: _text(task_status.get(task_id)).lower() for task_id in task_ids}
+    allowed_task_statuses = {
+        "approval_required", "approved", "executing", "completed",
+        "verified", "failed", "blocked", "cancelled",
+    }
+    if any(status not in allowed_task_statuses for status in statuses.values()):
+        reasons.append("canonical_task_status_unrecognized")
+        return result(UNESTABLISHED)
+
+    # A terminal event that conflicts with the canonical task status is not
+    # silently resolved by preferring whichever source looks more optimistic.
+    latest_terminal_by_task: dict[str, Mapping[str, Any]] = {}
+    for event in events:
+        task_id = _text(event.get("task_id"))
+        event_type = _text(event.get("event_type"))
+        if task_id in statuses and event_type in {
+            "task.completed", "task.failed", "task.blocked", "task.verified", "task.cancelled"
+        }:
+            latest = latest_terminal_by_task.get(task_id)
+            current_sequence = event.get("sequence_number")
+            latest_sequence = latest.get("sequence_number") if latest else None
+            if latest is None or (
+                isinstance(current_sequence, int)
+                and not isinstance(current_sequence, bool)
+                and (not isinstance(latest_sequence, int) or current_sequence > latest_sequence)
+            ):
+                latest_terminal_by_task[task_id] = event
+
+    expected_terminal_event = {
+        "completed": "task.completed",
+        "verified": "task.verified",
+        "failed": "task.failed",
+        "blocked": "task.blocked",
+        "cancelled": "task.cancelled",
+    }
+    for task_id, terminal in latest_terminal_by_task.items():
+        expected_event = expected_terminal_event.get(statuses[task_id])
+        if expected_event and terminal.get("event_type") != expected_event:
+            reasons.append("canonical_task_status_conflicts_with_terminal_event")
+            return result(UNESTABLISHED)
+
     all_verified = all(status == "verified" for status in statuses.values())
     if mission_status == "completed" and not all_verified:
         reasons.append("completed_mission_has_unverified_canonical_tasks")
@@ -178,7 +218,9 @@ def assess_mission_health(
     verified_event_tasks = {
         _text(event.get("task_id"))
         for event in events
-        if event.get("event_type") == "task.verified" and _text(event.get("task_id"))
+        if event.get("event_type") == "task.verified"
+        and _text(event.get("task_id"))
+        and _text(event.get("event_id") or event.get("id"))
     }
     if all_verified:
         for task_id in task_ids:
