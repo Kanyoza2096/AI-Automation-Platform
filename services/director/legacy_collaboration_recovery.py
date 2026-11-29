@@ -50,14 +50,32 @@ def assess_legacy_collaboration_run(
     # A persisted terminal partial result is useful evidence, but is not a
     # reason to replay missing contributors.
     consultation_rows = consultations if isinstance(consultations, list) else []
+    def _exchange_unresolved(exchange: Any) -> bool:
+        if not isinstance(exchange, Mapping):
+            return False
+        if exchange.get("status") == "outcome_unknown":
+            return True
+        return any(
+            exchange.get(key) in {"dispatching", "outcome_unknown"}
+            for key in ("question_attempt_status", "answer_attempt_status")
+        )
+
     unresolved_attempt = any(
         isinstance(item, Mapping)
         and (
             item.get("status") == "outcome_unknown"
-            or item.get("attempt_status") == "outcome_unknown"
+            or item.get("attempt_status") in {"dispatching", "outcome_unknown"}
+            or any(_exchange_unresolved(exchange) for key in ("follow_up_questions", "follow_up_responses")
+                   for exchange in (item.get(key) if isinstance(item.get(key), list) else []))
         )
         for item in consultation_rows
     )
+    unresolved_stage = any(
+        isinstance(summary.get(key), Mapping)
+        and summary[key].get("status") in {"dispatching", "outcome_unknown"}
+        for key in ("comparison_attempt", "recommendation_attempt")
+    )
+    unresolved_attempt = unresolved_attempt or unresolved_stage
 
     if status == "partial" and completed_at and isinstance(synthesis, str) and not unresolved_attempt:
         return {
