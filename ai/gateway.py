@@ -379,7 +379,7 @@ def _structured_payload_matches_schema(
     if isinstance(response_schema, dict) and response_schema.get("type") not in (None, "object"):
         return False
     schema_required = response_schema.get("required", []) if isinstance(response_schema, dict) else []
-    required = required_keys or schema_required or []
+    required = list(dict.fromkeys(list(required_keys or []) + list(schema_required or [])))
     if any(key not in candidate for key in required):
         return False
     properties = response_schema.get("properties", {}) if isinstance(response_schema, dict) else {}
