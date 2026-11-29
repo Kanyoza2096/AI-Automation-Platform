@@ -65,99 +65,95 @@ Every agent must read the permanent constitution and four coordination documents
 
 **Completion report:** pending. No implementation or runtime verification is claimed by registering this audit task.
 
-### KDO-P3-001 — Phase 3 collaboration assessment and integration gate
+### KDO-P3-001 — Phase 3 collaboration source audit and integration gate
 - **Priority / roadmap phase:** P3 / Phase 3 — Engine and agent collaboration.
 - **Owner / agent:** Agent D (ChatGPT).
-- **Created / last updated:** 2026-11-28.
-- **Status:** IN PROGRESS — read-only assessment; runtime implementation is BLOCKED pending dependency readiness and interface coordination.
-- **Branch / PR:** `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443).
-- **Baseline:** `staging` HEAD `ae6b35b07373f074990ee4d9401f57029d301061` at the time of this assessment.
-- **Objective:** converge useful Director/engine/agent collaboration on KDO's existing mission/event/evidence primitives without duplicating a bus, mission store, adapter registry or Swarm Runtime.
-- **Verified existing foundations:**
-  1. The legacy `api/routers/ai_chat.py` collaboration path already performs bounded multi-engine consultations, one follow-up round, structured evidence comparison and recommendation, and persists runs in the workspace-scoped `director_collaboration_runs` store. Its earlier feature PRs #277, #278 and #279 are merged.
-  2. The durable `MissionStateMachine` already models `engine.question.asked`, `engine.answer.received`, `engine.challenge.raised`, `engine.evidence.submitted`, disagreement detection/resolution, task handoffs, pending questions, reasoning rounds and evidence references.
-  3. `MissionOrchestrationRuntime.ask_engine`, `answer_engine_question` and `resolve_disagreement` use the canonical mission event journal. The workspace-authenticated Director API exposes `POST /missions/{mission_id}/orchestration/messages` and `POST /missions/{mission_id}/orchestration/messages/{message_id}/answer`, plus a workspace-scoped mission timeline.
-  4. Existing tests cover question/answer correlation and round bounds (`tests/test_director_mission_state_machine.py`), runtime question/answer plus evidence aggregation (`tests/test_director_mission_runtime.py`), and authenticated workspace/operator route handling (`tests/test_director_auth_boundary.py`).
-  5. Recent structured-collaboration fixes #430, #431 and #437 are merged. They improve structured gateway invocation, bounded recovery and output validation; they do not by themselves establish the full Phase 0 gate.
-- **Test coverage matrix (source-inspected; not executed in this session):**
-  | Area | Existing automated coverage | Remaining gap to validate |
-  |---|---|---|
-  | Legacy Director collaboration | `tests/test_ai_engine_collaboration.py` covers allowlisting, a two-engine read-only consultation/synthesis run, unavailable evidence, successful-empty evidence, structured gateway signature, one bounded structured recovery and payload types. | No explicit three/four-engine fan-out assertion or isolated assertion of follow-up question/answer provenance and durable persistence was found in this test file. |
-  | Durable question/answer | `test_engine_question_requires_correlated_answer_and_bounded_rounds`; `test_native_engine_execution_requires_persisted_approval_and_records_full_lifecycle`; `test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assigned_actor`. | The tested runtime exchange is one source/recipient pair; no dedicated three-plus-engine fan-out, duplicate message replay, or cross-workspace answer-replay test was found in the inspected files. |
-  | Disagreement | `test_engine_cannot_resolve_disagreement_or_escalate_execution_authority` checks that an engine cannot resolve a disagreement. | The transition currently accepts a disagreement ID and summary without requiring two attributed positions and task-bound evidence references; detection provenance is not established by this test. |
-  | Handoffs | State machine implements `task.handoff.requested` and `task.handoff.accepted`. | No dedicated test referencing those handoff event types was found in the inspected test set. |
-  | Timeout/recovery | `test_native_engine_invocation_timeout_preserves_uncertain_attempt_without_hanging` covers native task execution timeout; the runtime answer path also uses a bounded adapter timeout. | No focused message-answer timeout/reconciliation test was found; this boundary belongs with Agent C and must not be changed by Agent D without coordination. |
-  | Workspace/auth | Mission message route tests assert trusted workspace binding and derive the sender from the assigned engine. | Explicit cross-workspace replay attempts for a persisted message still need targeted coverage if the owners agree the route contract is in scope. |
-- **Environment caveat:** the historical Phase 0 audit/architecture documents describe a separate staging Supabase project and a production/staging migration-history divergence. This session did not re-verify the current staging database project or its schema; do not infer database parity or run schema mutations from the connected production KDO project.
-- **Confirmed coordination/dependency state:**
-  - **Agent A / Phase 0:** the active register lists `KDO-P0-001` as NOT STARTED, while Engineering State marks the Phase 0 gate IN PROGRESS / NOT RE-VERIFIED. No Agent A-labelled current branch or active Agent A-owned PR/readiness sign-off was identified. A historical `director-live-consultation-progress` branch exists, but it is 2 commits ahead / 780 behind `staging` and its related PR #276 is merged; it is not evidence of current Phase 0 readiness. Agent A must reconcile this status and publish the P0 gate evidence.
-  - **Agent B / Phase 1:** `KDO-P1-001` is designated but NOT STARTED in the active register. PR #441 is open/draft and explicitly blocked on Phase 0. PR #419 remains open and unmerged with durable worker-wave/runtime scope. Mission state machine, runtime, store, worker-wave and task-lifecycle changes are therefore excluded until Agent B confirms the boundary.
-  - **Agent C / Phase 4:** `KDO-P4-001` is designated but NOT STARTED. No Agent C branch or explicit timeout/recovery contract confirmation was found in the inspected branch/PR set. Timeout, cancellation, uncertain-outcome and recovery semantics remain excluded until Agent C confirms the interface.
-  - **Phase 2:** adaptive sizing and duplicate-work controls are still NOT ESTABLISHED in Engineering State; no dependency-ready sign-off was found.
-  - No direct interface agreement or readiness sign-off from Agents A, B or C is currently evidenced in repository artifacts.
-- **Non-overlap decision:** no implementation slice is yet confirmed safe from overlap. Legacy-to-mission convergence touches Agent A's consultation/evidence lifecycle and Agent B's mission journal/runtime. Durable message/disagreement contract changes touch Agent B's state machine. Timeout/handoff recovery touches Agent C and Agent B. Do not start runtime changes until the owners confirm boundaries and the required gates are ready.
-- **Potential narrow Phase 3 gap to validate after coordination:** the mission state machine's disagreement-detected transition currently requires a disagreement ID and summary but does not itself require a pair of engine positions with task-bound evidence references. This is a candidate contract/test improvement, not an approved change; it touches the shared mission state machine and must be explicitly cleared with Agent B first.
-- **Explicit exclusions:** no AI Brain, Director or Swarm Runtime rebuild; no parallel message bus, mission store, adapter registry or event journal; no Action Kernel/KCPG, permissions or approval bypass; no production data/schema/config mutation; no publishing or external actions.
-- **Implementation gate:** remain read-only until (1) Agent A reconciles and evidences Phase 0 readiness, (2) Agent B confirms the mission/event contract boundary and Phase 1 overlap, (3) Agent C confirms timeout/recovery semantics, and (4) Agent A/Director records the cross-agent coordination decision.
+- **Created / last updated:** 2026-11-28 / 2026-11-29.
+- **Status:** IN PROGRESS — source-backed capability/gap audit and test-plan preparation; runtime implementation remains BLOCKED pending Phase 0/1 readiness and explicit A/B/C interface coordination.
+- **Branch / PR:** agent-d/phase3-collaboration-assessment-current / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443).
+- **Current source baseline:** staging HEAD caaab213bb6198aed1385af5b145bf88187d7f4d (2026-11-29 recheck). It is one commit ahead of prior PR base ae6b35b07373f074990ee4d9401f57029d301061; the intervening commit changes prompt_builder.py, tests/test_professional_post_closure.py and workflows/post_workflow.py, not the collaboration paths audited here.
+- **Objective:** connect useful Director/engine/agent collaboration through existing KDO mission, adapter and evidence primitives without rebuilding AI Brain, Director, Swarm Runtime, a message bus, mission store or event journal.
+
+#### End-to-end source trace
+
+**A. Legacy Director collaboration — advisory chat path**
+1. Director-only collaboration selection and OODA/Meta platform-access guard: api/routers/ai_chat.py:930-949. Allowed engines are guardian, ai_brain, council, content, ooda and meta; normalization allows one through four unique engines at :244-259.
+2. _run_engine_collaboration at :624-800 consults engines sequentially. Each consultation loads bounded workspace evidence, persists progress, then calls the shared LLM gateway with capability=chat and caller=ai_chat. Engine identity is prompt guidance plus evidence context; this path does not invoke the specialist's native adapter runtime.
+3. _run_engine_followups at :802-872 performs one coordinator-mediated ring pass: each completed source asks its next completed peer one question and records one response. Exchanges are embedded in consultation records, not emitted as durable mission message events.
+4. _compare_engine_evidence at :398-510 requires at least two completed consultations. It restricts references to supplied engine:source-table identifiers with status available or empty, filters agreements to at least two distinct engines with references, and filters disagreements to at least two distinct engine positions with engine-prefixed allowed references.
+5. _build_director_recommendation at :511-622 returns a structured advisory recommendation. _collaboration_run_status at :261-272 leaves the run partial if comparison/recommendation is unavailable or any consultation/source is incomplete.
+6. _persist_collaboration_progress at :275-335 stores workspace-filtered progress snapshots and a bounded 250-entry metadata event list. The /ai/chat route inserts a running director_collaboration_runs row, marks caught exceptions failed, and persists final consultations/synthesis/comparison/recommendation at :1058-1121. Collaboration list/load filter by authenticated workspace at :953-975.
+7. No lease/reconciler or startup recovery path for a process-interrupted legacy run was found in the inspected route. Its progress list is a row snapshot, not the canonical mission event stream; no bridge from this legacy run lifecycle into a director_missions aggregate was found. Restart recovery and uncertain-dispatch reconciliation remain NOT VERIFIED and belong to Agent A's Phase 0 lane.
+
+**B. Durable Director mission collaboration — event-journal path**
+1. Migration 176 creates director_missions and director_mission_events. The event table has mission-scoped idempotency and message-ID uniqueness at migrations/176_director_mission_runtime_and_event_journal.sql:40-76. append_director_mission_event locks the mission row and returns a replay for a matching fingerprint or an idempotency conflict for a changed fingerprint at :193-310. MissionRuntimeStore.append_event calls the atomic append/task-sync RPC at services/director/orchestration/store.py:154-185.
+2. MissionStateMachine.prepare validates question/answer, round, evidence, disagreement and handoff transitions at services/director/orchestration/state_machine.py:480-512 and :660-805. MissionStateMachine.commit calls prepare before store.append_event and only then handles the database replay result at :993-1021.
+3. MissionOrchestrationRuntime.ask_engine at services/director/orchestration/runtime.py:1160-1209 records an assigned-engine-to-engine question. answer_engine_question at :1210-1316 loads the pending question, finds its event, invokes the recipient's registered native adapter under asyncio.wait_for at :1272, then appends evidence and answer events.
+4. Workspace-authenticated endpoints are POST /missions/{mission_id}/orchestration/messages and POST /missions/{mission_id}/orchestration/messages/{message_id}/answer at services/director/api.py:1129-1223. The timeline GET at :554-592 returns workspace-scoped pending questions, evidence refs, unresolved disagreements and event history. The question route derives its sender from the task's assigned engine and requires a workspace task operator.
+5. MissionRuntimeStore.get_mission and list_events enforce exact scope/workspace filters at services/director/orchestration/store.py:464-485 and :600-627. find_event at :562-599 looks up by idempotency key, event type and task ID; it is not a message-ID lookup.
+6. Database replay protection is not end-to-end replay through the message runtime. A repeated pending engine.question.asked ID is rejected by prepare with duplicate_question_message_id before SQL replay can run. After a successful answer removes the question from pending_questions, answer_engine_question rejects a retry before it can return the persisted answer. A reused message ID with a different idempotency key is constrained by the unique message index, but no caller-visible replay contract is established.
+7. The answer path reads at most 500 events in ascending sequence order and searches that page for the question at runtime.py:1236-1248. A question beyond the oldest 500 events can be missed even while it remains pending in the mission snapshot. This is a scale boundary to validate with Agent B, not a reproduced production failure.
+8. The durable path is an operator-mediated exchange: the question endpoint records a pending question and the answer endpoint invokes the recipient adapter. No autonomous multi-agent message dispatcher or unified legacy/durable conversation bridge was found in the inspected code.
+
+#### Source-backed capability / gap matrix
+
+| Capability | Implemented behavior and source evidence | Existing tests inspected | Gap / owner boundary |
+|---|---|---|---|
+| Legacy multi-engine consultation | Up to four selected engines; sequential read-only context + chat-gateway consultation; progress and terminal result persisted by workspace. ai_chat.py:244-259, :624-800, :1058-1121. | tests/test_ai_engine_collaboration.py:48-120 covers a two-engine run; :121-152 covers unavailable consultation. | No three/four-engine integration assertion, restart reconstruction or uncertain-dispatch reconciliation test found. Agent A owns P0 and legacy consultation reliability. |
+| Legacy follow-up and comparison | One ring follow-up pass at ai_chat.py:802-872; structured comparison at :398-510; recommendation at :511-622. | tests/test_ai_engine_collaboration.py:153-210 and :211-292 cover structured gateway signature, empty-success sources, bounded recovery and payload validation. | No isolated test asserts follow-up question/answer provenance and persisted reconstruction. The legacy comparator DOES filter nested disagreement positions to two distinct engines and allowed engine-prefixed source refs; these are table-level references, not proof of each underlying claim. Agent A owns legacy-path changes. |
+| Durable question / answer | Correlated engine message transitions at state_machine.py:660-722; native adapter exchange at runtime.py:1160-1316; workspace HTTP routes at api.py:1129-1223. | tests/test_director_mission_state_machine.py:99-149; tests/test_director_mission_runtime.py:367-522; tests/test_director_auth_boundary.py:752-836. | One source/recipient pair is exercised. Pending-question duplicate replay and answer replay after a lost response are not end-to-end safe. Agent B owns message idempotency and event lookup. |
+| Durable evidence provenance | engine.evidence.submitted accepts assigned engines or the pending recipient and records source_engine plus task_id at state_machine.py:734-780; answer runtime appends evidence before answer at runtime.py:1258-1316. | tests/test_director_mission_runtime.py:367-522 verifies two source markers reach the task result. | Full event-level chain and resolution of every answer reference to its task-bound evidence event are not asserted. Coordinate with Agent B; do not create another evidence store. |
+| Bounded follow-up rounds | MissionStateMachine defaults to three rounds and allows configured limits from one to ten at state_machine.py:88-91; unanswered prior-round questions block advancing at :660-704. | tests/test_director_mission_state_machine.py:99-149 and tests/test_ai_provider_fabric.py:809-871. | No explicit per-round message-count/fan-out cap or three-plus-engine integration test found. Legacy ring follow-up is one pass only. |
+| Disagreement | Legacy comparison filters two distinct positions and their engine-prefixed allowed refs at ai_chat.py:398-510. Durable state machine records unresolved IDs and allows only Director/operator resolution at state_machine.py:781-804; runtime resolution helper is :1317-1339. | tests/test_director_mission_state_machine.py:170-185 checks that an engine cannot resolve disagreement or gain execution authority. | Durable detection accepts an ID and summary without requiring two attributed positions or task-bound evidence refs. No public detection route/helper or dedicated evidence-backed detection test was found. Agent B owns durable transition; Agent A owns legacy comparison. |
+| Handoff | State-machine request/accept transitions at state_machine.py:480-512; accepted handoff returns task status to approval_required via runtime.py:82-168. | No dedicated handoff lifecycle test referencing these transitions was found. | No public runtime request/accept wrapper or HTTP route was found in the inspected runtime/API files. Agent B owns the mission transition boundary; coordinate recovery consequences with Agent C. |
+| Timeout / uncertain answer | Native answer adapter call is bounded by asyncio.wait_for at runtime.py:1272; task execution has a separate uncertain-outcome recovery path. | tests/test_director_mission_runtime.py:524-600 covers native task timeout, not message-answer timeout. | No durable answer-attempt claim/result or answer-specific reconciliation test was found. Timeout leaves the question pending; retry may invoke the adapter again. Agent C with Agent B owns recovery semantics. |
+| Workspace / authority boundary | Mission/event reads require exact workspace scope; message routes require authenticated workspace task operator and derive sender from assigned engine. store.py:464-485, :562-627; api.py:1129-1223. | tests/test_director_auth_boundary.py:752-836 uses a fake runtime to verify workspace binding and assigned sender. | Cross-workspace replay of a persisted question/answer is not explicitly tested. Keep Action Kernel, permission and approval boundaries unchanged. |
+| Dynamic agents | Existing spawn/status/execute lifecycle is in runtime.py:274-499; contributions are persisted as advisory-only. | tests/test_director_mission_runtime.py:1746-1969 covers registered agent lifecycle, dynamic waves and advisory contribution. | Spawned-agent lifecycle is not itself a general agent-ID message bus; no direct link from spawned agent IDs to the engine question API was found. Reuse Agent B's Swarm Runtime; do not rebuild it. |
+
+#### Test-only next slice — not yet authorized to start
+After Agent A confirms Phase 0 readiness and Agents B/C confirm their interfaces, Agent D proposes a focused integration suite using fake adapters/stores only:
+- three-plus-engine exchange across the durable message path and legacy four-engine path;
+- workspace-crossing denial for question, answer and replay;
+- event-level source-engine/task evidence provenance from question through answer and synthesis;
+- bounded follow-up progression with unanswered-round blocking;
+- disagreement visibility and evidence-backed positions under the agreed Agent B contract;
+- handoff request/accept lifecycle returning the task to approval_required;
+- advisory-only contribution and no Action Kernel/approval bypass.
+
+Agent B owns message replay/idempotency and event lookup tests; Agent C owns answer timeout/recovery tests; Agent A owns legacy consultation dispatch/restart reconciliation and structured fallback. Agent D will not duplicate those owner tests or change shared contracts. Phase 2 adaptive sizing is also NOT ESTABLISHED; no claim of three-plus-engine production capability is made from source presence alone.
+
+#### Current coordination and PR/dependency checkpoint (2026-11-29)
+- **Agent A / Phase 0:** issue #444 remains open and explicitly says Phase 0 is NOT PASSED until dispatch reconciliation, restart recovery, outcome semantics, structured consultation reliability, PR #445 health-event validation and focused tests are evidenced. PR #447 is open/draft and mergeable; it updates the shared P0 documentation. The staging register still shows P0 NOT STARTED while Engineering State says IN PROGRESS / NOT RE-VERIFIED until that documentation PR is integrated.
+- **Agent B / Phase 1:** PR #441 is open/draft and mergeable; its branch is 10 commits ahead / 1 behind current staging and its Backend GitHub Connector Contract CI plus Vercel status report failure. PR #419 remains open/unmerged/non-mergeable and is 44 commits ahead / 43 behind current staging. No Agent B interface confirmation was visible at this checkpoint.
+- **Agent C / Phase 4:** issue #446 is open with an audit-only assignment; no Agent C timeout/recovery interface confirmation was visible at this checkpoint.
+- **Agent D:** PR #443 is open/draft and mergeable; branch head a1caaf007ca63703554dce869eeda57fc5af2bb4 is 13 commits ahead / 1 behind current staging. It remains documentation-only and has no submitted review. Backend GitHub Connector Contract CI run 46169556406 and Vercel status both report failure; the GitHub job-log fetch returned 404 BlobNotFound, so no failure cause is attributed. PR #442 is closed and superseded.
+- PR #445 is open/draft and currently reported non-mergeable. No merge/deploy is inferred from any PR status.
+- Coordination requests were posted on 2026-11-29 to Agent A's issue #444 (comment 7251751917), Agent B's PR #441 (comment 7251752227) and Agent C's issue #446 (comment 7251752505). No owner response was visible when this checkpoint was written. These are requests, not interface sign-offs.
+- Agent A's previously reported production aggregate of 10 terminal collaboration runs (4 completed, 6 partial, 0 running) is historical evidence from the earlier #444 inspection, not re-queried in this session. Render and Supabase were not queried in this session; current deployment/runtime/database verification is NOT CLAIMED.
 
 **Work checklist**
-- [x] Read the four governing architecture/coordination documents on the current branch.
-- [x] Re-check `staging` HEAD, Agent D PR/branch state and relevant Agent B/runtime PRs.
-- [x] Trace existing legacy and durable mission collaboration source paths.
-- [x] Identify existing collaboration tests and explicit dependency/overlap blockers.
-- [x] Complete the initial source-backed capability/test matrix and record uncovered tests/contract gaps.
+- [x] Re-read the four governing architecture/coordination documents on the Agent D branch.
+- [x] Re-check current staging HEAD, Agent D branch/PR and relevant A/B/C PRs/issues.
+- [x] Trace the legacy Director consultation path end-to-end.
+- [x] Trace the durable mission message, evidence, disagreement, handoff and persistence paths.
+- [x] Inspect focused collaboration, mission, auth-boundary and timeout tests.
+- [x] Complete the source-backed capability/gap matrix with current staging file/line evidence.
+- [x] Post explicit interface coordination requests to Agents A, B and C.
 - [ ] Obtain explicit interface-boundary confirmation from Agents A, B and C.
-- [ ] Obtain evidence that required Phase 0/1/2/4 dependencies are ready or formally waived.
-- [ ] Select and register one non-overlapping implementation slice.
-- [ ] Implement only the agreed bounded scope and add focused automated tests.
-- [ ] Run focused and regression tests; review workspace isolation, idempotency, provenance and advisory-only authority.
+- [ ] Obtain Phase 0/1 readiness evidence or a formal roadmap waiver.
+- [ ] Implement the agreed test-only integration suite; no shared contract changes before sign-off.
+- [ ] Run focused/regression tests in an authorized checkout or runner and record exact results.
 - [ ] Obtain review; merge, deploy and verify only as separately authorized/evidenced.
 
 **Completion evidence**
-- Verification record commit SHA: 689cb4d8ba952dbeefdbbf3e124b865d1cef5d6b
-- PR URL: https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443
-- Test commands/results: no tests executed by Agent D in this session; source and CI metadata only. The session had no authenticated repository checkout or remote test-runner interface.
-- Deployment reference: Render deploy `dep-dc5bcusipgvc73bo5170` reports `live` on staging commit `ae6b35b07373f074990ee4d9401f57029d301061`; this is deploy identity/status only.
-- Runtime verification: not performed; no mission/message operation was exercised.
-- Remaining risks / follow-up: message idempotency replay is not end-to-end; answer timeout/replay recovery is not established; disagreement evidence-pair validation and three-plus-engine coverage are missing.
-- Handoff owner / next task: Agent A to reconcile P0; Agent B to review message idempotency/event lookup; Agent C to define answer timeout/recovery; Agent D to add contract tests after interface sign-off.
+- Prior verification commit: 689cb4d8ba952dbeefdbbf3e124b865d1cef5d6b.
+- PR: https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443.
+- Tests executed by Agent D in this session: none. Source/test definitions and CI metadata were inspected; no authenticated checkout or remote test runner was available.
+- Runtime/deployment/database verification: not performed. No Render/Supabase calls, production data access, secret access, migrations, deployments, publishing operations or external-account actions were performed.
+- Remaining blockers: Phase 0 NOT PASSED; Phase 1/2/4 dependency readiness not evidenced; A/B/C interface confirmations outstanding; PR CI failures have no retrievable job logs.
+- Next task: after owner sign-off, implement only the test-only Phase 3 integration suite described above; keep replay, timeout/recovery and legacy P0 fixes with their designated owners.
 
-### KDO-P3-001 — Evening verification update (2026-11-28)
-
-**Session outcome:** Phase 3 remains IN PROGRESS. The assessment is stronger, but implementation remains BLOCKED because the discovered message replay defect is in Agent B's mission state machine/runtime/store, answer timeout recovery is Agent C's boundary, and the legacy collaboration/evidence path is Agent A's P0 boundary. No runtime fix was made.
-
-**Baseline and PR review**
-- `staging` remains at `ae6b35b07373f074990ee4d9401f57029d301061`.
-- Render service `AI-Automation-Platform` is configured to deploy `staging`; latest deploy `dep-dc5bcusipgvc73bo5170` reports `live` on that exact SHA. This does not establish application health or message-flow correctness.
-- Agent D PR #443 is open/draft and GitHub reports mergeable; its changes are documentation-only. Its `Backend GitHub Connector Contract CI` workflow and Vercel preview check both report failure. Job logs could not be retrieved, so the causes remain unknown. No PR review submission was present.
-- PR #445 is a separate platform-health event-contract change. Its Engineering Vertical Focused Tests, Cross-Subsystem Event Lifecycle Tests and Backend GitHub Connector Contract CI workflows report failure; logs were unavailable, so no cause is attributed. Agent D made no changes to it.
-- Agent B PR #441 remains open/draft and non-mergeable, with Phase 0 recorded as a blocker. PR #419 remains open/non-mergeable and diverges from `staging` by 44 commits ahead / 42 behind; do not merge it blindly.
-- Agent A's Phase 0 update on PR #443 reports 10 terminal collaboration runs (4 completed, 6 partial, 0 running) and opened issue #444 for structured fallback/correlation work. Agent A explicitly says Phase 0 is not passed because idempotent dispatch reconciliation and persisted outcome recovery remain unproven. No A/B/C interface sign-off is recorded.
-
-**Source-backed collaboration verification**
-- **Duplicate messages / idempotency:** migration 176 defines unique `(mission_id, idempotency_key)` and `(mission_id, message_id)` constraints; the append RPC returns a replay for a matching idempotency fingerprint and rejects a fingerprint conflict. However, `MissionStateMachine.commit` calls `prepare` before the store append. The `engine.question.asked` transition rejects a message ID already in `pending_questions`, so a retry of a persisted pending question is rejected before the database replay branch. Once answered, reuse of that message ID is blocked by the database unique index rather than returning the prior result. `answer_engine_question` likewise checks that the question is still pending before it can return a prior answer. This is a confirmed end-to-end replay gap despite the database-level safeguards. No dedicated duplicate-question/answer replay test was found; task execution has separate replay/concurrency tests.
-- **Workspace isolation:** mission reads and event reads require explicit `scope_type` and exact `workspace_id`; the message API derives the question sender from the assigned engine and requires a trusted workspace operator. Existing coverage includes `test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assigned_actor`, `test_runtime_cannot_assign_task_to_unregistered_engine_or_cross_workspace`, and workspace-scoped store-read/list tests. A cross-workspace replay test for a persisted message/answer was not found.
-- **Evidence provenance:** `engine.evidence.submitted` records evidence references with the submitting engine identity and task ID; the answer event carries structured findings, recommendations and evidence-reference values. The runtime lifecycle test confirms source-engine evidence is aggregated into the task result. It does not assert the full event-level provenance chain or prove every answer reference resolves to the submitted, task-bound evidence event. The legacy comparison path carries evidence-manifest hashes but compares using engine/table references; its structured-output validator checks required top-level fields and types, not nested disagreement-position evidence constraints.
-- **Follow-up limits:** legacy collaboration accepts one to four engines and performs one coordinator-mediated ring exchange (one question/answer attempt per engine in that pass). The durable mission state machine defaults to three reasoning rounds and allows configuration from one to ten; it blocks advancing while the previous round still has pending questions. `test_engine_question_requires_correlated_answer_and_bounded_rounds` checks the round ceiling. No explicit per-round message-count/fan-out cap or three-plus-engine integration test was found.
-- **Disagreement visibility:** the mission snapshot retains unresolved disagreement IDs, and only Director/operator actors may resolve them; `test_engine_cannot_resolve_disagreement_or_escalate_execution_authority` checks that authority boundary. Detection currently accepts a disagreement ID and summary without requiring two attributed engine positions and task-bound evidence references. The legacy comparison prompt asks for two different positions, but nested requirements are not enforced by the current validator.
-- **Timeout / recovery:** the engine-answer adapter invocation is bounded by `asyncio.wait_for`; on timeout, the pending question remains and no answer event is committed. A retry can therefore invoke the adapter again. Existing timeout tests cover native task execution (uncertain task remains executing and is not blindly re-dispatched), not message-answer timeout/reconciliation. This boundary requires Agent C and Agent B coordination.
-- **Handoffs:** the state machine implements `task.handoff.requested` and `task.handoff.accepted`; acceptance moves the task back to `approval_required`. No dedicated handoff lifecycle test was found.
-- **Advisory-only authority:** engine answers are persisted as engine-authored structured findings; the engine cannot resolve a disagreement, and the message routes require workspace-operator authorization. No Action Kernel or execution authority was added by this collaboration path.
-
-**Test and change record**
-- Existing source tests inspected: `tests/test_director_mission_state_machine.py`, `tests/test_director_mission_runtime.py`, `tests/test_director_auth_boundary.py`, and `tests/test_ai_engine_collaboration.py`.
-- Tests executed by Agent D: none. The available GitHub integration exposed source/CI metadata but not an authenticated checkout or test runner. The failed CI statuses above are observations, not tests run by Agent D; their logs were unavailable.
-- Runtime files changed: none. Database/schema, Render configuration, secrets, feature flags, deployment and publishing actions: none.
-- The answer path also reads at most 500 mission events in ascending order before searching for a question message; if a mission grows beyond that window, a later question may be missed. Treat this as a scale-boundary to validate with Agent B, not as a reproduced runtime failure.
-
-**Ownership handoff and recommended next task**
-1. Agent B: review and own the end-to-end message replay gap. Add tests for same-key/same-payload question replay, same-key/different-payload conflict, message-ID reuse, answer replay after a lost response, and event lookup beyond the current 500-event read window.
-2. Agent C with Agent B: define timeout/uncertain-answer reconciliation so retry cannot silently repeat specialist work and can return a durable prior result when one exists.
-3. Agent A: reconcile the P0 status discrepancy and complete the #444 consultation reconciliation/fallback work before legacy-path convergence is considered ready.
-4. After those owners confirm the contracts, Agent D's next bounded task is a test-only Phase 3 integration suite covering three-plus engines, duplicate/replay, cross-workspace denial, evidence provenance, bounded follow-ups, disagreement visibility and handoff behavior. Director output remains advisory; execution stays behind existing operator approval and Action Kernel gates.
-
-**Phase decision:** NOT ESTABLISHED. Do not mark Phase 3 passed, merge this draft, or claim runtime verification from the current evidence.
-
+**Phase decision:** NOT ESTABLISHED. No runtime implementation, tests, deployment or production behavior is claimed from this assessment.
 ## 4. New task template
 
 Copy this section for each new task:
