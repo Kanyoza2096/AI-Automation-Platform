@@ -872,7 +872,6 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 exchange.update({"question": question, "question_provider": question_result.provider,
                                  "question_model": question_result.model, "status": "awaiting_response",
                                  "question_attempt_status": "result_persisted"})
-                source.setdefault("follow_up_questions", []).append(exchange)
                 await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_persisted")
                 answer_prompt = (
                     f"{_ENGINE_GUIDANCE[target_engine]}\n\n"
@@ -904,7 +903,6 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                     exchange.update({"status": "outcome_unknown", "answer_attempt_status": "outcome_unknown",
                                      "reason": "Answer provider dispatch did not produce a usable receipt",
                                      "answered_at": datetime.now(timezone.utc).isoformat()})
-                target.setdefault("follow_up_responses", []).append(exchange)
         except Exception:
             logger.warning("Director engine follow-up failed for %s -> %s", source_engine, target_engine, exc_info=True)
             if exchange.get("question_attempt_status") == "dispatching":
