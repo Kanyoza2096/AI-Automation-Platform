@@ -831,6 +831,12 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 f"YOUR CONSULTATION: {str(source.get('consultation') or '')[:2200]}\n"
                 f"PEER CONSULTATION: {str(target.get('consultation') or '')[:2200]}"
             )
+            exchange.update({
+                "question_attempt_id": f"{run_id}:followup-question:{source_engine}:{target_engine}",
+                "question_attempt_status": "dispatching",
+            })
+            source.setdefault("follow_up_questions", []).append(exchange)
+            await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_dispatching")
             question_result = await gateway.complete_async(
                 question_prompt, workspace_id=workspace_id, capability="chat",
                 temperature=getattr(settings, "gemini_chat_temperature", 0.7),
@@ -838,12 +844,15 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
             )
             question = str(getattr(question_result, "text", "") or "").strip()[:900] if question_result.ok else ""
             if not question:
-                exchange.update({"status": "question_unavailable"})
+                exchange.update({"status": "outcome_unknown", "question_attempt_status": "outcome_unknown",
+                                 "reason": "Question provider dispatch did not produce a usable receipt"})
+                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_outcome_unknown")
             else:
                 exchange.update({"question": question, "question_provider": question_result.provider,
-                                 "question_model": question_result.model, "status": "awaiting_response"})
+                                 "question_model": question_result.model, "status": "awaiting_response",
+                                 "question_attempt_status": "result_persisted"})
                 source.setdefault("follow_up_questions", []).append(exchange)
-                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up")
+                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_persisted")
                 answer_prompt = (
                     f"{_ENGINE_GUIDANCE[target_engine]}\n\n"
                     "Answer the other engine's follow-up using only your original consultation and its "
@@ -854,6 +863,12 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                     f"YOUR CONSULTATION: {str(target.get('consultation') or '')[:2200]}\n"
                     f"OTHER ENGINE'S CONSULTATION: {str(source.get('consultation') or '')[:2200]}"
                 )
+                exchange.update({
+                    "answer_attempt_id": f"{run_id}:followup-answer:{source_engine}:{target_engine}",
+                    "answer_attempt_status": "dispatching",
+                })
+                target.setdefault("follow_up_responses", []).append(exchange)
+                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_answer_dispatching")
                 answer_result = await gateway.complete_async(
                     answer_prompt, workspace_id=workspace_id, capability="chat",
                     temperature=getattr(settings, "gemini_chat_temperature", 0.7),
@@ -862,13 +877,22 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 if answer_result.ok and str(answer_result.text or "").strip():
                     exchange.update({"status": "answered", "answer": str(answer_result.text or "")[:1800],
                                      "answer_provider": answer_result.provider, "answer_model": answer_result.model,
+                                     "answer_attempt_status": "result_persisted",
                                      "answered_at": datetime.now(timezone.utc).isoformat()})
                 else:
-                    exchange.update({"status": "response_unavailable", "answered_at": datetime.now(timezone.utc).isoformat()})
+                    exchange.update({"status": "outcome_unknown", "answer_attempt_status": "outcome_unknown",
+                                     "reason": "Answer provider dispatch did not produce a usable receipt",
+                                     "answered_at": datetime.now(timezone.utc).isoformat()})
                 target.setdefault("follow_up_responses", []).append(exchange)
         except Exception:
             logger.warning("Director engine follow-up failed for %s -> %s", source_engine, target_engine, exc_info=True)
-            exchange.update({"status": "unavailable", "answered_at": datetime.now(timezone.utc).isoformat()})
+            if exchange.get("question_attempt_status") == "dispatching":
+                exchange.update({"status": "outcome_unknown", "question_attempt_status": "outcome_unknown"})
+            elif exchange.get("answer_attempt_status") == "dispatching":
+                exchange.update({"status": "outcome_unknown", "answer_attempt_status": "outcome_unknown"})
+            else:
+                exchange.update({"status": "unavailable"})
+            exchange["interrupted_at"] = datetime.now(timezone.utc).isoformat()
         if exchange not in source.setdefault("follow_up_questions", []):
             source["follow_up_questions"].append(exchange)
         if exchange.get("question") and exchange not in target.setdefault("follow_up_responses", []):
