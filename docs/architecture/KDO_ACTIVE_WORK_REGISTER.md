@@ -21,7 +21,8 @@
 
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
-| KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | Issue #444 / read-only baseline | IN PROGRESS | 2026-11-29 |
+| KDO-P0-002 | P0 / Phase 0 | Add opt-in free-only structured-output fallback and collaboration run correlation | Agent A (also coordinating Director) | `codex/p0-openrouter-fabric-correlation` / [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449) | IN PROGRESS | 2026-11-29 |
 | KDO-P1-001 | P1 / Phase 1 | Assess and establish durable Swarm Runtime and task lifecycle | Agent B (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
@@ -44,26 +45,86 @@ Every agent must read the permanent constitution and four coordination documents
 
 ## 3. Task detail and checklist
 
-### KDO-P0-001 — Phase 0 baseline audit
-**Objective:** establish the current verified implementation/runtime state before selecting the next code change.
+### KDO-P0-001 — Phase 0 baseline audit and reconciliation status
 
-**Scope:** read-only audit of active branch, consultation dispatch lifecycle, transaction reconciliation, persisted outputs, AI Brain/OODA/Content Engine consultation states, relevant tests, open PRs and deployment commit.
+- **Priority / roadmap phase:** P0 / Phase 0.
+- **Owner / agent:** Agent A (also coordinating Director).
+- **Created / last updated:** 2026-11-28 / 2026-11-29.
+- **Status:** IN PROGRESS — the read-only baseline is established; dispatch idempotency and restart recovery are not verified.
+- **Branch / PR:** Issue #444; baseline audit is read-only.
+- **Objective:** reconcile current repository, deployed service, persisted collaboration statuses and provider diagnostics, and establish evidence/unknowns before the Phase 0 gate can be passed.
+- **Scope:** source and deployment identity, open PRs, aggregate persisted collaboration status, bounded provider logs and acceptance gaps.
+- **Explicit exclusions:** no dispatch replay, production data/schema mutation, secret retrieval, provider request, publishing, schedule/status changes, mission admission or execution.
 
-**Exclusions:** no production data mutation, no transaction retry, no secret/auth/security change, no publishing action.
+**Baseline evidence (2026-11-29):**
+- Staging head and Render live deployment are both `caaab213bb6198aed1385af5b145bf88187d7f4d`.
+- Read-only aggregate query against `director_collaboration_runs`: 4 completed, 6 partial, 0 running (10 terminal records); no objectives/results were read.
+- Render logs show structured-route failures: Gemini Hydrogen 503/truncation, Gemma timeout, followed by Cloudflare Llama 3.3 success. The successful fallback took about 30.6 seconds; live provider attempts are not yet correlated to persisted collaboration run IDs.
+- PR #449 is a draft implementation for structured-output fallback/correlation. PR #445 remains a draft health-event contract; PR #441 Phase 1 and PR #443 Phase 3 remain blocked by Phase 0. Their scopes are not being modified here.
 
-**Acceptance checklist:**
-- [ ] Confirm active repository branch and latest commit SHA.
-- [ ] Inspect relevant source paths and map the dispatch lifecycle.
-- [ ] Inspect current open PRs/issues and check for overlapping work.
-- [ ] Trace uncertain dispatch behavior and identify reconciliation source of truth.
-- [ ] Verify whether consultation outputs are durably persisted.
-- [ ] Verify consultation status semantics and zero-record vs error distinction.
-- [ ] Inspect focused tests and identify missing regression coverage.
-- [ ] Compare repository commit with deployed service commit, if accessible.
-- [ ] Record verified facts, assumptions, unknowns and blockers in engineering state.
-- [ ] Recommend one bounded next implementation task with acceptance criteria.
+**Audit checklist**
+- [x] Confirm current staging head and live Render commit.
+- [x] Inspect current P0/P1/P3/Phase 0 PR boundaries and the selected P0 follow-up.
+- [x] Reconcile aggregate persisted collaboration statuses (4 completed, 6 partial, 0 running).
+- [x] Inspect bounded provider logs and distinguish the fallback success from the earlier failures.
+- [x] Identify the next bounded implementation task and acceptance criteria.
+- [ ] Trace uncertain dispatch transaction identity and reconciliation source of truth.
+- [ ] Verify idempotent reconciliation before retry.
+- [ ] Verify restart recovery and reconstruction of persisted collaboration outcomes.
+- [ ] Verify full structured outcome semantics and provenance through focused tests.
+- [ ] Complete the Phase 0 closure checklist and review the gate.
 
-**Completion report:** pending. No implementation or runtime verification is claimed by registering this audit task.
+**Completion report:** pending. Phase 0 remains NOT PASSED; the baseline is not proof of idempotent dispatch or restart recovery.
+
+### KDO-P0-002 — Structured-output fallback and collaboration correlation
+
+- **Priority / roadmap phase:** P0 / Phase 0.
+- **Owner / agent:** Agent A (also coordinating Director).
+- **Created / last updated:** 2026-11-29.
+- **Status:** IN PROGRESS — draft PR; focused repository CI is not verified.
+- **Branch / PR:** `codex/p0-openrouter-fabric-correlation` / [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449).
+- **Objective:** add a bounded, opt-in free-only structured-output fallback and propagate the collaboration run ID into provider-attempt diagnostics.
+- **Scope:** provider adapter, structured_json policy/registry, root required-key/type validation, run correlation through collaboration stages, focused tests.
+- **Explicit exclusions:** no secret retrieval, flag activation, authenticated OpenRouter request, deployment, database mutation, publishing, mission admission or execution; no Phase 0 closure claim.
+- **Dependencies:** focused test verification; Agent C recovery boundaries and Agent D integration-test planning remain separate lanes.
+
+**Acceptance criteria**
+- [x] Route is opt-in and restricted to `openrouter/free` or model IDs ending in `:free`; paid IDs are rejected.
+- [x] Route is appended only to `structured_json`.
+- [x] Required root fields and declared root types are checked before accepting a provider result.
+- [x] Collaboration run correlation is propagated through consultations, follow-ups, comparison, recommendation and synthesis.
+- [ ] Focused repository tests pass and exact results are recorded.
+- [ ] Diff is reviewed; deployment/runtime verification remains a separate gate.
+
+**Work checklist**
+- [x] Add adapter, registry and policy route.
+- [x] Add bounded JSON-mode request, output/usage parsing and failure classification.
+- [x] Add required-key/root-type validation at provider fallback boundary.
+- [x] Propagate collaboration run ID through gateway and Director stages.
+- [x] Add focused CI workflow and regression test coverage; update strict test doubles.
+- [x] Run a local smoke test using a copied-source harness: 4 adapter checks passed. This is not a repository test run.
+- [ ] Run the focused repository tests; CI currently fails immediately and job logs are unavailable.
+- [ ] Review, merge, deploy and verify runtime separately.
+
+**Completion evidence**
+- **Commit SHA:** `cbc8a50c6cde2412819b2f6b0ab772ca6ea7a708` (current draft PR head).
+- **PR URL:** https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449
+- **Test results:** CI checks failed at approximately one second with one annotation each; job logs were not retrievable. The cause is unknown. A copied-source adapter smoke harness passed 4 tests; the full repository test suite has not been executed.
+- **Deployment reference:** staging/Render remains on `caaab213bb6198aed1385af5b145bf88187d7f4d`; PR #449 is not deployed.
+- **Runtime verification:** no authenticated OpenRouter response has been verified; the route remains disabled unless deployment explicitly sets the flag and key.
+- **Remaining risk / follow-up:** CI verification and Phase 0 idempotent reconciliation/restart recovery remain outstanding.
+
+### Phase 0 closure checklist
+
+| Criterion | Status | Evidence / blocker |
+|---|---|---|
+| Dispatch reconciliation | NOT VERIFIED | No idempotent uncertain-dispatch reconciliation test/evidence. |
+| Restart recovery | NOT VERIFIED | Persisted outcome reconstruction after interruption remains unestablished. |
+| Outcome semantics | PARTIAL | Aggregate statuses and source distinction are observed; recovery/complete end-to-end semantics not verified. |
+| Structured consultation reliability | IN PROGRESS | PR #449 draft; focused repository CI not verified. |
+| Health event contract | BLOCKED | PR #445 remains draft; CI/Vercel checks fail and logs are unavailable. |
+| Focused verification | BLOCKED | GitHub checks fail immediately; logs unavailable. Copied-source adapter smoke test only (4 passed). |
+| Evidence reconciliation | PARTIAL | Live commit, aggregate status and bounded provider logs reconciled; individual objectives/results were not read. |
 
 ## 4. New task template
 
