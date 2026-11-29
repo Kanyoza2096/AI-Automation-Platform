@@ -271,3 +271,30 @@ def test_platform_scope_requires_null_workspace():
 def test_duplicate_task_ids_are_unestablished():
     snap = snapshot(task_ids=("task-1", "task-1"))
     assert assess(snap).classification == UNESTABLISHED
+
+
+def test_unscoped_governance_observation_is_unestablished():
+    snap = snapshot()
+    assert assess(snap, governance_observations=[{"status": "valid"}]).classification == UNESTABLISHED
+
+
+def test_unscoped_worker_wave_assessment_is_unestablished():
+    snap = snapshot()
+    wave = {
+        "wave_id": "wave-1",
+        "mission_id": snap.mission_id,
+        "workspace_id": snap.workspace_id,
+        "status": "completed",
+        "agents": [],
+    }
+    assessment = {"wave_id": "wave-1", "recovery_classification": "review_required"}
+    assert assess(
+        snap, worker_waves=[wave], worker_wave_assessments=[assessment]
+    ).classification == UNESTABLISHED
+
+
+def test_terminal_agent_failure_prevents_healthy():
+    snap = snapshot(state_overrides={
+        "agents": {"agent-1": {"status": "failed"}}
+    })
+    assert assess(snap).classification == DEGRADED
