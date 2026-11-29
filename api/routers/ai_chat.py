@@ -753,6 +753,9 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         + "\n\nProvide: Executive assessment; findings by evidence/source; agreements; disagreements and the evidence behind each; unresolved questions; how follow-up exchanges changed or did not change conclusions; risks and uncertainties; "
         "recommended next steps; and which separate governed KDO control would be needed for any action."
     )
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_dispatching", {
+        "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "dispatching"},
+    })
     final_result = await gateway.complete_async(
         synthesis_prompt,
         workspace_id=workspace_id,
@@ -762,7 +765,13 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         caller="ai_chat",
     )
     if not final_result.ok:
+        await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_outcome_unknown", {
+            "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "outcome_unknown"},
+        })
         raise HTTPException(status_code=503, detail="Director could not synthesize the engine consultations")
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_result_persisted", {
+        "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "result_persisted"},
+    })
     sections = []
     for item in consultations:
         if item["status"] == "completed":
