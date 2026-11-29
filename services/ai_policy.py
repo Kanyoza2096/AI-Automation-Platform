@@ -64,6 +64,8 @@ DEFAULT_AI_POLICY: Mapping[str, tuple[AIModelRoute, ...]] = {
         AIModelRoute("gemini", "gemini-4-hydrogen"),
         AIModelRoute("gemini", "gemma-4-31b-it"),
         AIModelRoute("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        # Opt-in only: gateway requires KDO_AI_OPENROUTER_ENABLED and a key.
+        AIModelRoute("openrouter", "openrouter/free"),
     ),
     "chat": (
         AIModelRoute("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
