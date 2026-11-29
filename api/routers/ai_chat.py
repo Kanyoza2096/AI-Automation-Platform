@@ -628,12 +628,16 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         consultation_started_at = datetime.now(timezone.utc).isoformat()
         consultations.append({
             "engine": engine, "status": "running", "phase": "loading_evidence",
+            "attempt_id": f"{run_id}:consultation:{engine}",
+            "attempt_status": "prepared",
             "started_at": consultation_started_at,
         })
         await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consulting")
         evidence_context = await _load_engine_context(db, workspace_id, engine)
         consultations[-1].update({"phase": "consulting", "sources": evidence_context["sources"], "observed_at": evidence_context["observed_at"]})
         await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consulting")
+        consultations[-1]["attempt_status"] = "dispatching"
+        await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consultation_dispatching")
         evidence_json = json.dumps(evidence_context, ensure_ascii=False, separators=(",", ":"))[:9000]
         consultation_prompt = (
             f"{_ENGINE_GUIDANCE[engine]}\n\n"
@@ -659,16 +663,18 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
             )
             if not result.ok:
                 consultations[-1].update({
-                    "status": "unavailable", "phase": "unavailable",
-                    "reason": "Consultation provider did not return a usable response",
+                    "status": "outcome_unknown", "phase": "outcome_unknown",
+                    "attempt_status": "outcome_unknown",
+                    "reason": "Provider returned no usable consultation; dispatch outcome cannot be established",
                     "sources": evidence_context["sources"],
                     "observed_at": evidence_context["observed_at"],
-                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "interrupted_at": datetime.now(timezone.utc).isoformat(),
                 })
-                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consulting")
+                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consultation_outcome_unknown")
                 continue
             consultations[-1].update({
                 "status": "completed", "phase": "completed",
+                "attempt_status": "result_persisted",
                 "consultation": str(result.text or "")[:4500],
                 "provider": result.provider, "model": result.model,
                 "sources": evidence_context["sources"],
@@ -679,22 +685,35 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         except Exception:
             logger.warning("Director collaboration consultation failed for %s", engine, exc_info=True)
             consultations[-1].update({
-                "status": "unavailable", "phase": "unavailable",
-                "reason": "Consultation could not be completed",
+                "status": "outcome_unknown", "phase": "outcome_unknown",
+                "attempt_status": "outcome_unknown",
+                "reason": "Consultation was interrupted; provider dispatch outcome is unknown",
                 "sources": evidence_context["sources"],
                 "observed_at": evidence_context["observed_at"],
-                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "interrupted_at": datetime.now(timezone.utc).isoformat(),
             })
-            await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consulting")
+            await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consultation_outcome_unknown")
 
     follow_up_exchanges = await _run_engine_followups(
         gateway, db, workspace_id, objective, engines, consultations, run_id
     )
-    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparing_evidence")
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparison_dispatching", {
+        "comparison_attempt": {"attempt_id": f"{run_id}:comparison", "status": "dispatching"},
+    })
     evidence_comparison = await _compare_engine_evidence(gateway, workspace_id, objective, consultations)
-    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consolidating_recommendation", {"comparison": evidence_comparison})
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparison_result_persisted", {
+        "comparison": evidence_comparison,
+        "comparison_attempt": {"attempt_id": f"{run_id}:comparison", "status": "result_persisted"},
+    })
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "recommendation_dispatching", {
+        "recommendation_attempt": {"attempt_id": f"{run_id}:recommendation", "status": "dispatching"},
+    })
     recommendation = await _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison)
-    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "synthesizing", {"comparison": evidence_comparison, "recommendation": recommendation})
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "recommendation_result_persisted", {
+        "comparison": evidence_comparison,
+        "recommendation": recommendation,
+        "recommendation_attempt": {"attempt_id": f"{run_id}:recommendation", "status": "result_persisted"},
+    })
     consultation_data = [{
         "engine": item["engine"],
         "status": item["status"],
@@ -734,6 +753,9 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         + "\n\nProvide: Executive assessment; findings by evidence/source; agreements; disagreements and the evidence behind each; unresolved questions; how follow-up exchanges changed or did not change conclusions; risks and uncertainties; "
         "recommended next steps; and which separate governed KDO control would be needed for any action."
     )
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_dispatching", {
+        "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "dispatching"},
+    })
     final_result = await gateway.complete_async(
         synthesis_prompt,
         workspace_id=workspace_id,
@@ -743,7 +765,13 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         caller="ai_chat",
     )
     if not final_result.ok:
+        await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_outcome_unknown", {
+            "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "outcome_unknown"},
+        })
         raise HTTPException(status_code=503, detail="Director could not synthesize the engine consultations")
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_result_persisted", {
+        "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "result_persisted"},
+    })
     sections = []
     for item in consultations:
         if item["status"] == "completed":
@@ -824,6 +852,12 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 f"YOUR CONSULTATION: {str(source.get('consultation') or '')[:2200]}\n"
                 f"PEER CONSULTATION: {str(target.get('consultation') or '')[:2200]}"
             )
+            exchange.update({
+                "question_attempt_id": f"{run_id}:followup-question:{source_engine}:{target_engine}",
+                "question_attempt_status": "dispatching",
+            })
+            source.setdefault("follow_up_questions", []).append(exchange)
+            await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_dispatching")
             question_result = await gateway.complete_async(
                 question_prompt, workspace_id=workspace_id, capability="chat",
                 temperature=getattr(settings, "gemini_chat_temperature", 0.7),
@@ -831,12 +865,14 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
             )
             question = str(getattr(question_result, "text", "") or "").strip()[:900] if question_result.ok else ""
             if not question:
-                exchange.update({"status": "question_unavailable"})
+                exchange.update({"status": "outcome_unknown", "question_attempt_status": "outcome_unknown",
+                                 "reason": "Question provider dispatch did not produce a usable receipt"})
+                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_outcome_unknown")
             else:
                 exchange.update({"question": question, "question_provider": question_result.provider,
-                                 "question_model": question_result.model, "status": "awaiting_response"})
-                source.setdefault("follow_up_questions", []).append(exchange)
-                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up")
+                                 "question_model": question_result.model, "status": "awaiting_response",
+                                 "question_attempt_status": "result_persisted"})
+                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_persisted")
                 answer_prompt = (
                     f"{_ENGINE_GUIDANCE[target_engine]}\n\n"
                     "Answer the other engine's follow-up using only your original consultation and its "
@@ -847,6 +883,12 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                     f"YOUR CONSULTATION: {str(target.get('consultation') or '')[:2200]}\n"
                     f"OTHER ENGINE'S CONSULTATION: {str(source.get('consultation') or '')[:2200]}"
                 )
+                exchange.update({
+                    "answer_attempt_id": f"{run_id}:followup-answer:{source_engine}:{target_engine}",
+                    "answer_attempt_status": "dispatching",
+                })
+                target.setdefault("follow_up_responses", []).append(exchange)
+                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_answer_dispatching")
                 answer_result = await gateway.complete_async(
                     answer_prompt, workspace_id=workspace_id, capability="chat",
                     temperature=getattr(settings, "gemini_chat_temperature", 0.7),
@@ -855,13 +897,21 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 if answer_result.ok and str(answer_result.text or "").strip():
                     exchange.update({"status": "answered", "answer": str(answer_result.text or "")[:1800],
                                      "answer_provider": answer_result.provider, "answer_model": answer_result.model,
+                                     "answer_attempt_status": "result_persisted",
                                      "answered_at": datetime.now(timezone.utc).isoformat()})
                 else:
-                    exchange.update({"status": "response_unavailable", "answered_at": datetime.now(timezone.utc).isoformat()})
-                target.setdefault("follow_up_responses", []).append(exchange)
+                    exchange.update({"status": "outcome_unknown", "answer_attempt_status": "outcome_unknown",
+                                     "reason": "Answer provider dispatch did not produce a usable receipt",
+                                     "answered_at": datetime.now(timezone.utc).isoformat()})
         except Exception:
             logger.warning("Director engine follow-up failed for %s -> %s", source_engine, target_engine, exc_info=True)
-            exchange.update({"status": "unavailable", "answered_at": datetime.now(timezone.utc).isoformat()})
+            if exchange.get("question_attempt_status") == "dispatching":
+                exchange.update({"status": "outcome_unknown", "question_attempt_status": "outcome_unknown"})
+            elif exchange.get("answer_attempt_status") == "dispatching":
+                exchange.update({"status": "outcome_unknown", "answer_attempt_status": "outcome_unknown"})
+            else:
+                exchange.update({"status": "unavailable"})
+            exchange["interrupted_at"] = datetime.now(timezone.utc).isoformat()
         if exchange not in source.setdefault("follow_up_questions", []):
             source["follow_up_questions"].append(exchange)
         if exchange.get("question") and exchange not in target.setdefault("follow_up_responses", []):
@@ -923,13 +973,13 @@ async def ai_chat(
 
     context = body.context if isinstance(body.context, dict) else {}
     operation = str(context.get("operation") or "chat").strip().lower()
-    if operation not in {"list", "load", "chat", "collaboration_list", "collaboration_load"}:
+    if operation not in {"list", "load", "chat", "collaboration_list", "collaboration_load", "collaboration_assess"}:
         raise HTTPException(status_code=422, detail="Unsupported conversation operation")
     engine = str(context.get("engine") or "general").strip().lower()
     include_all_engines = context.get("include_all_engines") is True
     if engine not in _VALID_ENGINES and not (operation == "list" and include_all_engines):
         raise HTTPException(status_code=422, detail="Unsupported conversation engine")
-    if operation in {"collaboration_list", "collaboration_load"} and engine != "director":
+    if operation in {"collaboration_list", "collaboration_load", "collaboration_assess"} and engine != "director":
         raise HTTPException(status_code=422, detail="Collaboration records are available only through the Director engine")
     collaboration_enabled = context.get("collaboration") is True
     collaboration_engines = []
@@ -973,6 +1023,29 @@ async def ai_chat(
         if not runs:
             raise HTTPException(status_code=404, detail="Collaboration run not found")
         return _ok({"collaboration_run": runs[0], "persistence": "supabase_workspace_scoped", "execution_authority": "none"})
+
+    if operation == "collaboration_assess":
+        run_id = str(context.get("collaboration_id") or "").strip()
+        if not run_id or len(run_id) > 64:
+            raise HTTPException(status_code=422, detail="A valid collaboration_id is required")
+        result = await _db_call(lambda: db.table("director_collaboration_runs")
+            .select("id,workspace_id,status,consultations,synthesis,evidence_summary,started_at,completed_at")
+            .eq("id", run_id)
+            .eq("workspace_id", workspace_id)
+            .limit(1)
+            .execute())
+        runs = _rows(result)
+        if not runs:
+            raise HTTPException(status_code=404, detail="Collaboration run not found")
+        from services.director.legacy_collaboration_recovery import assess_legacy_collaboration_run
+        assessment = assess_legacy_collaboration_run(runs[0], workspace_id=workspace_id)
+        return _ok({
+            "collaboration_id": run_id,
+            "recovery_assessment": assessment,
+            "persistence": "supabase_workspace_scoped",
+            "execution_authority": "none",
+            "read_only": True,
+        })
 
     if operation == "list":
         query = db.table("ai_conversations") \
@@ -1078,14 +1151,40 @@ async def ai_chat(
             reply, result, collaboration_details, evidence_comparison, recommendation = await _run_engine_collaboration(
                 gateway, db, workspace_id, collaboration_objective, collaboration_engines, collaboration_run_id
             )
-        except Exception:
+        except Exception as exc:
+            # An exception after dispatch does not prove that no provider-side
+            # work occurred. Preserve the last durable progress snapshot and
+            # classify the run as uncertain; never make it look safely failed
+            # or automatically replay consultations on a later request.
             try:
+                progress_result = await _db_call(lambda: db.table("director_collaboration_runs")
+                    .select("evidence_summary")
+                    .eq("id", collaboration_run_id)
+                    .eq("workspace_id", workspace_id)
+                    .limit(1)
+                    .execute())
+                progress_rows = list(getattr(progress_result, "data", None) or [])
+                previous_summary = (progress_rows[0].get("evidence_summary") or {}) if progress_rows else {}
+                if not isinstance(previous_summary, dict):
+                    previous_summary = {}
+                interrupted_at = datetime.now(timezone.utc).isoformat()
+                evidence_summary = {
+                    **previous_summary,
+                    "phase": "interrupted_unknown",
+                    "interrupted_at": interrupted_at,
+                    "interruption": {
+                        "classification": "outcome_unknown",
+                        "reason_code": "collaboration_request_interrupted_or_failed_after_admission",
+                        "exception_type": type(exc).__name__,
+                        "recovery_policy": "hold_for_authoritative_reconciliation_no_automatic_replay",
+                    },
+                }
                 await _db_call(lambda: db.table("director_collaboration_runs").update({
-                    "status": "failed",
-                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "status": "outcome_unknown",
+                    "evidence_summary": evidence_summary,
                 }).eq("id", collaboration_run_id).eq("workspace_id", workspace_id).execute())
             except Exception:
-                logger.exception("Unable to persist failed Director collaboration run %s", collaboration_run_id)
+                logger.exception("Unable to persist unknown Director collaboration outcome %s", collaboration_run_id)
             raise
         progress_result = await _db_call(lambda: db.table("director_collaboration_runs")
             .select("evidence_summary")
