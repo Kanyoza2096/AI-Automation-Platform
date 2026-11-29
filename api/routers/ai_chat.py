@@ -663,14 +663,14 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
             )
             if not result.ok:
                 consultations[-1].update({
-                    "status": "unavailable", "phase": "unavailable",
-                    "attempt_status": "provider_error",
-                    "reason": "Consultation provider did not return a usable response",
+                    "status": "outcome_unknown", "phase": "outcome_unknown",
+                    "attempt_status": "outcome_unknown",
+                    "reason": "Provider returned no usable consultation; dispatch outcome cannot be established",
                     "sources": evidence_context["sources"],
                     "observed_at": evidence_context["observed_at"],
-                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "interrupted_at": datetime.now(timezone.utc).isoformat(),
                 })
-                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consulting")
+                await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consultation_outcome_unknown")
                 continue
             consultations[-1].update({
                 "status": "completed", "phase": "completed",
