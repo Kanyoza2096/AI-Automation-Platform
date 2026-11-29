@@ -115,7 +115,8 @@ def test_gateway_openrouter_route_validates_schema_and_correlates_logs(monkeypat
         )
     assert result.ok is True
     assert result.provider == "openrouter"
-    assert result.request_id == "collaboration-123"
+    assert result.request_id != "collaboration-123"
+    assert result.ai_receipt.correlation_id == "collaboration-123"
     assert "correlation_id=collaboration-123" in caplog.text
 
 
