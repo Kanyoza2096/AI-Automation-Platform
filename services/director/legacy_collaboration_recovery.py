@@ -87,7 +87,14 @@ def assess_legacy_collaboration_run(
 
     # Only accept completed when all durable synthesis artifacts exist and
     # the row's own status agrees with its persisted structured stages.
-    if status == "completed" and completed_at and isinstance(synthesis, str) and not unresolved_attempt:
+    if status == "completed" and completed_at and isinstance(synthesis, str):
+        if unresolved_attempt:
+            return {
+                **base,
+                "classification": "evidence_inconsistent",
+                "recovery_action": "hold",
+                "reason_code": "completed_status_contains_unresolved_attempt",
+            }
         consultation_rows = consultations if isinstance(consultations, list) else []
         all_completed = bool(consultation_rows) and all(
             isinstance(item, Mapping) and item.get("status") == "completed"
