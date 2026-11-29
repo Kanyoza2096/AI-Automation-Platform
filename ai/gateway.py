@@ -368,6 +368,41 @@ def parse_structured_json(text: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _structured_payload_matches_schema(
+    candidate: Any,
+    required_keys: Optional[List[str]],
+    response_schema: Optional[Dict[str, Any]],
+) -> bool:
+    """Validate the bounded root/required-field schema subset used by KDO."""
+    if not isinstance(candidate, dict):
+        return False
+    if isinstance(response_schema, dict) and response_schema.get("type") not in (None, "object"):
+        return False
+    schema_required = response_schema.get("required", []) if isinstance(response_schema, dict) else []
+    required = required_keys or schema_required or []
+    if any(key not in candidate for key in required):
+        return False
+    properties = response_schema.get("properties", {}) if isinstance(response_schema, dict) else {}
+    if not isinstance(properties, dict):
+        properties = {}
+    for key in required:
+        expected = properties.get(key, {}).get("type") if isinstance(properties.get(key), dict) else None
+        value = candidate.get(key)
+        if expected == "string" and not isinstance(value, str):
+            return False
+        if expected == "array" and not isinstance(value, list):
+            return False
+        if expected == "object" and not isinstance(value, dict):
+            return False
+        if expected == "boolean" and not isinstance(value, bool):
+            return False
+        if expected == "integer" and (not isinstance(value, int) or isinstance(value, bool)):
+            return False
+        if expected == "number" and (not isinstance(value, (int, float)) or isinstance(value, bool)):
+            return False
+    return True
+
+
 def _extract_usage_tokens(receipt: Any) -> Optional[int]:
     """Best-effort: pull total tokens used from a provider receipt.
 
@@ -545,6 +580,14 @@ class LLMGateway:
             "timeout": float(os.getenv("GEMINI_AI_TIMEOUT", "12")),
         }
 
+    @staticmethod
+    def _openrouter_kwargs(model: str) -> Dict[str, Any]:
+        return {
+            "api_key": os.getenv("OPENROUTER_API_KEY", "").strip(),
+            "model": model,
+            "timeout": float(os.getenv("OPENROUTER_AI_TIMEOUT", "20")),
+        }
+
     def _ai_fabric_configured(self) -> bool:
         if os.getenv("KDO_AI_FABRIC_DISABLED", "").lower() in ("1", "true", "yes"):
             return False
@@ -558,6 +601,11 @@ class LLMGateway:
             os.getenv("GEMINI_API_KEY", "").strip()
             or os.getenv("GEMINI_KEY", "").strip()
             or os.getenv("GOOGLE_API_KEY", "").strip()
+        ):
+            return True
+        if (
+            os.getenv("KDO_AI_OPENROUTER_ENABLED", "").lower() in ("1", "true", "yes")
+            and os.getenv("OPENROUTER_API_KEY", "").strip()
         ):
             return True
         return False
@@ -611,9 +659,10 @@ class LLMGateway:
         workspace_id: str,
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         start = time.monotonic()
-        correlation_id = uuid.uuid4().hex[:16]
+        correlation_id = str(correlation_id or uuid.uuid4().hex[:16])[:128]
 
         try:
             from services.connectors.ai_registry import create_ai_provider_adapter
@@ -658,6 +707,10 @@ class LLMGateway:
             provider_name = route.provider
             selected_model = route.model
             attempted.append(f"{provider_name}:{selected_model}")
+            logger.info(
+                "AI fabric provider attempt correlation_id=%s workspace_id=%s capability=%s provider=%s model=%s",
+                correlation_id, workspace_id, capability, provider_name, selected_model,
+            )
 
             if provider_name == "cloudflare_ai":
                 kwargs = self._cf_kwargs(selected_model)
@@ -679,6 +732,16 @@ class LLMGateway:
                         "GEMINI_KEY / GEMINI_API_KEY / GOOGLE_API_KEY "
                         "env vars are all empty.",
                         provider_name, capability, selected_model,
+                    )
+                    continue
+            elif provider_name == "openrouter":
+                enabled = os.getenv("KDO_AI_OPENROUTER_ENABLED", "").lower() in ("1", "true", "yes")
+                kwargs = self._openrouter_kwargs(selected_model)
+                if not enabled or not kwargs["api_key"]:
+                    last_error = "openrouter_disabled" if not enabled else "openrouter_not_configured"
+                    logger.warning(
+                        "AI fabric: skipping OpenRouter correlation_id=%s capability=%s model=%s reason=%s",
+                        correlation_id, capability, selected_model, last_error,
                     )
                     continue
             else:
@@ -814,40 +877,33 @@ class LLMGateway:
                     )
                     continue
 
-                if capability in ("structured_json", "structured") and required_keys:
+                if capability in ("structured_json", "structured") and (required_keys or response_schema):
                     candidate = getattr(receipt, "structured_output", None)
                     if not isinstance(candidate, dict):
                         candidate = parse_structured_json(raw_output)
-                    missing = (
-                        [key for key in required_keys if key not in candidate]
-                        if isinstance(candidate, dict) else list(required_keys)
-                    )
-                    if missing:
-                        last_error = (
-                            "structured_parse_failed" if not isinstance(candidate, dict)
-                            else f"missing_keys:{','.join(missing)}"
-                        )
+                    if not _structured_payload_matches_schema(candidate, required_keys, response_schema):
+                        last_error = "structured_schema_invalid"
                         logger.warning(
-                            "AI fabric: %s returned invalid structured shape "
+                            "AI fabric: %s returned invalid structured shape correlation_id=%s "
                             "(model=%s reason=%s) — trying next route",
-                            provider_name, selected_model, last_error,
+                            provider_name, correlation_id, selected_model, last_error,
                         )
                         continue
 
                 latency = (time.monotonic() - start) * 1000
                 if len(attempted) > 1:
                     logger.warning(
-                        "AI fabric: %s succeeded model=%s latency_ms=%.0f "
+                        "AI fabric: %s succeeded correlation_id=%s model=%s latency_ms=%.0f "
                         "capability=%s finish_reason=%s attempted=%s "
                         "(fell through from earlier failed route(s))",
-                        receipt.provider, receipt.model, latency, capability,
+                        receipt.provider, correlation_id, receipt.model, latency, capability,
                         finish_reason or "unknown", attempted,
                     )
                 else:
                     logger.info(
-                        "AI fabric: %s succeeded model=%s latency_ms=%.0f "
+                        "AI fabric: %s succeeded correlation_id=%s model=%s latency_ms=%.0f "
                         "capability=%s finish_reason=%s attempted=%s",
-                        receipt.provider, receipt.model, latency, capability,
+                        receipt.provider, correlation_id, receipt.model, latency, capability,
                         finish_reason or "unknown", attempted,
                     )
                 return IntelligenceResult(
@@ -879,9 +935,9 @@ class LLMGateway:
 
         latency = (time.monotonic() - start) * 1000
         logger.error(
-            "AI fabric: ALL routes failed capability=%s attempted=%s "
+            "AI fabric: ALL routes failed correlation_id=%s capability=%s attempted=%s "
             "last_error=%s",
-            capability, attempted, last_error,
+            correlation_id, capability, attempted, last_error,
         )
         return IntelligenceResult(
             ok=False,
@@ -1120,6 +1176,7 @@ class LLMGateway:
         caller: str = "unknown",
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         """
         Synchronous completion. Never raises for provider failure.
@@ -1205,6 +1262,7 @@ class LLMGateway:
                 workspace_id=workspace_id,
                 response_schema=response_schema,
                 required_keys=required_keys,
+                correlation_id=correlation_id,
             )
         else:
             result = self._call_orchestrator(
@@ -1245,6 +1303,7 @@ class LLMGateway:
         required_keys: Optional[List[str]] = None,
         caller: str = "unknown",
         response_schema: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         """
         Request structured JSON. Critical engines should use this, not free prose.
@@ -1282,6 +1341,7 @@ class LLMGateway:
             caller=caller,
             response_schema=response_schema,
             required_keys=required_keys,
+            correlation_id=correlation_id,
         )
         if not result.ok:
             return result
