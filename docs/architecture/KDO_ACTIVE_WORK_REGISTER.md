@@ -150,6 +150,18 @@ Every agent must read the permanent constitution and four coordination documents
 
 **Validation/outcome:** documentation-only follow-up. No runtime code, migrations, production data, secrets, feature flags, service configuration, publishing or deployment changes. No tests were executed. Phase 0 remains not passed; Phase 1 remains blocked.
 
+### 2026-11-29 afternoon — deeper Phase 1 contract audit
+
+- **Phase 0:** #444 remains open / NOT PASSED. Its closure checklist still lacks evidence for idempotent dispatch reconciliation, restart recovery, structured fallback/provider correlation and executed focused verification. PR #445 remains draft/open/unmerged; tests are described as unexecuted.
+- **Branch / PR:** staging `caaab213bb6198aed1385af5b145bf88187d7f4d`; Agent B head `b87afc5b800b7c8b7c81dfc72b3ad5903cd9e02a` (14 ahead / 1 behind). PR #441 remains draft/open/unmerged; only the two coordination docs are changed. Its combined status reports Vercel failure; no backend test result was returned.
+- **Workspace hydration test gap:** `Director._restore_tasks()` calls `list_tasks()` without scope; production defaults to platform. The separate approval scan is feature-flagged and loads only approved workspace tasks. The existing workspace restore test's fake `list_tasks(..., **kwargs)` ignores filters and returns all rows, so it does not model the production behavior. Several mission routes pre-check the process-local task map. This needs a production-faithful fake and API-after-restart coverage.
+- **Dependency persistence gap:** `add_task_dependency()` mutates both objects, then ignores the acknowledgements from two sequential `save_task()` calls. The production store returns a boolean. A partial write can leave the edge and mission IDs inconsistent while the API reports success. The scheduler also publishes `task_blocked` after an unchecked save. Add false-ack, first/second-write failure, exception and concurrent edge-mutation tests.
+- **Concurrency boundary:** adapter `max_concurrency` is implemented with a process-local `asyncio.Semaphore`; the worker loop's local mission lock is only an optimization. Durable worker-wave admission/agent claims provide cross-process same-mission wave coordination. Direct task execution has an atomic per-task start claim, but no shared engine-wide capacity counter was found in the inspected path. Clarify intended global/per-mission/per-process capacity before multi-instance scale claims.
+- **Recovery and replay:** worker-wave reconciliation exists only as a store method; API GETs remain read-only and no invocation caller was found. Agent C owns recovery policy/tests; Agent B owns eventual invocation. Same-key question replay and answer-timeout replay remain shared event-store/runtime concerns coordinated with Agent D; no code changed.
+- **Render:** deploy `dep-dc5ipebbc2fs73avtk50` is live on current staging; service reports one instance and no configured Render health-check path. Error-level logs in the bounded 2026-11-28 19:35:55Z–2026-11-29 13:34:22Z window returned none. This is not mission or HTTP health verification.
+- **Validation:** inspected source and test files; no tests executed. No runtime code, migrations, production data, secrets, flags, service configuration, publishing, deployment or merge changed. Phase 1 remains BLOCKED.
+- **Next:** wait for evidence-backed #444 closure or formal waiver. Then prioritize production-faithful workspace restart tests, atomic/fail-closed dependency persistence, and the coordinated recovery invocation/replay work.
+
 ## 4. New task template
 
 Copy this section for each new task:
