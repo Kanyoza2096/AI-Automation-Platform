@@ -155,3 +155,24 @@ def test_completed_run_with_unknown_comparison_attempt_is_held():
     assert result["classification"] == "evidence_inconsistent"
     assert result["recovery_action"] == "hold"
     assert result["safe_to_replay"] is False
+
+
+
+def test_completed_run_with_dispatching_final_synthesis_is_held():
+    result = assess_legacy_collaboration_run(
+        _run(
+            status="completed",
+            completed_at="2026-11-29T10:05:00Z",
+            synthesis="synthesis",
+            consultations=[{"engine": "meta", "status": "completed"}],
+            evidence_summary={
+                "comparison": {"status": "available"},
+                "recommendation": {"status": "available"},
+                "synthesis_attempt": {"attempt_id": "run-1:final-synthesis", "status": "dispatching"},
+            },
+        ),
+        workspace_id="ws-a",
+    )
+    assert result["classification"] == "evidence_inconsistent"
+    assert result["recovery_action"] == "hold"
+    assert result["safe_to_replay"] is False
