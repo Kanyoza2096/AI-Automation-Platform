@@ -1078,14 +1078,40 @@ async def ai_chat(
             reply, result, collaboration_details, evidence_comparison, recommendation = await _run_engine_collaboration(
                 gateway, db, workspace_id, collaboration_objective, collaboration_engines, collaboration_run_id
             )
-        except Exception:
+        except Exception as exc:
+            # An exception after dispatch does not prove that no provider-side
+            # work occurred. Preserve the last durable progress snapshot and
+            # classify the run as uncertain; never make it look safely failed
+            # or automatically replay consultations on a later request.
             try:
+                progress_result = await _db_call(lambda: db.table("director_collaboration_runs")
+                    .select("evidence_summary")
+                    .eq("id", collaboration_run_id)
+                    .eq("workspace_id", workspace_id)
+                    .limit(1)
+                    .execute())
+                progress_rows = list(getattr(progress_result, "data", None) or [])
+                previous_summary = (progress_rows[0].get("evidence_summary") or {}) if progress_rows else {}
+                if not isinstance(previous_summary, dict):
+                    previous_summary = {}
+                interrupted_at = datetime.now(timezone.utc).isoformat()
+                evidence_summary = {
+                    **previous_summary,
+                    "phase": "interrupted_unknown",
+                    "interrupted_at": interrupted_at,
+                    "interruption": {
+                        "classification": "outcome_unknown",
+                        "reason_code": "collaboration_request_interrupted_or_failed_after_admission",
+                        "exception_type": type(exc).__name__,
+                        "recovery_policy": "hold_for_authoritative_reconciliation_no_automatic_replay",
+                    },
+                }
                 await _db_call(lambda: db.table("director_collaboration_runs").update({
-                    "status": "failed",
-                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "status": "outcome_unknown",
+                    "evidence_summary": evidence_summary,
                 }).eq("id", collaboration_run_id).eq("workspace_id", workspace_id).execute())
             except Exception:
-                logger.exception("Unable to persist failed Director collaboration run %s", collaboration_run_id)
+                logger.exception("Unable to persist unknown Director collaboration outcome %s", collaboration_run_id)
             raise
         progress_result = await _db_call(lambda: db.table("director_collaboration_runs")
             .select("evidence_summary")
