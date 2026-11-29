@@ -38,7 +38,7 @@
 - [ ] Record evidence and gate decision below.
 
 ### Cross-cutting current checks
-- [x] Reconcile Agent B's branch against current `staging`: staging `b4198546323a759b403e41529a0d3ba34f2dc4eb`; the branch was 16 ahead / 3 behind at checkpoint start and remains 3 commits behind after two documentation-only updates. PR #441 remains draft/open/unmerged and changes only the two coordination documents. No merge into staging was performed.
+- [x] Reconcile Agent B's branch against current `staging`: staging `b4198546323a759b403e41529a0d3ba34f2dc4eb`; the branch was 16 ahead / 3 behind at checkpoint start and remains 3 commits behind after documentation-only checkpoint updates. PR #441 remains draft/open/unmerged and changes only the two coordination documents. No merge into staging was performed.
 - [x] Verify PR #419: open, non-draft, unmerged and non-mergeable; current comparison is 44 commits ahead / 45 behind. Ten audited worker-wave source, migration and test files have identical blob SHAs on PR #419 and staging; do not merge the diverged PR blindly.
 - [ ] Verify status of PR #421 (stale backlog diagnostics); do not assume it is merged or deployed.
 - [ ] Verify deployment status of PR #351 (Facebook publish receipt persistence); do not assume it is live without checking.
