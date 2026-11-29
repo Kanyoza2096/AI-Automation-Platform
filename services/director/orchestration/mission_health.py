@@ -273,8 +273,8 @@ def assess_mission_health(
             or wave is None
             or wave.get("mission_id") != mission_id
             or wave.get("workspace_id") != workspace_id
-            or assessment.get("mission_id", mission_id) != mission_id
-            or assessment.get("workspace_id", workspace_id) != workspace_id
+            or assessment.get("mission_id") != mission_id
+            or assessment.get("workspace_id") != workspace_id
         ):
             reasons.append("worker_wave_assessment_scope_or_identity_mismatch")
             return result(UNESTABLISHED)
@@ -310,17 +310,30 @@ def assess_mission_health(
                 elif agent_status == "reserved":
                     degraded_evidence = True
                     reasons.append("worker_wave_agent_not_dispatched")
-                elif agent_status == "failed":
+                elif agent_status in {"failed", "terminated"}:
                     degraded_evidence = True
                     reasons.append("worker_wave_partial_failure")
+
+    # The canonical mission agent map is also part of the snapshot evidence.
+    for agent in _mapping(state.get("agents")).values():
+        agent_status = _text(_mapping(agent).get("status")).lower()
+        if agent_status in {"failed", "terminated"}:
+            degraded_evidence = True
+            reasons.append("mission_agent_terminal_failure")
+        elif agent_status in {"running", "dispatching"}:
+            unknown_evidence = True
+            reasons.append("mission_agent_execution_outcome_unknown")
+        elif agent_status and agent_status not in {"spawned", "completed"}:
+            unknown_evidence = True
+            reasons.append("mission_agent_status_unrecognized")
 
     for observation in governance_observations:
         if not isinstance(observation, Mapping):
             reasons.append("governance_observation_malformed")
             return result(UNESTABLISHED)
         if (
-            observation.get("mission_id", mission_id) != mission_id
-            or observation.get("workspace_id", workspace_id) != workspace_id
+            observation.get("mission_id") != mission_id
+            or observation.get("workspace_id") != workspace_id
         ):
             reasons.append("governance_observation_scope_mismatch")
             return result(UNESTABLISHED)
