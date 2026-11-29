@@ -94,3 +94,22 @@ def test_completed_requires_agreeing_durable_stage_artifacts():
     )
     assert result["classification"] == "terminal_completed"
     assert result["recovery_action"] == "retain_completed_result"
+
+
+def test_partial_run_with_unknown_consultation_is_held_not_terminal():
+    result = assess_legacy_collaboration_run(
+        _run(
+            status="partial",
+            completed_at="2026-11-29T10:05:00Z",
+            synthesis="partial synthesis",
+            consultations=[
+                {"engine": "meta", "status": "completed"},
+                {"engine": "ooda", "status": "outcome_unknown",
+                 "attempt_status": "outcome_unknown"},
+            ],
+        ),
+        workspace_id="ws-a",
+    )
+    assert result["classification"] == "outcome_unknown"
+    assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
+    assert result["safe_to_replay"] is False
