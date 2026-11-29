@@ -49,7 +49,17 @@ def assess_legacy_collaboration_run(
 
     # A persisted terminal partial result is useful evidence, but is not a
     # reason to replay missing contributors.
-    if status == "partial" and completed_at and isinstance(synthesis, str):
+    consultation_rows = consultations if isinstance(consultations, list) else []
+    unresolved_attempt = any(
+        isinstance(item, Mapping)
+        and (
+            item.get("status") == "outcome_unknown"
+            or item.get("attempt_status") == "outcome_unknown"
+        )
+        for item in consultation_rows
+    )
+
+    if status == "partial" and completed_at and isinstance(synthesis, str) and not unresolved_attempt:
         return {
             **base,
             "classification": "terminal_partial",
