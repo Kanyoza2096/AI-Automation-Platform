@@ -17,6 +17,9 @@ def create_ai_provider_adapter(provider: str, **kwargs: Any):
     if name == "gemini":
         from services.connectors.gemini_ai_adapter import GeminiAIAdapter
         return GeminiAIAdapter(**kwargs)
+    if name == "openrouter":
+        from services.connectors.openrouter_ai_adapter import OpenRouterAIAdapter
+        return OpenRouterAIAdapter(**kwargs)
     raise ValueError(
         f"unsupported AI provider {name!r}; "
         f"supported: {', '.join(supported_ai_providers())}"
@@ -24,4 +27,4 @@ def create_ai_provider_adapter(provider: str, **kwargs: Any):
 
 
 def supported_ai_providers() -> tuple[str, ...]:
-    return ("cloudflare_ai", "gemini")
+    return ("cloudflare_ai", "gemini", "openrouter")
