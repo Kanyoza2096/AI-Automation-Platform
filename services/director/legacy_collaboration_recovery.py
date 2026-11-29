@@ -73,7 +73,7 @@ def assess_legacy_collaboration_run(
     unresolved_stage = any(
         isinstance(summary.get(key), Mapping)
         and summary[key].get("status") in {"dispatching", "outcome_unknown"}
-        for key in ("comparison_attempt", "recommendation_attempt")
+        for key in ("comparison_attempt", "recommendation_attempt", "synthesis_attempt")
     )
     unresolved_attempt = unresolved_attempt or unresolved_stage
 
