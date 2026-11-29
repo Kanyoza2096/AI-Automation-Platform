@@ -24,7 +24,7 @@
 | KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P1-001 | P1 / Phase 1 | Assess and establish durable Swarm Runtime and task lifecycle | Agent B (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
-| KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (ChatGPT) | agent-d/phase3-collaboration-assessment-current / PR #443 | IN PROGRESS | 2026-11-28 |
+| KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (ChatGPT) | agent-d/phase3-collaboration-assessment-current / PR #443 | IN PROGRESS | 2026-11-29 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 
 ## 2A. Permanent architecture and coordination
@@ -69,7 +69,7 @@ Every agent must read the permanent constitution and four coordination documents
 - **Priority / roadmap phase:** P3 / Phase 3 — Engine and agent collaboration.
 - **Owner / agent:** Agent D (ChatGPT).
 - **Created / last updated:** 2026-11-28 / 2026-11-29.
-- **Status:** IN PROGRESS — source-backed capability/gap audit and test-plan preparation; runtime implementation remains BLOCKED pending Phase 0/1 readiness and explicit A/B/C interface coordination.
+- **Status:** IN PROGRESS — source-backed capability/gap audit and test-plan preparation; runtime implementation remains BLOCKED because Phase 0 is NOT PASSED and Agent C recovery-interface confirmation is not evidenced. Agent B has confirmed the Phase 3/Phase 1 ownership boundary.
 - **Branch / PR:** agent-d/phase3-collaboration-assessment-current / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443).
 - **Current source baseline:** staging HEAD caaab213bb6198aed1385af5b145bf88187d7f4d (2026-11-29 recheck). It is one commit ahead of prior PR base ae6b35b07373f074990ee4d9401f57029d301061; the intervening commit changes prompt_builder.py, tests/test_professional_post_closure.py and workflows/post_workflow.py, not the collaboration paths audited here.
 - **Objective:** connect useful Director/engine/agent collaboration through existing KDO mission, adapter and evidence primitives without rebuilding AI Brain, Director, Swarm Runtime, a message bus, mission store or event journal.
@@ -154,6 +154,18 @@ Agent B owns message replay/idempotency and event lookup tests; Agent C owns ans
 - Next task: after owner sign-off, implement only the test-only Phase 3 integration suite described above; keep replay, timeout/recovery and legacy P0 fixes with their designated owners.
 
 **Phase decision:** NOT ESTABLISHED. No runtime implementation, tests, deployment or production behavior is claimed from this assessment.
+
+#### Extended build-session checkpoint (2026-11-29)
+
+- Rechecked the live GitHub refs before acting: `staging` is `caaab213bb6198aed1385af5b145bf88187d7f4d` (PR #448), parent `ae6b35b07373f074990ee4d9401f57029d301061`. The prior Agent D PR base was one commit behind. This documentation checkpoint refreshes the Agent D branch to include the current staging commit; it does not change staging.
+- PR #443 was open/draft/mergeable at head `cca82be4aed354244ffa15299d0f8bf72663a939`, 14 commits ahead and 1 behind staging before this refresh. Its current combined status exposed a Vercel failure; no backend test pass is claimed.
+- Agent A's Phase 0 issue #444 remains open and NOT PASSED. PR #449 is open/draft/mergeable, based on current staging, and contains the P0 structured-output fallback/correlation work. Its current combined status exposes a Vercel failure; its description reports four GitHub Actions checks failing at about one second on code commit `624e77594d80fa3a064497dc481a05bb0d6c7fa8`, with logs unavailable. The repository test outcome is therefore unverified. Agent A's coordination update on PR #443 explicitly keeps Phase 3 test-only integration work blocked pending A/B/C readiness and confirms #449 does not alter the durable mission journal/state-machine/runtime.
+- Agent B's 2026-11-29 interface clarification on PR #441 confirms Agent D owns Phase 3 collaboration-flow behavior and integration tests. Agent B retains the shared `state_machine.py`, `runtime.py`, `store.py`, message idempotency/replay, event lookup, task hydration and worker-wave runtime boundaries. PR #441 remains open/draft; its Vercel check is pending. PR #419 remains open/unmerged/non-mergeable and is 44 commits ahead / 43 behind staging; its worker-wave runtime/migration scope is not to be duplicated or merged blindly.
+- Agent C's Phase 4 issue #446 remains open. No Agent C-authored timeout/recovery interface confirmation or Agent C branch was found in the recheck. Agent B's notes assign recovery classifications, authoritative evidence requirements and retry-safety policy to C, while B retains runtime/store invocation. This is not C's sign-off.
+- PR #447 remains open/draft and edits the same two canonical documents for Agent A's P0 sections. PR #449 also edits these documents for P0. This Agent D update is confined to the P3 task row/section and Phase 3 state snapshot; it does not alter Agent A's P0 content.
+- **Next bounded candidate:** after Phase 0 is evidenced PASSED and Agent C confirms the recovery boundary, add a test-only Phase 3 integration suite over the existing mission/message/evidence APIs. Target 3+ engine exchanges, task/sender/recipient attribution, bounded follow-ups, event-level evidence provenance, disagreement visibility, workspace isolation and advisory-only outcomes. Exclude message replay/idempotency and event lookup (Agent B), timeout/unknown-outcome recovery (Agent C), legacy P0 dispatch/correlation (Agent A), and admission/approval/actor-provenance policy (Agent E). No new runtime, bus, mission store or registry is proposed.
+- No runtime code or tests were changed or executed in this checkpoint. Phase 3 remains NOT ESTABLISHED; implementation is BLOCKED by the Phase 0 gate and missing Agent C confirmation. No deployment, database mutation, secret access, provider request, Action Kernel change or publishing action occurred.
+
 ## 4. New task template
 
 Copy this section for each new task:

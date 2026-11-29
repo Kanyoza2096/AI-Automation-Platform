@@ -127,6 +127,15 @@ logger = logging.getLogger(__name__)
 # rejected as truncated.
 _TRAILING_HASHTAGS_RE = re.compile(r"(?:\s*#\w+)+$")
 
+def _caption_ends_with_question(caption: str) -> bool:
+    """Return True when the final sentence is a question, ignoring hashtag tails."""
+    body = _TRAILING_HASHTAGS_RE.sub("", str(caption or "").strip()).rstrip()
+    # Ignore closing quotation, bracket, and markdown delimiters.
+    while body and body[-1] in "\\\"\'”’»)]}*_~":
+        body = body[:-1].rstrip()
+    return body.endswith("?")
+
+
 def _build_publish_audit_metadata(
     context: dict[str, Any],
     *,
@@ -542,8 +551,12 @@ class GenerateContentStep(Step):
             "by developing additional distinct points already supported by the "
             "provided source material. Do not pad, repeat, or invent details. "
             "If the sources cannot support the required length, do not fabricate "
-            "content; the workflow will reject the draft. Return only the corrected "
-            "caption, with no explanation."
+            "content; the workflow will reject the draft. When the validation "
+            "feedback identifies professional_post_closure, rewrite only the "
+            "closing sentence as a complete declarative or exclamatory statement; "
+            "the final sentence must not be a question, while questions may remain "
+            "naturally in the body. Return only the corrected caption, with no "
+            "explanation."
         )
 
     async def async_run(self, context: dict[str, Any]) -> Any:
@@ -657,6 +670,15 @@ class GenerateContentStep(Step):
         if supplied_caption is None:
             if normalized_quality_reason:
                 repair_reason = normalized_quality_reason
+            elif (
+                candidate_caption.strip()
+                and result.get("publishable") is not False
+                and _caption_ends_with_question(candidate_caption)
+            ):
+                repair_reason = (
+                    "professional_post_closure: the final sentence must be a "
+                    "complete declarative or exclamatory statement, never a question"
+                )
             elif candidate_caption.strip():
                 from services.content_evidence import (
                     validate_caption_evidence,
@@ -932,6 +954,14 @@ class ValidateContentStep(Step):
             raise AIValidationError(
                 message="KDO content review cannot approve an empty caption",
                 context={"topic": context.get("topic", "")},
+            )
+        if _caption_ends_with_question(caption):
+            raise AIValidationError(
+                message="KDO editorial standard requires a purposeful non-question closing sentence",
+                context={
+                    "topic": context.get("topic", ""),
+                    "editorial_rule": "professional_post_closure",
+                },
             )
         if self._validator is None:
             raise AIValidationError(
