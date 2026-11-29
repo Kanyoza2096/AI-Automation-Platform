@@ -122,6 +122,7 @@ def test_gateway_openrouter_route_validates_schema_and_correlates_logs(monkeypat
 def test_gateway_falls_through_on_wrong_schema_type(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setenv("KDO_AI_OPENROUTER_ENABLED", "1")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     route1=SimpleNamespace(provider="gemini",model="test-gemini")
     route2=SimpleNamespace(provider="openrouter",model="openrouter/free")
     monkeypatch.setattr("services.ai_policy.select_ai_route", lambda task: (route1,route2))
