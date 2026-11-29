@@ -22,7 +22,7 @@
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
 | KDO-P0-001 | P0 / Phase 0 | Audit and establish verified state of consultation dispatch, uncertain-outcome reconciliation and persisted results | Agent A (also coordinating Director) | To be assigned | NOT STARTED | 2026-11-28 |
-| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) | BLOCKED — Phase 0 gate not passed | 2026-11-28 |
+| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) | BLOCKED — Phase 0 gate not passed | 2026-11-29 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P3-001 | P3 / Phase 3 | Assess structured engine/agent collaboration and evidence exchange | Agent D (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
@@ -69,7 +69,7 @@ Every agent must read the permanent constitution and four coordination documents
 
 - **Priority / roadmap phase:** P1 / Phase 1
 - **Owner / agent:** Agent B (ChatGPT), single implementation owner
-- **Created / last updated:** 2026-11-28
+- **Created / last updated:** 2026-11-28 / 2026-11-29
 - **Status:** BLOCKED — Phase 0 gate not passed
 - **Branch / PR:** `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) (draft, unmerged)
 - **Objective:** make KDO reliably create, coordinate, track and recover multi-agent missions using the existing Director runtime and canonical task store.
@@ -99,8 +99,12 @@ Every agent must read the permanent constitution and four coordination documents
 - [x] Inspect durable worker-wave admission, claims, concurrency bounds, leases and read-only observability.
 - [x] Verify production migration history 191–193, table/RPC presence and service-role-only function privileges.
 - [x] Verify Render latest deploy identity and post-deploy error-log/health-monitor evidence.
+- [x] Re-verify current staging head, Agent B branch divergence, PR #441 status and Phase 0 issue #444.
+- [x] Re-verify PR #419 and compare eight worker-wave source/migration/test blob SHAs between its branch and staging.
+- [x] Verify current KDO Render deploy and bounded post-deploy error-log window.
+- [x] Trace workspace task hydration, dependency save acknowledgements, worker-wave reconciliation call sites and collaboration event replay.
 - [ ] Confirm actual runtime feature-flag values; they were not read.
-- [ ] Verify workspace-mission behavior in production; current aggregate query returned no workspace task or worker-wave rows.
+- [ ] Verify workspace-mission behavior in production; the 2026-11-28 aggregate query returned no workspace task or worker-wave rows.
 - [ ] Wait for Phase 0 gate to pass or be formally waived.
 - [ ] Implement the narrow restart-hydration, worker-wave reconciliation and dependency persistence fixes after the gate.
 - [ ] Run focused and regression tests, including disposable-Postgres concurrency tests.
@@ -123,6 +127,27 @@ Every agent must read the permanent constitution and four coordination documents
 - **Runtime verification:** production migration/RPC metadata and aggregate counts were checked; no production workspace swarm execution was demonstrated.
 - **Remaining risks / follow-up:** Phase 0 gate; workspace task restart hydration; missing worker-wave reconciliation invocation; dependency persistence acknowledgement; runtime feature flags unknown.
 - **Handoff owner / next task:** Agent A to evidence Phase 0; Agent B retains Phase 1 ownership and resumes implementation only after the gate clears.
+
+**Session findings — 2026-11-29 (read-only follow-up)**
+
+1. **Repository/PR state:** current staging head is `caaab213bb6198aed1385af5b145bf88187d7f4d`. Agent B branch is 10 commits ahead / 1 behind; PR #441 is open, draft and unmerged (head `60ffa228ba544ef4734c9bce802e103ae82fab77`). GitHub reports mergeable=true, but its combined status reports a Vercel failure; no test status was returned. No rebase, merge or code change was made.
+2. **PR #419 overlap:** remains open, non-draft, unmerged and non-mergeable; current comparison is 44 ahead / 43 behind. The blob SHAs for `services/director/orchestration/store.py`, `worker_loop.py`, `services/director/api.py`, migrations 191–193, `tests/test_director_worker_wave_reconciliation_store.py` and `tests/test_director_worker_wave_concurrency_postgres.py` are identical on PR #419 and staging. The relevant durable worker-wave foundation is already on staging; do not merge PR #419 blindly. Issues #407, #409 and #414 remain open.
+3. **Phase 0 gate:** issue #444 remains open. Agent A's 2026-11-29 checkpoint reports 10 terminal collaboration runs (4 completed, 6 partial, 0 running); six partial runs lacked structured comparison/recommendation. Idempotent uncertain-dispatch reconciliation and persisted-result recovery are not yet evidenced. Phase 1 remains BLOCKED.
+4. **Workspace restart hydration:** `Director._restore_tasks()` calls `store.list_tasks()` without arguments; production `DirectorStore.list_tasks` defaults to `scope_type="platform"`. The separate startup reconciliation scan loads only approved workspace tasks and only when the mission runtime flag is enabled. Several task/assignment/swarm/recovery routes pre-check the process-local `director.tasks` map before a canonical task read. A pre-approval workspace task can therefore be missing after restart and fail with 404 before the canonical store is consulted. This is source-path evidence, not a production reproduction.
+5. **Dependency persistence:** `add_task_dependency()` mutates both in-memory task objects and then performs two sequential `save_task()` calls without checking the boolean acknowledgements. `save_task()` can return false when persistence is not acknowledged. Partial writes or a success response with stale/split state are possible. Existing graph tests cover normal persistence, cycle/self/cross-mission rejection, ordering and restart reconstruction, but not false acknowledgements, partial writes or concurrent edge mutation.
+6. **Worker-wave reconciliation:** `MissionRuntimeStore.reconcile_worker_wave()` exists and calls the durable RPC, but exact code search found no runtime/API caller. Mission Control GET routes use read-only `assess_stale_worker_waves()` only. The worker loop holds timeouts/uncertain result acknowledgements as `outcome_unknown` rather than blindly retrying. The missing piece is a governed, scoped reconciliation invocation—not another wave store or migration.
+7. **Cross-phase message replay:** Agent D's finding is corroborated by source. `MissionStateMachine.commit()` calls `prepare()` before the SQL append/replay path; a duplicate pending question ID is rejected before replay. `answer_engine_question()` requires the question to remain pending, invokes the recipient adapter before committing the answer, and reads at most 500 ascending events. This needs a shared same-key replay/conflict and answer-timeout contract with Agent D and Agent C; no implementation was made.
+8. **Render:** KDO service `AI-Automation-Platform` is configured on `staging`; deploy `dep-dc5ipebbc2fs73avtk50` is live on `caaab213bb6198aed1385af5b145bf88187d7f4d`. Error-level logs from 2026-11-28 19:35:55 UTC to 2026-11-29 06:44:00 UTC returned no entries. This is not a direct health check or mission-execution test; Render reports one service instance.
+9. **Tests:** inspected `tests/test_director_mission_graph.py`, `tests/test_director_mission_runtime.py`, `tests/test_director_worker_wave_reconciliation_store.py`, `tests/test_director_worker_wave_observability_api.py` and `tests/test_director_worker_wave_concurrency_postgres.py`. No tests were executed in this session. The PostgreSQL concurrency suite was not run against production.
+
+**Coordination boundaries**
+- Agent B retains Phase 1 ownership of the shared mission/task runtime, state-machine/store persistence, workspace task hydration, idempotency primitives and worker-wave reconciliation integration.
+- Agent C owns the Phase 4 recovery-policy audit/test matrix under issue #446; coordinate uncertain outcomes, lease expiry and timeout reconciliation before shared changes.
+- Agent D owns Phase 3 collaboration-flow behavior and integration tests; shared `state_machine.py`, `runtime.py` and `store.py` changes require explicit coordination with Agent B.
+- Agent E owns strategic-plan admission, actor provenance and approval-gate policy. Agent B will not modify those routes or contracts.
+- Same idempotency key + same fingerprint should return the stored durable result without re-invoking an adapter; same key + changed fingerprint should conflict; duplicate message ID with a different key should fail closed; answer replay should return persisted output; uncertain adapter outcomes must remain held until authoritative reconciliation. These are proposed interface expectations for review, not implemented behavior.
+
+**Validation/outcome:** documentation-only follow-up. No runtime code, migrations, production data, secrets, feature flags, service configuration, publishing or deployment changes. No tests were executed. Phase 0 remains not passed; Phase 1 remains blocked.
 
 ## 4. New task template
 
