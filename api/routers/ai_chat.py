@@ -628,12 +628,16 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         consultation_started_at = datetime.now(timezone.utc).isoformat()
         consultations.append({
             "engine": engine, "status": "running", "phase": "loading_evidence",
+            "attempt_id": f"{run_id}:consultation:{engine}",
+            "attempt_status": "prepared",
             "started_at": consultation_started_at,
         })
         await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consulting")
         evidence_context = await _load_engine_context(db, workspace_id, engine)
         consultations[-1].update({"phase": "consulting", "sources": evidence_context["sources"], "observed_at": evidence_context["observed_at"]})
         await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consulting")
+        consultations[-1]["attempt_status"] = "dispatching"
+        await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consultation_dispatching")
         evidence_json = json.dumps(evidence_context, ensure_ascii=False, separators=(",", ":"))[:9000]
         consultation_prompt = (
             f"{_ENGINE_GUIDANCE[engine]}\n\n"
@@ -660,6 +664,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
             if not result.ok:
                 consultations[-1].update({
                     "status": "unavailable", "phase": "unavailable",
+                    "attempt_status": "provider_error",
                     "reason": "Consultation provider did not return a usable response",
                     "sources": evidence_context["sources"],
                     "observed_at": evidence_context["observed_at"],
@@ -669,6 +674,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
                 continue
             consultations[-1].update({
                 "status": "completed", "phase": "completed",
+                "attempt_status": "result_persisted",
                 "consultation": str(result.text or "")[:4500],
                 "provider": result.provider, "model": result.model,
                 "sources": evidence_context["sources"],
@@ -679,13 +685,14 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         except Exception:
             logger.warning("Director collaboration consultation failed for %s", engine, exc_info=True)
             consultations[-1].update({
-                "status": "unavailable", "phase": "unavailable",
-                "reason": "Consultation could not be completed",
+                "status": "outcome_unknown", "phase": "outcome_unknown",
+                "attempt_status": "outcome_unknown",
+                "reason": "Consultation was interrupted; provider dispatch outcome is unknown",
                 "sources": evidence_context["sources"],
                 "observed_at": evidence_context["observed_at"],
-                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "interrupted_at": datetime.now(timezone.utc).isoformat(),
             })
-            await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consulting")
+            await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consultation_outcome_unknown")
 
     follow_up_exchanges = await _run_engine_followups(
         gateway, db, workspace_id, objective, engines, consultations, run_id
