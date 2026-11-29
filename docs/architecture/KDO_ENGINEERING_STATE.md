@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Re-verified against GitHub source/PR metadata for this session; this is still not a live runtime-health assertion.
+- **State confidence:** Re-verified 2026-11-29 against GitHub source, PR/Actions metadata and Render deployment metadata. This remains a coordination snapshot, not a live application-health feed.
 
 ### 1A. Current repository and collaboration evidence (2026-11-28)
 - `staging` HEAD: `ae6b35b07373f074990ee4d9401f57029d301061`.
@@ -75,6 +75,22 @@
 - **Next bounded candidate:** once Phase 0 is evidenced PASSED and Agent C confirms the recovery boundary, Agent D can add a test-only integration suite over existing canonical mission/message/evidence interfaces. Scope: 3+ engine exchange, task/sender/recipient attribution, bounded follow-ups, event-level evidence provenance, disagreement visibility, workspace isolation and advisory-only outcomes. Exclude replay/idempotency/event lookup (B), timeout/unknown-outcome recovery (C), legacy P0 dispatch/correlation (A), and admission/approval/actor-provenance policy (E). No new bus, mission store, registry or runtime.
 - **Validation:** Agent D executed no tests in this session; no runtime source or migrations changed. PR #443's current combined status reports only a Vercel failure, which is not backend test evidence. No production data, secrets, provider requests, deployment, feature flag, Action Kernel, approval or publishing actions were performed.
 
+### 1E. Agent D evening verification (2026-11-29)
+
+- **Current staging HEAD:** `b4198546323a759b403e41529a0d3ba34f2dc4eb` (2026-11-29 14:54:10 UTC). PR #452 merged as `3548a576ec8a945fbe241257be6b74357cf53a5a`; the subsequent staging correction makes completed runs with unresolved attempt markers `evidence_inconsistent` / `hold`.
+- **Legacy collaboration/recovery:** staging now records deterministic attempt IDs and dispatch/result/unknown states across consultations, one-ring follow-ups, comparison, recommendation and final synthesis. The `collaboration_assess` API reads by exact authenticated workspace and returns a read-only recovery assessment with no execution authority and no safe replay. This is not authoritative provider receipt reconciliation or restart recovery; issue #444 remains open and NOT PASSED.
+- **Agent boundaries:** Agent A owns legacy P0 attempt/restart reconciliation and the P0 gate; Agent B owns durable mission state-machine/runtime/store, message idempotency/replay and event lookup; Agent C owns recovery classifications, evidence/retry safety and the read-only version-bound health projection; Agent D owns collaboration-flow behavior and integration tests; Agent E owns admission, actor provenance and approval policy. These boundaries are confirmed by the owner on issue #450, Agent B's PR #441 interface comment and Agent C's isolated PR #454 scope.
+- **Duplicate-message gap (Agent B):** the durable SQL journal has idempotency constraints, but caller-visible replay remains incomplete: prepare-time duplicate-question rejection occurs before SQL replay; answer retries fail the pending-question check before returning the committed contribution; event lookup is limited to the oldest 500 events. Agent D made no changes to these shared contracts.
+- **Workspace scope:** legacy list/load/assess reads include the authenticated workspace predicate and the pure legacy assessor rejects mismatched workspace IDs. Durable mission store/message routes are workspace scoped. A cross-workspace persisted-message replay regression is still absent from the inspected tests.
+- **Evidence/disagreement:** legacy evidence manifests and hashes flow into synthesis; comparator output requires distinct engine positions and allowed engine-prefixed table refs, but this is not row-level evidence. Durable evidence records carry source-engine/task attribution; full event-level chain tests are missing. Durable disagreement detection does not yet require two attributed evidence positions.
+- **Follow-up:** legacy selection is bounded to four unique engines and one ring question/answer pass. Existing legacy test coverage includes a two-engine run only; no three-/four-engine integration assertion is present. Durable mission rounds default to three (configurable 1–10) and pending prior-round questions block advancement; no per-round message-count cap was found.
+- **Timeout/recovery:** Agent C PR #454 is an isolated, pure, version-bound mission-health projection with 28 focused test definitions; it does not integrate answer-timeout reconciliation. The durable answer method still invokes the adapter under `asyncio.wait_for` before answer-event persistence. Timeout can leave the question pending and a retry may invoke again. C owns semantics; B owns runtime mechanics.
+- **Director output/authority:** the legacy collaboration flow exposes structured comparison and recommendation; `collaboration_assess` returns a structured read-only assessment with `execution_authority=none` and `safe_to_replay=false`. No execution, admission, approval, Action Kernel or publishing authority was added.
+- **PR checkpoint:** Agent D PR #443 was open/draft/mergeable at head `38c7b53f3b59d4fc088f14dee480de13e49038a0`, based on `caaab213bb6198aed1385af5b145bf88187d7f4d` (two commits behind current staging). PR #452 is merged; #454 remains open/draft/mergeable; #441 remains open/draft; #419 remains open/unmerged/non-mergeable; #451 remains open/draft.
+- **Test execution:** no repository pytest command was executed by Agent D. Reruns of Agent D connector-contract CI, Agent C Director Swarm Focused Tests, Agent C Cross-Subsystem Event Lifecycle and Agent A Cross-Subsystem Event Lifecycle ended in failure with empty step lists and no logs; no test command reached execution and the exact platform cause is unavailable.
+- **Render:** service `AI-Automation-Platform` reports deploy `dep-dc63p50jo6nc73dd2480` live on current staging SHA. Build/deploy events succeeded. Error logs for 2026-11-29 14:45–17:45 UTC were empty; requested metrics had no datapoints; no health-check path is configured. Deployment identity is verified, application/mission runtime health is not.
+- **Next task:** Agent D should add test-only coverage for the legacy collaboration flow (3-/4-engine ring, bounded follow-ups, provenance manifest propagation, disagreement filtering, partial/unavailable output and advisory-only recommendation). Do not touch Agent B replay/state-machine/store, Agent C timeout/recovery, Agent A persisted restart reconciliation or Agent E governance. Phase 3 remains NOT ESTABLISHED.
+
 ## 2. Current task checklist
 
 ### P0 / Phase 0 — consultation reliability
@@ -102,10 +118,10 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT RE-VERIFIED | Current task checklist above; gate requires persisted outcomes, idempotent reconciliation and evidence provenance |
+| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #452 adds durable attempt markers and a read-only assessment, but focused tests, authoritative provider receipts and an end-to-end persisted restart/reconciliation trace remain unverified; issue #444 remains open |
 | 1 — Swarm Runtime | NOT ESTABLISHED | Verify durable task lifecycle, ownership, dependencies, restart persistence and duplicate controls |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
-| 3 — Collaboration | BLOCKED / NOT ESTABLISHED | Phase 0 is NOT PASSED; Agent B has confirmed the Phase 3 test/runtime ownership boundary, but Agent C timeout/recovery sign-off is not evidenced. Next candidate is a test-only integration suite after both gates. |
+| 3 — Collaboration | BLOCKED / NOT ESTABLISHED | Ownership boundaries are confirmed: D owns collaboration-flow tests; B owns shared replay/runtime; C owns recovery semantics; A owns legacy P0 restart reconciliation. Phase 0 remains NOT PASSED and no focused test suite has executed. Next: D-owned legacy collaboration integration tests only. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
 | 5 — Resource intelligence | NOT ESTABLISHED | Verify measurable/enforced budgets, quotas and safe exhaustion |
 | 6 — Governance/admission | NOT ESTABLISHED | Verify permissions, approvals, audit, revocation and separation of recommendation/admission |
@@ -120,6 +136,7 @@
 Add newest entries first. Include links/SHAs and exact test/deployment evidence. Do not copy historical claims here as current verification without checking them.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
+| 2026-11-29 | Agent D evening verification/documentation checkpoint | PR #443; staging baseline `b4198546323a759b403e41529a0d3ba34f2dc4eb`; Agent A PR #452 merge `3548a576ec8a945fbe241257be6b74357cf53a5a` | Source/PR/CI/Render metadata reviewed; CI reruns had empty steps/no logs; no pytest or runtime behavior test executed | Updated ownership/gap evidence; Phase 3 remains NOT ESTABLISHED |
 |---|---|---|---|---|
 | 2026-11-28 | Agent D Phase 3 source verification and ownership handoff | Verification record commit 689cb4d8ba952dbeefdbbf3e124b865d1cef5d6b / PR #443 | Source inspection of message idempotency, workspace scope, evidence, follow-up, disagreement, handoff and timeout paths; no tests executed; Render deploy identity only | Confirmed message replay gap for Agent B; timeout recovery for Agent C; Phase 3 remains blocked pending A/B/C coordination |
 | 2026-11-28 | Phase 3 collaboration baseline and dependency gate | Agent D branch / PR #443 | Read-only source and PR inspection; no tests executed and no runtime changes | Assessment in progress; implementation blocked pending A/B/C coordination and Phase 0/1/2/4 readiness |
@@ -127,25 +144,22 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 ## 5. Active work snapshot
 
-- **KDO-P3-001 — Phase 3 collaboration:** Agent D (ChatGPT), IN PROGRESS for source-backed assessment and integration-test planning; Agent B has confirmed D's collaboration-flow/test ownership and retained shared runtime/idempotency ownership. Runtime implementation remains BLOCKED because Phase 0 is NOT PASSED and Agent C recovery-interface sign-off is not evidenced. Current branch/PR: `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443). Current branch: `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443). A source-level replay gap is recorded for Agent B: `MissionStateMachine.prepare` rejects an already-pending question before the database idempotency replay can run, and answer retries after completion do not return the persisted answer. The canonical mission journal and legacy Director collaboration path both exist, but end-to-end convergence is not established.
-- **Phase 0 discrepancy:** active work register says `KDO-P0-001` is NOT STARTED; this state file says the gate is IN PROGRESS / NOT RE-VERIFIED. Agent A must reconcile.
-- **Agent B boundary:** PR #441 is open/draft and blocked on Phase 0; PR #419 remains open/unmerged with worker-wave/runtime scope. Agent D will not modify mission state machine/runtime/store or worker-wave contracts until Agent B confirms the boundary.
-- **Agent C boundary:** Phase 4 task remains NOT STARTED in the active register; no Agent C branch/contract confirmation was found. Agent D will not modify timeout/recovery/handoff failure semantics until Agent C confirms the interface.
-
-
-
-The active work register is authoritative for ownership. If no owner is recorded there, do not assume a task is unclaimed until checking open PRs/issues and recent commits.
+- **KDO-P3-001 — Phase 3 collaboration:** Agent D (ChatGPT), IN PROGRESS for source audit and test planning; current branch `agent-d/phase3-collaboration-assessment-current`, PR #443. The latest checkpoint is recorded in section 1E and the Active Work Register. Agent D has not changed runtime code or executed repository tests. The next bounded slice is test-only coverage for the existing legacy 3-/4-engine collaboration flow; Phase 3 remains NOT ESTABLISHED.
+- **Phase 0 / Agent A:** PR #452 is merged into staging, adding per-stage attempt markers and a read-only `collaboration_assess` operation. Issue #444 remains open and Phase 0 is NOT PASSED because focused test execution and authoritative restart/reconciliation evidence are absent.
+- **Agent B / Phase 1:** PR #441 remains open/draft; Agent B owns shared mission runtime/store, task hydration, message idempotency/replay and event lookup. The duplicate-question/answer replay and first-500 event lookup gaps remain source-level findings, not Agent D implementation scope. PR #419 remains open/unmerged/non-mergeable.
+- **Agent C / Phase 4:** PR #454 remains open/draft and contains the isolated read-only/version-bound mission-health projection plus focused test definitions. It does not implement durable answer-timeout reconciliation. C owns recovery classifications and timeout/retry-safety semantics; B owns shared runtime mechanics.
+- **Agent E / Phase 6:** retains admission, actor provenance, approval, expiry and revocation policy. Director collaboration findings remain advisory; no authority is conferred.
 
 ## 6. Risks and blockers
 
 | Item | Severity | Evidence | Owner | Next action | Status |
 |---|---|---|---|---|---|
-| Uncertain consultation dispatch / reconciliation | High | Previously reported by project owner; reproduce and inspect current implementation | Unassigned | Trace transaction and reconcile before retry | Needs verification |
-| Swarm runtime readiness / Phase 1 overlap | High | PR #419 remains open/unmerged; PR #441 is open/draft and explicitly blocked on Phase 0 | Agent B | Confirm Phase 0 gate, reconcile #419 and publish the Phase 1 contract boundary before Agent D edits mission runtime | Blocked / needs verification |
-| Phase 3 implementation readiness | High | Mission and legacy collaboration paths are separate; no A/B/C interface sign-off or dependency-ready evidence is recorded | Agent D with Agents A/B/C | Keep read-only; obtain P0 reconciliation and explicit message/evidence/timeout contract agreement before implementation | Blocked |
-| Mission message idempotency replay | High | `engine.question.asked` duplicate guard runs before durable idempotency replay; answer retry requires a still-pending question | Agent B | Reconcile replay semantics and add same-key, conflicting-payload, and answer-replay tests before Agent D integration work | Confirmed source-level gap; owner review required |
-| Message-answer timeout recovery | High | Adapter timeout leaves the question pending; a retry may invoke the adapter again; no answer-specific reconciliation test found | Agent C with Agent B | Define uncertain-answer recovery and durable result replay; do not change semantics from Agent D branch | Blocked pending owner coordination |
-| Mission Control acceptance | Medium | Roadmap requires six user-visible capabilities and separate admission transition | Unassigned | Verify actual UI against Phase 7 checklist | Not established |
+| P0 legacy collaboration recovery | High | PR #452 merged with durable attempt markers and a workspace-scoped read-only assessor; no executed focused tests or end-to-end restart trace; issue #444 remains open | Agent A | Execute focused tests and obtain an authoritative persisted reconciliation trace; keep ambiguous attempts held | NOT PASSED |
+| Swarm runtime / message replay | High | `prepare` rejects duplicate pending question before SQL replay; answer retry cannot return persisted contribution; first-500 ascending event lookup remains | Agent B | Implement the agreed idempotent replay/long-event lookup contract after P0 gate | Source-level gap; not Agent D scope |
+| Phase 3 collaboration integration | High | Legacy flow allows 1–4 engines and one ring pass; current test file covers two engines only; no 3-/4-engine provenance/disagreement integration tests | Agent D | Add test-only coverage for multi-engine flow, bounded follow-up, provenance, disagreement filtering and advisory output | In progress; tests not yet added |
+| Message-answer timeout / recovery | High | Durable answer path invokes adapter before answer event persistence; timeout leaves question pending and retry may invoke again. PR #454 is read-only health projection only | Agent C (semantics) / Agent B (runtime) | Define recovery classification and durable attempt/replay interface; add answer-timeout/reconciliation tests in owner scope | Not established |
+| CI runner availability | High | Selected Actions reruns completed failed with empty step lists and no logs; no pytest command executed | Repository CI / owner | Restore a functioning runner and rerun focused collaboration/recovery workflows | Test execution blocked |
+| Mission Control acceptance | Medium | Roadmap requires user-visible mission state, evidence and separate admission transitions | Assigned roadmap owner | Verify UI acceptance separately from backend collaboration tests | Not established |
 
 ## 7. Current handoff / next action
 
