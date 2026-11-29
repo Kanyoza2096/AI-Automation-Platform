@@ -368,7 +368,7 @@ def _structured_payload_is_valid(result, required_keys, schema):
     return True
 
 
-async def _retry_structured_stage(gateway, prompt, schema, required_keys, workspace_id, stage):
+async def _retry_structured_stage(gateway, prompt, schema, required_keys, workspace_id, stage, correlation_id=None):
     """One bounded recovery attempt for incomplete structured provider output."""
     recovery_prompt = (
         "Return ONLY one complete JSON object matching the supplied schema. "
@@ -384,6 +384,7 @@ async def _retry_structured_stage(gateway, prompt, schema, required_keys, worksp
             recovery_prompt, schema_hint=json.dumps(schema, separators=(',', ':')),
             workspace_id=workspace_id, temperature=0.0, max_tokens=4000,
             required_keys=required_keys, caller="director", response_schema=schema,
+            correlation_id=correlation_id,
         )
         if _structured_payload_is_valid(result, required_keys, schema):
             return result
@@ -395,7 +396,7 @@ async def _retry_structured_stage(gateway, prompt, schema, required_keys, worksp
         return None
 
 
-async def _compare_engine_evidence(gateway, workspace_id, objective, consultations):
+async def _compare_engine_evidence(gateway, workspace_id, objective, consultations, correlation_id=None):
     """Produce a bounded, structured comparison; never invent evidence references."""
     completed = [item for item in consultations if item.get("status") == "completed"]
     valid_engines = {item.get("engine") for item in completed}
@@ -460,9 +461,10 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
             required_keys=["agreements", "disagreements", "unresolved_questions", "limitations"],
             caller="director",
             response_schema=schema,
+            correlation_id=correlation_id,
         )
         if not _structured_payload_is_valid(result, ["agreements", "disagreements", "unresolved_questions", "limitations"], schema):
-            result = await _retry_structured_stage(gateway, prompt, schema, ["agreements", "disagreements", "unresolved_questions", "limitations"], workspace_id, "evidence_comparison") or result
+            result = await _retry_structured_stage(gateway, prompt, schema, ["agreements", "disagreements", "unresolved_questions", "limitations"], workspace_id, "evidence_comparison", correlation_id=correlation_id) or result
         if not _structured_payload_is_valid(result, ["agreements", "disagreements", "unresolved_questions", "limitations"], schema):
             diagnostics = _structured_stage_diagnostics(result, "evidence_comparison")
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
@@ -508,7 +510,7 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
                                 "exception_type": type(exc).__name__}}
 
 
-async def _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison):
+async def _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison, correlation_id=None):
     """Build a structured, advisory Director recommendation grounded in peer outputs."""
     completed = [item for item in consultations if item.get("status") == "completed"]
     valid_engines = {item.get("engine") for item in completed}
@@ -571,9 +573,10 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
             required_keys=["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"],
             caller="director",
             response_schema=schema,
+            correlation_id=correlation_id,
         )
         if not _structured_payload_is_valid(result, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], schema):
-            result = await _retry_structured_stage(gateway, prompt, schema, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], workspace_id, "director_recommendation") or result
+            result = await _retry_structured_stage(gateway, prompt, schema, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], workspace_id, "director_recommendation", correlation_id=correlation_id) or result
         if not _structured_payload_is_valid(result, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], schema):
             diagnostics = _structured_stage_diagnostics(result, "director_recommendation")
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
@@ -656,6 +659,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
                 temperature=getattr(settings, "gemini_chat_temperature", 0.7),
                 max_tokens=700,
                 caller="ai_chat",
+                correlation_id=run_id,
             )
             if not result.ok:
                 consultations[-1].update({
@@ -691,9 +695,9 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         gateway, db, workspace_id, objective, engines, consultations, run_id
     )
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparing_evidence")
-    evidence_comparison = await _compare_engine_evidence(gateway, workspace_id, objective, consultations)
+    evidence_comparison = await _compare_engine_evidence(gateway, workspace_id, objective, consultations, correlation_id=run_id)
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consolidating_recommendation", {"comparison": evidence_comparison})
-    recommendation = await _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison)
+    recommendation = await _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison, correlation_id=run_id)
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "synthesizing", {"comparison": evidence_comparison, "recommendation": recommendation})
     consultation_data = [{
         "engine": item["engine"],
@@ -741,6 +745,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         temperature=getattr(settings, "gemini_chat_temperature", 0.7),
         max_tokens=1600,
         caller="ai_chat",
+        correlation_id=run_id,
     )
     if not final_result.ok:
         raise HTTPException(status_code=503, detail="Director could not synthesize the engine consultations")
@@ -827,7 +832,7 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
             question_result = await gateway.complete_async(
                 question_prompt, workspace_id=workspace_id, capability="chat",
                 temperature=getattr(settings, "gemini_chat_temperature", 0.7),
-                max_tokens=180, caller="ai_chat",
+                max_tokens=180, caller="ai_chat", correlation_id=run_id,
             )
             question = str(getattr(question_result, "text", "") or "").strip()[:900] if question_result.ok else ""
             if not question:
@@ -850,7 +855,7 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 answer_result = await gateway.complete_async(
                     answer_prompt, workspace_id=workspace_id, capability="chat",
                     temperature=getattr(settings, "gemini_chat_temperature", 0.7),
-                    max_tokens=400, caller="ai_chat",
+                    max_tokens=400, caller="ai_chat", correlation_id=run_id,
                 )
                 if answer_result.ok and str(answer_result.text or "").strip():
                     exchange.update({"status": "answered", "answer": str(answer_result.text or "")[:1800],
