@@ -62,7 +62,7 @@ def test_cloudflare_empty_output_is_failed():
 
 
 def test_provider_registry_is_explicit():
-    assert supported_ai_providers() == ("cloudflare_ai", "gemini")
+    assert supported_ai_providers() == ("cloudflare_ai", "gemini", "openrouter")
     adapter = create_ai_provider_adapter("cloudflare_ai", account_id="acct", token="token", client=client(lambda r: httpx.Response(200, json={"result":{"response":"ok"}})))
     assert isinstance(adapter, CloudflareAIAdapter)
     from services.connectors.gemini_ai_adapter import GeminiAIAdapter
@@ -306,12 +306,13 @@ def test_llm_gateway_rejects_structured_output_truncated_at_token_limit(monkeypa
     assert result.finish_reason == "length"
 
 
-def test_structured_json_uses_hydrogen_gemma_then_cloudflare_fallback():
+def test_structured_json_uses_hydrogen_gemma_cloudflare_then_openrouter_fallback():
     routes = select_ai_route("structured_json")
     assert [(route.provider, route.model) for route in routes] == [
         ("gemini", "gemini-4-hydrogen"),
         ("gemini", "gemma-4-31b-it"),
         ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        ("openrouter", "openrouter/free"),
     ]
 
 
