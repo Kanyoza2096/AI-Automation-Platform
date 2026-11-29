@@ -923,13 +923,13 @@ async def ai_chat(
 
     context = body.context if isinstance(body.context, dict) else {}
     operation = str(context.get("operation") or "chat").strip().lower()
-    if operation not in {"list", "load", "chat", "collaboration_list", "collaboration_load"}:
+    if operation not in {"list", "load", "chat", "collaboration_list", "collaboration_load", "collaboration_assess"}:
         raise HTTPException(status_code=422, detail="Unsupported conversation operation")
     engine = str(context.get("engine") or "general").strip().lower()
     include_all_engines = context.get("include_all_engines") is True
     if engine not in _VALID_ENGINES and not (operation == "list" and include_all_engines):
         raise HTTPException(status_code=422, detail="Unsupported conversation engine")
-    if operation in {"collaboration_list", "collaboration_load"} and engine != "director":
+    if operation in {"collaboration_list", "collaboration_load", "collaboration_assess"} and engine != "director":
         raise HTTPException(status_code=422, detail="Collaboration records are available only through the Director engine")
     collaboration_enabled = context.get("collaboration") is True
     collaboration_engines = []
@@ -973,6 +973,29 @@ async def ai_chat(
         if not runs:
             raise HTTPException(status_code=404, detail="Collaboration run not found")
         return _ok({"collaboration_run": runs[0], "persistence": "supabase_workspace_scoped", "execution_authority": "none"})
+
+    if operation == "collaboration_assess":
+        run_id = str(context.get("collaboration_id") or "").strip()
+        if not run_id or len(run_id) > 64:
+            raise HTTPException(status_code=422, detail="A valid collaboration_id is required")
+        result = await _db_call(lambda: db.table("director_collaboration_runs")
+            .select("id,workspace_id,status,consultations,synthesis,evidence_summary,started_at,completed_at")
+            .eq("id", run_id)
+            .eq("workspace_id", workspace_id)
+            .limit(1)
+            .execute())
+        runs = _rows(result)
+        if not runs:
+            raise HTTPException(status_code=404, detail="Collaboration run not found")
+        from services.director.legacy_collaboration_recovery import assess_legacy_collaboration_run
+        assessment = assess_legacy_collaboration_run(runs[0], workspace_id=workspace_id)
+        return _ok({
+            "collaboration_id": run_id,
+            "recovery_assessment": assessment,
+            "persistence": "supabase_workspace_scoped",
+            "execution_authority": "none",
+            "read_only": True,
+        })
 
     if operation == "list":
         query = db.table("ai_conversations") \
