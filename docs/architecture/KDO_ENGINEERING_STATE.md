@@ -81,7 +81,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| 2026-11-29 | P0 structured-output fallback and correlation draft | [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449), head `cbc8a50c6cde2412819b2f6b0ab772ca6ea7a708` | Copied-source adapter smoke harness: 4 passed; GitHub Actions checks failed at ~1s with job logs unavailable; no repository test pass or deployment verified | Draft; focused verification blocked |
+| 2026-11-29 | P0 structured-output fallback and correlation draft | [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449), head `624e77594d80fa3a064497dc481a05bb0d6c7fa8` | Earlier code commit failed checks at ~1s with logs unavailable; later code/test commits have no verifiable test run; copied-source adapter smoke harness: 4 passed; no repository test pass or deployment verified | Draft; focused verification blocked |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
 ## 5. Active work snapshot
