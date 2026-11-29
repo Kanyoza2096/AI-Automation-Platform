@@ -9,6 +9,7 @@ on:
       - "services/connectors/ai_registry.py"
       - "services/connectors/openrouter_ai_adapter.py"
       - "tests/test_openrouter_ai_fabric.py"
+      - "tests/test_ai_provider_fabric.py"
       - ".github/workflows/openrouter-ai-fabric-p0-tests.yml"
   push:
     branches:
@@ -45,4 +46,4 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
       - name: Run focused AI-fabric and collaboration correlation tests
-        run: python -m pytest -q tests/test_openrouter_ai_fabric.py
+        run: python -m pytest -q tests/test_openrouter_ai_fabric.py tests/test_ai_provider_fabric.py
