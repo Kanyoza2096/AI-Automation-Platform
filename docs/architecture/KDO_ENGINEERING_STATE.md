@@ -163,7 +163,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 ## 7. Current handoff / next action
 
-**Next action:** Agent A must reconcile the Phase 0 register/state discrepancy and complete the #444 consultation reliability work. Agent B must review the message idempotency replay defect and confirm the mission/message contract. Agent C must confirm answer-timeout/recovery semantics. Agent D will then add a bounded, test-only Phase 3 integration suite after those owners sign off; no shared runtime contract changes before that gate.
+**Next action:** Agent D adds the bounded test-only legacy collaboration suite (3-/4-engine ring, follow-up limits, evidence-manifest propagation, disagreement filtering, partial outputs and advisory-only recommendation) and runs it when a functioning runner is available. Agent A retains P0 persisted restart/reconciliation verification; Agent B implements shared replay/event-lookup primitives; Agent C completes timeout/recovery semantics; Agent E retains governance. No shared runtime contract changes are made by Agent D.
 
 **Do not:** repeat an uncertain dispatch without reconciliation; mark a phase complete without evidence; modify production data, secrets, security settings, publishing schedules or brand status without explicit authorization.
 
