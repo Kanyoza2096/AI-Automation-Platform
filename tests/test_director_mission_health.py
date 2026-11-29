@@ -14,7 +14,7 @@ from services.director.orchestration.mission_health import (
 def snapshot(*, version=7, status="completed", task_status=None, state_overrides=None,
              mission_id="mission-1", workspace_id="workspace-1", task_ids=("task-1",)):
     state = {
-        "task_status": task_status or {task_id: "verified" for task_id in task_ids},
+        "task_status": task_status if task_status is not None else {task_id: "verified" for task_id in task_ids},
         "task_assignments": {
             task_id: {"engine_id": "engine-a", "capability": "research"}
             for task_id in task_ids
@@ -112,6 +112,27 @@ def test_missing_assignment_or_result_prevents_healthy():
 
 def test_missing_verified_event_prevents_healthy():
     assert assess(snapshot(), events=[]).classification == UNESTABLISHED
+
+
+def test_verified_event_without_stable_identity_prevents_healthy():
+    snap = snapshot()
+    event = verified_events(snap)[0]
+    event.pop("event_id")
+    assert assess(snap, events=[event]).classification == UNESTABLISHED
+
+
+def test_conflicting_terminal_event_and_canonical_status_is_unestablished():
+    snap = snapshot()
+    failed = {
+        "event_id": "event-failed",
+        "mission_id": snap.mission_id,
+        "scope_type": snap.scope_type,
+        "workspace_id": snap.workspace_id,
+        "task_id": "task-1",
+        "event_type": "task.failed",
+        "sequence_number": 12,
+    }
+    assert assess(snap, events=verified_events(snap) + [failed]).classification == UNESTABLISHED
 
 
 def test_wrong_workspace_event_is_unestablished():
