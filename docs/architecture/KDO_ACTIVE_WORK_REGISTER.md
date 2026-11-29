@@ -179,6 +179,7 @@ Every agent must read the permanent constitution and four coordination documents
 4. **Worker-wave concurrency foundation:** migration 191's active-wave unique index and service-role admission/claim RPCs provide durable same-mission cross-process protection. The runner caps a wave at four agents; mission limits are eight total, four active and three per task, with a 12,000 estimated-token ceiling. Ten exact worker-wave file blob comparisons between PR #419 and staging matched. PR #419 remains open/non-draft/unmerged/non-mergeable and 44 ahead / 45 behind.
 5. **Global engine capacity:** `AdapterRegistry` uses one `asyncio.Semaphore` per engine in process memory. This does not establish a shared cross-process capacity ceiling across different missions. Render currently reports one instance; no multi-instance test was run.
 6. **Worker-wave recovery:** `reconcile_worker_wave()` exists and calls the durable RPC, but no runtime/API caller was found. Mission Control GETs only call read-only stale-wave assessment. Uncertain dispatch/result outcomes remain held; do not add retry behavior.
+7. **Idempotency response replay:** the worker-wave replay branch returns the existing wave ID/status but an empty result list; direct `execute_agent()` rejects retries once the agent is no longer `spawned`, before it can return the persisted contribution. This avoids duplicate adapter invocation but does not provide a same-request result replay. Define a durable result-read/replay contract with Agent D before changing shared event handling.
 
 **Render evidence**
 - KDO service `AI-Automation-Platform` is configured for `staging`.
@@ -191,6 +192,7 @@ Every agent must read the permanent constitution and four coordination documents
 - Native worker path: test whether advisory agents are intentionally allowed before prerequisites; if gated, verify worker-wave admission fails closed until all canonical prerequisites are completed/verified.
 - Recovery: governed scoped reconciliation for expired reserved/not-dispatched waves; dispatching/running/outcome_unknown remain held; no adapter invocation or automatic retry.
 - Capacity: two-runtime/multi-instance tests for same-mission wave admission and any agreed engine-wide capacity contract.
+- Idempotency: replay the same worker-wave key/fingerprint after completion and verify no adapter is called twice and the prior result is retrievable; changed fingerprint conflicts; direct agent retries return the stored contribution or a documented read handle without invoking the adapter again.
 
 **Validation/safety:** source, tests, migrations, GitHub metadata and Render state were inspected. No tests were executed by Agent B. No runtime code, migrations, production data, secrets, feature flags, service configuration, publishing, deployment or merge changed. Phase 1 remains BLOCKED by Phase 0.
 
