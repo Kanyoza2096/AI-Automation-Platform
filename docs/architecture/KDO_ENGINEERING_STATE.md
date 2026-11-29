@@ -81,7 +81,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| 2026-11-29 | P0 structured-output fallback and correlation draft | [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449), code commit `624e77594d80fa3a064497dc481a05bb0d6c7fa8`, PR head `ae026514b94abf8800c89f39cf91b00fc285186e` | Four GitHub Actions checks on code commit failed at ~1s with logs unavailable; copied-source adapter smoke harness: 4 passed; no repository test pass or deployment verified | Draft; focused verification blocked |
+| 2026-11-29 | P0 structured-output fallback and correlation draft | [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449), code commit `624e77594d80fa3a064497dc481a05bb0d6c7fa8`, PR head `e817b1aeeb446c7ec91ff9d72c1101aa804a268b` | Four GitHub Actions checks on code commit failed at ~1s with logs unavailable; Vercel preview status also failed (not backend test evidence); copied-source adapter smoke harness: 4 passed; no repository test pass or deployment verified | Draft; focused verification blocked |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
 ## 5. Active work snapshot
