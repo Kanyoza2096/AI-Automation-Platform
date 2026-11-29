@@ -662,7 +662,8 @@ class LLMGateway:
         correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         start = time.monotonic()
-        correlation_id = str(correlation_id or uuid.uuid4().hex[:16])[:128]
+        request_id = uuid.uuid4().hex[:16]
+        correlation_id = str(correlation_id or request_id)[:128]
 
         try:
             from services.connectors.ai_registry import create_ai_provider_adapter
@@ -675,7 +676,7 @@ class LLMGateway:
                 capability=capability,
                 workspace_id=workspace_id,
                 latency_ms=(time.monotonic() - start) * 1000,
-                request_id=correlation_id,
+                request_id=request_id,
             )
 
         task = (
@@ -696,7 +697,7 @@ class LLMGateway:
                 capability=capability,
                 workspace_id=workspace_id,
                 latency_ms=(time.monotonic() - start) * 1000,
-                request_id=correlation_id,
+                request_id=request_id,
             )
 
         last_error: Optional[str] = None
@@ -708,8 +709,8 @@ class LLMGateway:
             selected_model = route.model
             attempted.append(f"{provider_name}:{selected_model}")
             logger.info(
-                "AI fabric provider attempt correlation_id=%s workspace_id=%s capability=%s provider=%s model=%s",
-                correlation_id, workspace_id, capability, provider_name, selected_model,
+                "AI fabric provider attempt request_id=%s correlation_id=%s workspace_id=%s capability=%s provider=%s model=%s",
+                request_id, correlation_id, workspace_id, capability, provider_name, selected_model,
             )
 
             if provider_name == "cloudflare_ai":
@@ -740,8 +741,8 @@ class LLMGateway:
                 if not enabled or not kwargs["api_key"]:
                     last_error = "openrouter_disabled" if not enabled else "openrouter_not_configured"
                     logger.warning(
-                        "AI fabric: skipping OpenRouter correlation_id=%s capability=%s model=%s reason=%s",
-                        correlation_id, capability, selected_model, last_error,
+                        "AI fabric: skipping OpenRouter request_id=%s correlation_id=%s capability=%s model=%s reason=%s",
+                        request_id, correlation_id, capability, selected_model, last_error,
                     )
                     continue
             else:
@@ -884,26 +885,26 @@ class LLMGateway:
                     if not _structured_payload_matches_schema(candidate, required_keys, response_schema):
                         last_error = "structured_schema_invalid"
                         logger.warning(
-                            "AI fabric: %s returned invalid structured shape correlation_id=%s "
+                            "AI fabric: %s returned invalid structured shape request_id=%s correlation_id=%s "
                             "(model=%s reason=%s) — trying next route",
-                            provider_name, correlation_id, selected_model, last_error,
+                            provider_name, request_id, correlation_id, selected_model, last_error,
                         )
                         continue
 
                 latency = (time.monotonic() - start) * 1000
                 if len(attempted) > 1:
                     logger.warning(
-                        "AI fabric: %s succeeded correlation_id=%s model=%s latency_ms=%.0f "
+                        "AI fabric: %s succeeded request_id=%s correlation_id=%s model=%s latency_ms=%.0f "
                         "capability=%s finish_reason=%s attempted=%s "
                         "(fell through from earlier failed route(s))",
-                        receipt.provider, correlation_id, receipt.model, latency, capability,
+                        receipt.provider, request_id, correlation_id, receipt.model, latency, capability,
                         finish_reason or "unknown", attempted,
                     )
                 else:
                     logger.info(
-                        "AI fabric: %s succeeded correlation_id=%s model=%s latency_ms=%.0f "
+                        "AI fabric: %s succeeded request_id=%s correlation_id=%s model=%s latency_ms=%.0f "
                         "capability=%s finish_reason=%s attempted=%s",
-                        receipt.provider, correlation_id, receipt.model, latency, capability,
+                        receipt.provider, request_id, correlation_id, receipt.model, latency, capability,
                         finish_reason or "unknown", attempted,
                     )
                 return IntelligenceResult(
@@ -917,7 +918,7 @@ class LLMGateway:
                     latency_ms=latency,
                     capability=capability,
                     workspace_id=workspace_id,
-                    request_id=correlation_id,
+                    request_id=request_id,
                     ai_receipt=receipt,
                     finish_reason=finish_reason,
                     attempted=list(attempted),
@@ -935,9 +936,9 @@ class LLMGateway:
 
         latency = (time.monotonic() - start) * 1000
         logger.error(
-            "AI fabric: ALL routes failed correlation_id=%s capability=%s attempted=%s "
+            "AI fabric: ALL routes failed request_id=%s correlation_id=%s capability=%s attempted=%s "
             "last_error=%s",
-            correlation_id, capability, attempted, last_error,
+            request_id, correlation_id, capability, attempted, last_error,
         )
         return IntelligenceResult(
             ok=False,
@@ -946,7 +947,7 @@ class LLMGateway:
             capability=capability,
             workspace_id=workspace_id,
             latency_ms=latency,
-            request_id=correlation_id,
+            request_id=request_id,
             finish_reason=last_finish_reason,
             attempted=list(attempted),
         )
