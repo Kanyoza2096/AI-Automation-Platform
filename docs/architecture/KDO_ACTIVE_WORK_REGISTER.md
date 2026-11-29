@@ -103,6 +103,11 @@ Every agent must read the permanent constitution and four coordination documents
 - [x] Re-verify PR #419 and compare eight worker-wave source/migration/test blob SHAs between its branch and staging.
 - [x] Verify current KDO Render deploy and bounded post-deploy error-log window.
 - [x] Trace workspace task hydration, dependency save acknowledgements, worker-wave reconciliation call sites and collaboration event replay.
+- [x] Re-verify staging head, Agent B branch divergence, PR #441 state and the open Phase 0 gate.
+- [x] Compare ten worker-wave source/migration/test blob SHAs between PR #419 and current staging.
+- [x] Trace the scoped canonical workspace-task reader against process-local API prechecks after restart.
+- [x] Compare legacy dependency scheduling with native mission state-machine and worker-wave dispatch behavior.
+- [x] Verify current KDO Render deploy identity, service instance/health-check configuration and bounded post-deploy error logs.
 - [ ] Confirm actual runtime feature-flag values; they were not read.
 - [ ] Verify workspace-mission behavior in production; the 2026-11-28 aggregate query returned no workspace task or worker-wave rows.
 - [ ] Wait for Phase 0 gate to pass or be formally waived.
@@ -161,6 +166,35 @@ Every agent must read the permanent constitution and four coordination documents
 - **Render:** deploy `dep-dc5ipebbc2fs73avtk50` is live on current staging; service reports one instance and no configured Render health-check path. Error-level logs in the bounded 2026-11-28 19:35:55Z–2026-11-29 13:34:22Z window returned none. This is not mission or HTTP health verification.
 - **Validation:** inspected source and test files; no tests executed. No runtime code, migrations, production data, secrets, flags, service configuration, publishing, deployment or merge changed. Phase 1 remains BLOCKED.
 - **Next:** wait for evidence-backed #444 closure or formal waiver. Then prioritize production-faithful workspace restart tests, atomic/fail-closed dependency persistence, and the coordinated recovery invocation/replay work.
+
+
+### 2026-11-29 evening — native task/dependency contract audit
+
+**Current state:** Phase 0 issue #444 remains open / NOT PASSED. Agent B remains the sole owner of `KDO-P1-B-001`, but implementation remains blocked. Staging is `b4198546323a759b403e41529a0d3ba34f2dc4eb`; Agent B branch at checkpoint start was `da40506376c5218e55283a384765bf2181d24bce` (16 ahead / 3 behind). PR #441 is open/draft/unmerged and its net diff is only these two coordination documents.
+
+**New verified source findings**
+1. **Canonical workspace-task hydration:** production `list_tasks()` defaults to platform scope and `_restore_tasks()` uses that default. Startup's separate workspace scan is runtime-flag-gated and loads approved tasks only. The existing `MissionRuntimeStore.get_workspace_task()` is already safely scoped by task, workspace and mission and validates row/payload metadata. However, several API routes check `director.tasks` first and can return 404 before the canonical reader is called. Keep global startup restore platform-only; use request-scoped canonical hydration instead.
+2. **Legacy/native dependency split:** the legacy scheduler checks `depends_on` before canonical task execution. The native `MissionStateMachine` stores no dependency graph, and `spawn_swarm()`, `spawn_agent()`, `execute_agent()` and the worker-wave route do not check canonical prerequisite statuses. Native agents are explicitly advisory/read-only; canonical `task.started` has a separate approval gate. Decide explicitly whether advisory analysis may run before prerequisites complete; if not, enforce canonical readiness before dispatch.
+3. **Dependency persistence acknowledgement:** `add_task_dependency()` mutates both task objects, then ignores two sequential `save_task()` boolean acknowledgements. The scheduler's blocked-state path also ignores its save acknowledgement before publishing. This can leave split persisted graph state while returning success. No false-acknowledgement, partial-write or concurrent-edge test was found in the inspected graph test file.
+4. **Worker-wave concurrency foundation:** migration 191's active-wave unique index and service-role admission/claim RPCs provide durable same-mission cross-process protection. The runner caps a wave at four agents; mission limits are eight total, four active and three per task, with a 12,000 estimated-token ceiling. Ten exact worker-wave file blob comparisons between PR #419 and staging matched. PR #419 remains open/non-draft/unmerged/non-mergeable and 44 ahead / 45 behind.
+5. **Global engine capacity:** `AdapterRegistry` uses one `asyncio.Semaphore` per engine in process memory. This does not establish a shared cross-process capacity ceiling across different missions. Render currently reports one instance; no multi-instance test was run.
+6. **Worker-wave recovery:** `reconcile_worker_wave()` exists and calls the durable RPC, but no runtime/API caller was found. Mission Control GETs only call read-only stale-wave assessment. Uncertain dispatch/result outcomes remain held; do not add retry behavior.
+
+**Render evidence**
+- KDO service `AI-Automation-Platform` is configured for `staging`.
+- Latest deploy `dep-dc63p50jo6nc73dd2480` is live on staging commit `b4198546323a759b403e41529a0d3ba34f2dc4eb`.
+- Error-level logs from 2026-11-29 14:54:45–17:08:00 UTC returned no entries. The service reports one instance and no configured health-check path; this is not mission or HTTP health verification.
+
+**Test design after Phase 0**
+- Restart: production-faithful store fake where unscoped `list_tasks()` returns platform rows only; verify a pre-approval workspace task is retrieved only by authenticated workspace+mission lookup after restart.
+- Dependencies: first/second `save_task` false/exception, rollback/no success response, concurrent opposing edge inserts, cross-workspace/missing prerequisites and prerequisite status matrix.
+- Native worker path: test whether advisory agents are intentionally allowed before prerequisites; if gated, verify worker-wave admission fails closed until all canonical prerequisites are completed/verified.
+- Recovery: governed scoped reconciliation for expired reserved/not-dispatched waves; dispatching/running/outcome_unknown remain held; no adapter invocation or automatic retry.
+- Capacity: two-runtime/multi-instance tests for same-mission wave admission and any agreed engine-wide capacity contract.
+
+**Validation/safety:** source, tests, migrations, GitHub metadata and Render state were inspected. No tests were executed by Agent B. No runtime code, migrations, production data, secrets, feature flags, service configuration, publishing, deployment or merge changed. Phase 1 remains BLOCKED by Phase 0.
+
+**Next:** Agent A to evidence the full Phase 0 closure checklist or obtain formal owner-approved change control. Agent B then implements request-scoped hydration, fail-closed dependency persistence, the agreed native dependency-readiness contract and the coordinated reconciliation entry point. Coordinate recovery policy with Agent C (#446), collaboration interfaces with Agent D, and approval/admission policy with Agent E.
 
 ## 4. New task template
 
