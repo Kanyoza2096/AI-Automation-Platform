@@ -113,3 +113,45 @@ def test_partial_run_with_unknown_consultation_is_held_not_terminal():
     assert result["classification"] == "outcome_unknown"
     assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
     assert result["safe_to_replay"] is False
+
+
+
+def test_partial_run_with_dispatching_followup_answer_is_held():
+    result = assess_legacy_collaboration_run(
+        _run(
+            status="partial",
+            completed_at="2026-11-29T10:05:00Z",
+            synthesis="partial synthesis",
+            consultations=[{
+                "engine": "meta",
+                "status": "completed",
+                "follow_up_responses": [{
+                    "status": "awaiting_response",
+                    "answer_attempt_status": "dispatching",
+                }],
+            }],
+        ),
+        workspace_id="ws-a",
+    )
+    assert result["classification"] == "outcome_unknown"
+    assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
+
+
+def test_completed_run_with_unknown_comparison_attempt_is_held():
+    result = assess_legacy_collaboration_run(
+        _run(
+            status="completed",
+            completed_at="2026-11-29T10:05:00Z",
+            synthesis="synthesis",
+            consultations=[{"engine": "meta", "status": "completed"}],
+            evidence_summary={
+                "comparison_attempt": {"attempt_id": "run-1:comparison", "status": "dispatching"},
+                "comparison": {"status": "available"},
+                "recommendation": {"status": "available"},
+            },
+        ),
+        workspace_id="ws-a",
+    )
+    assert result["classification"] == "evidence_inconsistent"
+    assert result["recovery_action"] == "hold"
+    assert result["safe_to_replay"] is False
