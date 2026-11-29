@@ -154,7 +154,7 @@ def test_director_structured_stages_use_gateway_supported_signature():
     class StrictStructuredGateway:
         async def complete_async_structured(
             self, prompt, *, schema_hint, workspace_id, temperature,
-            max_tokens, required_keys, caller, response_schema,
+            max_tokens, required_keys, caller, response_schema, correlation_id=None,
         ):
             assert workspace_id == "workspace-a"
             assert caller == "director"
@@ -212,7 +212,7 @@ def test_empty_successful_sources_are_valid_evidence_references():
     class EmptyEvidenceGateway:
         async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
                                            temperature, max_tokens, required_keys,
-                                           caller, response_schema):
+                                           caller, response_schema, correlation_id=None):
             if "agreements" in required_keys:
                 assert '"ai_brain:workforce_events"' in prompt
                 data = {"agreements": [], "disagreements": [], "unresolved_questions": [], "limitations": []}
