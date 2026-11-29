@@ -697,11 +697,23 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
     follow_up_exchanges = await _run_engine_followups(
         gateway, db, workspace_id, objective, engines, consultations, run_id
     )
-    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparing_evidence")
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparison_dispatching", {
+        "comparison_attempt": {"attempt_id": f"{run_id}:comparison", "status": "dispatching"},
+    })
     evidence_comparison = await _compare_engine_evidence(gateway, workspace_id, objective, consultations)
-    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consolidating_recommendation", {"comparison": evidence_comparison})
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparison_result_persisted", {
+        "comparison": evidence_comparison,
+        "comparison_attempt": {"attempt_id": f"{run_id}:comparison", "status": "result_persisted"},
+    })
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "recommendation_dispatching", {
+        "recommendation_attempt": {"attempt_id": f"{run_id}:recommendation", "status": "dispatching"},
+    })
     recommendation = await _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison)
-    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "synthesizing", {"comparison": evidence_comparison, "recommendation": recommendation})
+    await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "recommendation_result_persisted", {
+        "comparison": evidence_comparison,
+        "recommendation": recommendation,
+        "recommendation_attempt": {"attempt_id": f"{run_id}:recommendation", "status": "result_persisted"},
+    })
     consultation_data = [{
         "engine": item["engine"],
         "status": item["status"],
