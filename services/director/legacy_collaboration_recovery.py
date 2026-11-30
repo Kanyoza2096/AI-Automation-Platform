@@ -87,7 +87,7 @@ def assess_legacy_collaboration_run(
             return True
         if status in {"running", "failed", "outcome_unknown"}:
             return True
-        if _attempt_marker_requires_hold(item.get("attempt_status)):
+        if _attempt_marker_requires_hold(item.get("attempt_status")):
             return True
         for key in ("follow_up_questions", "follow_up_responses"):
             exchanges = item.get(key)
@@ -99,11 +99,16 @@ def assess_legacy_collaboration_run(
                 return True
         return False
 
+    def _stage_attempt_requires_hold(value: Any) -> bool:
+        if value is None:
+            return False
+        if not isinstance(value, Mapping) or "status" not in value or value.get("status") is None:
+            return True
+        return _attempt_marker_requires_hold(value.get("status"))
+
     unresolved_attempt = any(_consultation_unresolved(item) for item in consultation_rows)
     unresolved_stage = any(
-        _attempt_marker_requires_hold(summary.get(key).get("status"))
-        if isinstance(summary.get(key), Mapping) and "status" in summary.get(key)
-        else summary.get(key) is not None
+        _stage_attempt_requires_hold(summary.get(key))
         for key in ("comparison_attempt", "recommendation_attempt", "synthesis_attempt")
     )
     unresolved_attempt = unresolved_attempt or unresolved_stage
