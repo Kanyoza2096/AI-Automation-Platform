@@ -4,21 +4,11 @@ Provider selection is policy, not application/provider coupling.
 Each task declares an ordered chain of routes. The AI fabric tries them
 in order. The first response that passes the capability's validation wins.
 
-Rationale for the ordering:
-  - Cloudflare Workers AI remains the primary provider for chat and
-    classification workloads where its optimized models are appropriate.
-  - Gemini 4 Hydrogen is the primary structured JSON route for accuracy and
-    schema-oriented generation; the adapter applies a low thinking level.
-  - Gemma 4 31B IT is the second Google route for higher-volume overflow;
-    the adapter requests minimal thinking and KDO still validates every result.
-  - Cloudflare Llama 3.1 8B FP8 remains the final structured-output fallback.
-  - Gemini 3.5 Flash-Lite remains available for other capabilities and as a
-    known-compatible model, but is no longer the structured_json primary.
-  - Gemini 2.5 Flash is not selected by this policy.
-
-Gemma and Gemini are separate model families. The configured Gemma model ID
-is sent through the Google Generative Language API adapter; provider-side
-availability and quota are account-dependent and are not assumed by policy.
+Structured planning prefers the known-compatible Gemini 3.5 Flash-Lite route,
+then Gemma 4 31B IT, then Cloudflare Llama 3.1 8B FP8. This avoids placing
+two slower experimental/high-latency routes ahead of the lightweight primary.
+Provider availability and quota remain account-dependent; every output is
+still subject to downstream schema and required-key validation.
 
 If a provider becomes unavailable, the AI fabric advances through the
 configured chain. The gateway retains provider/model provenance.
@@ -57,13 +47,10 @@ DEFAULT_AI_POLICY: Mapping[str, tuple[AIModelRoute, ...]] = {
         AIModelRoute("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
         AIModelRoute("gemini", "gemini-3.5-flash-lite"),
     ),
-    # Accuracy-first Google model, high-volume Google fallback, then
-    # independent Cloudflare fallback. All outputs remain subject to the
-    # same downstream parse and required-key/schema validation.
     "structured_json": (
-        AIModelRoute("gemini", "gemini-4-hydrogen"),
+        AIModelRoute("gemini", "gemini-3.5-flash-lite"),
         AIModelRoute("gemini", "gemma-4-31b-it"),
-        AIModelRoute("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+        AIModelRoute("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
     ),
     "chat": (
         AIModelRoute("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
