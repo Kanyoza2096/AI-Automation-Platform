@@ -17,12 +17,13 @@ from types import SimpleNamespace
 TEST_CONTEXT_SECRET = "engineering-console-test-context-secret-long-enough"
 os.environ["KCPG_CONTEXT_SIGNING_SECRET"] = TEST_CONTEXT_SECRET
 
-def signed_gateway_context(workspace_id="workspace-2", actor_id="reviewer-42", actor_role="operator"):
+def signed_gateway_context(workspace_id="workspace-2", actor_id="reviewer-42", actor_role="operator", platform_role="", include_platform_role=True):
     timestamp = str(int(time.time() * 1000))
     request_id = "test-request-123"
-    canonical = "|".join((timestamp, request_id, workspace_id, actor_id, actor_role))
+    parts = (timestamp, request_id, workspace_id, actor_id, actor_role)
+    canonical = "|".join(parts + (platform_role,)) if include_platform_role else "|".join(parts)
     signature = hmac.new(TEST_CONTEXT_SECRET.encode(), canonical.encode(), hashlib.sha256).hexdigest()
-    return {
+    headers = {
         "x-kcpg-context-timestamp": timestamp,
         "x-kcpg-context-request-id": request_id,
         "x-kcpg-context-workspace-id": workspace_id,
@@ -30,6 +31,9 @@ def signed_gateway_context(workspace_id="workspace-2", actor_id="reviewer-42", a
         "x-kcpg-context-actor-role": actor_role,
         "x-kcpg-context-signature": signature,
     }
+    if include_platform_role:
+        headers["x-kcpg-context-platform-role"] = platform_role
+    return headers
 
 
 class FakeEngineeringConsoleProvider:
@@ -269,6 +273,25 @@ def test_signed_gateway_context_overrides_service_identity_workspace_and_actor()
     assert provider.calls[-1][1] == "workspace-2"
     assert provider.calls[-1][2] == "real-operator-42"
 
+
+
+def test_signed_gateway_context_accepts_legacy_five_field_envelope():
+    provider = FakeEngineeringConsoleProvider()
+    client = make_client(provider)
+    headers = signed_gateway_context(include_platform_role=False)
+    response = client.get("/api/v1/engineering/console/capabilities", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["workspace_id"] == "workspace-2"
+
+
+def test_signed_gateway_context_binds_explicit_platform_role_claim():
+    provider = FakeEngineeringConsoleProvider()
+    client = make_client(provider)
+    headers = signed_gateway_context(platform_role="")
+    headers["x-kcpg-context-platform-role"] = "super_admin"
+    response = client.get("/api/v1/engineering/console/capabilities", headers=headers)
+    assert response.status_code == 403
+    assert response.json()["detail"] == "invalid_kcpg_context_signature"
 
 def test_tampered_signed_gateway_context_is_rejected():
     provider = FakeEngineeringConsoleProvider()
