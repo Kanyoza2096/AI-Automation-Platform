@@ -966,3 +966,84 @@ def test_openrouter_adapter_refuses_paid_model_and_reports_missing_key(monkeypat
     receipt = adapter.analyze(user_prompt="hello", correlation_id="or-no-key")
     assert receipt.status == "failed"
     assert "OPENROUTER_API_KEY not configured" in receipt.error
+
+
+def test_llm_gateway_dispatches_openrouter_route(monkeypatch):
+    from ai.gateway import LLMGateway
+    from services.ai_provider import AIReceipt
+
+    observed = {}
+
+    class FakeAdapter:
+        def analyze(self, **kwargs):
+            observed["analyze"] = kwargs
+            return AIReceipt(
+                status="succeeded", provider="openrouter", model="openrouter/free",
+                raw_output="OpenRouter result", structured_output=None, usage=None,
+                correlation_id=kwargs["correlation_id"], request_fingerprint="openrouter-test",
+            )
+        def close(self):
+            pass
+
+    def factory(provider, **kwargs):
+        observed["provider"] = provider
+        observed["factory_kwargs"] = kwargs
+        return FakeAdapter()
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    monkeypatch.setenv("OPENROUTER_AI_TIMEOUT", "18")
+    monkeypatch.setattr("services.connectors.ai_registry.create_ai_provider_adapter", factory)
+    monkeypatch.setattr(
+        "services.ai_policy.select_ai_route",
+        lambda task: (type("Route", (), {"provider": "openrouter", "model": "openrouter/free"})(),),
+    )
+
+    gateway = LLMGateway()
+    assert gateway._ai_fabric_configured() is True
+    result = gateway.complete("Write a short caption", caller="content", capability="content_generation")
+
+    assert result.ok is True
+    assert result.provider == "openrouter"
+    assert result.text == "OpenRouter result"
+    assert observed["provider"] == "openrouter"
+    assert observed["factory_kwargs"] == {
+        "api_key": "test-openrouter-key",
+        "model": "openrouter/free",
+        "timeout": 18.0,
+    }
+    assert observed["analyze"]["model"] == "openrouter/free"
+
+
+def test_llm_gateway_skips_openrouter_without_key_and_uses_fallback(monkeypatch):
+    from ai.gateway import LLMGateway
+    from services.ai_provider import AIReceipt
+
+    attempted = []
+
+    class FakeAdapter:
+        def analyze(self, **kwargs):
+            attempted.append("cloudflare_ai")
+            return AIReceipt(
+                status="succeeded", provider="cloudflare_ai", model="fallback",
+                raw_output="Fallback result", structured_output=None, usage=None,
+                correlation_id=kwargs["correlation_id"], request_fingerprint="fallback-test",
+            )
+        def close(self):
+            pass
+
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "token")
+    monkeypatch.setattr("services.connectors.ai_registry.create_ai_provider_adapter", lambda *a, **k: FakeAdapter())
+    monkeypatch.setattr(
+        "services.ai_policy.select_ai_route",
+        lambda task: (
+            type("Route", (), {"provider": "openrouter", "model": "openrouter/free"})(),
+            type("Route", (), {"provider": "cloudflare_ai", "model": "fallback"})(),
+        ),
+    )
+
+    result = LLMGateway().complete("Write a short caption", caller="content", capability="content_generation")
+    assert result.ok is True
+    assert result.provider == "cloudflare_ai"
+    assert attempted == ["cloudflare_ai"]
