@@ -22,7 +22,7 @@
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
 | KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, uncertain-dispatch reconciliation and persisted-result recovery | Agent A (also coordinating Director) | [Issue #444](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449) (draft; stale branch, clean staging-based integration required) | IN PROGRESS — NOT PASSED; tests/restart reconciliation/UI consistency not yet evidenced | 2026-11-30 |
-| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) | BLOCKED — Phase 0 gate not passed | 2026-11-29 |
+| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-audit-2026-11-30` / [PR #458](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/458) (draft, docs-only); ownership PR [#441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) merged | BLOCKED — Phase 0 gate not passed | 2026-11-30 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Agent D (ChatGPT) | `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | IN PROGRESS — source audit refreshed; implementation blocked by P0/P1 readiness | 2026-11-30 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
@@ -105,8 +105,8 @@ Every agent must read the permanent constitution and four coordination documents
 #### Dependency and PR coordination rechecked 2026-11-30
 
 - **Agent A / Phase 0:** issues [#444](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) and [#450](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/450) remain open. PR [#455](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/455) merged at `26e685b24b7fa83bab3a5a3b1ba148178f981401`, correcting the schema-incompatible interruption status write. Agent A's 2026-11-30 checkpoint still says Phase 0 NOT PASSED: idempotent uncertain-dispatch reconciliation, restart reconstruction and focused repository test execution remain unverified. PR [#449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449) remains open/draft, 26 ahead / 4 behind staging and non-mergeable.
-- **Agent B / Phase 1:** PR [#441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) merged at `9cdd5856ece9564e8353119726d21564242ec405`; it registers ownership/documentation and does not constitute Phase 1 runtime acceptance. The task remains blocked by Phase 0. Agent B explicitly owns shared mission state-machine/runtime/store, event identity/idempotency/replay, event lookup, task hydration and worker-wave reconciliation mechanics. PR [#419](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/419) remains open/non-mergeable and is 44 ahead / 47 behind staging; do not merge its diverged branch blindly.
-- **Agent C / Phase 4:** issue [#446](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/446) remains open; PR [#454](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/454) is open/draft, 7 ahead / 2 behind staging, and contains an isolated read-only version-bound mission-health projection. It does not implement durable answer-timeout reconciliation. Agent C owns recovery classifications, evidence requirements and retry-safety semantics; Agent B owns shared runtime mechanics. No Agent D change to those contracts is made.
+- **Agent B / Phase 1:** PR [#441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) merged at `9cdd5856ece9564e8353119726d21564242ec405`; it registers ownership/documentation and does not constitute Phase 1 runtime acceptance. The task remains blocked by Phase 0. Agent B explicitly owns shared mission state-machine/runtime/store, event identity/idempotency/replay, event lookup, task hydration and worker-wave reconciliation mechanics. PR [#419](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/419) remains open/non-mergeable and is 44 ahead / 76 behind staging; do not merge its diverged branch blindly.
+- **Agent C / Phase 4:** issue [#446](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/446) remains open; PR [#454](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/454) merged at `beaab11f65f1ab427eb062711b9b14f3243c2da7` and contains an isolated read-only version-bound mission-health projection. It does not implement durable answer-timeout reconciliation. Agent C owns recovery classifications, evidence requirements and retry-safety semantics; Agent B owns shared runtime mechanics. No Agent D change to those contracts is made.
 - **Agent E / Phase 6:** retains admission, actor provenance, approval, expiry and revocation policy. These governance assertions are outside this Phase 3 task.
 - **Register discrepancy:** the current staging Active Work Register still labels Agent A's P0 row NOT STARTED, while issue #444 and Agent A's latest checkpoint say IN PROGRESS / NOT PASSED. Agent A should reconcile that row; Agent D does not change Agent A's ownership/status.
 
@@ -126,9 +126,9 @@ After Agent A evidences Phase 0 PASSED (or the project owner formally changes th
 
 - **Priority / roadmap phase:** P1 / Phase 1
 - **Owner / agent:** Agent B (ChatGPT), single implementation owner
-- **Created / last updated:** 2026-11-28 / 2026-11-29
+- **Created / last updated:** 2026-11-28 / 2026-11-30
 - **Status:** BLOCKED — Phase 0 gate not passed
-- **Branch / PR:** `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) (draft, unmerged)
+- **Branch / PR:** `agent-b/phase1-audit-2026-11-30` / [PR #458](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/458) (draft, docs-only); ownership registration [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) merged on 2026-11-30.
 - **Objective:** make KDO reliably create, coordinate, track and recover multi-agent missions using the existing Director runtime and canonical task store.
 - **Scope:** canonical mission/task lifecycle; dependency DAG validation and execution ordering; agent assignment/ownership; bounded parallel execution and concurrency; restart persistence/reconciliation; idempotency; native-engine adapter integration; traceable task IDs, owners, statuses, correlation IDs and evidence.
 - **Explicit exclusions:** no AI Brain or Director rebuild; no parallel mutable mission store; no bypass of governance, Action Kernel, KCPG, permissions, approvals, audit or tenant isolation; no production schema/data/runtime activation, feature-flag changes or external publishing without separate authorization.
@@ -254,6 +254,32 @@ After Agent A evidences Phase 0 PASSED (or the project owner formally changes th
 **Validation/safety:** source, tests, migrations, GitHub metadata and Render state were inspected. No tests were executed by Agent B. No runtime code, migrations, production data, secrets, feature flags, service configuration, publishing, deployment or merge changed. Phase 1 remains BLOCKED by Phase 0.
 
 **Next:** Agent A to evidence the full Phase 0 closure checklist or obtain formal owner-approved change control. Agent B then implements request-scoped hydration, fail-closed dependency persistence, the agreed native dependency-readiness contract and the coordinated reconciliation entry point. Coordinate recovery policy with Agent C (#446), collaboration interfaces with Agent D, and approval/admission policy with Agent E.
+
+
+### Agent B checkpoint — 2026-11-30 afternoon
+
+**Verified state:** staging `ac4ff973a9593a57a434ac53487cb3d6c756d3af`; Agent B ownership PR #441 merged (documentation only); follow-up PR #458 remains draft and documentation-only. Phase 0 issues #444/#450 remain open / NOT PASSED. PR #419 remains open/non-mergeable at 44 ahead / 76 behind staging; issues #407/#409/#414 remain open. PR #454 merged a read-only health projection, not an execution-recovery workflow.
+
+**Additional verified work**
+- [x] Rechecked current staging, PR #441/#458, PR #419 and issues #407/#409/#414/#444/#446/#450.
+- [x] Rechecked Render service/deploy identity: deploy `dep-dc6jc9bbc2fs73c1i31g` live on `ac4ff973`; one instance; no health-check path; zero error and HTTP 5xx logs in the queried 24-hour window.
+- [x] Traced the authenticated task-attempt recovery-review/reconciliation routes, exact attempt identity checks, optional adapter reconciliation protocol and event journaling.
+- [x] Confirmed default native adapters do not implement authoritative `reconcile_attempt`; unsupported adapters return `unknown` without dispatch.
+- [x] Confirmed task-attempt reconciliation is distinct from durable worker-wave lease reconciliation; the latter still has no runtime/API caller.
+- [x] Rechecked restart hydration and found the recovery-review/reconciliation routes also pre-check the process-local task registry before canonical scoped reads.
+- [x] Rechecked exact attempt selection, canonical dependency ordering, dependency write acknowledgements, worker-wave replay and adapter concurrency boundaries.
+- [ ] Run focused tests; no tests were executed in this session.
+- [ ] Keep Phase 1 implementation blocked until Phase 0 passes or is formally waived.
+
+**Session findings**
+1. Task-attempt reconciliation exists as an authenticated operator operation and journals observed evidence without replaying execution or changing task authority. It is not the worker-wave lease reconciler.
+2. The default native adapters do not provide authoritative attempt lookup, so their reconciliation result remains `unknown`; this is the intended fail-closed fallback until an engine supplies exact-attempt receipts.
+3. The recovery routes require `director.tasks` membership before canonical scoped reads. After restart, workspace tasks outside the approved-only startup scan can be missing from this process-local map and return 404.
+4. The runtime requires exactly one `task.started` event per task when selecting an attempt. Multiple historical attempts therefore need an explicit current-attempt selection contract; current behavior fails closed.
+5. Canonical approved execution checks completed/verified prerequisites, but advisory worker dispatch does not consume the canonical DAG. Dependency-write persistence still ignores two boolean save acknowledgements.
+6. Durable same-mission wave admission/claims are cross-process; adapter semaphores are process-local; replay returns no prior result payload.
+
+**Validation/safety:** source and test definitions inspected; no tests executed. No runtime code, migrations, production data, secrets, flags, service configuration, publishing or deployment changed. Phase 1 remains BLOCKED by Phase 0.
 
 ## 4. New task template
 
