@@ -289,55 +289,42 @@ class AIOrchestrator:
 # ---------------------------------------------------------------------------
 
 def create_default_orchestrator() -> AIOrchestrator:
-    """Create AIOrchestrator with Gemini primary, then DeepSeek / Groq / Mistral."""
+    """Create the legacy orchestrator with OpenRouter free as primary."""
     providers: list[AIProvider] = []
 
-    # 1. Gemini (primary — production default)
-    try:
-        from services.gemini import gemini
-        from ai.gemini_provider import GeminiProvider
-        gemini_provider = GeminiProvider(gemini_service=gemini)
-        if gemini_provider.is_available():
-            providers.append(gemini_provider)
-            logger.info("AIOrchestrator: registered Gemini (primary)")
-    except Exception as exc:
-        logger.warning("AIOrchestrator: Gemini registration failed: %s", exc)
-
-    # 2. DeepSeek (fallback — only if balanced/configured)
-    try:
-        from ai.deepseek_provider import DeepSeekProvider
-        deepseek = DeepSeekProvider()
-        if deepseek.is_available():
-            providers.append(deepseek)
-            logger.info("AIOrchestrator: registered DeepSeek (fallback)")
-    except Exception as exc:
-        logger.warning("AIOrchestrator: DeepSeek registration failed: %s", exc)
-
-    # 3. Groq
-    try:
-        from ai.providers.groq_provider import GroqProvider
-        groq = GroqProvider()
-        if groq.is_available():
-            providers.append(groq)
-            logger.info("AIOrchestrator: registered LLaMA (Groq)")
-    except Exception as exc:
-        logger.debug("AIOrchestrator: Groq not found: %s", exc)
-
-    # 4. OpenRouter (opt-in; free model IDs only)
+    # OpenRouter free router is primary; it is never configured with paid IDs.
     try:
         from ai.providers.openrouter_provider import OpenRouterProvider
         openrouter = OpenRouterProvider()
         if openrouter.is_available():
             providers.append(openrouter)
-            logger.info("AIOrchestrator: registered OpenRouter free-model route")
+            logger.info("AIOrchestrator: registered OpenRouter free route (primary)")
     except Exception as exc:
-        logger.debug("AIOrchestrator: OpenRouter not configured: %s", exc)
+        logger.warning("AIOrchestrator: OpenRouter registration failed: %s", exc)
+
+    # Existing non-Gemini fallbacks remain available when configured.
+    try:
+        from ai.deepseek_provider import DeepSeekProvider
+        deepseek = DeepSeekProvider()
+        if deepseek.is_available():
+            providers.append(deepseek)
+            logger.info("AIOrchestrator: registered DeepSeek fallback")
+    except Exception as exc:
+        logger.warning("AIOrchestrator: DeepSeek registration failed: %s", exc)
+
+    try:
+        from ai.providers.groq_provider import GroqProvider
+        groq = GroqProvider()
+        if groq.is_available():
+            providers.append(groq)
+            logger.info("AIOrchestrator: registered Groq fallback")
+    except Exception as exc:
+        logger.debug("AIOrchestrator: Groq not configured: %s", exc)
 
     if not providers:
         logger.warning("AIOrchestrator: NO providers registered!")
     else:
         logger.info("AIOrchestrator: %d providers ready", len(providers))
-
     return AIOrchestrator(providers)
 
 
