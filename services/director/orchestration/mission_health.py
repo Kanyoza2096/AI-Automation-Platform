@@ -446,9 +446,17 @@ def assess_mission_health(
                 return result(UNESTABLISHED)
             if classification == "completed_response_lost":
                 completions = [item for item in referenced_events if item.get("event_type") == "task.completed"]
+                matching_completion = next(
+                    (item for item in completions if _event_attempt_matches(item, attempt_key, "completed")),
+                    None,
+                )
+                completion_payload = _mapping(matching_completion.get("payload")) if matching_completion else {}
                 if (
                     task_status_value != "completed"
-                    or not any(_event_attempt_matches(item, attempt_key, "completed") for item in completions)
+                    or matching_completion is None
+                    or matching_completion.get("actor_type") != "engine"
+                    or not _text(completion_payload.get("summary"))
+                    or not _text(completion_payload.get("completed_at"))
                 ):
                     reasons.append("lost_completion_assessment_lacks_matching_durable_completion")
                     return result(UNESTABLISHED)
@@ -478,6 +486,10 @@ def assess_mission_health(
 
     if not _is_sequence(worker_waves) or not _is_sequence(worker_wave_assessments):
         reasons.append("worker_wave_evidence_collection_malformed")
+        return result(UNESTABLISHED)
+
+    if worker_waves and (scope_type != "workspace" or not _text(workspace_id)):
+        reasons.append("worker_wave_schema_requires_workspace_scope")
         return result(UNESTABLISHED)
 
     wave_by_id: dict[str, Mapping[str, Any]] = {}
@@ -562,8 +574,12 @@ def assess_mission_health(
                 degraded_evidence = True
                 reasons.append("worker_wave_has_partial_failure")
         elif wave_status == "admitted":
-            degraded_evidence = True
-            reasons.append("worker_wave_is_admitted_but_not_terminal")
+            if any(status not in {"reserved", "not_started"} for _, status in agent_statuses.values()):
+                unknown_evidence = True
+                reasons.append("admitted_worker_wave_conflicts_with_agent_dispatch_state")
+            else:
+                degraded_evidence = True
+                reasons.append("worker_wave_is_admitted_but_not_terminal")
         elif wave_status in {"running", "cancel_requested"}:
             unknown_evidence = True
             reasons.append("worker_wave_execution_or_cancellation_outcome_unknown")
@@ -624,10 +640,31 @@ def assess_mission_health(
         elif classification in {"outcome_unknown", "review_required"}:
             unknown_evidence = True
             reasons.append("worker_wave_recovery_requires_authoritative_reconciliation")
-        else:
+        elif classification == "not_dispatched":
+            statuses_for_wave = {status for _, status in wave_agent_statuses[wave_id].values()}
+            if (
+                wave.get("status") not in {"admitted", "needs_reconciliation"}
+                or not statuses_for_wave
+                or not statuses_for_wave <= {"reserved", "not_started"}
+                or "reserved" not in statuses_for_wave
+            ):
+                reasons.append("not_dispatched_assessment_conflicts_with_agent_evidence")
+                return result(UNESTABLISHED)
             degraded_evidence = True
             non_dispatch_assessments.add(wave_id)
-            reasons.append("worker_wave_not_dispatched_or_partially_not_dispatched")
+            reasons.append("worker_wave_not_dispatched")
+        else:
+            statuses_for_wave = {status for _, status in wave_agent_statuses[wave_id].values()}
+            if (
+                wave.get("status") not in {"admitted", "needs_reconciliation"}
+                or "reserved" not in statuses_for_wave
+                or not statuses_for_wave & {"completed", "failed"}
+            ):
+                reasons.append("partial_not_dispatched_assessment_conflicts_with_agent_evidence")
+                return result(UNESTABLISHED)
+            degraded_evidence = True
+            non_dispatch_assessments.add(wave_id)
+            reasons.append("worker_wave_partially_not_dispatched")
 
     for wave_id in needs_reconciliation:
         if wave_id not in non_dispatch_assessments:
