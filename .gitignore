@@ -3,3 +3,7 @@
 .env.staging
 deployment/staging/.env.staging
 data/staging/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
