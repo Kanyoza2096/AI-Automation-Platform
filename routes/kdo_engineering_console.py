@@ -48,10 +48,12 @@ def _verified_gateway_context(request: Request) -> dict[str, str] | None:
         "workspace_id": "x-kcpg-context-workspace-id",
         "actor_id": "x-kcpg-context-actor-id",
         "actor_role": "x-kcpg-context-actor-role",
+        "platform_role": "x-kcpg-context-platform-role",
         "signature": "x-kcpg-context-signature",
     }
     values = {key: request.headers.get(header) for key, header in header_names.items()}
-    present = [value is not None for value in values.values()]
+    required_keys = ("timestamp", "request_id", "workspace_id", "actor_id", "actor_role", "signature")
+    present = [values[key] is not None for key in required_keys]
     if not any(present):
         return None
     if not all(present):
@@ -65,7 +67,11 @@ def _verified_gateway_context(request: Request) -> dict[str, str] | None:
         raise HTTPException(status_code=403, detail="invalid_kcpg_context_timestamp")
     if abs(int(time.time() * 1000) - timestamp) > 300_000:
         raise HTTPException(status_code=403, detail="expired_kcpg_context")
-    canonical = "|".join((values["timestamp"], values["request_id"], values["workspace_id"], values["actor_id"], values["actor_role"]))
+    # Current KCPG gateways sign an explicit platform-role claim, including an
+    # empty value. Preserve verification of older five-field envelopes only
+    # when the optional header is genuinely absent.
+    canonical_parts = (values["timestamp"], values["request_id"], values["workspace_id"], values["actor_id"], values["actor_role"])
+    canonical = "|".join(canonical_parts + (values["platform_role"],)) if values["platform_role"] is not None else "|".join(canonical_parts)
     expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, values["signature"]):
         raise HTTPException(status_code=403, detail="invalid_kcpg_context_signature")
