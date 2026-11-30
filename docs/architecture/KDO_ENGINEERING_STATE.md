@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Read-only reverified 2026-11-29 19:08 Africa/Blantyre. Staging is `b4198546323a759b403e41529a0d3ba34f2dc4eb`. At the start of this checkpoint Agent B's branch was `da40506376c5218e55283a384765bf2181d24bce` (16 ahead / 3 behind); this checkpoint added documentation-only commits, and the current head is shown on PR #441. The branch remains 3 commits behind staging; PR #441 is open, draft and unmerged, with only the two coordination documents changed. KDO Render deploy `dep-dc63p50jo6nc73dd2480` is live on the staging SHA; the bounded post-deploy error-log query returned no error-level entries. The service has one instance and no configured health-check path. Issue #444 remains open / NOT PASSED. Agent B did not execute tests or a mission. Supabase aggregate evidence below remains from 2026-11-28 and was not re-queried.
+- **State confidence:** Read-only reverified 2026-11-30 against staging HEAD `9cdd5856ece9564e8353119726d21564242ec405`, GitHub PR/issue metadata and current source/test files. PR #455 merged schema-safe interruption persistence at `26e685b24b7fa83bab3a5a3b1ba148178f981401`; PR #441 merged Agent B ownership documentation at the current staging HEAD. Issues #444/#450 remain open and Agent A's latest checkpoint keeps Phase 0 NOT PASSED. Agent D refreshed the collaboration matrix and synchronized PR #443's documentation branch to this staging baseline. No repository tests or production runtime behavior were executed by Agent D in this checkpoint; no Render/Supabase runtime query was made.
 
 ## 2. Current task checklist
 
@@ -53,10 +53,10 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | Issue #444 remains open and Agent A's latest checkpoint says NOT PASSED. Staging now includes the P0 recovery-classification change at `b419854`; Render reports it live. Its commit message says repository pytest was blocked by GitHub runner assignment failure. Idempotent uncertain-dispatch reconciliation and restart recovery remain unverified. |
-| 1 — Swarm Runtime | BLOCKED — Phase 0 gate | Existing durable mission/task, worker-wave admission/claim and native-adapter foundations are present. Remaining source gaps: pre-approval workspace task hydration/API process-local prechecks; dependency-write acknowledgement/atomicity; no canonical dependency-readiness check in native advisory worker dispatch; no caller for the durable wave-reconciliation RPC; per-engine adapter semaphores are process-local. Production workspace mission/worker-wave execution remains unproven by the 2026-11-28 aggregate snapshot. |
+| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #455 merged schema-safe interruption persistence at `26e685b`; issues #444/#450 remain open. Agent A's 2026-11-30 checkpoint still says idempotent uncertain-dispatch reconciliation, restart reconstruction and focused repository test execution are unverified. PR #449 remains open/draft, 26 ahead / 4 behind staging and non-mergeable. |
+| 1 — Swarm Runtime | BLOCKED — Phase 0 gate | PR #441 merged ownership documentation only; Phase 1 runtime acceptance is not established. Agent B's current register retains workspace task hydration, dependency-write acknowledgement/atomicity, worker-wave reconciliation caller and cross-phase message replay gaps. PR #419 remains open/non-mergeable, 44 ahead / 47 behind; its branch must not be merged blindly. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
-| 3 — Collaboration | NOT ESTABLISHED | Verify structured exchanges, follow-ups, disagreement detection and provenance |
+| 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
 | 5 — Resource intelligence | NOT ESTABLISHED | Verify measurable/enforced budgets, quotas and safe exhaustion |
 | 6 — Governance/admission | NOT ESTABLISHED | Verify permissions, approvals, audit, revocation and separation of recommendation/admission |
@@ -72,11 +72,14 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
+| 2026-11-30 | Agent D Phase 3 matrix refresh and branch synchronization | PR #443; staging baseline `9cdd5856ece9564e8353119726d21564242ec405` | Source/test definitions and PR/issue metadata inspected; no tests executed by Agent D; PR #443 CI run `46292637196` job `141439483443` failed with `steps=null`, logs unavailable | Two architecture documents refreshed; Phase 3 remains NOT ESTABLISHED and implementation blocked by P0/P1 |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
 ## 5. Active work snapshot
 
 The active work register is authoritative for ownership. If no owner is recorded there, do not assume a task is unclaimed until checking open PRs/issues and recent commits.
+
+- **KDO-P3-001 — Agent D:** IN PROGRESS for source audit and integration-test planning; PR #443 is documentation-only and synchronized to staging `9cdd5856ece9564e8353119726d21564242ec405`. Phase 3 acceptance remains NOT ESTABLISHED and runtime work is blocked by P0/P1 readiness. See the 2026-11-30 Agent D checkpoint below and the P3 matrix in the Active Work Register.
 
 ## 6. Risks and blockers
 
@@ -233,3 +236,31 @@ The active work register is authoritative for ownership. If no owner is recorded
 - 2026-11-29: Agent B re-verified staging/PR divergence, eight PR #419 worker-wave file matches, current Render deploy/log window, workspace hydration and dependency persistence paths; added a collaboration replay interface risk and focused test matrix. No tests or runtime mutations were performed; Phase 1 remains blocked by Phase 0.
 - 2026-11-29: Agent B deepened the read-only audit: identified that the workspace-restore fake ignores production scope filters, documented unchecked two-row dependency persistence and blocked-event acknowledgement, clarified process-local versus durable concurrency boundaries, and rechecked #444, PR #441 and Render. No tests or runtime mutations were performed; Phase 1 remains blocked by Phase 0.
 - 2026-11-29: Agent B evening read-only checkpoint reverified staging/Render, compared ten PR #419 worker-wave blobs, traced request-scoped task hydration, identified the legacy/native dependency-ordering split, confirmed durable same-mission wave limits versus process-local engine semaphores, and found no worker-wave reconciliation caller. Phase 0 remains not passed; no tests or runtime mutations were performed.
+- 2026-11-30: Agent D refreshed the Phase 3 collaboration matrix and end-to-end trace against staging `9cdd5856`, rechecked A/B/C ownership and PR status, and synchronized the documentation branch. No tests or runtime operations were performed; Phase 3 remains NOT ESTABLISHED and implementation remains blocked by P0/P1 readiness.
+
+
+## 13. Agent D — Phase 3 collaboration checkpoint (2026-11-30)
+
+**Task:** KDO-P3-001  
+**Current staging baseline:** 9cdd5856ece9564e8353119726d21564242ec405  
+**PR:** [#443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443), documentation-only. The branch was synchronized to this staging baseline in this checkpoint; the active work register contains the detailed source-backed matrix.
+
+### End-to-end trace
+
+- **Legacy Director path:** POST /ai/chat authenticates the workspace, validates Director-only collaboration selection and a one-to-four-engine allowlist, loads bounded workspace evidence, runs sequential gateway consultations, executes one ring follow-up pass, performs structured evidence comparison and recommendation, synthesizes an advisory response, and persists progress/final artifacts in workspace-scoped director_collaboration_runs. collaboration_assess is a separate workspace-scoped read-only operation.
+- **Legacy recovery boundary:** interrupted runs retain a schema-supported running status and an explicit outcome_unknown marker in evidence_summary. The assessor returns no authority and never marks a run safe to replay. PR #455 corrected the earlier invalid status write, but this does not establish authoritative provider receipt reconciliation or restart recovery.
+- **Durable mission path:** workspace-authenticated question/answer routes call MissionOrchestrationRuntime; questions are persisted through the state machine/store append RPC, answers invoke the recipient adapter and then persist evidence/answer events. This path is separate from legacy collaboration runs.
+- **Shared message gap:** MissionStateMachine.commit() calls prepare() before store.append_event(). The duplicate pending-question guard can therefore reject a same-message retry before the durable replay path. Answer retries require the question to remain pending, the answer path reads at most 500 ascending events, and adapter invocation occurs before answer-event persistence. These are source-level findings, not reproduced production failures.
+- **Evidence/disagreement/handoff:** durable evidence events retain source engine/task attribution; durable disagreement detection requires only an ID and summary, while only Director/operator may resolve; handoff transitions exist in the state machine but no runtime wrapper/public HTTP route or dedicated lifecycle test was found in the inspected paths.
+
+### Current coordination and gate
+
+- Agent A owns P0 legacy uncertain-dispatch/restart reconciliation (#444/#450). #455 is merged; P0 remains NOT PASSED.
+- Agent B owns Phase 1 shared mission runtime/state-machine/store, replay/idempotency, event lookup, task hydration and worker-wave reconciliation. #441 merged ownership documentation only; Phase 1 remains blocked by P0.
+- Agent C owns recovery classification, evidence requirements and retry-safety semantics; #454 is an isolated read-only health projection, not answer-timeout reconciliation.
+- Agent E owns admission, actor provenance and approval policy. Agent D does not touch these contracts.
+- PR #443's previous head 84ba84f771e66c0adb2870ddf1de840a166e94ef was 19 ahead / 4 behind staging and non-mergeable. Its Backend GitHub Connector Contract CI run 46292637196 / job 141439483443 failed with steps=null; Vercel also reported failure. Logs were unavailable; no pytest execution or result is inferred.
+- **Agent D tests executed:** none. The session inspected source and test definitions only. No production data, secrets, provider calls, deployment, migration, feature flag, Action Kernel or publishing operation was performed.
+
+**Next:** after P0 is evidenced PASSED (or the owner formally changes the gate) and Agent B/C confirm the existing interface seam, add the D-owned test-only collaboration suite: 3-/4-engine ring, bounded follow-ups, evidence-manifest propagation, disagreement filtering, partial/unavailable outputs, workspace denial and advisory-only recommendation. Keep replay/event lookup with B, timeout/recovery with C, P0 restart reconciliation with A, and governance with E.
+
