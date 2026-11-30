@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Read-only reverified 2026-11-30 against staging HEAD `9cdd5856ece9564e8353119726d21564242ec405`, GitHub PR/issue metadata and current source/test files. PR #455 merged schema-safe interruption persistence at `26e685b24b7fa83bab3a5a3b1ba148178f981401`; PR #441 merged Agent B ownership documentation at the current staging HEAD. Issues #444/#450 remain open and Agent A's latest checkpoint keeps Phase 0 NOT PASSED. Agent D refreshed the collaboration matrix and synchronized PR #443's documentation branch to this staging baseline. No repository tests or production runtime behavior were executed by Agent D in this checkpoint; no Render/Supabase runtime query was made.
+- **State confidence:** Read-only reverified 2026-11-30 afternoon against staging HEAD `ac4ff973a9593a57a434ac53487cb3d6c756d3af`, current GitHub PR/issue state, source/test definitions, and the KDO Render workspace. PR #441 merged ownership documentation at `9cdd5856ece9564e8353119726d21564242ec405`; Phase 0 issues #444/#450 remain open / NOT PASSED. PR #452/#455 merged recovery-marker corrections without executed test evidence; PR #463 remains draft and untested. Render deploy `dep-dc6jc9bbc2fs73c1i31g` is live on `ac4ff973`; zero error/5xx logs were returned in the queried 24-hour window, but no health-check path is configured and no mission execution was tested.
 
 ## 2. Current task checklist
 
@@ -38,11 +38,11 @@
 - [ ] Record evidence and gate decision below.
 
 ### Cross-cutting current checks
-- [x] Reconcile Agent B's branch against current `staging`: staging `b4198546323a759b403e41529a0d3ba34f2dc4eb`; the branch was 16 ahead / 3 behind at checkpoint start and remains 3 commits behind after documentation-only checkpoint updates. PR #441 remains draft/open/unmerged and changes only the two coordination documents. No merge into staging was performed.
-- [x] Verify PR #419: open, non-draft, unmerged and non-mergeable; current comparison is 44 commits ahead / 45 behind. Ten audited worker-wave source, migration and test files have identical blob SHAs on PR #419 and staging; do not merge the diverged PR blindly.
+- [x] Verify Agent B ownership PR #441 merged into staging at `9cdd5856ece9564e8353119726d21564242ec405` (documentation-only). Follow-up PR #458 is the Agent B documentation-only audit branch; this checkpoint synchronizes it to the current staging baseline before appending the new evidence. No runtime source change is included.
+- [x] Verify PR #419: open, non-draft, unmerged and non-mergeable; current compare is 44 commits ahead / 76 behind staging. The durable worker-wave implementation is already represented on staging; do not merge the heavily diverged branch blindly.
 - [ ] Verify status of PR #421 (stale backlog diagnostics); do not assume it is merged or deployed.
 - [ ] Verify deployment status of PR #351 (Facebook publish receipt persistence); do not assume it is live without checking.
-- [x] Verify KDO Render service: latest deploy `dep-dc63p50jo6nc73dd2480` is `live` on staging commit `b4198546323a759b403e41529a0d3ba34f2dc4eb`. The error-level log query returned no entries from 2026-11-29 14:54:45–17:08:00 UTC. Service reports one instance and no configured health-check path; this is not a direct HTTP, mission or worker-wave test.
+- [x] Verify KDO Render service: latest deploy `dep-dc6jc9bbc2fs73c1i31g` is `live` on staging commit `ac4ff973a9593a57a434ac53487cb3d6c756d3af`. The service has one instance and no configured health-check path. Error-level and HTTP 5xx log queries returned zero entries from 2026-11-29 13:56:26–2026-11-30 13:56:26 UTC; this is not a direct HTTP health, mission or worker-wave execution test.
 - [x] Verify KDO Supabase migration history and worker-wave RPC/table presence; migrations 191–193 are recorded as applied and all five required RPCs are service-role-only.
 - [ ] Confirm production values of `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED`, `KDO_DIRECTOR_MISSION_RUNTIME_V2` and `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED`; values were not read.
 - [ ] Confirm JobService health and retry-pending diagnostics; Render's internal health monitor reported Director and JobService healthy in the inspected window, but this is not a full operational audit.
@@ -53,8 +53,8 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #455 merged schema-safe interruption persistence at `26e685b`; issues #444/#450 remain open. Agent A's 2026-11-30 checkpoint still says idempotent uncertain-dispatch reconciliation, restart reconstruction and focused repository test execution are unverified. PR #449 remains open/draft, 26 ahead / 4 behind staging and non-mergeable. |
-| 1 — Swarm Runtime | BLOCKED — Phase 0 gate | PR #441 merged ownership documentation only; Phase 1 runtime acceptance is not established. Agent B's current register retains workspace task hydration, dependency-write acknowledgement/atomicity, worker-wave reconciliation caller and cross-phase message replay gaps. PR #419 remains open/non-mergeable, 44 ahead / 47 behind; its branch must not be merged blindly. |
+| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | Issues #444/#450 remain open. PRs #452/#455 merged attempt-marker/schema-safe interruption corrections, but their descriptions say tests were not executed. PR #463 remains draft with malformed-marker regression tests unexecuted; PR #449 remains draft/non-mergeable. Idempotent uncertain-dispatch reconciliation, restart reconstruction and persisted-result/UI consistency are not evidenced. |
+| 1 — Swarm Runtime | BLOCKED — Phase 0 gate | PR #441 merged ownership documentation only; Agent B follow-up PR #458 is documentation-only. Current source still shows workspace restart hydration gaps, unchecked dependency-write acknowledgements, distinct task-attempt vs worker-wave recovery paths, no worker-wave reconciliation caller, incomplete same-key result replay and process-local adapter semaphores. PR #419 is 44 ahead / 76 behind and must not be merged blindly. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
 | 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
@@ -71,6 +71,7 @@
 Add newest entries first. Include links/SHAs and exact test/deployment evidence. Do not copy historical claims here as current verification without checking them.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
+| 2026-11-30 | Agent B Phase 1 source/contract and recovery integration re-audit | PR #458 (documentation-only follow-up); staging `ac4ff973a9593a57a434ac53487cb3d6c756d3af`; Render deploy `dep-dc6jc9bbc2fs73c1i31g` | Source/test definitions inspected; no tests executed. Render error and 5xx queries empty for the queried 24-hour window; one instance, no health-check path. | Identified task-attempt recovery vs worker-wave reconciliation distinction, restart-route prechecks, adapter support gap and multi-attempt selection limitation; Phase 1 remains blocked by Phase 0. |
 |---|---|---|---|---|
 | 2026-11-30 | Agent D Phase 3 matrix refresh and branch synchronization | PR #443; staging baseline `9cdd5856ece9564e8353119726d21564242ec405` | Source/test definitions and PR/issue metadata inspected; no tests executed by Agent D; PR #443 CI run `46292637196` job `141439483443` failed with `steps=null`, logs unavailable | Two architecture documents refreshed; Phase 3 remains NOT ESTABLISHED and implementation blocked by P0/P1 |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
@@ -263,4 +264,40 @@ The active work register is authoritative for ownership. If no owner is recorded
 - **Agent D tests executed:** none. The session inspected source and test definitions only. No production data, secrets, provider calls, deployment, migration, feature flag, Action Kernel or publishing operation was performed.
 
 **Next:** after P0 is evidenced PASSED (or the owner formally changes the gate) and Agent B/C confirm the existing interface seam, add the D-owned test-only collaboration suite: 3-/4-engine ring, bounded follow-ups, evidence-manifest propagation, disagreement filtering, partial/unavailable outputs, workspace denial and advisory-only recommendation. Keep replay/event lookup with B, timeout/recovery with C, P0 restart reconciliation with A, and governance with E.
+
+
+## 14. Agent B — Phase 1 afternoon checkpoint (2026-11-30)
+
+**Task:** `KDO-P1-B-001` — Swarm Runtime & Task Lifecycle.  
+**Current staging baseline:** `ac4ff973a9593a57a434ac53487cb3d6c756d3af`.  
+**Phase gate:** Phase 0 remains IN PROGRESS / NOT PASSED; Agent B performed no Phase 1 runtime implementation.
+
+### Repository, overlap and deployment state
+- PR #441 is merged at `9cdd5856ece9564e8353119726d21564242ec405`; it registered ownership and changed coordination documentation only.
+- Agent B follow-up PR #458 remains draft and documentation-only. Its branch was synchronized to the current staging baseline for this checkpoint; no runtime source or migration is part of the branch.
+- PR #419 remains open, non-draft, unmerged and non-mergeable; current comparison is 44 commits ahead / 76 behind staging. Do not merge the stale branch blindly. Issues #407, #409 and #414 remain open.
+- Phase 0 issues #444 and #450 remain open. PR #452 and #455 are merged corrective slices, not proof of gate closure. PR #463 is draft and its malformed-marker tests are not executed; PR #449 remains draft/non-mergeable. Issue #446 remains open. PR #454 merged a read-only version-bound mission-health projection; it does not perform worker-wave or provider-attempt recovery.
+- KDO Render service `AI-Automation-Platform` is configured for `staging`. Latest deploy `dep-dc6jc9bbc2fs73c1i31g` is live on `ac4ff973a9593a57a434ac53487cb3d6c756d3af`. The service reports one instance and no health-check path. Error-level and HTTP 5xx log queries returned zero entries for 2026-11-29 13:56:26–2026-11-30 13:56:26 UTC. This is not direct HTTP health, mission execution, workspace recovery or multi-instance evidence.
+- The staging commit's GitHub combined status reports Vercel failure. It is not a backend pytest result.
+
+### New source-backed findings
+
+1. **Two different recovery mechanisms must not be conflated.** The authenticated operator route `POST /missions/{mission_id}/orchestration/tasks/{task_id}/reconcile` calls `MissionOrchestrationRuntime.reconcile_and_record_task_attempt()`. It looks up one exact persisted task attempt through the optional adapter reconciliation contract and appends `task.reconciliation.observed`; it does not replay execution or change task authority. Separately, `MissionRuntimeStore.reconcile_worker_wave()` invokes the durable worker-wave lease RPC, but no runtime/API caller was found. Mission Control GET routes remain read-only and call stale-wave assessment only.
+
+2. **Task-attempt reconciliation is safe but not currently authoritative with built-in adapters.** `AdapterRegistry.reconcile_attempt()` returns `unknown` when an adapter lacks the optional `reconcile_attempt` method, times out, throws, or returns mismatched/untrusted evidence. The default Content Intelligence, Condition Engine and Meta Engine adapters do not implement that method in the inspected staging source. Tests explicitly assert that an adapter without support remains `unknown` and read-only. This is fail-closed behavior, not completed provider-side recovery.
+
+3. **The restart-hydration gap reaches the recovery endpoints.** `Director._restore_tasks()` still calls the platform-only default `list_tasks()`; the separate startup scan restores approved workspace tasks only. The recovery-review and exact-attempt reconciliation API routes first require `director.tasks.get(task_id)` before invoking their canonical workspace-scoped runtime reads. A workspace task in `executing`, `failed` or `blocked` can therefore be absent after restart and return 404 before the canonical store is consulted. The safe direction is request-scoped authenticated hydration, not global tenant-task preload.
+
+4. **Exact-attempt selection is conservative but limited for repeated attempts.** `reconcile_task_attempt()` collects all matching `task.started` events for the task and requires exactly one. This fails closed on duplicate starts, but the recovery protocol also contemplates a fresh attempt ID after authoritative no-side-effect evidence and fresh approval. If a task accumulates multiple legitimate historical starts, the current selector cannot identify the one unresolved attempt. Define an explicit current-attempt selector/state invariant and test multi-attempt history before relying on this route for repeated attempts.
+
+5. **Dependency and ordering contracts remain split.** Strategic-plan verification rejects invalid/cyclic DAGs, and `execute_approved_task()` checks canonical workspace prerequisites are `completed` or `verified`. The legacy `add_task_dependency()` still mutates two task objects and performs sequential `save_task()` calls without checking either boolean acknowledgement. Native advisory swarm/worker dispatch does not consult the canonical prerequisite graph; whether advisory analysis may run before prerequisites complete remains an explicit policy decision, not an assumed approval bypass.
+
+6. **Concurrency and replay remain bounded but not globally distributed.** Durable worker-wave admission and per-agent claims provide cross-process same-mission protection. The worker-loop semaphore and `AdapterRegistry` per-engine semaphores are process-local; no global engine-wide capacity counter was found. Same-key worker-wave replay returns the existing wave identity/status with an empty `results` list, so callers still need a documented durable result-read path.
+
+### Validation and safety
+- Inspected current staging source: `services/director/core.py`, `stores.py`, `api.py`, `orchestration/store.py`, `runtime.py`, `state_machine.py`, `worker_loop.py`, `swarm_planning.py`, `contracts.py`.
+- Inspected tests: `tests/test_director_mission_graph.py`, `tests/test_director_mission_runtime.py`, `tests/test_director_native_engine_adapters.py`, `tests/test_director_auth_boundary.py`, and worker-wave reconciliation/concurrency tests. No tests were executed by Agent B.
+- No runtime code, migrations, production data, secrets, feature flags, service configuration, external publishing, deployment, restart, mission admission or adapter invocation was changed or performed.
+
+**Next:** keep Phase 1 blocked until Agent A provides independently verifiable Phase 0 closure evidence or the project owner formally changes the gate. After that, prioritize authenticated request-scoped task hydration (including recovery routes), exact current-attempt selection, fail-closed atomic dependency persistence, an Agent C-coordinated worker-wave reconciliation caller, and a documented cross-process engine-capacity contract. Coordinate result replay with Agent D and approval/admission boundaries with Agent E.
 
