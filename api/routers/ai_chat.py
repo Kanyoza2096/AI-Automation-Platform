@@ -335,6 +335,43 @@ async def _persist_collaboration_progress(db, workspace_id, run_id, consultation
     }).eq("id", run_id).eq("workspace_id", workspace_id).execute())
 
 
+async def _persist_interrupted_collaboration_unknown(db, workspace_id, run_id, exc):
+    """Record interruption uncertainty without inventing a DB status.
+
+    The existing collaboration-run CHECK constraint and finalization trigger
+    allow only running/completed/partial/failed. Keep the row running with an
+    explicit interruption marker in evidence_summary; the read-only recovery
+    assessor classifies it as outcome_unknown and holds it from replay.
+    """
+    progress_result = await _db_call(lambda: db.table("director_collaboration_runs")
+        .select("evidence_summary")
+        .eq("id", run_id)
+        .eq("workspace_id", workspace_id)
+        .limit(1)
+        .execute())
+    progress_rows = list(getattr(progress_result, "data", None) or [])
+    if not progress_rows:
+        raise RuntimeError("interrupted collaboration row not found for scoped persistence")
+    previous_summary = progress_rows[0].get("evidence_summary") or {}
+    if not isinstance(previous_summary, dict):
+        previous_summary = {}
+    evidence_summary = {
+        **previous_summary,
+        "phase": "interrupted_unknown",
+        "interrupted_at": datetime.now(timezone.utc).isoformat(),
+        "interruption": {
+            "classification": "outcome_unknown",
+            "reason_code": "collaboration_request_interrupted_or_failed_after_admission",
+            "exception_type": type(exc).__name__,
+            "recovery_policy": "hold_for_authoritative_reconciliation_no_automatic_replay",
+        },
+    }
+    await _db_call(lambda: db.table("director_collaboration_runs").update({
+        "evidence_summary": evidence_summary,
+    }).eq("id", run_id).eq("workspace_id", workspace_id).execute())
+    return evidence_summary
+
+
 def _structured_stage_diagnostics(result, stage):
     """Expose safe provider metadata without leaking prompts or model output."""
     return {
@@ -1152,37 +1189,13 @@ async def ai_chat(
                 gateway, db, workspace_id, collaboration_objective, collaboration_engines, collaboration_run_id
             )
         except Exception as exc:
-            # An exception after dispatch does not prove that no provider-side
-            # work occurred. Preserve the last durable progress snapshot and
-            # classify the run as uncertain; never make it look safely failed
-            # or automatically replay consultations on a later request.
+            # Preserve uncertainty in evidence_summary. Do not write an
+            # unsupported status value or finalize the row; the read-only
+            # assessor holds the still-running row as outcome_unknown.
             try:
-                progress_result = await _db_call(lambda: db.table("director_collaboration_runs")
-                    .select("evidence_summary")
-                    .eq("id", collaboration_run_id)
-                    .eq("workspace_id", workspace_id)
-                    .limit(1)
-                    .execute())
-                progress_rows = list(getattr(progress_result, "data", None) or [])
-                previous_summary = (progress_rows[0].get("evidence_summary") or {}) if progress_rows else {}
-                if not isinstance(previous_summary, dict):
-                    previous_summary = {}
-                interrupted_at = datetime.now(timezone.utc).isoformat()
-                evidence_summary = {
-                    **previous_summary,
-                    "phase": "interrupted_unknown",
-                    "interrupted_at": interrupted_at,
-                    "interruption": {
-                        "classification": "outcome_unknown",
-                        "reason_code": "collaboration_request_interrupted_or_failed_after_admission",
-                        "exception_type": type(exc).__name__,
-                        "recovery_policy": "hold_for_authoritative_reconciliation_no_automatic_replay",
-                    },
-                }
-                await _db_call(lambda: db.table("director_collaboration_runs").update({
-                    "status": "outcome_unknown",
-                    "evidence_summary": evidence_summary,
-                }).eq("id", collaboration_run_id).eq("workspace_id", workspace_id).execute())
+                await _persist_interrupted_collaboration_unknown(
+                    db, workspace_id, collaboration_run_id, exc
+                )
             except Exception:
                 logger.exception("Unable to persist unknown Director collaboration outcome %s", collaboration_run_id)
             raise

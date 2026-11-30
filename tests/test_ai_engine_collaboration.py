@@ -30,6 +30,7 @@ class FakeCollaborationQuery:
     def execute(self):
         if self.operation == "select":
             return SimpleNamespace(data=[{"evidence_summary": self.db.evidence_summary}])
+        self.db.last_update = dict(self.values)
         self.db.consultations = self.values.get("consultations", self.db.consultations)
         self.db.evidence_summary = self.values.get("evidence_summary", self.db.evidence_summary)
         return SimpleNamespace(data=[])
@@ -39,6 +40,7 @@ class FakeCollaborationDB:
     def __init__(self):
         self.evidence_summary = {}
         self.consultations = []
+        self.last_update = {}
 
     def table(self, _name):
         return FakeCollaborationQuery(self)
@@ -289,3 +291,16 @@ def test_structured_recovery_rejects_wrong_typed_required_fields():
     ))
     assert result.ok is True
     assert not ai_chat._structured_payload_is_valid(result, ["risks"], schema)
+
+def test_interrupted_collaboration_persistence_uses_schema_supported_running_status():
+    db = FakeCollaborationDB()
+    db.evidence_summary = {"phase": "consulting", "progress_events": [{"sequence": 1}]}
+    result = asyncio.run(ai_chat._persist_interrupted_collaboration_unknown(
+        db, "workspace-a", "run-unknown", RuntimeError("provider interruption")
+    ))
+    assert result["phase"] == "interrupted_unknown"
+    assert result["interruption"]["classification"] == "outcome_unknown"
+    assert result["progress_events"] == [{"sequence": 1}]
+    assert db.last_update.keys() == {"evidence_summary"}
+    assert "status" not in db.last_update
+    assert "completed_at" not in db.last_update
