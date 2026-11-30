@@ -4,17 +4,17 @@ from typing import Any
 
 
 def create_ai_provider_adapter(provider: str, **kwargs: Any):
-    """Instantiate the adapter for a provider name.
-
-    The registry is the single source of truth for which providers exist.
-    Adding a provider means adding a branch here and a class in
-    services/connectors/<name>_adapter.py. No other file changes.
-    """
+    """Instantiate a provider adapter by its policy name."""
     name = str(provider or "").strip().lower()
     if name == "cloudflare_ai":
         from services.connectors.cloudflare_ai_adapter import CloudflareAIAdapter
         return CloudflareAIAdapter(**kwargs)
+    if name == "openrouter":
+        from services.connectors.openrouter_ai_adapter import OpenRouterAIAdapter
+        return OpenRouterAIAdapter(**kwargs)
     if name == "gemini":
+        # Retained for explicit legacy callers; the central routing policy no
+        # longer selects Gemini for any workload.
         from services.connectors.gemini_ai_adapter import GeminiAIAdapter
         return GeminiAIAdapter(**kwargs)
     raise ValueError(
@@ -24,4 +24,4 @@ def create_ai_provider_adapter(provider: str, **kwargs: Any):
 
 
 def supported_ai_providers() -> tuple[str, ...]:
-    return ("cloudflare_ai", "gemini")
+    return ("cloudflare_ai", "openrouter", "gemini")

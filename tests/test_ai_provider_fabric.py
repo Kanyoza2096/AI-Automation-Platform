@@ -62,7 +62,7 @@ def test_cloudflare_empty_output_is_failed():
 
 
 def test_provider_registry_is_explicit():
-    assert supported_ai_providers() == ("cloudflare_ai", "gemini")
+    assert supported_ai_providers() == ("cloudflare_ai", "openrouter", "gemini")
     adapter = create_ai_provider_adapter("cloudflare_ai", account_id="acct", token="token", client=client(lambda r: httpx.Response(200, json={"result":{"response":"ok"}})))
     assert isinstance(adapter, CloudflareAIAdapter)
     from services.connectors.gemini_ai_adapter import GeminiAIAdapter
@@ -72,8 +72,12 @@ def test_provider_registry_is_explicit():
 
 def test_policy_selects_provider_without_application_coupling():
     route = select_ai_route("classification")[0]
-    assert route.provider == "cloudflare_ai"
-    assert route.model.startswith("@cf/")
+    assert route.provider == "openrouter"
+    assert route.model == "openrouter/free"
+    for workload in ("classification", "summarization", "interpretation", "content_generation", "structured_json", "chat"):
+        routes = select_ai_route(workload)
+        assert routes[0].provider == "openrouter"
+        assert all(route.provider != "gemini" for route in routes)
 
 
 def test_kdo_formulates_action_intent_from_ai_data_not_from_provider():
@@ -933,3 +937,32 @@ def test_director_mission_state_machine_pauses_at_budget_ceiling_and_preserves_d
             actor_id="director",
             correlation_id="corr-dissent-test",
         ))
+
+def test_openrouter_adapter_supports_structured_json_and_free_only_routing(monkeypatch):
+    from services.connectors.openrouter_ai_adapter import OpenRouterAIAdapter
+    observed = {}
+    def handler(request):
+        body = json.loads(request.content)
+        observed.update(body)
+        assert body["model"] == "openrouter/free"
+        assert body["response_format"] == {"type": "json_object"}
+        return httpx.Response(200, json={"choices":[{"message":{"content":'{"plan":"safe"}'}, "finish_reason":"stop"}],
+                                         "usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}})
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    adapter = OpenRouterAIAdapter(client=client(handler))
+    receipt = adapter.analyze(user_prompt="Return a plan", correlation_id="or-1", structured=True)
+    assert receipt.status == "succeeded"
+    assert receipt.structured_output == {"plan":"safe"}
+    assert receipt.usage.total_tokens == 15
+    assert receipt.provider == "openrouter"
+    assert not hasattr(adapter, "execute_action")
+
+
+def test_openrouter_adapter_refuses_paid_model_and_reports_missing_key(monkeypatch):
+    from services.connectors.openrouter_ai_adapter import OpenRouterAIAdapter
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    adapter = OpenRouterAIAdapter(model="vendor/paid-model")
+    assert adapter.model == "openrouter/free"
+    receipt = adapter.analyze(user_prompt="hello", correlation_id="or-no-key")
+    assert receipt.status == "failed"
+    assert "OPENROUTER_API_KEY not configured" in receipt.error
