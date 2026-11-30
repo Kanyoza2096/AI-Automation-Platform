@@ -36,10 +36,12 @@ repos:
         entry: flake8 . --select=E9,F63,F7,F82 --exclude=.git,__pycache__,venv,.venv,node_modules,test-results
         language: system
         pass_filenames: false
+        always_run: true
         stages: [pre-push]
       - id: kdo-unit-tests
         name: KDO unit and architecture tests
         entry: pytest -q --ignore=tests/integration --ignore=tests/chaos --ignore=tests/load
         language: system
         pass_filenames: false
+        always_run: true
         stages: [pre-push]
