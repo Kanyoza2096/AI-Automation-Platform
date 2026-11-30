@@ -64,7 +64,7 @@ def test_registry_preserves_explicit_governed_action_mapping_and_code_backed_exe
     publish = by_action["publish_content"]
     assert publish["connector"]["binding"] == "BOUND"
     assert publish["connector"]["capability"] == "publish"
-    assert publish["connector"]["provider_count"] == 6
+    assert publish["connector"]["provider_count"] == 7
     assert publish["receipt"]["protocol"] == "ProviderReceipt"
     assert publish["verification"]["code_backed"] is True
     assert publish["reconciliation"]["strategy"] == "ExternalReconciler.reconcile or provider receipt strategy"

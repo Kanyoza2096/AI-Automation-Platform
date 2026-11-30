@@ -2514,7 +2514,7 @@ class Director:
     def decide(self) -> List[Task]:
         decisions = []
         health = self.health()
-        if health["score"] < 90:
+        if health["score"] is not None and health["score"] < 90:
             decisions.append(self._create_task(
                 Sector.HEALTH,
                 "Run complete platform health scan",

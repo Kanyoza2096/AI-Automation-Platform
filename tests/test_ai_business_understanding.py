@@ -21,26 +21,23 @@ async def test_without_provider_uses_deterministic_fallback(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ai_result_is_bounded_and_evidence_checked(monkeypatch):
-    monkeypatch.setenv("KDO_AI_BASE_URL", "https://ai.test")
-    monkeypatch.setenv("KDO_AI_API_KEY", "secret")
+    from types import SimpleNamespace
 
-    async def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        assert body["temperature"] == 0
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
-            "intent": "price_request", "confidence": 0.91,
-            "evidence": ["How much is it?", "invented evidence"],
-            "rationale": "Customer asks for price."
-        })}}]})
+    class FakeGateway:
+        async def complete_async(self, prompt, **kwargs):
+            assert kwargs["capability"] == "structured_json"
+            return SimpleNamespace(
+                ok=True,
+                text=json.dumps({
+                    "intent": "price_request", "confidence": 0.91,
+                    "evidence": ["How much is it?", "invented evidence"],
+                    "rationale": "Customer asks for price.",
+                }),
+                provider="test-provider", model="test-model", latency_ms=1.0,
+                reason=None, mode=None,
+            )
 
-    transport = httpx.MockTransport(handler)
-    import services.ai_business_understanding as mod
-    OriginalAsyncClient = httpx.AsyncClient
-    class Client:
-        def __init__(self, *a, **kw): self._client = OriginalAsyncClient(transport=transport)
-        async def __aenter__(self): return self._client
-        async def __aexit__(self, *args): await self._client.aclose()
-    monkeypatch.setattr(mod.httpx, "AsyncClient", Client)
+    monkeypatch.setattr("ai.gateway.get_llm_gateway", lambda: FakeGateway())
 
     result = await understand_customer_message("How much is it?", deterministic={"intent": "general_inquiry", "confidence": 0.35})
     assert result["ai_used"] is True

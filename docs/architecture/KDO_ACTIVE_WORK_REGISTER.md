@@ -26,6 +26,7 @@
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Agent D (ChatGPT) | `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | IN PROGRESS — source audit refreshed; implementation blocked by P0/P1 readiness | 2026-11-30 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-CI-001 | CI / Quality gate | Restore green CircleCI `quality_and_unit`: fix critical lint error, real bugs surfaced by tests, stale tests; quarantine unresolved failures with strict xfail; add pre-push gate | Devin (requested by project owner) | `devin/1796025610-ci-green` / PR pending | READY FOR REVIEW | 2026-11-30 |
 
 ## 2A. Permanent architecture and coordination
 

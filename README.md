@@ -65,6 +65,12 @@ export MASTER_API_TOKEN=your-secret
 uvicorn main:app --host 0.0.0.0 --port 10000
 ```
 
+Before pushing, install the local CI gate (critical lint + unit tests, same as CircleCI):
+
+```bash
+pip install pre-commit flake8 && pre-commit install
+```
+
 Health: `GET /health/live` · `GET /health/ready`
 
 API docs: only when `ENVIRONMENT=development` (OpenAPI).

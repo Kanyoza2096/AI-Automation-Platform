@@ -14,7 +14,7 @@ def _read(rel: str) -> str:
 
 
 def test_director_is_fenced_and_publish_binding_uses_canonical_path():
-    director = _read("services/director.py")
+    director = _read("services/director/core.py")
     bindings = _read("services/director_bindings.py")
     assert "set_authority_fence" in director
     assert "execute_governed_publish" in bindings
@@ -43,7 +43,7 @@ def test_condition_engine_council_executor_is_durable_and_fail_closed():
 
 
 def test_meta_engine_recovery_verifies_health_after_recovery():
-    meta = _read("services/meta_engine.py")
+    meta = _read("services/meta_engine/core.py")
     assert "_perform_recovery" in meta
     assert "check_engine_health(diagnosis.engine, force=True" in meta
     assert "Recovery completed but health verification failed" in meta
@@ -53,7 +53,7 @@ def test_content_engine_uses_single_ai_gateway_boundary():
     content = _read("services/content_engine.py")
     assert "get_llm_gateway" in content
     assert "complete(" in content
-    assert "complete_async(" in content
+    assert "complete_async" in content
 
 
 def test_brand_scheduler_routes_publish_through_workflow_and_governed_publish():

@@ -1,4 +1,6 @@
 # .pre-commit-config.yaml
+default_install_hook_types: [pre-commit, pre-push]
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
@@ -22,3 +24,20 @@ repos:
     hooks:
       - id: bandit
         args: ['-ll', '-x', '.git,__pycache__,venv,.venv,node_modules']
+
+  # Local CI gate: mirrors CircleCI quality_and_unit so failures are caught
+  # before push without spending CI minutes.
+  - repo: local
+    hooks:
+      - id: kdo-critical-lint
+        name: KDO critical lint (E9,F63,F7,F82)
+        entry: flake8 . --select=E9,F63,F7,F82 --exclude=.git,__pycache__,venv,.venv,node_modules,test-results
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+      - id: kdo-unit-tests
+        name: KDO unit and architecture tests
+        entry: pytest -q --ignore=tests/integration --ignore=tests/chaos --ignore=tests/load
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

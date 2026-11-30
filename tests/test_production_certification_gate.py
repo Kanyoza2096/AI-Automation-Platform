@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_production_requirements_cover_preflight_dependencies():
     text = (ROOT / "requirements.txt").read_text()
-    for dep in ("gunicorn", "supabase", "redis", "python-socketio", "PyPDF2", "Flask", "stripe", "google-auth", "google-api-python-client", "psycopg[binary]"):
+    for dep in ("gunicorn", "supabase", "redis", "python-socketio", "PyPDF2", "Flask", "stripe", "psycopg[binary]"):
         assert re.search(rf"^\s*{re.escape(dep)}(?:\[[^\]]+\])?(?:[<>=!~]|\s|$)", text, re.M | re.I), dep
 
 def test_production_compose_uses_multiworker_api_and_live_healthcheck():

@@ -19,7 +19,7 @@ def _audit():
 
 def test_route_contract_inventory_is_structurally_clean():
     report = _audit()
-    assert report["route_count"] == 380
+    assert report["route_count"] == 388
     assert report["parse_errors"] == []
     assert report["duplicate_pairs"] == []
 
@@ -29,15 +29,11 @@ def test_mutation_auth_exceptions_are_explicitly_bounded():
     actual = {(r["method"], r["path"]) for r in report["protected_mutations_without_auth"]}
     expected = {
         ("POST", "/api/v1/github/webhook"),
-        ("POST", "/api/v1/growthbridge/applications"),
-        ("POST", "/api/v1/growthbridge/contact"),
-        ("POST", "/api/v1/growthbridge/partners/apply"),
-        ("POST", "/api/v1/growthbridge/partnerships"),
-        ("POST", "/api/v1/growthbridge/talent/apply"),
         ("POST", "/api/v1/metabolism/webhook/stripe"),
-        ("POST", "/api/v1/webhooks/linkedin"),
-        ("POST", "/api/v1/webhooks/twitter"),
+        ("POST", "/internal/knowledge-evidence-review/sweep"),
+        ("POST", "/webhooks/linkedin"),
+        ("POST", "/webhooks/twitter"),
         ("POST", "/webhook"),
-            ("POST", "/webhook/whatsapp"),
+        ("POST", "/webhook/whatsapp"),
     }
     assert actual == expected

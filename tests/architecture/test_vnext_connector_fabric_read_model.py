@@ -53,7 +53,7 @@ def test_route_is_read_only_and_workspace_scoped_from_backend_context():
     # The route dependency is intentionally not bypassed here; this test only
     # verifies route registration and path shape. Auth behavior is covered by
     # the application's canonical auth contract suite.
-    paths = {route.path for route in app.routes}
+    paths = {route.path for route in router.routes}
     assert "/api/v1/connectors/fabric" in paths
     assert "/api/v1/connectors/fabric/{connector_key}" in paths
 

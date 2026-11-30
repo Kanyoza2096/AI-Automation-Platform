@@ -24,7 +24,7 @@ must_contain('routes/pulse_routes.py', 'dependencies=[Depends(require_auth_conte
 must_contain('routes/circulation_routes.py', 'dependencies=[Depends(require_platform_or_species_privileges)]')
 must_contain('routes/cp_gap_routes.py', 'dependencies=[Depends(require_platform_or_species_privileges)]')
 must_contain('api/web_intelligence.py', 'dependencies=[Depends(require_auth_context)]')
-must_not_contain('services/director.py', 'DISABLE_DIRECTOR_AUTH')
+must_not_contain('services/director/core.py', 'DISABLE_DIRECTOR_AUTH')
 must_contain('services/health_monitor_service.py', 'class HealthMonitorService')
 must_contain('main.py', 'routes.code_intel_routes')
 for retired_path in ('plugins/monitor/plugin.py', 'plugins/backup/plugin.py', 'plugins/trend_intelligence/plugin.py', 'plugins/growthbridge/plugin.py', 'routes/affiliate_routes.py', 'services/affiliate_service.py'):

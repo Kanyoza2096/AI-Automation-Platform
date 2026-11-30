@@ -56,157 +56,113 @@ def _semantic_decision(approved, reason="unsupported claim"):
     }
 
 
-def test_semantic_rejection_triggers_exactly_one_repair_and_rechecks(monkeypatch):
+def _evidence_checks_pass(monkeypatch):
     import services.content_evidence as evidence
-    from workflows.post_workflow import ValidateContentStep
 
     monkeypatch.setattr(evidence, "validate_editorial_specificity", lambda caption: (True, "ok"))
     monkeypatch.setattr(evidence, "validate_caption_evidence", lambda caption, sources: (True, "ok", ["kb-1"]))
 
-    class Validator:
-        def __init__(self): self.calls = 0
-        async def validate(self, **kwargs):
-            self.calls += 1
-            return _approved_policy_validator()
 
-    class Reviewer:
-        def __init__(self): self.calls = 0
-        async def review(self, **kwargs):
-            self.calls += 1
-            return _semantic_decision(self.calls > 1, "review result")
+class _CountingEngine:
+    def __init__(self):
+        self.calls = 0
 
-    class Engine:
-        def __init__(self): self.calls = 0
-        def _validate_caption_quality(self, caption): return True, "ok"
-        async def generate_post(self, **kwargs):
-            self.calls += 1
-            assert "BOUNDED CAPTION COMPLIANCE REPAIR" in kwargs["base_prompt"]
-            return {"caption": "Kruskal's algorithm joins components without creating a cycle."}
+    async def generate_post(self, **kwargs):
+        self.calls += 1
+        return {"caption": "rewritten"}
 
-    validator, reviewer, engine = Validator(), Reviewer(), Engine()
-    step = ValidateContentStep(
-        validator=validator, semantic_reviewer=reviewer,
-        content_engine=engine, ai_profile=object(),
-    )
+
+class _Reviewer:
+    def __init__(self, approved):
+        self.approved = approved
+        self.calls = 0
+
+    async def review(self, **kwargs):
+        self.calls += 1
+        return _semantic_decision(self.approved)
+
+
+def _context(caption, **extra):
     context = {
-        "caption": "Kruskal's algorithm produced a 99% improvement.",
-        "topic": "Kruskal's algorithm",
-        "brand": _brand(),
-        "base_prompt": "Grounded prompt with verified source material.",
-        "content_result": {},
-        "knowledge_evidence": [{"source_id": "kb-1", "text": "Kruskal's algorithm joins components.", "metadata": {}}],
-    }
-
-    result = asyncio.run(step.async_run(context))
-    assert result["semantic_review"]["approved"] is True
-    assert engine.calls == 1
-    assert reviewer.calls == 2
-    assert validator.calls == 2
-    assert context["caption"] == "Kruskal's algorithm joins components without creating a cycle."
-    assert context["_semantic_repair_attempted"] is True
-
-
-def test_second_semantic_rejection_still_blocks_after_one_repair(monkeypatch):
-    import services.content_evidence as evidence
-    from workflows.post_workflow import ValidateContentStep
-
-    monkeypatch.setattr(evidence, "validate_editorial_specificity", lambda caption: (True, "ok"))
-    monkeypatch.setattr(evidence, "validate_caption_evidence", lambda caption, sources: (True, "ok", ["kb-1"]))
-
-    class Reviewer:
-        async def review(self, **kwargs): return _semantic_decision(False)
-
-    class Engine:
-        def __init__(self): self.calls = 0
-        def _validate_caption_quality(self, caption): return True, "ok"
-        async def generate_post(self, **kwargs):
-            self.calls += 1
-            return {"caption": "A revised factual caption remains unsupported."}
-
-    engine = Engine()
-    step = ValidateContentStep(
-        validator=type("Validator", (), {"validate": _async_approved_policy_validator})(),
-        semantic_reviewer=Reviewer(), content_engine=engine,
-    )
-    context = {
-        "caption": "A factual caption with a material unsupported claim.",
+        "caption": caption,
         "topic": "Testing", "brand": _brand(), "base_prompt": "Grounded prompt.",
         "content_result": {}, "knowledge_evidence": [{"source_id": "kb-1", "text": "Reference.", "metadata": {}}],
     }
-    with pytest.raises(Exception, match="Independent semantic review did not approve"):
-        asyncio.run(step.async_run(context))
-    assert engine.calls == 1
-    assert context["_semantic_repair_attempted"] is True
+    context.update(extra)
+    return context
 
 
-def test_caller_supplied_scheduled_caption_is_never_rewritten():
+def _step(reviewer, engine):
     from workflows.post_workflow import ValidateContentStep
 
-    class Reviewer:
-        async def review(self, **kwargs): return _semantic_decision(False)
-
-    class Engine:
-        calls = 0
-        async def generate_post(self, **kwargs): self.calls += 1; return {"caption": "rewritten"}
-
-    engine = Engine()
-    step = ValidateContentStep(
+    return ValidateContentStep(
         validator=type("Validator", (), {"validate": _async_approved_policy_validator})(),
-        semantic_reviewer=Reviewer(), content_engine=engine,
+        semantic_reviewer=reviewer, content_engine=engine,
     )
-    context = {
-        "caption": "A caller supplied caption.",
-        "scheduled_caption": "A caller supplied caption.",
-        "topic": "Testing", "brand": _brand(), "base_prompt": "Grounded prompt.",
-        "content_result": {}, "knowledge_evidence": [{"source_id": "kb-1", "text": "Reference.", "metadata": {}}],
-    }
-    with pytest.raises(Exception, match="Independent semantic review did not approve"):
-        asyncio.run(step.async_run(context))
+
+
+def test_semantic_rejection_is_advisory_and_never_rewrites_caption(monkeypatch):
+    _evidence_checks_pass(monkeypatch)
+    reviewer, engine = _Reviewer(False), _CountingEngine()
+    context = _context("A factual caption with a material unsupported claim.")
+
+    result = asyncio.run(_step(reviewer, engine).async_run(context))
+
+    assert result["approved"] is True
+    assert result["semantic_review"]["status"] == "advisory"
+    assert result["semantic_review"]["reviewer_decision"] == "rejected"
+    assert result["semantic_review"]["review_mode"] == "lightweight_advisory"
+    assert reviewer.calls == 1
     assert engine.calls == 0
+    assert context["caption"] == "A factual caption with a material unsupported claim."
 
 
-def test_semantic_repair_cannot_reintroduce_prohibited_first_person_caption(monkeypatch):
+def test_semantic_approval_is_recorded_with_supporting_sources(monkeypatch):
+    _evidence_checks_pass(monkeypatch)
+    context = _context("Kruskal's algorithm joins components without creating a cycle.")
+
+    result = asyncio.run(_step(_Reviewer(True), _CountingEngine()).async_run(context))
+
+    assert result["semantic_review"]["status"] == "approved"
+    assert result["semantic_review"]["supporting_source_ids"] == ["kb-1"]
+    assert context["content_review_status"] == "approved"
+
+
+def test_caller_supplied_scheduled_caption_is_never_rewritten(monkeypatch):
+    _evidence_checks_pass(monkeypatch)
+    engine = _CountingEngine()
+    context = _context("A caller supplied caption.", scheduled_caption="A caller supplied caption.")
+
+    asyncio.run(_step(_Reviewer(False), engine).async_run(context))
+
+    assert engine.calls == 0
+    assert context["caption"] == "A caller supplied caption."
+
+
+def test_evidence_gate_remains_a_hard_block(monkeypatch):
     import services.content_evidence as evidence
-    from workflows.post_workflow import ValidateContentStep
     from core.errors import AIValidationError
 
     monkeypatch.setattr(evidence, "validate_editorial_specificity", lambda caption: (True, "ok"))
-    monkeypatch.setattr(evidence, "validate_caption_evidence", lambda caption, sources: (True, "ok", ["kb-1"]))
-
-    class Reviewer:
-        def __init__(self): self.calls = 0
-        async def review(self, **kwargs):
-            self.calls += 1
-            return _semantic_decision(False) if self.calls == 1 else _semantic_decision(True)
-
-    class Engine:
-        async def generate_post(self, **kwargs):
-            return {"caption": "We built this system to solve the problem."}
-        def _validate_caption_quality(self, caption):
-            return (False, "first_person_violation: \\b(we)\\b")
-
-    step = ValidateContentStep(
-        validator=type("Validator", (), {"validate": _async_approved_policy_validator})(),
-        semantic_reviewer=Reviewer(), content_engine=Engine(),
+    monkeypatch.setattr(
+        evidence, "validate_caption_evidence",
+        lambda caption, sources: (False, "unsupported quantitative claim", []),
     )
-    context = {
-        "caption": "A factual caption with a material unsupported claim.",
-        "topic": "Testing", "brand": _brand(), "base_prompt": "Grounded prompt.",
-        "content_result": {}, "knowledge_evidence": [{"source_id": "kb-1", "text": "Reference.", "metadata": {}}],
-    }
-    with pytest.raises(AIValidationError, match="KDO caption compliance gate"):
-        asyncio.run(step.async_run(context))
+
+    with pytest.raises(AIValidationError, match="KDO evidence gate rejected the caption"):
+        asyncio.run(_step(_Reviewer(True), _CountingEngine()).async_run(
+            _context("Kruskal's algorithm produced a 99% improvement.")
+        ))
 
 
 @pytest.mark.parametrize("caption", [
     "We've seen this pattern in production and it changes the outcome.",
-    "We're building a system that solves this problem for every team.",
     "I've tested this approach and the results are clear.",
     "As a developer, this pattern deserves attention in every review.",
 ])
-def test_caption_quality_gate_rejects_first_person_contractions_and_generic_openers(caption):
+def test_caption_quality_checker_is_disabled_by_operator(caption):
     from services.content_engine import ContentEngine
 
     ok, reason = ContentEngine._validate_caption_quality(caption)
-    assert ok is False
-    assert reason
+    assert ok is True
+    assert "disabled by operator" in reason

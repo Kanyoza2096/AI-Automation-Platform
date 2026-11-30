@@ -11,6 +11,9 @@ class FakeJobService:
         self.jobs = jobs
         self.calls = []
 
+    def has_recent_provider_outage(self, **kwargs):
+        return False
+
     def find_by_brand(self, brand_id, status=None, limit=50, *, oldest_first=False):
         self.calls.append((brand_id, status, limit, oldest_first))
         return self.jobs
@@ -20,6 +23,7 @@ def make_job(**overrides):
     now = datetime.now(timezone.utc)
     slot = now - timedelta(hours=2)
     values = {
+        "id": "job-row-1",
         "job_id": "pub_due_slot",
         "brand_id": "brand-a",
         "workspace_id": "workspace-a",
@@ -126,6 +130,9 @@ def test_workflow_is_not_executed_when_job_transition_to_running_fails():
         scheduler, BrandScheduler
     )
     scheduler._container = Mock()
+    scheduler._distributed_lock = SimpleNamespace(
+        acquire=Mock(return_value=True), release=Mock(), is_degraded_local=False,
+    )
 
     assert scheduler._trigger_workflow(
         source="queued_retry",
@@ -138,6 +145,9 @@ def test_workflow_is_not_executed_when_job_transition_to_running_fails():
 def test_global_publish_lock_released_before_optional_notifications():
     job = make_job()
     scheduler, _ = make_scheduler([job])
+    scheduler._trigger_workflow = BrandScheduler._trigger_workflow.__get__(
+        scheduler, BrandScheduler
+    )
     lock = SimpleNamespace(
         acquire=Mock(return_value=True),
         release=Mock(),
@@ -166,6 +176,7 @@ def test_global_publish_lock_released_before_optional_notifications():
 
     job_service = SimpleNamespace(
         transition=Mock(return_value=job),
+        has_recent_provider_outage=Mock(return_value=False),
         mark_published=Mock(side_effect=lambda *args, **kwargs: assert_resources_released()),
     )
     scheduler._job_service = job_service

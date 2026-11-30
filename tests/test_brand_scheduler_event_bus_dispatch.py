@@ -69,7 +69,10 @@ def test_emit_schedules_without_blocking_when_called_on_owner_loop():
 
     try:
         loop.run_until_complete(exercise())
-        assert bus.calls == [("scheduler.test", {"ok": True})]
+        assert bus.calls == [(
+            "scheduler.test",
+            {"ok": True, "workspace_id": "workspace-test", "brand_id": "brand-test"},
+        )]
     finally:
         loop.close()
 

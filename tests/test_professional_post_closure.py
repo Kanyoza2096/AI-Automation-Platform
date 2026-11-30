@@ -51,7 +51,7 @@ def test_validate_content_blocks_question_ending_before_other_review():
 
     validator = Validator()
     step = ValidateContentStep(validator=validator, semantic_reviewer=object())
-    with pytest.raises(Exception, match="professional non-question closing"):
+    with pytest.raises(Exception, match="purposeful non-question closing"):
         asyncio.run(step.async_run({
             "caption": "A useful post. What would you choose?",
             "topic": "Editorial standards",
