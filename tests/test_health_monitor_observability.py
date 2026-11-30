@@ -67,3 +67,37 @@ async def test_meta_engine_async_health_provider_preserves_engine_diagnostics():
 
     result = await MetaEngineV7.check_health_async(FakeMetaEngine())
     assert result == expected
+
+
+@pytest.mark.asyncio
+async def test_health_transition_emits_platform_scoped_nerve_event():
+    from core.nerve import validate_and_normalize
+
+    class CapturingBus:
+        def __init__(self):
+            self.events = []
+
+        async def publish(self, event_name, payload, **kwargs):
+            self.events.append((event_name, payload, kwargs))
+            return "event-1"
+
+    bus = CapturingBus()
+    monitor = HealthMonitorService(event_bus=bus)
+    await monitor._handle_transition("Redis", "ok", "down")
+
+    assert len(bus.events) == 1
+    event_name, payload, kwargs = bus.events[0]
+    assert event_name == "platform.health.state_changed"
+    assert payload["service"] == "Redis"
+    assert payload["status"] == "unhealthy"
+    assert kwargs["source"] == "health_monitor"
+    assert kwargs["workspace_id"] == "platform"
+
+    envelope = validate_and_normalize(
+        event_name,
+        payload,
+        source=kwargs["source"],
+        workspace_id=kwargs["workspace_id"],
+        strict=True,
+    )
+    assert envelope.workspace_id == "platform"

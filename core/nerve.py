@@ -38,6 +38,7 @@ SPECIES_EVENT_PREFIXES = (
     "chaos.",
     "system.",
     "platform.state.",
+    "platform.health.",
     "universal.",
     "reliability.",
     "trend.",
