@@ -68,7 +68,10 @@ def assess_legacy_collaboration_run(
         status = exchange.get("status")
         if not isinstance(status, str):
             return True
-        if status not in {"question_pending", "awaiting_response", "answered", "unavailable", "failed", "outcome_unknown"}:
+        if status not in {
+            "question_pending", "awaiting_response", "answered",
+            "unavailable", "failed", "outcome_unknown",
+        }:
             return True
         if status in {"question_pending", "awaiting_response", "failed", "outcome_unknown"}:
             return True
@@ -83,7 +86,10 @@ def assess_legacy_collaboration_run(
         status = item.get("status")
         if not isinstance(status, str):
             return True
-        if status not in {"completed", "unavailable", "partial", "running", "failed", "outcome_unknown"}:
+        if status not in {
+            "completed", "unavailable", "partial",
+            "running", "failed", "outcome_unknown",
+        }:
             return True
         if status in {"running", "failed", "outcome_unknown"}:
             return True
@@ -102,7 +108,11 @@ def assess_legacy_collaboration_run(
     def _stage_attempt_requires_hold(value: Any) -> bool:
         if value is None:
             return False
-        if not isinstance(value, Mapping) or "status" not in value or value.get("status") is None:
+        if (
+            not isinstance(value, Mapping)
+            or "status" not in value
+            or value.get("status") is None
+        ):
             return True
         return _attempt_marker_requires_hold(value.get("status"))
 
