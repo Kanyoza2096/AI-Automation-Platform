@@ -545,6 +545,14 @@ class LLMGateway:
             "timeout": float(os.getenv("GEMINI_AI_TIMEOUT", "12")),
         }
 
+    @staticmethod
+    def _openrouter_kwargs(model: str) -> Dict[str, Any]:
+        return {
+            "api_key": os.getenv("OPENROUTER_API_KEY", "").strip(),
+            "model": model,
+            "timeout": float(os.getenv("OPENROUTER_AI_TIMEOUT", "25")),
+        }
+
     def _ai_fabric_configured(self) -> bool:
         if os.getenv("KDO_AI_FABRIC_DISABLED", "").lower() in ("1", "true", "yes"):
             return False
@@ -553,6 +561,8 @@ class LLMGateway:
             and os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
             and os.getenv("KDO_AI_CLOUDFLARE_ENABLED", "1").lower() not in ("0", "false", "no")
         ):
+            return True
+        if os.getenv("OPENROUTER_API_KEY", "").strip():
             return True
         if (
             os.getenv("GEMINI_API_KEY", "").strip()
@@ -678,6 +688,16 @@ class LLMGateway:
                         "(capability=%s model=%s). "
                         "GEMINI_KEY / GEMINI_API_KEY / GOOGLE_API_KEY "
                         "env vars are all empty.",
+                        provider_name, capability, selected_model,
+                    )
+                    continue
+            elif provider_name == "openrouter":
+                kwargs = self._openrouter_kwargs(selected_model)
+                if not kwargs["api_key"]:
+                    last_error = f"{provider_name}_not_configured"
+                    logger.warning(
+                        "AI fabric: skipping %s — OPENROUTER_API_KEY is not configured "
+                        "(capability=%s model=%s).",
                         provider_name, capability, selected_model,
                     )
                     continue
