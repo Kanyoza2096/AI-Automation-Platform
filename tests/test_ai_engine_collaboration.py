@@ -122,7 +122,7 @@ def test_director_collaboration_runs_read_only_consults_then_synthesis(monkeypat
     assert [item["engine"] for item in consultations] == ["guardian", "ai_brain"]
     assert all(item["status"] == "completed" for item in consultations)
     assert result.provider == "test-provider"
-    assert db.evidence_summary["phase"] == "synthesizing"
+    assert db.evidence_summary["phase"] == "final_synthesis_result_persisted"
     assert len(db.evidence_summary["progress_events"]) >= 5
     assert db.evidence_summary["progress_events"][-1]["engines"][0]["engine"] == "guardian"
     assert comparison["status"] == "unavailable"
@@ -157,7 +157,7 @@ def test_collaboration_unavailable_consultation_is_not_a_negative_finding(monkey
             FakeGateway(), db, "workspace-a", "Check security posture", ["guardian"], "run-456"
         )
     )
-    assert consultations[0]["status"] == "unavailable"
+    assert consultations[0]["status"] == "outcome_unknown"
     assert "not treated as a negative finding" in reply
 
 
