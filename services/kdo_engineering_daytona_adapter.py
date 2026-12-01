@@ -55,7 +55,7 @@ class DaytonaExecutionAdapter:
         try:
             return self._client().create()
         except Exception as exc:
-            raise DaytonaAdapterError("daytona_sandbox_creation_failed") from exc
+            raise DaytonaAdapterError("daytona_sandbox_creation_failed") from None
 
     def submit_task(self, sandbox: Any, code: str) -> DaytonaResult:
         if not isinstance(code, str) or not code.strip():
@@ -65,12 +65,12 @@ class DaytonaExecutionAdapter:
         try:
             response = sandbox.process.code_run(code)
         except Exception as exc:
-            raise DaytonaAdapterError("daytona_code_execution_failed_or_unknown") from exc
+            raise DaytonaAdapterError("daytona_code_execution_failed_or_unknown") from None
         exit_code = getattr(response, "exit_code", None)
         result = str(getattr(response, "result", "") or "")
         return DaytonaResult(
-            status="succeeded" if exit_code == 0 else "failed",
-            exit_code=exit_code if isinstance(exit_code, int) else None,
+            status="unknown" if not isinstance(exit_code, int) or isinstance(exit_code, bool) else ("succeeded" if exit_code == 0 else "failed"),
+            exit_code=exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None,
             result=result[:20000],
         )
 
@@ -96,7 +96,7 @@ class DaytonaExecutionAdapter:
         except DaytonaAdapterError:
             raise
         except Exception as exc:
-            raise DaytonaAdapterError("daytona_sandbox_cleanup_failed") from exc
+            raise DaytonaAdapterError("daytona_sandbox_cleanup_failed") from None
 
     def get_execution_status(self, sandbox: Any) -> str:
         # The SDK's status surface has not yet been validated against a live sandbox.
