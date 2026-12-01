@@ -304,7 +304,6 @@ def assess_legacy_collaboration_run(
                 if recovery_stage and isinstance(stage_result, Mapping) and stage_result.get("recovery_attempt_status") == "result_persisted":
                     recovery_attempt_id = f"{run_id}:{recovery_stage}:recovery"
                     required_attempt_ids.append(recovery_attempt_id)
-                    expected_request_ids[stage_attempt_id] = None
                     expected_request_ids[recovery_attempt_id] = provider_request_id
                 else:
                     expected_request_ids[stage_attempt_id] = provider_request_id
