@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Reverified 2026-12-01 against staging cfd439fc6162da7c89f9939f174ee11ae68020e, frontend KDO merge c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c, GitHub PR metadata, CI and Render deployment events. Backend PR #471 added provider-attempt correlation and is merged/deployed; backend PR #472 added durable final-synthesis persistence and idempotent workspace-scoped reconciliation and is merged/deployed. Frontend PR #174 added the operator-facing recovery control and is merged/deployed. Backend cross-subsystem tests passed (338); frontend Phase 154 certification and production build passed. Repository-wide frontend lint/contract workflows still report unrelated existing failures. Live UI/API recovery interaction has not yet been exercised, and Phase 0 remains NOT PASSED.
+- **State confidence:** Reverified 2026-12-01 evening against deployed backend cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70, frontend c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c, GitHub PRs/CI, Render logs and read-only live KDO Supabase queries. PRs #471/#472/#475 are merged; migrations 194–196 and the durable provider-attempt receipt table/RPCs/transition guard are present. PR #174 is merged/deployed. Backend #472 suite passed 338; receipt-ledger PR #475 records 361 passed plus rollback-only live RPC/trigger probe. The receipt ledger currently has 0 rows; the 10 existing workspace runs are pre-ledger (4 completed, 6 partial, 0 running/failed; all have synthesis/provider fields; latest created 2026-11-27). Backend deploy dep-dc7b749srm7s73cpfd3g and frontend deploy dep-dc7ab17b9u1s73888uv0 are live. Live UI/API finalization remains unexercised; P0 remains NOT PASSED.
 
 ## 2. Current task checklist
 
@@ -35,7 +35,7 @@
 - [ ] Verify successful zero-record observations are distinguishable from errors/unavailable observations end-to-end.
 - [ ] Verify evidence classification and provenance in Director synthesis end-to-end.
 - [x] Run focused tests and regression suites: backend cross-subsystem 338 passed; backend connector contract CI passed; frontend Phase 154 UI certification passed.
-- [x] Compare merged repository commits with Render deployments: backend cfd439fc and frontend c00479ce deployed successfully.
+- [x] Compare merged repository commits with Render deployments: backend cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70 (deploy dep-dc7b749srm7s73cpfd3g) and frontend c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c (deploy dep-dc7ab17b9u1s73888uv0) are live.
 - [x] Record verified facts, assumptions, unknowns and blockers in this state file.
 - [ ] Verify the new recovery assessment/finalization action against a real workspace collaboration run in the live UI.
 
@@ -46,9 +46,9 @@
 - [ ] Verify deployment status of PR #351 (Facebook publish receipt persistence); do not assume it is live without checking.
 - [x] Verify KDO backend Render service srv-dc1vqrafngtc738qfh40: deployment dep-dc7a5hvb9u1s73881kt0 succeeded on commit cfd439fc6162da7c89f9939f174ee11ae68020e at 2026-12-01 10:35:25 UTC. Startup logs confirmed the service live; this is not a live collaboration reconciliation request.
 - [x] Verify KDO Command Center Render static site srv-dc4kc4e1egvs738ovie0: deployment dep-dc7ab17b9u1s73888uv0 succeeded on commit c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c at 2026-12-01 10:46:47 UTC. This confirms deployment, not browser interaction or a live recovery action.
-- [x] Verify KDO Supabase migration history and worker-wave RPC/table presence; migrations 191–193 are recorded as applied and all five required RPCs are service-role-only.
+- [x] Verify KDO Supabase migration history and worker-wave RPC/table presence; migrations 191–193 and collaboration receipt migrations 194–196 are recorded. Receipt table, three attempt RPCs and immutable transition guard are present; current receipt count is 0.
 - [ ] Confirm production values of `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED`, `KDO_DIRECTOR_MISSION_RUNTIME_V2` and `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED`; values were not read.
-- [ ] Confirm JobService health and retry-pending diagnostics; Render's internal health monitor reported Director and JobService healthy in the inspected window, but this is not a full operational audit.
+- [x] Check bounded Render health sample at 2026-12-01 16:13 UTC: 21/22 services OK, 0 down, 1 unknown (Plugin:facebook); JobService/JobStats healthy; 9 published, 0 failed, 0 retrying, 0 active today. This is not a full operational audit.
 - [ ] Preserve both publishing brands as ACTIVE; do not pause or alter brand status without explicit owner authorization.
 - [ ] Do not publish test content to real social accounts.
 
@@ -56,14 +56,14 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #471 (d1ce37e) added provider-attempt correlation; PR #472 (cfd439f) persists final synthesis and safely finalizes only fully persisted results; both merged and deployed. Backend focused cross-subsystem suite: 338 passed. Frontend PR #174 (c00479c) adds operator-gated recovery controls and is deployed; Phase 154 UI certification and production build passed. Live workspace assessment/finalization has not yet been exercised; ambiguous dispatches remain held and no provider replay is permitted. Issues #444/#450 remain open pending end-to-end evidence. |
-| 1 — Swarm Runtime | BLOCKED — Phase 0 gate | PR #441 merged ownership documentation only; Phase 1 runtime acceptance is not established. Agent B's current register retains workspace task hydration, dependency-write acknowledgement/atomicity, worker-wave reconciliation caller and cross-phase message replay gaps. PR #419 remains open/non-mergeable, 44 ahead / 47 behind; its branch must not be merged blindly. |
+| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PRs #471/#472/#475 merged/deployed; migrations 194–196, receipt table/RPCs/guard present; #472 suite 338 passed, #475 suite 361 passed plus rollback-only live RPC probe. Frontend #174 deployed; Phase 154 certification 9 checks passed. Current workspace has 10 pre-ledger runs (4 completed, 6 partial, 0 running/failed), all with synthesis/provider fields; receipt ledger has 0 rows, so no eligible live finalization candidate. Live UI/API action and remaining AI Brain/OODA/Content Engine/evidence checks remain. |
+| 1 — Swarm Runtime | BLOCKED — Phase 0 gate; implementation slice under review | PR #441 merged ownership docs only. PR #483 open; focused swarm, cross-subsystem (367 passed), engineering, connector, PostgreSQL concurrency and read-only DB contract jobs passed. Canonical workspace hydration and operator-scoped stale-wave reconciliation are implemented in the slice. Dependency writes remain compensating rather than transactional; process-local graph lock and live restart/mission acceptance remain. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
-| 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
-| 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
+| 3 — Collaboration | IN PROGRESS / NOT ESTABLISHED | PR #443 merged source-audit docs. PR #484 open, stacked on #483; all four CI jobs passed and it adds a durable at-most-once answer claim. Full replay/read-result, timeout reconciliation, 3+/4-engine, evidence provenance, disagreement and handoff lifecycle gates remain unverified; P0/P1 still block acceptance. |
+| 4 — Resilience | IN PROGRESS / NOT PASSED | PR #454 merged a read-only version-bound mission-health projection (test execution not claimed in its PR). PR #480 has 361 passed / 1 failed / 4 warnings: cancellation cannot transition outcome_unknown to terminated; correction/retest required. |
 | 5 — Resource intelligence | NOT ESTABLISHED | Verify measurable/enforced budgets, quotas and safe exhaustion |
-| 6 — Governance/admission | NOT ESTABLISHED | Verify permissions, approvals, audit, revocation and separation of recommendation/admission |
-| 7 — Mission Control | NOT ESTABLISHED | Verify all roadmap observability acceptance criteria in the actual UI |
+| 6 — Governance/admission | AUDIT REGISTERED / NOT PASSED | Issue #456 assigns a read-only audit; source-backed authority matrix and acceptance checklist have not yet been completed. |
+| 7 — Mission Control | PARTIAL DELIVERY / NOT PASSED | PR #174 deployed operator-gated collaboration recovery controls; Phase 154 static certification (9 checks), production build and security regression passed. Full live workspace action and complete Mission Control observability gate remain unverified. |
 | 8 — OODA learning | NOT ESTABLISHED | Verify outcome-based learning and governance protection |
 | 9 — Ecosystem scale | NOT ESTABLISHED | Verify multi-organisation isolation and authorised coordination |
 
@@ -119,7 +119,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 ## 9. Agent B Phase 1 read-only audit — 2026-11-28
 
-**Task:** `KDO-P1-B-001` — Agent B owns Phase 1 Swarm Runtime & Task Lifecycle. Ownership is recorded on `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441). The PR remains draft and unmerged; this branch-only documentation sync does not merge it into staging.
+**Task:** `KDO-P1-B-001` — Agent B owns Phase 1 Swarm Runtime & Task Lifecycle. Ownership documentation [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) is merged. The current bounded runtime implementation slice is [PR #483](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/483), open with focused CI passing; P1 remains blocked by the P0 gate and has not been accepted.
 
 ### Repository and overlap
 - Verified staging head: `ae6b35b07373f074990ee4d9401f57029d301061`.
@@ -288,3 +288,24 @@ The active work register is authoritative for ownership. If no owner is recorded
 **Read-only live workspace observation (2026-12-01):** Supabase returned 10 collaboration runs for workspace ws-e6eb6528d5b9: 4 completed, 6 partial and 0 running. No current run is eligible for restart finalization, so no reconciliation mutation was attempted and no new LLM test run was created. The UI/API interaction remains pending owner verification.
 
 **Gate decision:** Phase 0 remains IN PROGRESS / NOT PASSED pending live workspace assessment/finalization verification and the remaining intelligence/evidence-status checks.
+
+## 15. Agent A — 2026-12-01 evening roadmap checkpoint
+
+### P0 live database and deployed-path evidence
+- The KDO project is kfgutijhrywnxpsjjacd and reported ACTIVE_HEALTHY. Read-only migration history shows collaboration attempt-ledger migrations 194–196; director_collaboration_attempt_receipts and the begin/complete/mark-unknown RPCs plus transition guard are present.
+- Workspace ws-e6eb6528d5b9: 10 legacy collaboration rows (4 completed, 6 partial, 0 running, 0 failed); all 10 have synthesis and provider fields. Latest run created 2026-11-27 13:29 UTC. Receipt ledger: 0 rows / 0 runs with receipts. These are pre-ledger historical rows; no eligible candidate exists for the new reconciler. No reconciliation or mutation was attempted.
+- Backend cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70 and frontend c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c deployments are live. P0 remains NOT PASSED until a legitimate post-deployment run with receipts is assessed and, when eligible, finalized through the operator UI with persisted/UI status agreement. Do not create a synthetic provider run or replay ambiguous calls as part of this checkpoint.
+
+### P1 / P3 / P4 evidence
+- P1 PR #483: all relevant workflows passed. Director Swarm suites include 18, 16, 8, 4, 3, 2, 4 and 10 passing tests; Cross-Subsystem 367 passed / 4 warnings; worker-wave PostgreSQL multi-session concurrency and production DB read-only contract passed. PR remains open. Dependency persistence is two sequential writes with best-effort compensation, graph locking is process-local, and live restart/mission acceptance is unverified. P1 remains blocked by P0.
+- P3 PR #484: all four workflow jobs passed; Cross-Subsystem 367 passed / 4 warnings. It adds a durable at-most-once answer claim and holds uncertain outcomes. It is stacked on #483 and remains open. This is not full collaboration acceptance.
+- P4 PR #454: merged read-only health projection; its PR does not claim test execution. PR #480: real CI failure, 361 passed / 1 failed / 4 warnings; cancellation attempts outcome_unknown to terminated, but the state machine rejects that transition. Correction and successful rerun are required.
+
+### P6 / P7 / later phases
+- P6: issue #456 is registered for Agent E's read-only authority/admission audit; the source-backed matrix is still pending.
+- P7: frontend recovery controls are deployed and statically certified, but the live user interaction and full Mission Control acceptance remain unverified.
+- P2/P5/P8/P9: not established. PR #477's migration 197 is not applied and no persistent supervisor runtime loop is wired. PR #486 production worker host and #487 Daytona adapter remain unmerged/unactivated; preserve their separate opt-in and governance boundaries.
+
+### Operations
+- Render health monitor sample at 2026-12-01 16:13 UTC: 21/22 OK, 0 down, 1 unknown (Plugin:facebook). JobService/JobStatsService healthy; 9/9 published today, 0 failed, 0 retrying, 0 active. This is a bounded snapshot, not brand-status verification.
+- Both brands remain owner-confirmed ACTIVE. No brand/status/schedule changes, test posts, job retries, provider replays, production writes or deployments were performed.
