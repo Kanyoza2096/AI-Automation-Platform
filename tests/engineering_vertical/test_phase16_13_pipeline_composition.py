@@ -98,3 +98,44 @@ def test_containerized_executor_forwards_cancellation_to_test_runner(tmp_path, m
     cancellation = threading.Event()
     executor(str(task_dir), task, ("inspect",), cancellation_event=cancellation)
     assert captured["event"] is cancellation
+
+
+def test_remote_pipeline_mode_uses_injected_provider_and_keeps_result_advisory(tmp_path):
+    root = tmp_path / "managed"; root.mkdir()
+    task_dir = root / "task-remote"; task_dir.mkdir()
+    (task_dir / "sample.py").write_text("value = 1\n", encoding="utf-8")
+    captured = {}
+    class Provider:
+        def run_tests(self, request):
+            captured["request"] = request
+            return {
+                "status": "passed", "exit_code": 0, "stdout": "1 passed", "stderr": "",
+                "workspace_sha256": request.workspace_sha256,
+                "execution_id": "remote-test-1", "cleanup_confirmed": True,
+            }
+    task = SimpleNamespace(task_id="task-remote", tenant_id="tenant-1", workspace_id="workspace-1",
+        objective="validate change", acceptance_criteria=("tests pass",))
+    executor = make_containerized_dynamic_quality_executor(
+        workspace_root=root, pinned_worker_image=None,
+        build_executor=lambda *a, **kw: {"build_status": "completed"},
+        registry_factory=lambda *args: _registry(),
+        repair_capabilities_factory=lambda *args: {"backend"}, authorize=lambda *args: True,
+        test_execution_mode="remote", remote_test_provider=Provider(), test_profile="pytest",
+    )
+    result = executor(str(task_dir), task, ("inspect", "implement", "test"))
+    assert captured["request"].workspace_archive
+    assert result["quality_loop"]["status"] == "execution_unknown"
+    assert result["quality_loop"]["test_runs"][0]["authoritative"] is False
+    assert result["quality_loop"]["release_authorized"] is False
+    assert result["quality_loop"]["repairs"] == []
+
+
+def test_remote_pipeline_mode_fails_closed_without_trusted_provider(tmp_path):
+    root = tmp_path / "managed"; root.mkdir()
+    with pytest.raises(EngineeringPipelineCompositionError, match="trusted_remote_test_provider_required"):
+        make_containerized_dynamic_quality_executor(
+            workspace_root=root, pinned_worker_image=None,
+            build_executor=lambda *a, **kw: {}, registry_factory=lambda *args: _registry(),
+            repair_capabilities_factory=lambda *args: {"backend"}, authorize=lambda *args: True,
+            test_execution_mode="remote",
+        )
