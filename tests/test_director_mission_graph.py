@@ -173,6 +173,38 @@ async def test_mission_dependency_rejects_cycles_and_self_edges():
         await director.add_task_dependency("a", "a")
 
 
+
+@pytest.mark.asyncio
+async def test_concurrent_opposite_dependency_edges_cannot_create_cycle():
+    import asyncio
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+
+    class YieldingStore:
+        def __init__(self):
+            self.rows = {}
+
+        async def save_task(self, task):
+            await asyncio.sleep(0)
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    director.store = YieldingStore()
+    director.tasks = {"a": _task("a"), "b": _task("b")}
+    results = await asyncio.gather(
+        director.add_task_dependency("a", "b"),
+        director.add_task_dependency("b", "a"),
+        return_exceptions=True,
+    )
+
+    assert sum(isinstance(item, dict) and item.get("changed") for item in results) == 1
+    assert sum(isinstance(item, ValueError) and "cycle" in str(item) for item in results) == 1
+    graph = director.mission_graph()
+    assert len(graph["edges"]) == 1
+
+
 @pytest.mark.asyncio
 async def test_scheduler_does_not_run_dependent_before_prerequisite_succeeds(monkeypatch):
     director = Director(supabase_client=None)
