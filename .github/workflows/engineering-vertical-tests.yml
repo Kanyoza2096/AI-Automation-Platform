@@ -538,6 +538,9 @@ jobs:
             tests/engineering_vertical/test_staging_worker_host.py \
             tests/engineering_vertical/test_gateway_agents.py \
             tests/engineering_vertical/test_gateway_build_executor.py \
+            tests/engineering_vertical/test_daytona_adapter.py \\
+            tests/engineering_vertical/test_daytona_adapter_lifecycle.py \\
+            tests/engineering_vertical/test_workspace_packager.py \\
             tests/security/test_phase6_production_tenant_hardening.py \
             tests/security/test_phase2_fail_closed.py \
             tests/security/test_shared_event_bus_safety.py \
