@@ -720,7 +720,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
                 "attempt_status": "result_persisted",
                 "consultation": str(result.text or "")[:4500],
                 "provider": result.provider, "model": result.model,
-                "provider_request_id": getattr(result, "request_id", None),
+                "gateway_correlation_id": getattr(result, "request_id", None),
                 "sources": evidence_context["sources"],
                 "observed_at": evidence_context["observed_at"],
                 "completed_at": datetime.now(timezone.utc).isoformat(),
