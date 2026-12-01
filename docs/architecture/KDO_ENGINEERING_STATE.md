@@ -270,7 +270,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 **Task:** KDO-P1-B-001 — Swarm Runtime & Task Lifecycle.  
 **Staging baseline:** bf7d0cd475792367963108fa227f8ba0e660fa5c.  
-**Ownership:** PR #441 merged on 2026-11-30 (ownership/documentation only). This checkpoint is a fresh staging-based, documentation-only Agent B update.  
+**Ownership:** PR #441 merged on 2026-11-30 (ownership/documentation only). This checkpoint is a fresh staging-based, documentation-only Agent B update in [PR #467](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/467).  
 **Gate:** Phase 0 remains IN PROGRESS / NOT PASSED; issues #444/#450 remain open. No Phase 1 runtime implementation was started.
 
 ### Repository, coordination and CI evidence
