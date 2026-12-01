@@ -1167,10 +1167,7 @@ async def ai_chat(
     if operation == "collaboration_reconcile":
         request_context = getattr(request.state, "request_context", None)
         role = str(getattr(request_context, "role", "") or "").lower()
-        has_operator_authority = bool(
-            getattr(request_context, "species_privileges", False)
-            or role in {"owner", "admin", "operator", "superuser"}
-        )
+        has_operator_authority = role in {"owner", "admin", "operator", "superuser"}
         if not has_operator_authority:
             raise HTTPException(status_code=403, detail="Operator role or higher is required to reconcile a collaboration run")
         run_id = str(context.get("collaboration_id") or "").strip()
