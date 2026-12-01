@@ -310,11 +310,10 @@ def test_llm_gateway_rejects_structured_output_truncated_at_token_limit(monkeypa
     assert result.finish_reason == "length"
 
 
-def test_structured_json_prefers_flash_lite_then_gemma_then_cloudflare_fallback():
+def test_structured_json_prefers_openrouter_free_then_cloudflare_fallback():
     routes = select_ai_route("structured_json")
     assert [(route.provider, route.model) for route in routes] == [
-        ("gemini", "gemini-3.5-flash-lite"),
-        ("gemini", "gemma-4-31b-it"),
+        ("openrouter", "openrouter/free"),
         ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
     ]
 
