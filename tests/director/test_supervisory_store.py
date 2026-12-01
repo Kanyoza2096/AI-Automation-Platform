@@ -212,3 +212,29 @@ def test_load_state_distinguishes_empty_from_unavailable():
     unavailable = FakeDirectorStore(None)
     with pytest.raises(PersistentSupervisorStoreError, match="store_unavailable"):
         __import__("asyncio").run(PersistentSupervisorStore(unavailable).load_state(identity()))
+
+
+
+def test_commit_rejects_checkpoint_version_not_matching_cas_successor():
+    backend = FakeDirectorStore(SimpleNamespace(data={}))
+    store = PersistentSupervisorStore(backend)
+    ident = identity()
+    digest = evidence_set_digest(("obs-a",))
+    checkpoint = SupervisoryCheckpoint(
+        "checkpoint-a", ident, "cycle-a", 2, ("obs-a",), digest, NOW,
+    )
+    assessment = SupervisoryAssessment(
+        "assessment-a", ident, "cycle-a", AssessmentStatus.COMPLETE, digest,
+    )
+    receipt = ObservationReceipt(
+        "obs-a", "cycle-a", ident.scope,
+        SupervisorScope(ScopeType.PLATFORM, "platform"),
+        "health-monitor", "platform.snapshot/v1", "rev:1", NOW,
+        ReceiptDisposition.ACCEPTED,
+    )
+    with pytest.raises(ValueError, match="checkpoint_version_mismatch"):
+        __import__("asyncio").run(store.commit_cycle(
+            identity=ident, cycle_id="cycle-a", expected_version=2,
+            checkpoint=checkpoint, assessment=assessment, receipts=(receipt,),
+        ))
+    assert backend.supabase.calls == []
