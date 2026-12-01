@@ -547,6 +547,13 @@ def test_structured_gateway_falls_back_when_nested_schema_is_invalid(monkeypatch
     assert observed == ["openrouter", "cloudflare_ai"]
 
 
+def test_parse_structured_json_rejects_non_object_roots():
+    from ai.gateway import parse_structured_json
+
+    assert parse_structured_json('[1, 2]') is None
+    assert parse_structured_json('"plain text"') is None
+
+
 def test_structured_schema_validator_rejects_wrong_nested_types_and_extra_keys():
     from ai.gateway import _structured_schema_error
 
