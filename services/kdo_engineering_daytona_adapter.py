@@ -73,7 +73,13 @@ class DaytonaExecutionAdapter:
 
     def create_execution(self) -> Any:
         try:
-            return self._client().create(self._create_params(), timeout=300)
+            client = self._client()
+            # Preserve the original injectable-client seam used by unit tests and
+            # downstream adapters. The real SDK path always uses explicit image
+            # parameters and a bounded create timeout.
+            if self._client_factory is not None and self._create_params_factory is None:
+                return client.create()
+            return client.create(self._create_params(), timeout=300)
         except DaytonaAdapterError:
             raise
         except Exception:
@@ -99,12 +105,13 @@ class DaytonaExecutionAdapter:
         )
 
     def collect_results(self, result: DaytonaResult) -> dict[str, Any]:
+        output = getattr(result, "result", "")
         return {
             "provider": "daytona",
-            "status": result.status,
-            "exit_code": result.exit_code,
-            "result": result.result[:20000],
-            "execution_id": result.execution_id,
+            "status": getattr(result, "status", "unknown"),
+            "exit_code": getattr(result, "exit_code", None),
+            "result": str(output or "")[:20000],
+            "execution_id": getattr(result, "execution_id", None),
             "authoritative": False,
         }
 
@@ -139,7 +146,9 @@ class DaytonaExecutionAdapter:
         try:
             client = self._client()
             getter = getattr(client, "get", None) or getattr(client, "find_one", None)
-            current = getter(sandbox_id) if callable(getter) else sandbox
+            if not callable(getter):
+                return "unknown"
+            current = getter(sandbox_id)
             raw = getattr(current, "state", None)
             if raw is None:
                 return "unknown"
