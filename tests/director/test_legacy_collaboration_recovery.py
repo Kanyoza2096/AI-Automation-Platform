@@ -350,3 +350,12 @@ def test_running_run_with_unanswered_peer_exchange_is_not_recoverable():
     result = assess_legacy_collaboration_run(row, workspace_id="ws-a")
     assert result["classification"] == "outcome_unknown"
     assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
+
+
+def test_running_run_with_unknown_structured_recovery_dispatch_is_held():
+    row = _recoverable_run()
+    row["evidence_summary"]["comparison"]["recovery_attempt_status"] = "outcome_unknown"
+    result = assess_legacy_collaboration_run(row, workspace_id="ws-a")
+    assert result["classification"] == "outcome_unknown"
+    assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
+    assert result["safe_to_replay"] is False
