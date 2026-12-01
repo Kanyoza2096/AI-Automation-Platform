@@ -295,13 +295,17 @@ def create_app(director: Director):
         return fallback
 
     def _require_workspace_task_operator(task, request) -> None:
-        if not getattr(task, "workspace_id", None):
+        task_workspace_id = (
+            task.get("workspace_id") if isinstance(task, dict)
+            else getattr(task, "workspace_id", None)
+        )
+        if not task_workspace_id:
             return
         context = getattr(request.state, "request_context", None)
         if (
             context is None
             or getattr(context, "species_privileges", False)
-            or str(getattr(context, "workspace_id", "") or "") != str(task.workspace_id)
+            or str(getattr(context, "workspace_id", "") or "") != str(task_workspace_id)
         ):
             raise HTTPException(403, "A signed human workspace operator is required for task decisions")
 
@@ -887,27 +891,29 @@ def create_app(director: Director):
             derived_inputs: dict[str, dict] = {}
             for agent_id in body.agent_ids:
                 agent = agents.get(agent_id) or {}
-                task = director.tasks.get(str(agent.get("task_id") or ""))
-                if task is None or task.mission_id != mission_id or not _task_in_workspace(task, request):
+                task_id = str(agent.get("task_id") or "")
+                if not task_id:
                     raise HTTPException(404, "Mission agent not found")
+                task = await _load_canonical_workspace_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
                 _require_workspace_task_operator(task, request)
-                # Bind each specialist to its canonical persisted task. Client-
-                # supplied objective/input text is intentionally ignored.
-                description = str(getattr(task, "description", "") or "").strip()
+                # Bind specialist inputs to canonical persisted task data, not process-local cache state.
+                description = str(task.get("description") or task.get("title") or "").strip()
                 if not description:
                     raise HTTPException(409, "Persisted mission task has no executable objective")
-                criteria = list(getattr(task, "success_criteria", None) or [])
-                capability = str(getattr(task, "capability", "") or "")
+                criteria = list(task.get("success_criteria") or [])
+                capability = str(task.get("capability") or "")
                 derived_objectives[agent_id] = (
                     f"Mission task: {description}\n"
                     f"Required capability: {capability}\n"
                     f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
                 )[:4000]
                 derived_inputs[agent_id] = {
-                    "task_id": str(task.id),
+                    "task_id": task_id,
                     "capability": capability,
                     "success_criteria": criteria[:20],
-                    "depends_on": list(getattr(task, "depends_on", None) or [])[:20],
+                    "depends_on": list(task.get("depends_on") or [])[:20],
                 }
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
@@ -1204,12 +1210,12 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(body.task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
-        _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
         try:
+            task = await _load_canonical_workspace_task(
+                runtime, task_id=body.task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            _require_workspace_task_operator(task, request)
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
