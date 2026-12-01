@@ -45,6 +45,8 @@ on:
       - "tests/director/test_supervisor_state_migration_contract.py"
       - "tests/director/test_supervisory_store.py"
       - "tests/director/test_supervisory_coordinator.py"
+      - "services/director/supervision/reconciliation.py"
+      - "tests/director/test_supervisory_reconciliation.py"
       - "core/event_consumer.py"
       - "lifecycle.py"
       - "tests/test_event_consumer_lifecycle_boot.py"
