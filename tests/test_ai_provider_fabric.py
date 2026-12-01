@@ -1000,7 +1000,10 @@ def test_llm_gateway_dispatches_openrouter_route(monkeypatch):
 
     gateway = LLMGateway()
     assert gateway._ai_fabric_configured() is True
-    result = gateway.complete("Write a short caption", caller="content", capability="content_generation")
+    result = gateway.complete(
+        "Write a short caption", caller="content", capability="content_generation",
+        correlation_id="run-123:consultation:guardian",
+    )
 
     assert result.ok is True
     assert result.provider == "openrouter"
@@ -1012,6 +1015,8 @@ def test_llm_gateway_dispatches_openrouter_route(monkeypatch):
         "timeout": 18.0,
     }
     assert observed["analyze"]["model"] == "openrouter/free"
+    assert observed["analyze"]["correlation_id"] == "run-123:consultation:guardian"
+    assert result.request_id == "run-123:consultation:guardian"
 
 
 def test_llm_gateway_skips_openrouter_without_key_and_uses_fallback(monkeypatch):
