@@ -45,3 +45,8 @@ def test_provider_result_is_bounded_and_fingerprint_bound():
     assert "result_fingerprint" in sql
     assert "director_collaboration_attempt_result_conflict" in sql
     assert "director_collaboration_attempt_idempotency_conflict" in sql
+
+
+def test_attempt_run_foreign_key_has_leading_index():
+    sql = (ROOT / "migrations" / "195_director_collaboration_attempt_run_fk_index.sql").read_text(encoding="utf-8")
+    assert "ON public.director_collaboration_attempt_receipts (run_id, workspace_id)" in sql
