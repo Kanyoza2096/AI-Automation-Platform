@@ -887,8 +887,8 @@ def create_app(director: Director):
                 criteria = list(getattr(task, "success_criteria", None) or [])
                 capability = str(getattr(task, "capability", "") or "")
                 derived_objectives[agent_id] = (
-                    f"Mission task: {description}\\n"
-                    f"Required capability: {capability}\\n"
+                    f"Mission task: {description}\n"
+                    f"Required capability: {capability}\n"
                     f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
                 )[:4000]
                 derived_inputs[agent_id] = {
