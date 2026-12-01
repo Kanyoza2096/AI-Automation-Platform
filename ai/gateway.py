@@ -184,6 +184,15 @@ def _caller_allowed(caller: str) -> bool:
     return False
 
 
+def _bounded_correlation_id(value: Optional[str]) -> str:
+    """Keep internal correlation metadata bounded and safe for structured logs."""
+    if isinstance(value, str) and 1 <= len(value) <= 128 and all(
+        char.isascii() and (char.isalnum() or char in "._:-") for char in value
+    ):
+        return value
+    return uuid.uuid4().hex[:16]
+
+
 class _Circuit:
     """Simple per-provider circuit breaker."""
 
@@ -621,9 +630,10 @@ class LLMGateway:
         workspace_id: str,
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         start = time.monotonic()
-        correlation_id = uuid.uuid4().hex[:16]
+        correlation_id = _bounded_correlation_id(correlation_id)
 
         try:
             from services.connectors.ai_registry import create_ai_provider_adapter
@@ -668,6 +678,10 @@ class LLMGateway:
             provider_name = route.provider
             selected_model = route.model
             attempted.append(f"{provider_name}:{selected_model}")
+            logger.info(
+                "AI fabric: provider attempt correlation_id=%s capability=%s provider=%s model=%s",
+                correlation_id, capability, provider_name, selected_model,
+            )
 
             if provider_name == "cloudflare_ai":
                 kwargs = self._cf_kwargs(selected_model)
@@ -1140,6 +1154,7 @@ class LLMGateway:
         caller: str = "unknown",
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         """
         Synchronous completion. Never raises for provider failure.
@@ -1225,6 +1240,7 @@ class LLMGateway:
                 workspace_id=workspace_id,
                 response_schema=response_schema,
                 required_keys=required_keys,
+                correlation_id=correlation_id,
             )
         else:
             result = self._call_orchestrator(
@@ -1265,6 +1281,7 @@ class LLMGateway:
         required_keys: Optional[List[str]] = None,
         caller: str = "unknown",
         response_schema: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         """
         Request structured JSON. Critical engines should use this, not free prose.
@@ -1302,6 +1319,7 @@ class LLMGateway:
             caller=caller,
             response_schema=response_schema,
             required_keys=required_keys,
+            correlation_id=correlation_id,
         )
         if not result.ok:
             return result
