@@ -82,3 +82,25 @@ never commit or paste real secrets into source control or chat.
 
 No Render environment variables, database rows, migrations, deployment settings,
 or worker flags were changed as part of this implementation.
+
+
+## Current Render execution-host blocker — observed 2026-12-01
+
+The currently connected Render service `AI-Automation-Platform` is a Free
+single-instance web service on the `staging` branch. Its deployed Dockerfile
+uses `python:3.12-slim`, installs application/system libraries but does not
+install the Docker CLI or a Docker daemon, and switches to the unprivileged
+`botuser`. No Docker socket or remote Docker endpoint was present in the
+inspected service configuration. The worker's `validate_docker_runtime`
+preflight therefore has no proven executor endpoint and will fail closed.
+
+Installing only the Docker CLI would not solve this: a reachable, separately
+managed daemon with authenticated transport and independently verified
+rootless/user-namespace, egress, disk, and hard-cancellation controls is also
+required. Do not mount an untrusted host socket into the web service or run a
+privileged Docker daemon beside the public web process.
+
+Consequently, the production host factory can be composed in code, but this
+Render service is not yet an acceptable execution host. A separately isolated
+sandbox/runner endpoint and a dedicated worker process topology must be
+provided and verified before the process-enable flag can be considered.
