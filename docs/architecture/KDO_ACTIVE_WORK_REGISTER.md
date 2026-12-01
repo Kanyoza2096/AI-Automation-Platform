@@ -63,7 +63,7 @@ Every agent must read the permanent constitution and four coordination documents
 - [x] Record verified facts, assumptions, unknowns and blockers in engineering state.
 - [x] Deliver one bounded recovery implementation and its operator-facing UI.
 
-**Completion report (2026-12-01):** PR #471 and PR #472 merged/deployed to the backend; PR #174 merged/deployed to the KDO Command Center. Backend cross-subsystem suite passed 338 tests; frontend Phase 154 certification passed 9 checks and the production build succeeded. Repository-wide frontend typecheck/lint and contract workflows retain unrelated existing failures. The live workspace assessment/finalization action has not yet been exercised; Phase 0 remains NOT PASSED.
+**Completion report (2026-12-01):** PR #471 and PR #472 merged/deployed to the backend; PR #174 merged/deployed to the KDO Command Center. Backend cross-subsystem suite passed 338 tests; frontend Phase 154 certification passed 9 checks and the production build succeeded. Repository-wide frontend typecheck/lint and contract workflows retain unrelated existing failures. The live workspace assessment/finalization action has not yet been exercised. Read-only Supabase inspection found 10 collaboration runs in the selected workspace (4 completed, 6 partial, 0 running), so no current recovery candidate exists; no new LLM test run or database mutation was created. Phase 0 remains NOT PASSED.
 
 ### KDO-P3-001 — Agent D: Engine & Agent Collaboration
 

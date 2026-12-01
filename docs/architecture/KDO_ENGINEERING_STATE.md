@@ -285,4 +285,6 @@ The active work register is authoritative for ownership. If no owner is recorded
 - A provider call whose outcome is genuinely ambiguous remains outcome_unknown; no automatic replay or provider retry is allowed. This work does not prove provider-side receipt recovery for a call that completed remotely but whose result never reached durable storage.
 - Do not admit missions, execute tasks, enable the engineering worker, or move Phase 1 forward as part of this checkpoint.
 
+**Read-only live workspace observation (2026-12-01):** Supabase returned 10 collaboration runs for workspace ws-e6eb6528d5b9: 4 completed, 6 partial and 0 running. No current run is eligible for restart finalization, so no reconciliation mutation was attempted and no new LLM test run was created. The UI/API interaction remains pending owner verification.
+
 **Gate decision:** Phase 0 remains IN PROGRESS / NOT PASSED pending live workspace assessment/finalization verification and the remaining intelligence/evidence-status checks.
