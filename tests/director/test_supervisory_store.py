@@ -29,6 +29,18 @@ FINGERPRINT = "a" * 64
 class FakeQuery:
     def __init__(self, response):
         self.response = response
+        self.filters = []
+
+    def select(self, fields):
+        return self
+
+    def eq(self, key, value):
+        self.filters.append((key, value))
+        return self
+
+    def limit(self, count):
+        self.filters.append(("limit", count))
+        return self
 
     def execute(self):
         return self.response
@@ -38,10 +50,19 @@ class FakeSupabase:
     def __init__(self, response):
         self.response = response
         self.calls = []
+        self.table_calls = []
 
     def rpc(self, name, params):
         self.calls.append((name, params))
         return FakeQuery(self.response)
+
+    def table(self, name):
+        self.table_calls.append(name)
+        if isinstance(self.response, list):
+            response = self.response.pop(0)
+        else:
+            response = self.response
+        return FakeQuery(response)
 
 
 class FakeDirectorStore:
@@ -166,3 +187,28 @@ def test_commit_rejects_receipt_from_another_supervisor_scope():
             identity=ident, cycle_id="cycle-a", expected_version=1,
             checkpoint=checkpoint, assessment=assessment, receipts=(receipt,),
         ))
+
+
+
+def test_load_state_reads_only_the_exact_supervisor_partition():
+    aggregate = {
+        "supervisor_id": "director-ambient",
+        "scope_type": "workspace",
+        "scope_id": "ws-a",
+        "last_cycle_id": None,
+        "latest_checkpoint_id": None,
+        "version": 0,
+    }
+    backend = FakeDirectorStore([SimpleNamespace(data=[aggregate])])
+    result = __import__("asyncio").run(PersistentSupervisorStore(backend).load_state(identity()))
+    assert result["aggregate"]["scope_id"] == "ws-a"
+    assert backend.supabase.table_calls == ["director_supervisors"]
+
+
+def test_load_state_distinguishes_empty_from_unavailable():
+    backend = FakeDirectorStore([SimpleNamespace(data=[])])
+    assert __import__("asyncio").run(PersistentSupervisorStore(backend).load_state(identity())) is None
+
+    unavailable = FakeDirectorStore(None)
+    with pytest.raises(PersistentSupervisorStoreError, match="store_unavailable"):
+        __import__("asyncio").run(PersistentSupervisorStore(unavailable).load_state(identity()))
