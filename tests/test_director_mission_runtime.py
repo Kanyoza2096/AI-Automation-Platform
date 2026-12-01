@@ -488,6 +488,17 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
     assert len(reviewer.calls) == 1
     assert reviewer.calls[0].capability == "review.analyze"
     assert store.row["state_snapshot"]["pending_questions"] == {}
+    assert store.row["state_snapshot"]["answer_invocations"]["question-1"]["status"] == "completed"
+    with pytest.raises(MissionTaskNotReady, match="engine_question_not_pending"):
+        await runtime.answer_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            answer_message_id="answer-1",
+            correlation_id="corr-runtime-1",
+            idempotency_prefix="answer-event-1",
+        )
+    assert len(reviewer.calls) == 1
     task_evidence = store.row["state_snapshot"]["task_results"][store.task_id]["evidence_refs"]
     assert "source:content_intelligence" in task_evidence
     assert "source:meta_engine" in task_evidence
@@ -518,6 +529,71 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
     assert "engine.answer.received" in event_types
     assert "task.verified" in event_types
     assert event_types[-1] == "mission.completed"
+
+
+@pytest.mark.asyncio
+async def test_engine_answer_adapter_failure_is_persisted_unknown_and_never_redispatched():
+    class FailingReviewer(FakeNativeAdapter):
+        async def invoke(self, context):
+            self.calls.append(context)
+            raise RuntimeError("provider response lost")
+
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    actor = FakeNativeAdapter("content_intelligence", "Task owner result.")
+    reviewer = FailingReviewer("meta_engine", "Must not be returned.", capability="review.analyze")
+    registry.register(actor)
+    registry.register(reviewer)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="answer-failure-assign",
+        correlation_id="answer-failure-corr",
+    )
+    await runtime.ask_engine(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        actor_engine_id="content_intelligence",
+        recipient_engine_id="meta_engine",
+        question="Review the source evidence.",
+        message_id="answer-failure-question",
+        idempotency_key="answer-failure-question-event",
+        correlation_id="answer-failure-corr",
+        round_number=1,
+        recipient_capability="review.analyze",
+    )
+
+    with pytest.raises(RuntimeError, match="provider response lost"):
+        await runtime.answer_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="answer-failure-question",
+            answer_message_id="answer-failure-answer",
+            correlation_id="answer-failure-corr",
+            idempotency_prefix="answer-failure",
+        )
+
+    invocation = store.row["state_snapshot"]["answer_invocations"]["answer-failure-question"]
+    assert invocation["status"] == "unknown"
+    assert len(reviewer.calls) == 1
+    assert any(event["event_type"] == "engine.answer.started" for event in store.events)
+    assert any(event["event_type"] == "engine.answer.outcome_unknown" for event in store.events)
+
+    with pytest.raises(MissionTaskNotReady, match="already_claimed_outcome_unknown"):
+        await runtime.answer_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="answer-failure-question",
+            answer_message_id="answer-failure-answer",
+            correlation_id="answer-failure-corr",
+            idempotency_prefix="answer-failure-retry",
+        )
+    assert len(reviewer.calls) == 1
 
 
 @pytest.mark.asyncio
