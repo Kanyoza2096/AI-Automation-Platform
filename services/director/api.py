@@ -135,8 +135,11 @@ class MissionAgentExecuteBody(BaseModel):
 
 
 class MissionWorkerWaveBody(BaseModel):
+    # Objectives and inputs are derived from canonical persisted mission tasks.
+    # Retain these optional fields for client compatibility, but the route never
+    # trusts caller-supplied objective text or execution context.
     agent_ids: list[str] = Field(..., min_length=1, max_length=4)
-    objectives: dict[str, str] = Field(..., min_length=1, max_length=4)
+    objectives: dict[str, str] = Field(default_factory=dict, max_length=4)
     inputs_by_agent: dict[str, dict] = Field(default_factory=dict)
     idempotency_prefix: str = Field(..., min_length=8, max_length=120)
     correlation_id: str = Field(..., min_length=8, max_length=128)
@@ -864,21 +867,39 @@ def create_app(director: Director):
         workspace_id = await _require_workspace_mission(request)
         if len(set(body.agent_ids)) != len(body.agent_ids):
             raise HTTPException(422, "Duplicate agent IDs are not allowed")
-        if set(body.objectives) != set(body.agent_ids):
-            raise HTTPException(422, "Objectives must match selected agent IDs exactly")
         runtime = _get_mission_runtime()
         try:
             snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
             agents = snapshot.state_snapshot.get("agents") or {}
+            derived_objectives: dict[str, str] = {}
+            derived_inputs: dict[str, dict] = {}
             for agent_id in body.agent_ids:
                 agent = agents.get(agent_id) or {}
                 task = director.tasks.get(str(agent.get("task_id") or ""))
                 if task is None or task.mission_id != mission_id or not _task_in_workspace(task, request):
                     raise HTTPException(404, "Mission agent not found")
                 _require_workspace_task_operator(task, request)
+                # Bind each specialist to its canonical persisted task. Client-
+                # supplied objective/input text is intentionally ignored.
+                description = str(getattr(task, "description", "") or "").strip()
+                if not description:
+                    raise HTTPException(409, "Persisted mission task has no executable objective")
+                criteria = list(getattr(task, "success_criteria", None) or [])
+                capability = str(getattr(task, "capability", "") or "")
+                derived_objectives[agent_id] = (
+                    f"Mission task: {description}\n"
+                    f"Required capability: {capability}\n"
+                    f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
+                )[:4000]
+                derived_inputs[agent_id] = {
+                    "task_id": str(task.id),
+                    "capability": capability,
+                    "success_criteria": criteria[:20],
+                    "depends_on": list(getattr(task, "depends_on", None) or [])[:20],
+                }
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
-                agent_ids=body.agent_ids, objectives=body.objectives, inputs_by_agent=body.inputs_by_agent,
+                agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,
                 idempotency_prefix=body.idempotency_prefix, correlation_id=body.correlation_id,
                 timeout_seconds=body.timeout_seconds, director_id=_trusted_actor(request))
             return {"accepted": True, **result}
