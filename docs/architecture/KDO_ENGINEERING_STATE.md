@@ -72,6 +72,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
+| 2026-11-30 | KDO-RPI-001 Receipt Propagation Invariant chain tests | Branch `devin/*-rpi-chain-tests` (PR pending) | Local Python 3.12: `tests/architecture/test_receipt_propagation_chain.py` 906 passed, 1 strict-xfail (partial delivery + explicit success precedence, owner decision); no runtime/deploy verification | Test-only; no phase gate claimed |
 | 2026-11-30 | Agent D Phase 3 matrix refresh and branch synchronization | PR #443; staging baseline `9cdd5856ece9564e8353119726d21564242ec405` | Source/test definitions and PR/issue metadata inspected; no tests executed by Agent D; PR #443 CI run `46292637196` job `141439483443` failed with `steps=null`, logs unavailable | Two architecture documents refreshed; Phase 3 remains NOT ESTABLISHED and implementation blocked by P0/P1 |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
