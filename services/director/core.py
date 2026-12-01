@@ -1750,36 +1750,34 @@ class Director:
     async def add_task_dependency(self, task_id: str, dependency_id: str) -> dict:
         if task_id == dependency_id:
             raise ValueError("a task cannot depend on itself")
-        task = self.tasks.get(task_id)
-        dependency = self.tasks.get(dependency_id)
-        if task is None or dependency is None:
-            raise KeyError("task and dependency must both exist")
-        if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
-            raise ValueError("dependencies can only be changed before execution")
-        if dependency_id in (getattr(task, "depends_on", []) or []):
-            return {"task_id": task_id, "depends_on": list(task.depends_on), "changed": False}
-        task_mission = getattr(task, "mission_id", None)
-        dependency_mission = getattr(dependency, "mission_id", None)
-        if task_mission and dependency_mission and task_mission != dependency_mission:
-            raise ValueError("tasks already belong to different missions")
-
-        stack, visited = [dependency_id], set()
-        while stack:
-            current = stack.pop()
-            if current == task_id:
-                raise ValueError("dependency would create a cycle")
-            if current in visited:
-                continue
-            visited.add(current)
-            current_task = self.tasks.get(current)
-            if current_task is not None:
-                stack.extend(getattr(current_task, "depends_on", []) or [])
-        # Serialize edge mutations within this Director process. Durable writes are
-        # still individually acknowledged; if the second write fails, compensate
-        # both records and fail closed rather than returning a split graph as success.
+        # Validate the graph only while holding the same lock used for writes;
+        # otherwise two concurrent opposite edges can both pass cycle checks.
         async with self._dependency_lock:
+            task = self.tasks.get(task_id)
+            dependency = self.tasks.get(dependency_id)
+            if task is None or dependency is None:
+                raise KeyError("task and dependency must both exist")
+            if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
+                raise ValueError("dependencies can only be changed before execution")
             if dependency_id in (getattr(task, "depends_on", []) or []):
                 return {"task_id": task_id, "depends_on": list(task.depends_on), "changed": False}
+            task_mission = getattr(task, "mission_id", None)
+            dependency_mission = getattr(dependency, "mission_id", None)
+            if task_mission and dependency_mission and task_mission != dependency_mission:
+                raise ValueError("tasks already belong to different missions")
+
+            stack, visited = [dependency_id], set()
+            while stack:
+                current = stack.pop()
+                if current == task_id:
+                    raise ValueError("dependency would create a cycle")
+                if current in visited:
+                    continue
+                visited.add(current)
+                current_task = self.tasks.get(current)
+                if current_task is not None:
+                    stack.extend(getattr(current_task, "depends_on", []) or [])
+
             original_task_dependencies = list(task.depends_on or [])
             original_task_mission = task.mission_id
             original_dependency_mission = dependency.mission_id
@@ -1813,7 +1811,7 @@ class Director:
                 if task.depends_on != original_task_dependencies or task.mission_id != original_task_mission:
                     await restore_memory()
                 raise
-        return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
+            return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
 
     async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or not 1 <= max_age_seconds <= 86400:
