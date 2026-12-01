@@ -110,8 +110,10 @@ class PersistentSupervisorStore:
             }
             for receipt in receipts
         ]
+        scope_params = self._scope(identity)
+        scope_params.pop("p_workspace_id", None)  # commit RPC is keyed by supervisor scope, not a second workspace claim
         params = {
-            **self._scope(identity),
+            **scope_params,
             "p_cycle_id": cycle_id,
             "p_expected_version": expected_version,
             "p_checkpoint_id": checkpoint.checkpoint_id,
@@ -147,8 +149,10 @@ class PersistentSupervisorStore:
         expected_version: int,
         reason_code: str = "process_interrupted",
     ) -> dict[str, Any]:
+        scope_params = self._scope(identity)
+        scope_params.pop("p_workspace_id", None)  # mark-unknown RPC is keyed by supervisor scope
         params = {
-            **self._scope(identity),
+            **scope_params,
             "p_cycle_id": cycle_id,
             "p_expected_version": expected_version,
             "p_reason_code": reason_code,
