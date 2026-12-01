@@ -216,7 +216,7 @@ DECLARE
     next_version BIGINT;
 BEGIN
     IF NULLIF(btrim(p_supervisor_id), '') IS NULL
-       OR p_scope_type NOT IN ('platform', 'workspace')
+       OR p_scope_type IS NULL OR p_scope_type NOT IN ('platform', 'workspace')
        OR NULLIF(btrim(p_scope_id), '') IS NULL
        OR (p_scope_type = 'platform' AND (p_scope_id <> 'platform' OR p_workspace_id IS NOT NULL))
        OR (p_scope_type = 'workspace' AND (p_scope_id = 'platform' OR p_workspace_id IS DISTINCT FROM p_scope_id))
@@ -506,13 +506,21 @@ DECLARE
     cycle_row public.director_supervisor_cycles%ROWTYPE;
     next_version BIGINT;
 BEGIN
+    IF NULLIF(btrim(p_supervisor_id), '') IS NULL
+       OR p_scope_type IS NULL OR p_scope_type NOT IN ('platform', 'workspace')
+       OR NULLIF(btrim(p_scope_id), '') IS NULL
+       OR NULLIF(btrim(p_cycle_id), '') IS NULL
+       OR p_expected_version IS NULL OR p_expected_version < 0 THEN
+        RAISE EXCEPTION 'director_supervisor_cycle_unknown_request_invalid';
+    END IF;
+
     SELECT * INTO supervisor_row
       FROM public.director_supervisors
      WHERE supervisor_id = p_supervisor_id
        AND scope_type = p_scope_type
        AND scope_id = p_scope_id
      FOR UPDATE;
-    IF NOT FOUND OR supervisor_row.version <> p_expected_version THEN
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'director_supervisor_cycle_version_conflict';
     END IF;
 
@@ -523,8 +531,23 @@ BEGIN
        AND scope_type = p_scope_type
        AND scope_id = p_scope_id
      FOR UPDATE;
-    IF NOT FOUND OR cycle_row.status <> 'running'
-       OR supervisor_row.last_cycle_id IS DISTINCT FROM p_cycle_id THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_supervisor_cycle_not_found';
+    END IF;
+    IF cycle_row.status = 'outcome_unknown'
+       AND supervisor_row.status = 'outcome_unknown'
+       AND supervisor_row.last_cycle_id = p_cycle_id THEN
+        RETURN jsonb_build_object(
+            'cycle_id', p_cycle_id, 'status', 'outcome_unknown',
+            'version', supervisor_row.version, 'replayed', TRUE
+        );
+    END IF;
+    IF supervisor_row.version <> p_expected_version THEN
+        RAISE EXCEPTION 'director_supervisor_cycle_version_conflict';
+    END IF;
+    IF cycle_row.status <> 'running'
+       OR supervisor_row.last_cycle_id IS DISTINCT FROM p_cycle_id
+       OR supervisor_row.status <> 'running' THEN
         RAISE EXCEPTION 'director_supervisor_cycle_not_running';
     END IF;
 
