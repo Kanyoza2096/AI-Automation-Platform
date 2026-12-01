@@ -332,7 +332,8 @@ This section narrows the logical model into a minimal relational/RPC proposal fo
 | Relation | Write model | Purpose |
 |---|---|---|
 | `director_supervisor_states` | One mutable row per exact scope/supervisor; versioned CAS | Current status, policy version, cursor vector and latest checkpoint pointer |
-| `director_supervisor_cycles` | Mutable lifecycle projection plus immutable transition journal | Idempotent bounded cycle identity, state, start/end metadata and terminal reason |
+| `director_supervisor_cycles` | Mutable lifecycle projection | Idempotent bounded cycle identity, state, start/end metadata and terminal reason |
+| `director_supervisor_cycle_transitions` | Append-only | Immutable, sequenced lifecycle transitions; terminal states cannot be rewritten and unknown-to-committed requires reconciliation evidence. |
 | `director_supervisor_observation_receipts` | Append-only | Exact source observations considered/rejected, provenance decision and evidence references |
 | `director_supervisor_checkpoints` | Append-only immutable | Versioned recovery payload, source cursors and evidence-set digest |
 | `director_supervisor_assessments` | Append-only immutable | Structured assessment status, evidence digest, unknowns, contradictions and advisory recommendation references |
