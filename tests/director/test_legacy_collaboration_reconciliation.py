@@ -40,6 +40,7 @@ def _recoverable_run(*, comparison_status="available", recommendation_status="av
         "completed_at": None,
         "evidence_summary": {
             "phase": "interrupted_unknown",
+            "interruption": {"classification": "outcome_unknown", "reason_code": "simulated_restart"},
             "comparison_attempt": {"attempt_id": comparison_id, "status": "result_persisted"},
             "comparison": {
                 "status": comparison_status,
@@ -138,6 +139,7 @@ async def test_reconciler_finalizes_only_already_persisted_completed_result():
     assert db.row["synthesis"] == "Persisted advisory synthesis."
     assert db.row["synthesis_provider"] == "openrouter"
     assert db.row["evidence_summary"]["reconciliation"]["provider_replay"] is False
+    assert db.row["evidence_summary"]["interruption"]["classification"] == "reconciled_from_persisted_results"
 
 
 @pytest.mark.asyncio
