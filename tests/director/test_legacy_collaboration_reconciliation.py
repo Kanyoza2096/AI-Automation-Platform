@@ -64,20 +64,67 @@ def _recoverable_run(*, comparison_status="available", recommendation_status="av
     }
 
 
+def _attempt_receipts(row):
+    run_id = row["id"]
+    workspace_id = row["workspace_id"]
+    summary = row["evidence_summary"]
+    required = []
+    for item in row.get("consultations", []):
+        attempt_id = item.get("attempt_id")
+        if attempt_id:
+            required.append((attempt_id, item.get("gateway_correlation_id")))
+        for key in ("follow_up_questions", "follow_up_responses"):
+            for exchange in item.get(key) or []:
+                for attempt_key, request_key in (
+                    ("question_attempt_id", "question_correlation_id"),
+                    ("answer_attempt_id", "answer_correlation_id"),
+                ):
+                    if exchange.get(attempt_key):
+                        required.append((exchange[attempt_key], exchange.get(request_key)))
+    for marker_key, result_key, recovery_stage in (
+        ("comparison_attempt", "comparison", "evidence_comparison"),
+        ("recommendation_attempt", "recommendation", "director_recommendation"),
+        ("synthesis_attempt", "final_synthesis", None),
+    ):
+        marker = summary.get(marker_key) or {}
+        stage_result = summary.get(result_key) or {}
+        attempt_id = marker.get("attempt_id")
+        if not attempt_id:
+            continue
+        request_id = stage_result.get("gateway_correlation_id")
+        if recovery_stage and stage_result.get("recovery_attempt_status") == "result_persisted":
+            required.append((attempt_id, None))
+            required.append((f"{run_id}:{recovery_stage}:recovery", request_id))
+        else:
+            required.append((attempt_id, request_id))
+    return [{
+        "attempt_id": attempt_id,
+        "workspace_id": workspace_id,
+        "run_id": run_id,
+        "state": "result_persisted",
+        "result_payload": {"ok": True, "text": "durable"},
+        "result_fingerprint": "a" * 64,
+        "provider_request_id": request_id,
+        "started_at": "2026-12-01T09:00:00Z",
+    } for attempt_id, request_id in required]
+
+
 class FakeDB:
     def __init__(self, row, before_update=None):
         self.row = deepcopy(row)
+        self.attempt_receipts = _attempt_receipts(self.row)
         self.before_update = before_update
         self.update_count = 0
 
     def table(self, name):
-        assert name == "director_collaboration_runs"
-        return FakeQuery(self)
+        assert name in {"director_collaboration_runs", "director_collaboration_attempt_receipts"}
+        return FakeQuery(self, name)
 
 
 class FakeQuery:
-    def __init__(self, db):
+    def __init__(self, db, table_name):
         self.db = db
+        self.table_name = table_name
         self.filters = {}
         self.payload = None
         self.return_fields = None
@@ -97,7 +144,17 @@ class FakeQuery:
     def limit(self, _value):
         return self
 
+    def order(self, *_args, **_kwargs):
+        return self
+
     def execute(self):
+        if self.table_name == "director_collaboration_attempt_receipts":
+            rows = [
+                deepcopy(item) for item in self.db.attempt_receipts
+                if all(item.get(key) == value for key, value in self.filters.items())
+            ]
+            return SimpleNamespace(data=rows)
+
         row = self.db.row
         if any(row.get(key) != value for key, value in self.filters.items()):
             return SimpleNamespace(data=[])
@@ -211,4 +268,30 @@ async def test_reconciler_never_reads_or_updates_another_workspace():
         await reconcile_legacy_collaboration_run(
             db, workspace_id="ws-b", run_id="run-1", db_call=_inline_db_call
         )
+    assert db.update_count == 0
+
+
+
+@pytest.mark.asyncio
+async def test_reconciler_holds_run_when_attempt_receipt_is_missing():
+    db = FakeDB(_recoverable_run())
+    db.attempt_receipts = []
+    result = await reconcile_legacy_collaboration_run(
+        db, workspace_id="ws-a", run_id="run-1", db_call=_inline_db_call
+    )
+    assert result["reconciled"] is False
+    assert result["recovery_assessment"]["classification"] == "outcome_unknown"
+    assert db.update_count == 0
+
+
+@pytest.mark.asyncio
+async def test_reconciler_holds_unknown_provider_attempt_without_mutation():
+    db = FakeDB(_recoverable_run())
+    db.attempt_receipts[0]["state"] = "outcome_unknown"
+    db.attempt_receipts[0]["result_payload"] = None
+    result = await reconcile_legacy_collaboration_run(
+        db, workspace_id="ws-a", run_id="run-1", db_call=_inline_db_call
+    )
+    assert result["reconciled"] is False
+    assert result["recovery_assessment"]["classification"] == "outcome_unknown"
     assert db.update_count == 0
