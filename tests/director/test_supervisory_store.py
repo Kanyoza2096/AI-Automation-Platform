@@ -121,7 +121,7 @@ def test_commit_rejects_receipt_set_mismatch_before_database_call():
     )
     with pytest.raises(ValueError, match="receipt_set_mismatch"):
         __import__("asyncio").run(store.commit_cycle(
-            identity=ident, cycle_id="cycle-a", expected_version=1,
+            identity=ident, cycle_id="cycle-a", expected_version=0,
             checkpoint=checkpoint, assessment=assessment, receipts=(receipt,),
         ))
     assert backend.supabase.calls == []
