@@ -35,11 +35,12 @@ def make_containerized_dynamic_quality_executor(
     test_execution_mode: str = "docker",
     remote_test_provider: Any = None,
 ) -> Callable[..., Mapping[str, Any]]:
-    """Compose build + Docker-only test runs + dynamic diagnosis/repair/verification.
+    """Compose build + isolated Docker or remote test runs + dynamic diagnosis/repair/verification.
 
-    The test profile is deployment configuration, not task/model input. The image must
-    be pinned by digest. Workspace path is validated by DockerWorkspaceRunner for every
-    test invocation. All dynamic loop actions still pass through the injected policy.
+    The test profile is deployment configuration, not task/model input. Docker mode
+    requires a digest-pinned image; remote mode requires an injected trusted provider.
+    Both modes operate on a task-scoped workspace, and all dynamic loop actions still
+    pass through the injected policy.
     """
     if test_profile not in {"pytest", "unittest", "compileall"}:
         raise EngineeringPipelineCompositionError("test_profile_not_allowlisted")
