@@ -39,6 +39,8 @@ on:
       - "services/director/analysis.py"
       - "tests/test_director_strategic_context.py"
       - "services/director/orchestration/**"
+      - "services/director/supervision/**"
+      - "tests/director/test_supervisory_contracts.py"
       - "core/event_consumer.py"
       - "lifecycle.py"
       - "tests/test_event_consumer_lifecycle_boot.py"
@@ -162,6 +164,7 @@ jobs:
             tests/test_ai_engine_collaboration.py \
             tests/director/test_collaboration_attempt_receipts.py \
             tests/director/test_collaboration_attempt_receipt_migration_contract.py \
+            tests/director/test_supervisory_contracts.py \
             tests/director/test_legacy_collaboration_recovery.py \
             tests/director/test_legacy_collaboration_reconciliation.py \
             tests/test_director_strategic_plan_persistence.py \
