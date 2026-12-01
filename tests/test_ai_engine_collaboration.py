@@ -204,7 +204,7 @@ def test_director_structured_stages_use_gateway_supported_signature():
                 }
             return SimpleNamespace(
                 ok=True, data=data, provider="test-provider", model="test-model",
-                reason=None, finish_reason="stop", request_id="structured-test",
+                reason=None, finish_reason="stop", request_id=correlation_id,
             )
 
     consultations = [
