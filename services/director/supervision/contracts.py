@@ -40,6 +40,8 @@ def _digest(value: str, name: str) -> str:
 def evidence_set_digest(receipt_ids: Sequence[str]) -> str:
     """Stable digest over a sorted, unique set of immutable receipt identities."""
     normalized = tuple(sorted(_required(item, "receipt_id") for item in receipt_ids))
+    if any("\\n" in item or "\\r" in item for item in normalized):
+        raise ValueError("receipt_id_contains_line_break")
     if len(normalized) != len(set(normalized)):
         raise ValueError("duplicate_receipt_id")
     payload = "\n".join(normalized).encode("utf-8")
