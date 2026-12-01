@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Read-only reverified 2026-12-01 against staging HEAD `40268e0d0ac286f634cbda92e507ce09f8deebcb`, current GitHub PR/issue metadata and collaboration source/tests. PR #463 merged malformed-marker fail-closed assessor hardening at this HEAD; PR #443 and #454 are merged documentation/read-only projection slices. Issues #444/#450 remain open and Phase 0 NOT PASSED; PR #449 remains stale/open/draft/non-mergeable. Agent B PR #467 is draft documentation-only and Phase 1 remains blocked. Agent D's D-002 regression matrix is preparation only; no tests were executed by Agent D and no production runtime behavior was exercised.
+- **State confidence:** Read-only reverified 2026-12-01 against staging HEAD `40268e0d0ac286f634cbda92e507ce09f8deebcb`, current GitHub PR/issue metadata and collaboration source/tests. PR #463 merged malformed-marker fail-closed assessor hardening at this HEAD; PR #443 and #454 are merged documentation/read-only projection slices. Issues #444/#450 remain open and Phase 0 NOT PASSED; PR #449 remains stale/open/draft/non-mergeable. Agent B PR #467 is draft documentation-only and Phase 1 remains blocked. Agent D's D-002 regression matrix is in open/draft documentation PR #468; no tests were executed by Agent D and no production runtime behavior was exercised.
 
 ## 2. Current task checklist
 
@@ -272,6 +272,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 **Task:** KDO-P3-D-002 / Issue #459  
 **Branch:** agent-d/phase3-collaboration-regression-matrix-2026-12-01  
+**PR:** [#468](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/468) (open, draft, documentation-only; mergeable at last check)  
 **Staging baseline:** 40268e0d0ac286f634cbda92e507ce09f8deebcb  
 **Status:** IN PROGRESS — source-backed test design complete; test wiring/runtime integration remain gated.
 
