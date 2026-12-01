@@ -100,6 +100,9 @@ class PersistentSupervisorStore:
                 self._store.supabase.table("director_supervisor_cycle_transitions")
                 .select("*")
                 .eq("cycle_id", cycle_id)
+                .eq("supervisor_id", identity.supervisor_id)
+                .eq("scope_type", identity.scope.scope_type.value)
+                .eq("scope_id", identity.scope.scope_id)
                 .order("sequence_number")
                 .limit(50)
             )
@@ -113,6 +116,9 @@ class PersistentSupervisorStore:
                 self._store.supabase.table("director_supervisor_observation_receipts")
                 .select("*")
                 .eq("cycle_id", cycle_id)
+                .eq("supervisor_id", identity.supervisor_id)
+                .eq("scope_type", identity.scope.scope_type.value)
+                .eq("scope_id", identity.scope.scope_id)
                 .order("observed_at", desc=True)
                 .limit(100)
             )
@@ -155,7 +161,10 @@ class PersistentSupervisorStore:
                     "load latest persistent Director supervisor assessment",
                     lambda: assessment_query.execute(),
                 )
-                result["assessment"] = self._payload(assessment_response)
+                assessment = self._payload(assessment_response)
+                if assessment is None:
+                    raise PersistentSupervisorStoreError("supervisor_latest_assessment_reference_missing")
+                result["assessment"] = assessment
         return result
 
     async def reserve_cycle(self, cycle: SupervisoryCycle) -> dict[str, Any]:
@@ -195,6 +204,8 @@ class PersistentSupervisorStore:
             raise ValueError("supervisor_commit_cycle_mismatch")
         if checkpoint.evidence_digest != assessment.evidence_digest:
             raise ValueError("supervisor_commit_evidence_digest_mismatch")
+        if checkpoint.aggregate_version != expected_version + 1:
+            raise ValueError("supervisor_commit_checkpoint_version_mismatch")
         receipt_ids = tuple(sorted(receipt.observation_id for receipt in receipts))
         if receipt_ids != checkpoint.receipt_ids:
             raise ValueError("supervisor_commit_receipt_set_mismatch")
