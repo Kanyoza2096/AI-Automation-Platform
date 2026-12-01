@@ -97,9 +97,16 @@ class TaskWorkspacePackager:
         return False
 
     def _task_root(self, workspace: str | Path) -> Path:
-        candidate_raw = Path(workspace)
-        if candidate_raw.is_symlink():
-            raise WorkspaceBundleError("task_workspace_symlink_forbidden")
+        candidate_raw = Path(os.path.abspath(Path(workspace)))
+        try:
+            relative = candidate_raw.relative_to(self.managed_root)
+        except ValueError as exc:
+            raise WorkspaceBundleError("workspace_outside_managed_root") from exc
+        cursor = self.managed_root
+        for part in relative.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise WorkspaceBundleError("task_workspace_symlink_forbidden")
         candidate = candidate_raw.resolve()
         try:
             candidate.relative_to(self.managed_root)
@@ -123,6 +130,8 @@ class TaskWorkspacePackager:
             with_entries = entries
             for entry in with_entries:
                 relative = PurePosixPath(Path(entry.path).relative_to(root).as_posix())
+                if relative.as_posix() == "KDO_WORKSPACE_MANIFEST.json":
+                    raise WorkspaceBundleError("workspace_reserved_manifest_path")
                 if self._excluded(relative):
                     continue
                 if entry.is_symlink():
