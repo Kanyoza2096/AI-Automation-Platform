@@ -94,8 +94,17 @@ async def reconcile_legacy_collaboration_run(
         "occurred_at": now,
         "engines": [],
     })
+    interruption = summary.get("interruption")
+    if isinstance(interruption, dict):
+        interruption = {
+            **interruption,
+            "classification": "reconciled_from_persisted_results",
+            "reconciled_at": now,
+            "provider_replay": False,
+        }
     reconciled_summary = {
         **summary,
+        **({"interruption": interruption} if isinstance(interruption, dict) else {}),
         "phase": terminal_status,
         "updated_at": now,
         "reconciled_at": now,
