@@ -8,6 +8,10 @@ on:
       - "api/routers/ai_chat.py"
       - "tests/test_ai_chat_action_proposals.py"
       - "tests/test_ai_engine_collaboration.py"
+      - "services/director/legacy_collaboration_recovery.py"
+      - "services/director/legacy_collaboration_reconciliation.py"
+      - "tests/director/test_legacy_collaboration_recovery.py"
+      - "tests/director/test_legacy_collaboration_reconciliation.py"
       - "services/director/core.py"
       - "services/director/health_briefing.py"
       - "services/health_monitor_service.py"
@@ -150,6 +154,8 @@ jobs:
             tests/test_ai_provider_fabric.py \
             tests/test_ai_chat_action_proposals.py \
             tests/test_ai_engine_collaboration.py \
+            tests/director/test_legacy_collaboration_recovery.py \
+            tests/director/test_legacy_collaboration_reconciliation.py \
             tests/test_director_strategic_plan_persistence.py \
             tests/test_director_auth_boundary.py \
             tests/test_director_executive_report_truth.py \
