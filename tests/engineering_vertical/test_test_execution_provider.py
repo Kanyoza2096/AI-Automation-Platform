@@ -98,3 +98,29 @@ def test_result_output_is_bounded():
     }, expected_workspace_sha256=digest, max_output_chars=1000)
     assert len(result.stdout) == 1000
     assert len(result.stderr) == 1000
+
+
+def test_request_rejects_non_allowlisted_test_profile():
+    archive = b"x"
+    with pytest.raises(EngineeringTestProviderError, match="not_allowlisted"):
+        EngineeringTestRequest(
+            workspace_archive=archive,
+            workspace_sha256=hashlib.sha256(archive).hexdigest(),
+            test_profile="pytest -q; curl example.invalid",
+            timeout_seconds=30,
+            cancellation_event=threading.Event(),
+        )
+
+
+def test_malformed_status_type_becomes_unknown():
+    digest = hashlib.sha256(b"workspace").hexdigest()
+    result = normalize_test_provider_result({
+        "status": {"status": "passed"},
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "workspace_sha256": digest,
+        "execution_id": "synthetic-execution-1",
+        "cleanup_confirmed": True,
+    }, expected_workspace_sha256=digest)
+    assert result.status == "unknown"
