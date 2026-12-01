@@ -181,6 +181,7 @@ def assess_legacy_collaboration_run(
         comparison_marker = summary.get("comparison_attempt")
         recommendation_marker = summary.get("recommendation_attempt")
         synthesis_marker = summary.get("synthesis_attempt")
+
         def _stage_correlation_matches(marker: Any, stage_result: Any) -> bool:
             if not isinstance(marker, Mapping) or not isinstance(stage_result, Mapping):
                 return False
@@ -195,7 +196,12 @@ def assess_legacy_collaboration_run(
             }:
                 return False
             diagnostics = stage_result.get("diagnostics")
-            return not isinstance(diagnostics, Mapping) or diagnostics.get("request_id") == correlation_id
+            if diagnostics is None:
+                return True
+            return (
+                isinstance(diagnostics, Mapping)
+                and diagnostics.get("request_id") == correlation_id
+            )
 
         comparison_persisted = (
             _persisted_marker(comparison_marker)
