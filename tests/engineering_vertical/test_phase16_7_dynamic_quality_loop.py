@@ -47,6 +47,22 @@ def test_dynamic_loop_repairs_failed_test_then_requires_independent_verification
     assert len(result.evidence_fingerprint) == 64
 
 
+def test_advisory_remote_pass_is_unknown_and_never_triggers_repair_or_verification():
+    applied = []
+    result = run_dynamic_quality_loop(task=_task(), registry=_registry(),
+        test_runner=lambda i: {"status": "passed", "exit_code": 0,
+                               "workspace_sha256": "a" * 64, "authoritative": False},
+        apply_patch=lambda patch: applied.append(patch) or {"status": "passed"},
+        authorize=_auth, repair_capabilities={"backend"})
+    assert result.status == "execution_unknown"
+    assert result.attempts == 0
+    assert result.test_runs[0]["status"] == "unknown"
+    assert result.test_runs[0]["authoritative"] is False
+    assert not applied
+    assert result.verification is None
+    assert result.release_authorized is False
+
+
 def test_passing_baseline_does_not_apply_patch():
     applied = []
     result = run_dynamic_quality_loop(task=_task(), registry=_registry(),
