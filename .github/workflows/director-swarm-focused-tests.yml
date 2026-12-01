@@ -5,6 +5,7 @@ on:
     paths:
       - "services/director/orchestration/**"
       - "services/director/api.py"
+      - "services/director/core.py"
       - "services/director/proposals.py"
       - "core/event_consumer.py"
       - "services/job_stats_service.py"
@@ -20,6 +21,7 @@ on:
       - "tests/test_director_worker_wave_observability_store.py"
       - "tests/test_director_worker_wave_observability_api.py"
       - "tests/director/test_worker_wave_task_binding_contract.py"
+      - "tests/test_director_mission_graph.py"
       - "migrations/191_director_durable_worker_wave_admission.sql"
       - "migrations/192_director_worker_wave_reconciliation.sql"
       - "migrations/193_director_worker_wave_finish_state_guard.sql"
@@ -69,6 +71,7 @@ jobs:
       - name: Run swarm planning and lifecycle tests
         run: |
           python -m pytest -q tests/director/test_worker_wave_task_binding_contract.py
+          python -m pytest -q tests/test_director_mission_graph.py
           python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py
           python -m pytest -q tests/test_platform_automation_job_diagnostics_adapter.py tests/test_event_consumer_platform_recovery.py
           python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm"
