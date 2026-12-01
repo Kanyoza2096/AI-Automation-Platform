@@ -147,7 +147,7 @@ Read-only health projection:
 
 - Staging baseline inspected: `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70`.
 - Previous D-002 branch head: `05f0e891fa07ac3e78f6b837b88f330d912457ce`, 6 ahead / 7 behind staging. It was not used as the new base.
-- This refreshed matrix and task-register update are documentation-only. **Agent D executed no tests** and did not dispatch or replay any provider work.
+- Refreshed matrix and task-register PR: [#481](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/481), open/draft. This is documentation-only. **Agent D executed no tests** and did not dispatch or replay any provider work.
 - Agent A's PR #475 workflow evidence (361 passed / 4 warnings; connector workflow success) is cited as upstream P0 evidence only, not D's test result.
 - No production DB mutation, migration, provider request/replay, mission admission, Action Kernel call, secret access, flag change, publishing operation or deployment was performed.
 - This document is a source-backed test plan, not evidence that the proposed D-owned regression tests passed.
