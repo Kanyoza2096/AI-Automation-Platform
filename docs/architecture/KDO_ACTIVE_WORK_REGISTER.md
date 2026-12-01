@@ -24,7 +24,8 @@
 | KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, uncertain-dispatch reconciliation and persisted-result recovery | Agent A (also coordinating Director) | [Issue #444](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449) (draft; stale branch, clean staging-based integration required) | IN PROGRESS — NOT PASSED; tests/restart reconciliation/UI consistency not yet evidenced | 2026-11-30 |
 | KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) | BLOCKED — Phase 0 gate not passed | 2026-11-29 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
-| KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Agent D (ChatGPT) | `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | IN PROGRESS — source audit refreshed; implementation blocked by P0/P1 readiness | 2026-11-30 |
+| KDO-P3-001 | P3 / Phase 3 | Complete the source-backed engine/agent collaboration assessment | Agent D (ChatGPT) | `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | MERGED — assessment documentation only; no runtime implementation or Phase 3 acceptance | 2026-12-01 |
+| KDO-P3-D-002 | P3 / Phase 3 | Prepare the source-backed collaboration regression test matrix | Agent D (ChatGPT) | `agent-d/phase3-collaboration-regression-matrix-2026-12-01` / [PR #468](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/468) / [Issue #459](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/459) | IN PROGRESS — documentation PR open/draft; wiring gated by P0/P1 and B/C interface agreement | 2026-12-01 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 
 ## 2A. Permanent architecture and coordination
@@ -70,7 +71,7 @@ Every agent must read the permanent constitution and four coordination documents
 - **Priority / roadmap phase:** P3 / Phase 3.
 - **Owner / agent:** Agent D (ChatGPT); single owner for collaboration-flow behavior and its integration tests.
 - **Created / last updated:** 2026-11-28 / 2026-11-30.
-- **Status:** IN PROGRESS — source-backed capability/gap matrix and end-to-end path trace refreshed against current staging. **Phase 3 remains NOT ESTABLISHED.** No runtime implementation or test execution is claimed. Implementation remains gated by Phase 0 and the shared Phase 1/4 interfaces.
+- **Status:** MERGED — source-backed capability/gap matrix and end-to-end path trace registered by PR #443 on 2026-11-30. Assessment only; **Phase 3 remains NOT ESTABLISHED** and no runtime implementation or test execution is claimed.
 - **Branch / PR:** `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443).
 - **Verified source baseline:** staging HEAD `9cdd5856ece9564e8353119726d21564242ec405` (2026-11-30). This includes Agent A's schema-safe interruption correction (#455, merge commit `26e685b24b7fa83bab3a5a3b1ba148178f981401`) and Agent B's Phase 1 ownership-documentation merge (#441, merge commit `9cdd5856ece9564e8353119726d21564242ec405`).
 - **Objective:** make Director-led engine collaboration produce useful, bounded, attributed findings through existing KDO paths without rebuilding AI Brain, Director, Swarm Runtime, a message bus, mission store or event journal.
@@ -254,6 +255,20 @@ After Agent A evidences Phase 0 PASSED (or the project owner formally changes th
 **Validation/safety:** source, tests, migrations, GitHub metadata and Render state were inspected. No tests were executed by Agent B. No runtime code, migrations, production data, secrets, feature flags, service configuration, publishing, deployment or merge changed. Phase 1 remains BLOCKED by Phase 0.
 
 **Next:** Agent A to evidence the full Phase 0 closure checklist or obtain formal owner-approved change control. Agent B then implements request-scoped hydration, fail-closed dependency persistence, the agreed native dependency-readiness contract and the coordinated reconciliation entry point. Coordinate recovery policy with Agent C (#446), collaboration interfaces with Agent D, and approval/admission policy with Agent E.
+
+### KDO-P3-D-002 — Agent D: Collaboration Regression Matrix
+- **Priority / roadmap phase:** P3 / Phase 3.
+- **Owner / agent:** Agent D (ChatGPT); collaboration-flow test boundary.
+- **Created / last updated:** 2026-12-01 / 2026-12-01.
+- **Status:** IN PROGRESS — source-backed regression matrix prepared. Test wiring and durable runtime integration remain gated by Phase 0/1 and Agent B/C interface agreement.
+- **Branch / PR / issue:** agent-d/phase3-collaboration-regression-matrix-2026-12-01 / [PR #468](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/468) (open, draft, documentation-only) / [Issue #459](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/459).
+- **Verified staging baseline:** 40268e0d0ac286f634cbda92e507ce09f8deebcb (2026-12-01).
+- **Deliverable:** [KDO Phase 3 Collaboration Regression Matrix](KDO_PHASE3_COLLABORATION_REGRESSION_MATRIX.md), with legacy and durable path traces, 20 regression assertions, exact source/test references, PR/dependency review and owner boundaries.
+- **Current findings:** legacy collaboration has a bounded one-pass ring, evidence-filtered structured comparison and explicit no-authority recommendation flags. Run ID is persisted in attempt IDs but is not passed as provider correlation_id on current staging; PR #449's proposed propagation is unmerged. Durable mission has a tested happy-path question/answer flow, but duplicate replay, >500-event lookup, answer-timeout reconciliation, evidence-backed disagreement and public handoff lifecycle remain gaps.
+- **Test inventory:** source/test definitions inspected only. Agent D executed no tests. PR #460 proposes strict-xfail markers for two collaboration tests whose expectations drift from current staging; these must be reconciled to actual semantics rather than counted as passing.
+- **Dependencies:** Agent A retains P0 dispatch/reconciliation and legacy correlation; Agent B retains mission runtime/store/replay/event lookup; Agent C retains timeout/recovery classifications and retry-safety; Agent E retains governance/approval. No shared contract or runtime source changed.
+- **Safety:** fake-only future tests; no provider calls, replay, mission admission, Action Kernel, production data/secrets, publishing, flags, deployment or external account actions.
+- **Next:** once P0/P1 readiness and B/C interface agreement are evidenced, wire the legacy multi-engine/follow-up/evidence/advisory tests, then durable message tests against the agreed contract.
 
 ## 4. New task template
 
