@@ -1147,7 +1147,7 @@ async def ai_chat(
         if not run_id or len(run_id) > 64:
             raise HTTPException(status_code=422, detail="A valid collaboration_id is required")
         result = await _db_call(lambda: db.table("director_collaboration_runs")
-            .select("id,workspace_id,status,consultations,synthesis,evidence_summary,started_at,completed_at")
+            .select("id,workspace_id,requested_engines,status,consultations,synthesis,evidence_summary,started_at,completed_at")
             .eq("id", run_id)
             .eq("workspace_id", workspace_id)
             .limit(1)
