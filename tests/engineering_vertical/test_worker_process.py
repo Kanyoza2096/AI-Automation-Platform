@@ -121,3 +121,35 @@ def test_remote_runtime_mode_without_opt_in_fails_before_database_import(monkeyp
     monkeypatch.setattr(process, "_load_factory", lambda spec: lambda **kwargs: {})
     with pytest.raises(RuntimeError, match="worker_test_execution_mode_not_authorized"):
         process.run_worker(env)
+
+
+def test_render_process_main_stays_inert_until_shutdown_when_disabled(monkeypatch, caplog):
+    import logging
+    import services.kdo_engineering_worker_process as process
+
+    class FakeEvent:
+        waited = False
+
+        def wait(self):
+            self.waited = True
+
+    event = FakeEvent()
+    monkeypatch.setattr(process.threading, "Event", lambda: event)
+    monkeypatch.setattr(process.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(
+        process.ProductionWorkerConfig,
+        "from_env",
+        classmethod(lambda cls: __import__(
+            "services.kdo_engineering_worker_bootstrap",
+            fromlist=["ProductionWorkerConfig"],
+        ).ProductionWorkerConfig(
+            enabled=False, database_url="", worker_id="", tenant_id="",
+            workspace_id="", actor_id="",
+        )),
+    )
+
+    with caplog.at_level(logging.INFO):
+        assert process.main() is None
+
+    assert event.waited is True
+    assert "Engineering worker is disabled; waiting without polling." in caplog.text
