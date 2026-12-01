@@ -23,14 +23,18 @@ class WorkspaceBundleError(RuntimeError):
 _DEFAULT_EXCLUDED_DIRS = frozenset({
     ".git", ".hg", ".svn", ".venv", "venv", "node_modules",
     "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-    ".tox", ".idea", ".vscode", ".aws", ".ssh", ".kube",
+    ".tox", ".idea", ".vscode", ".aws", ".ssh", ".kube", ".docker",
+    ".azure", ".gcloud", ".terraform", ".pulumi", ".vault", ".secrets",
 })
 _DEFAULT_EXCLUDED_NAMES = frozenset({
-    ".env", ".netrc", ".npmrc", ".pypirc", "credentials",
-    "credentials.json", "secrets.json", "service-account.json",
-    "id_rsa", "id_ed25519",
+    ".env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+    ".dockercfg", "credentials", "credentials.json", "secrets.json",
+    "service-account.json", "azureauth.json", "gcloud.json",
+    "terraform.tfstate", "terraform.tfstate.backup", "id_rsa", "id_ed25519",
 })
-_DEFAULT_EXCLUDED_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+_DEFAULT_EXCLUDED_SUFFIXES = (
+    ".pem", ".key", ".p12", ".pfx", ".keystore", ".tfstate", ".tfstate.backup",
+)
 
 
 @dataclass(frozen=True)
