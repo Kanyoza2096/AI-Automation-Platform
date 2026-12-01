@@ -374,10 +374,13 @@ def test_running_run_with_persisted_unavailable_structured_stage_is_recoverable_
     assert result["safe_to_replay"] is False
 
 
-def test_running_run_with_correlation_mismatch_is_not_recoverable():
+def test_running_run_with_provider_request_id_mismatch_is_not_recoverable():
     row = _recoverable_run()
-    row["consultations"][0]["gateway_correlation_id"] = "different-attempt"
-    result = assess_legacy_collaboration_run(row, workspace_id="ws-a")
+    receipts = _attempt_receipts(row)
+    row["consultations"][0]["gateway_correlation_id"] = "different-provider-request"
+    result = assess_legacy_collaboration_run(
+        row, workspace_id="ws-a", attempt_receipts=receipts
+    )
     assert result["classification"] == "outcome_unknown"
     assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
 
