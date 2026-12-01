@@ -140,6 +140,52 @@ class SupervisoryCycle:
             object.__setattr__(self, "reason_code", _required(self.reason_code, "reason_code", limit=120))
 
 
+
+@dataclass(frozen=True)
+class CycleTransition:
+    """Append-only lifecycle fact; terminal states cannot be rewritten."""
+
+    transition_id: str
+    cycle_id: str
+    scope: SupervisorScope
+    sequence_number: int
+    from_status: CycleStatus | None
+    to_status: CycleStatus
+    actor_type: str
+    actor_id: str
+    occurred_at: datetime
+    reason_code: str | None = None
+    reconciliation_evidence_refs: tuple[str, ...] = ()
+
+    _ALLOWED = {
+        None: {CycleStatus.RESERVED},
+        CycleStatus.RESERVED: {CycleStatus.RUNNING, CycleStatus.FAILED},
+        CycleStatus.RUNNING: {CycleStatus.COMMITTED, CycleStatus.OUTCOME_UNKNOWN, CycleStatus.FAILED},
+        CycleStatus.OUTCOME_UNKNOWN: {CycleStatus.COMMITTED, CycleStatus.FAILED},
+        CycleStatus.COMMITTED: set(),
+        CycleStatus.FAILED: set(),
+    }
+
+    def __post_init__(self) -> None:
+        for name in ("transition_id", "cycle_id", "actor_type", "actor_id"):
+            object.__setattr__(self, name, _required(getattr(self, name), name))
+        if not isinstance(self.scope, SupervisorScope):
+            raise ValueError("transition_scope_required")
+        if self.to_status not in self._ALLOWED.get(self.from_status, set()):
+            raise ValueError("cycle_transition_not_allowed")
+        if isinstance(self.sequence_number, bool) or not isinstance(self.sequence_number, int) or self.sequence_number < 1:
+            raise ValueError("transition_sequence_invalid")
+        _aware(self.occurred_at, "transition_occurred_at")
+        refs = tuple(_required(item, "reconciliation_evidence_ref", limit=512) for item in self.reconciliation_evidence_refs)
+        if len(refs) != len(set(refs)):
+            raise ValueError("duplicate_reconciliation_evidence_ref")
+        object.__setattr__(self, "reconciliation_evidence_refs", refs)
+        if self.from_status is CycleStatus.OUTCOME_UNKNOWN and self.to_status is CycleStatus.COMMITTED and not refs:
+            raise ValueError("unknown_cycle_commit_requires_reconciliation_evidence")
+        if self.reason_code is not None:
+            object.__setattr__(self, "reason_code", _required(self.reason_code, "reason_code", limit=120))
+
+
 @dataclass(frozen=True)
 class ObservationReceipt:
     observation_id: str
