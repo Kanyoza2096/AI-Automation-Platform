@@ -393,3 +393,17 @@ A retry of a database commit may return the already committed result only when c
 7. Only after P0/P1/P4/P6 acceptance and schema-owner approval consider production migration and controlled activation.
 
 **Explicit deferral:** lease ownership, fencing tokens, cross-instance scheduling and global concurrency belong to Session 6. This schema must leave room for those fields but must not claim multi-instance safety before that session is implemented and tested.
+
+
+## 15. Current-staging name-collision preflight (source-only)
+
+A source-only preflight fetched and inspected 18 current-staging Director/platform migrations spanning `153` through `196`, including mission admissions, strategic plans, mission runtime/journal, platform snapshots, state-scope classification, collaboration runs, worker-wave persistence/reconciliation, and the new collaboration attempt receipt ledger.
+
+No exact occurrence of the proposed relation names was found:
+- `director_supervisor_states`
+- `director_supervisor_cycles`
+- `director_supervisor_observation_receipts`
+- `director_supervisor_checkpoints`
+- `director_supervisor_assessments`
+
+This is a migration-source name-collision check only. It is **not** proof that the names are absent from every historical migration, the live database catalog, another branch, or a manually-created object. Before implementation, repeat the check against the complete current migration set and the target database catalog, then reconcile with schema ownership and migration numbering.
