@@ -16,6 +16,9 @@ class EngineeringTestProviderError(RuntimeError):
     """A remote test provider failed a required contract check."""
 
 
+_ALLOWED_TEST_PROFILES = frozenset({"pytest", "unittest", "compileall"})
+
+
 @dataclass(frozen=True)
 class EngineeringTestRequest:
     """Only a bounded task-scoped archive and host-selected test profile cross the boundary."""
@@ -32,8 +35,8 @@ class EngineeringTestRequest:
         digest = hashlib.sha256(self.workspace_archive).hexdigest()
         if not isinstance(self.workspace_sha256, str) or digest != self.workspace_sha256:
             raise EngineeringTestProviderError("workspace_archive_digest_mismatch")
-        if not isinstance(self.test_profile, str) or not self.test_profile.strip():
-            raise EngineeringTestProviderError("host_selected_test_profile_required")
+        if not isinstance(self.test_profile, str) or self.test_profile not in _ALLOWED_TEST_PROFILES:
+            raise EngineeringTestProviderError("host_selected_test_profile_not_allowlisted")
         if (isinstance(self.timeout_seconds, bool) or not isinstance(self.timeout_seconds, int)
                 or not 1 <= self.timeout_seconds <= 300):
             raise EngineeringTestProviderError("test_timeout_out_of_range")
@@ -90,7 +93,7 @@ def normalize_test_provider_result(
     if not isinstance(value, Mapping):
         raise EngineeringTestProviderError("provider_result_mapping_required")
     status = value.get("status")
-    if status not in {"passed", "failed", "timed_out", "cancelled", "unknown"}:
+    if not isinstance(status, str) or status not in {"passed", "failed", "timed_out", "cancelled", "unknown"}:
         status = "unknown"
     exit_code = value.get("exit_code")
     if isinstance(exit_code, bool) or (exit_code is not None and not isinstance(exit_code, int)):
@@ -98,7 +101,9 @@ def normalize_test_provider_result(
         status = "unknown"
     if status == "passed" and exit_code != 0:
         status = "unknown"
-    if status in {"failed", "timed_out", "cancelled"} and exit_code == 0:
+    if status == "failed" and (exit_code is None or exit_code == 0):
+        status = "unknown"
+    if status in {"timed_out", "cancelled"} and exit_code == 0:
         status = "unknown"
     digest = value.get("workspace_sha256")
     if not isinstance(digest, str) or digest != expected_workspace_sha256:
