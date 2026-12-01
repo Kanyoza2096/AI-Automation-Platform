@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
+from uuid import uuid4
 
 from services.director.legacy_collaboration_recovery import assess_legacy_collaboration_run
 
@@ -75,11 +76,30 @@ async def reconcile_legacy_collaboration_run(
         )
 
     now = datetime.now(timezone.utc).isoformat()
+    progress_events = summary.get("progress_events")
+    progress_events = list(progress_events) if isinstance(progress_events, list) else []
+    last_sequence = (
+        progress_events[-1].get("sequence", 0)
+        if progress_events and isinstance(progress_events[-1], dict)
+        else len(progress_events)
+    )
+    try:
+        next_sequence = int(last_sequence) + 1
+    except (TypeError, ValueError):
+        next_sequence = len(progress_events) + 1
+    progress_events.append({
+        "event_id": str(uuid4()),
+        "sequence": next_sequence,
+        "phase": f"reconciled_{terminal_status}",
+        "occurred_at": now,
+        "engines": [],
+    })
     reconciled_summary = {
         **summary,
         "phase": terminal_status,
         "updated_at": now,
         "reconciled_at": now,
+        "progress_events": progress_events[-250:],
         "reconciliation": {
             "action": "finalize_persisted_result",
             "source": "durable_attempt_and_synthesis_records",
