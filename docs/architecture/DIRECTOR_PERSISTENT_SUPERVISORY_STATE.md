@@ -407,3 +407,58 @@ No exact occurrence of the proposed relation names was found:
 - `director_supervisor_assessments`
 
 This is a migration-source name-collision check only. It is **not** proof that the names are absent from every historical migration, the live database catalog, another branch, or a manually-created object. Before implementation, repeat the check against the complete current migration set and the target database catalog, then reconcile with schema ownership and migration numbering.
+
+
+## 16. Current-staging runtime integration map (source reviewed)
+
+This section records the actual composition found in current staging. It supersedes any simplifying assumption that KDO has only one existing loop.
+
+### 16.1 Existing lifecycle owners
+
+- `lifecycle._boot_director()` creates the canonical Director with the service-role Supabase client, discovers engine observers, wires the evidence-only website event adapter, starts Director, registers shutdown and health hooks, and binds capabilities.
+- `Director.start()` owns a `director-loop` task and an `director-events` drain task. Its main loop runs observer collection, periodic planning, due-task execution, mission-approval journal reconciliation when enabled, detector scheduling and briefings. Its startup task restores bounded decision/task state and performs initial observation/planning.
+- `lifecycle._boot_autonomous_loop()` separately initializes the organism-wide `AutonomousLoop` with the same Director reference, UnifiedEventBus, Meta Engine and Condition Engine, then installs the workforce bridge and shutdown/health hooks. The AutonomousLoop has its own OODA task and adaptive cadence.
+- Meta Engine monitoring is also started by lifecycle after service registration. These are existing distinct responsibilities, not a reason to add another ambient scheduler.
+
+**Integration decision:** Persistent Director must not create a third perpetual loop. Its bounded `run_cycle()` should be invoked by the existing Director lifecycle at a controlled point in the existing Director main loop, after canonical observation collection and before any optional advisory context is consumed. It must not call `_build_plan_async`, `_execute_due_async`, mission admission, worker-wave dispatch or external adapters itself. Its first release writes/readies an advisory assessment only; any later planning consumption requires a separately reviewed explicit interface.
+
+### 16.2 Canonical source adapters and ownership
+
+| Existing source | Current owner/API | Permitted supervisor use | Boundary |
+|---|---|---|---|
+| Platform readiness | `PlatformStateReader.get_snapshot()` → `PlatformStateStore.load(platform, platform)` | Read one canonical revision and derive platform observations | Health Monitor's publisher accepts platform/platform only; `platform.state.updated` is a revision notification after CAS, not producer authentication |
+| Director observers | `Director._observe_async()`, observer registry and bounded in-process observations | Capture the exact observation batch and its freshness/identity metadata | Do not assume in-process `Director.observations` alone is a durable receipt |
+| Meta Engine observations | `services.director.observation_bridge` / `meta_engine.observations/v1` | Read-only coverage and health evidence with explicit incomplete/unavailable states | Independence is not established merely because an observer is registered |
+| Workspace mission state | `MissionRuntimeStore.get_mission()` and exact scoped mission journal reads | Reference exact mission version/events as evidence | Event reads cap at 500; truncation means history incomplete, not healthy |
+| Collaboration provider results | `director_collaboration_attempt_receipts` via the existing recovery read path | Reference receipt IDs and verified result fingerprints as evidence | Provider-attempt ledger is not the supervisor cycle ledger; never replay providers to fill gaps |
+
+The platform reader is explicitly platform-scoped. Workspace supervisor cycles must obtain workspace identity from the authenticated Director request/runtime context and use exact workspace-scoped mission/evidence reads. They must never relabel a platform snapshot as a workspace observation or trust workspace IDs supplied only by model output or event payload.
+
+### 16.3 Persistence integration
+
+- Keep `platform_state_snapshots` as the canonical readiness projection. Do not extend its JSON payload to hold supervisory cycles, assessments or checkpoints.
+- Keep `director_missions` / `director_mission_events` as the mission aggregate and append-only mission journal. A supervisor cycle is not a mission.
+- Keep `director_collaboration_runs` and `director_collaboration_attempt_receipts` in their existing collaboration/provider-attempt ownership.
+- The proposed `director_supervisor_*` relations and RPCs are a separate persistence boundary. They are not yet implemented.
+- Use the typed pure contracts in `services/director/supervision/contracts.py` as the in-process validation model. They intentionally do not perform I/O and cannot claim persistence.
+- Repository/RPC construction must use the canonical service-role client and narrow RPCs. If durable DB access is unavailable or Director is using its in-memory fallback store, supervisor persistence must report unavailable and remain inactive; it must never silently downgrade to process memory and label itself persistent.
+
+### 16.4 First safe call point and lifecycle
+
+The first candidate call point is the existing `Director._main_loop()` after `await self._observe_async()`. A future coordinator may:
+1. Snapshot the just-completed observation batch with source identities and freshness.
+2. Load canonical platform state and any explicitly selected workspace/mission evidence using bounded, exact-scope readers.
+3. Build immutable receipt and assessment objects; preserve unknown, unavailable, stale, partial and disagreement states.
+4. Commit one supervisor cycle/checkpoint through one CAS-protected database transaction.
+5. Publish only a best-effort revision notification after commit, or let readers poll/reload by aggregate version.
+6. Return to the existing Director loop without invoking task execution or changing governance state.
+
+Shutdown must stop accepting new cycles, allow the current database transaction to finish within a bounded timeout, and leave interrupted nonterminal cycles recoverable as `outcome_unknown`. A later restart reads the canonical aggregate and does not repeat external provider or engine calls.
+
+### 16.5 API/read-model integration
+
+Add read-only endpoints to the existing authenticated Director API only after persistence contracts and scope checks are implemented. Workspace requests derive scope from trusted request context; platform reads require existing platform-operator authorization. Return aggregate version, checkpoint reference, last cycle status, source freshness/completeness, unknowns/disagreements and recommendation references. An unavailable or failed read must return an explicit unavailable/error response, never an empty healthy state.
+
+### 16.6 Current implementation increment
+
+The current PR adds only immutable typed contracts and pure tests. It does not attach a coordinator to `Director._main_loop()`, register a service, add API routes, or enable a runtime flag. Those are deliberately deferred until the schema/RPC migration, adversarial scope/CAS tests, P0/P1/P4/P6 gates and specialist review are accepted.
