@@ -104,6 +104,15 @@ def test_director_collaboration_runs_read_only_consults_then_synthesis(monkeypat
     assert calls[0][1]["caller"] == "ai_chat"
     assert calls[1][1]["caller"] == "ai_chat"
     assert calls[2][1]["caller"] == "ai_chat"
+    assert [item[1]["correlation_id"] for item in calls] == [
+        "run-123:consultation:guardian",
+        "run-123:consultation:ai_brain",
+        "run-123:followup-question:guardian:ai_brain",
+        "run-123:followup-answer:guardian:ai_brain",
+        "run-123:followup-question:ai_brain:guardian",
+        "run-123:followup-answer:ai_brain:guardian",
+        "run-123:final-synthesis",
+    ]
     assert "Guardian consultation" in reply
     assert "Ai Brain consultation" in reply
     assert "advisory from ai_chat" in reply
@@ -113,7 +122,7 @@ def test_director_collaboration_runs_read_only_consults_then_synthesis(monkeypat
     assert [item["engine"] for item in consultations] == ["guardian", "ai_brain"]
     assert all(item["status"] == "completed" for item in consultations)
     assert result.provider == "test-provider"
-    assert db.evidence_summary["phase"] == "synthesizing"
+    assert db.evidence_summary["phase"] == "final_synthesis_result_persisted"
     assert len(db.evidence_summary["progress_events"]) >= 5
     assert db.evidence_summary["progress_events"][-1]["engines"][0]["engine"] == "guardian"
     assert comparison["status"] == "unavailable"
@@ -148,16 +157,20 @@ def test_collaboration_unavailable_consultation_is_not_a_negative_finding(monkey
             FakeGateway(), db, "workspace-a", "Check security posture", ["guardian"], "run-456"
         )
     )
-    assert consultations[0]["status"] == "unavailable"
+    assert consultations[0]["status"] == "outcome_unknown"
     assert "not treated as a negative finding" in reply
 
 
 def test_director_structured_stages_use_gateway_supported_signature():
     class StrictStructuredGateway:
+        def __init__(self):
+            self.correlations = []
+
         async def complete_async_structured(
             self, prompt, *, schema_hint, workspace_id, temperature,
-            max_tokens, required_keys, caller, response_schema,
+            max_tokens, required_keys, caller, response_schema, correlation_id=None,
         ):
+            self.correlations.append(correlation_id)
             assert workspace_id == "workspace-a"
             assert caller == "director"
             assert response_schema["type"] == "object"
@@ -199,22 +212,25 @@ def test_director_structured_stages_use_gateway_supported_signature():
     gateway = StrictStructuredGateway()
 
     comparison = asyncio.run(ai_chat._compare_engine_evidence(
-        gateway, "workspace-a", "Assess readiness", consultations
+        gateway, "workspace-a", "Assess readiness", consultations,
+        correlation_id="run-structured:comparison",
     ))
     recommendation = asyncio.run(ai_chat._build_director_recommendation(
-        gateway, "workspace-a", "Assess readiness", consultations, comparison
+        gateway, "workspace-a", "Assess readiness", consultations, comparison,
+        correlation_id="run-structured:recommendation",
     ))
 
     assert comparison["status"] == "available"
     assert recommendation["status"] == "available"
     assert recommendation["authority"] == "none"
+    assert gateway.correlations == ["run-structured:comparison", "run-structured:recommendation"]
 
 
 def test_empty_successful_sources_are_valid_evidence_references():
     class EmptyEvidenceGateway:
         async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
                                            temperature, max_tokens, required_keys,
-                                           caller, response_schema):
+                                           caller, response_schema, correlation_id=None):
             if "agreements" in required_keys:
                 assert '"ai_brain:workforce_events"' in prompt
                 data = {"agreements": [], "disagreements": [], "unresolved_questions": [], "limitations": []}
@@ -244,7 +260,7 @@ def test_structured_stage_recovery_retries_once_and_requires_complete_keys():
             self.calls = 0
         async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
                                            temperature, max_tokens, required_keys,
-                                           caller, response_schema):
+                                           caller, response_schema, correlation_id=None):
             self.calls += 1
             return SimpleNamespace(ok=True, data={key: [] for key in required_keys}, provider="test", model="recovered")
     gateway = RecoveryGateway()
@@ -281,7 +297,7 @@ def test_structured_recovery_rejects_wrong_typed_required_fields():
     class WrongTypeRecoveryGateway:
         async def complete_async_structured(self, prompt, *, schema_hint, workspace_id,
                                            temperature, max_tokens, required_keys,
-                                           caller, response_schema):
+                                           caller, response_schema, correlation_id=None):
             return SimpleNamespace(ok=True, data={key: "not-an-array" for key in required_keys},
                                    provider="test", model="invalid")
     schema = {"type": "object", "required": ["risks"],

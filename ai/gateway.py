@@ -184,6 +184,15 @@ def _caller_allowed(caller: str) -> bool:
     return False
 
 
+def _bounded_correlation_id(value: Optional[str]) -> str:
+    """Keep internal correlation metadata bounded and safe for structured logs."""
+    if isinstance(value, str) and 1 <= len(value) <= 128 and all(
+        char.isascii() and (char.isalnum() or char in "._:-") for char in value
+    ):
+        return value
+    return uuid.uuid4().hex[:16]
+
+
 class _Circuit:
     """Simple per-provider circuit breaker."""
 
@@ -621,9 +630,10 @@ class LLMGateway:
         workspace_id: str,
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         start = time.monotonic()
-        correlation_id = uuid.uuid4().hex[:16]
+        correlation_id = _bounded_correlation_id(correlation_id)
 
         try:
             from services.connectors.ai_registry import create_ai_provider_adapter
@@ -668,6 +678,10 @@ class LLMGateway:
             provider_name = route.provider
             selected_model = route.model
             attempted.append(f"{provider_name}:{selected_model}")
+            logger.info(
+                "AI fabric: provider attempt correlation_id=%s capability=%s provider=%s model=%s",
+                correlation_id, capability, provider_name, selected_model,
+            )
 
             if provider_name == "cloudflare_ai":
                 kwargs = self._cf_kwargs(selected_model)
@@ -724,8 +738,8 @@ class LLMGateway:
                 )
                 logger.warning(
                     "AI fabric: adapter init failed for %s "
-                    "(capability=%s model=%s error=%s: %s)",
-                    provider_name, capability, selected_model,
+                    "(correlation_id=%s capability=%s model=%s error=%s: %s)",
+                    provider_name, correlation_id, capability, selected_model,
                     type(exc).__name__, str(exc)[:300],
                 )
                 continue
@@ -771,8 +785,8 @@ class LLMGateway:
                     )
                     logger.warning(
                         "AI fabric: adapter call raised for %s "
-                        "(capability=%s model=%s error=%s: %s)",
-                        provider_name, capability, selected_model,
+                        "(correlation_id=%s capability=%s model=%s error=%s: %s)",
+                        provider_name, correlation_id, capability, selected_model,
                         type(inner_exc).__name__, str(inner_exc)[:300],
                     )
                     try:
@@ -790,8 +804,8 @@ class LLMGateway:
                 )
                 logger.warning(
                     "AI fabric: adapter call raised for %s "
-                    "(capability=%s model=%s error=%s: %s)",
-                    provider_name, capability, selected_model,
+                    "(correlation_id=%s capability=%s model=%s error=%s: %s)",
+                    provider_name, correlation_id, capability, selected_model,
                     type(exc).__name__, str(exc)[:300],
                 )
                 try:
@@ -829,8 +843,8 @@ class LLMGateway:
                     last_error = "structured_output_truncated"
                     logger.warning(
                         "AI fabric: %s returned truncated structured output "
-                        "(model=%s finish_reason=%s) — trying next route",
-                        provider_name, selected_model, finish_reason,
+                        "(correlation_id=%s model=%s finish_reason=%s) — trying next route",
+                        provider_name, correlation_id, selected_model, finish_reason,
                     )
                     continue
 
@@ -849,8 +863,8 @@ class LLMGateway:
                         )
                         logger.warning(
                             "AI fabric: %s returned invalid structured shape "
-                            "(model=%s reason=%s) — trying next route",
-                            provider_name, selected_model, last_error,
+                            "(correlation_id=%s model=%s reason=%s) — trying next route",
+                            provider_name, correlation_id, selected_model, last_error,
                         )
                         continue
 
@@ -858,16 +872,16 @@ class LLMGateway:
                 if len(attempted) > 1:
                     logger.warning(
                         "AI fabric: %s succeeded model=%s latency_ms=%.0f "
-                        "capability=%s finish_reason=%s attempted=%s "
+                        "correlation_id=%s capability=%s finish_reason=%s attempted=%s "
                         "(fell through from earlier failed route(s))",
-                        receipt.provider, receipt.model, latency, capability,
+                        receipt.provider, receipt.model, latency, correlation_id, capability,
                         finish_reason or "unknown", attempted,
                     )
                 else:
                     logger.info(
                         "AI fabric: %s succeeded model=%s latency_ms=%.0f "
-                        "capability=%s finish_reason=%s attempted=%s",
-                        receipt.provider, receipt.model, latency, capability,
+                        "correlation_id=%s capability=%s finish_reason=%s attempted=%s",
+                        receipt.provider, receipt.model, latency, correlation_id, capability,
                         finish_reason or "unknown", attempted,
                     )
                 return IntelligenceResult(
@@ -890,18 +904,18 @@ class LLMGateway:
             last_error = receipt_error or f"{provider_name}_status:{status}"
             logger.warning(
                 "AI fabric: %s did not succeed "
-                "(capability=%s model=%s status=%s finish_reason=%s "
+                "(correlation_id=%s capability=%s model=%s status=%s finish_reason=%s "
                 "error=%s) — trying next route",
-                provider_name, capability, selected_model,
+                provider_name, correlation_id, capability, selected_model,
                 status, finish_reason or "unknown",
                 str(last_error)[:300],
             )
 
         latency = (time.monotonic() - start) * 1000
         logger.error(
-            "AI fabric: ALL routes failed capability=%s attempted=%s "
+            "AI fabric: ALL routes failed correlation_id=%s capability=%s attempted=%s "
             "last_error=%s",
-            capability, attempted, last_error,
+            correlation_id, capability, attempted, last_error,
         )
         return IntelligenceResult(
             ok=False,
@@ -1140,6 +1154,7 @@ class LLMGateway:
         caller: str = "unknown",
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         """
         Synchronous completion. Never raises for provider failure.
@@ -1225,6 +1240,7 @@ class LLMGateway:
                 workspace_id=workspace_id,
                 response_schema=response_schema,
                 required_keys=required_keys,
+                correlation_id=correlation_id,
             )
         else:
             result = self._call_orchestrator(
@@ -1265,6 +1281,7 @@ class LLMGateway:
         required_keys: Optional[List[str]] = None,
         caller: str = "unknown",
         response_schema: Optional[Dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
     ) -> IntelligenceResult:
         """
         Request structured JSON. Critical engines should use this, not free prose.
@@ -1302,6 +1319,7 @@ class LLMGateway:
             caller=caller,
             response_schema=response_schema,
             required_keys=required_keys,
+            correlation_id=correlation_id,
         )
         if not result.ok:
             return result

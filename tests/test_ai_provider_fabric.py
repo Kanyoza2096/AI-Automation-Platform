@@ -310,11 +310,10 @@ def test_llm_gateway_rejects_structured_output_truncated_at_token_limit(monkeypa
     assert result.finish_reason == "length"
 
 
-def test_structured_json_prefers_flash_lite_then_gemma_then_cloudflare_fallback():
+def test_structured_json_prefers_openrouter_free_then_cloudflare_fallback():
     routes = select_ai_route("structured_json")
     assert [(route.provider, route.model) for route in routes] == [
-        ("gemini", "gemini-3.5-flash-lite"),
-        ("gemini", "gemma-4-31b-it"),
+        ("openrouter", "openrouter/free"),
         ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
     ]
 
@@ -1000,7 +999,10 @@ def test_llm_gateway_dispatches_openrouter_route(monkeypatch):
 
     gateway = LLMGateway()
     assert gateway._ai_fabric_configured() is True
-    result = gateway.complete("Write a short caption", caller="content", capability="content_generation")
+    result = gateway.complete(
+        "Write a short caption", caller="content", capability="content_generation",
+        correlation_id="run-123:consultation:guardian",
+    )
 
     assert result.ok is True
     assert result.provider == "openrouter"
@@ -1012,6 +1014,8 @@ def test_llm_gateway_dispatches_openrouter_route(monkeypatch):
         "timeout": 18.0,
     }
     assert observed["analyze"]["model"] == "openrouter/free"
+    assert observed["analyze"]["correlation_id"] == "run-123:consultation:guardian"
+    assert result.request_id == "run-123:consultation:guardian"
 
 
 def test_llm_gateway_skips_openrouter_without_key_and_uses_fallback(monkeypatch):
