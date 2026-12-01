@@ -49,6 +49,84 @@ class PersistentSupervisorStore:
             "p_workspace_id": scope.workspace_id,
         }
 
+    async def load_state(self, identity: SupervisorIdentity) -> dict[str, Any] | None:
+        """Load the exact supervisor partition and its latest durable evidence.
+
+        None means no aggregate has been initialized. A failed database read
+        raises PersistentSupervisorStoreError and is never represented as empty.
+        """
+        params = self._scope(identity)
+        query = (
+            self._store.supabase.table("director_supervisors")
+            .select("*")
+            .eq("supervisor_id", params["p_supervisor_id"])
+            .eq("scope_type", params["p_scope_type"])
+            .eq("scope_id", params["p_scope_id"])
+            .limit(1)
+        )
+        response = await self._execute(
+            "load persistent Director supervisor aggregate",
+            lambda: query.execute(),
+        )
+        aggregate = self._payload(response)
+        if aggregate is None:
+            data = getattr(response, "data", None)
+            if isinstance(data, list) and not data:
+                return None
+            raise PersistentSupervisorStoreError("supervisor_aggregate_read_unacknowledged")
+
+        result: dict[str, Any] = {"aggregate": aggregate}
+        cycle_id = aggregate.get("last_cycle_id")
+        if cycle_id:
+            cycle_query = (
+                self._store.supabase.table("director_supervisor_cycles")
+                .select("*")
+                .eq("cycle_id", cycle_id)
+                .eq("supervisor_id", identity.supervisor_id)
+                .eq("scope_type", identity.scope.scope_type.value)
+                .eq("scope_id", identity.scope.scope_id)
+                .limit(1)
+            )
+            cycle_response = await self._execute(
+                "load latest persistent Director supervisor cycle",
+                lambda: cycle_query.execute(),
+            )
+            result["cycle"] = self._payload(cycle_response)
+
+        checkpoint_id = aggregate.get("latest_checkpoint_id")
+        if checkpoint_id:
+            checkpoint_query = (
+                self._store.supabase.table("director_supervisor_checkpoints")
+                .select("*")
+                .eq("checkpoint_id", checkpoint_id)
+                .eq("supervisor_id", identity.supervisor_id)
+                .eq("scope_type", identity.scope.scope_type.value)
+                .eq("scope_id", identity.scope.scope_id)
+                .limit(1)
+            )
+            checkpoint_response = await self._execute(
+                "load latest persistent Director supervisor checkpoint",
+                lambda: checkpoint_query.execute(),
+            )
+            checkpoint = self._payload(checkpoint_response)
+            result["checkpoint"] = checkpoint
+            if checkpoint:
+                assessment_query = (
+                    self._store.supabase.table("director_supervisor_assessments")
+                    .select("*")
+                    .eq("cycle_id", checkpoint["cycle_id"])
+                    .eq("supervisor_id", identity.supervisor_id)
+                    .eq("scope_type", identity.scope.scope_type.value)
+                    .eq("scope_id", identity.scope.scope_id)
+                    .limit(1)
+                )
+                assessment_response = await self._execute(
+                    "load latest persistent Director supervisor assessment",
+                    lambda: assessment_query.execute(),
+                )
+                result["assessment"] = self._payload(assessment_response)
+        return result
+
     async def reserve_cycle(self, cycle: SupervisoryCycle) -> dict[str, Any]:
         if cycle.status.value not in {"reserved", "running"}:
             raise ValueError("only_nonterminal_supervisory_cycles_can_be_reserved")
