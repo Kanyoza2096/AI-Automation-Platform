@@ -609,6 +609,7 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
             required_keys=["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"],
             caller="director",
             response_schema=schema,
+            correlation_id=correlation_id,
         )
         if not _structured_payload_is_valid(result, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], schema):
             result = await _retry_structured_stage(gateway, prompt, schema, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], workspace_id, "director_recommendation", correlation_id=correlation_id) or result
