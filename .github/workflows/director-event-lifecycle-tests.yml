@@ -70,6 +70,8 @@ on:
       - "tests/test_director_learning_evidence.py"
       - "tests/test_director_capability_audit.py"
       - "services/director/orchestration/**"
+      - "services/director/supervision/**"
+      - "tests/director/test_supervisory_contracts.py"
       - "tests/test_director_native_engine_adapters.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
