@@ -58,7 +58,9 @@ async def test_dependency_write_failure_fails_closed_and_restores_memory():
     assert dependent.depends_on == []
     assert dependent.mission_id is None
     assert prerequisite.mission_id is None
-    assert store.rows == {}
+    assert store.rows["dependent"]["depends_on"] == []
+    assert store.rows["dependent"]["mission_id"] is None
+    assert store.rows["prerequisite"]["mission_id"] is None
 
 
 @pytest.mark.asyncio
@@ -93,6 +95,41 @@ async def test_second_dependency_write_failure_compensates_persisted_pair():
     assert prerequisite.mission_id is None
     assert store.rows["dependent"]["depends_on"] == []
     assert store.rows["dependent"]["mission_id"] is None
+    assert store.rows["prerequisite"]["mission_id"] is None
+
+
+
+@pytest.mark.asyncio
+async def test_dependency_write_exception_is_compensated_and_reported():
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+    dependent, prerequisite = _task("dependent"), _task("prerequisite")
+
+    class RaisingSecondWriteStore:
+        def __init__(self):
+            self.calls = 0
+            self.rows = {}
+
+        async def save_task(self, task):
+            self.calls += 1
+            if self.calls == 2:
+                raise TimeoutError("write acknowledgement lost")
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    store = RaisingSecondWriteStore()
+    director.store = store
+    director.tasks = {dependent.id: dependent, prerequisite.id: prerequisite}
+
+    with pytest.raises(RuntimeError, match="dependency_persistence_unconfirmed:prerequisite_task"):
+        await director.add_task_dependency("dependent", "prerequisite")
+
+    assert dependent.depends_on == []
+    assert dependent.mission_id is None
+    assert prerequisite.mission_id is None
+    assert store.rows["dependent"]["depends_on"] == []
     assert store.rows["prerequisite"]["mission_id"] is None
 
 
