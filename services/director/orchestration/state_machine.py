@@ -107,6 +107,7 @@ class MissionStateMachine:
             "unresolved_disagreements": [],
             "pending_handoffs": {},
             "pending_questions": {},
+            "answer_invocations": {},
             "agents": {},
             "active_reasoning_round": 0,
             "budget": {
@@ -195,6 +196,7 @@ class MissionStateMachine:
         state.setdefault("unresolved_disagreements", [])
         state.setdefault("pending_handoffs", {})
         state.setdefault("pending_questions", {})
+        state.setdefault("answer_invocations", {})
         state.setdefault("agents", {})
         state.setdefault("active_reasoning_round", 0)
         budget = state.setdefault("budget", {})
@@ -702,6 +704,43 @@ class MissionStateMachine:
             event_task_id = question_task_id
             next_status, next_phase = "running", "collaboration"
 
+        elif event_type == "engine.answer.started":
+            self._require_active(current.status)
+            if command.actor_type != "director":
+                raise MissionTransitionRejected("engine_answer_claim_requires_director_actor")
+            in_reply_to = self._require_text(payload, "in_reply_to")
+            question = state["pending_questions"].get(in_reply_to)
+            if not question:
+                raise MissionTransitionRejected("question_not_pending")
+            if command.recipient_type != "engine" or command.recipient_id != question.get("to_engine"):
+                raise MissionTransitionRejected("answer_claim_recipient_mismatch")
+            if command.task_id != question.get("task_id") or command.round_number != int(question.get("round") or 0):
+                raise MissionTransitionRejected("answer_claim_scope_mismatch")
+            if in_reply_to in state["answer_invocations"]:
+                raise MissionTransitionRejected("engine_answer_invocation_already_claimed")
+            state["answer_invocations"][in_reply_to] = {
+                "status": "dispatching",
+                "engine_id": command.recipient_id,
+                "task_id": command.task_id,
+                "round": command.round_number,
+                "answer_message_id": command.message_id,
+                "idempotency_key": command.idempotency_key,
+            }
+            event_task_id = command.task_id
+            next_status, next_phase = "running", "collaboration"
+
+        elif event_type == "engine.answer.outcome_unknown":
+            if command.actor_type != "system":
+                raise MissionTransitionRejected("unknown_answer_outcome_requires_system_actor")
+            in_reply_to = self._require_text(payload, "in_reply_to")
+            invocation = state["answer_invocations"].get(in_reply_to)
+            if not invocation or invocation.get("status") != "dispatching":
+                raise MissionTransitionRejected("answer_invocation_not_dispatching")
+            invocation["status"] = "unknown"
+            invocation["reason"] = str(payload.get("reason") or "adapter_or_persistence_outcome_unknown")[:200]
+            event_task_id = invocation.get("task_id")
+            next_status, next_phase = "running", "recovery"
+
         elif event_type == "engine.answer.received":
             self._require_active(current.status)
             if command.actor_type != "engine":
@@ -712,10 +751,16 @@ class MissionStateMachine:
             question = state["pending_questions"].get(in_reply_to)
             if not question:
                 raise MissionTransitionRejected("question_not_pending")
+            invocation = state["answer_invocations"].get(in_reply_to)
+            if not invocation or invocation.get("status") != "dispatching":
+                raise MissionTransitionRejected("engine_answer_invocation_not_claimed")
             if command.actor_id != question["to_engine"] or command.recipient_type != "engine" or command.recipient_id != question["from_engine"]:
                 raise MissionTransitionRejected("answer_sender_or_recipient_mismatch")
             if command.round_number != int(question["round"]) or command.round_number != int(state["active_reasoning_round"]):
                 raise MissionTransitionRejected("answer_round_not_open")
+            if invocation.get("answer_message_id") != command.message_id:
+                raise MissionTransitionRejected("answer_message_id_claim_mismatch")
+            invocation["status"] = "completed"
             state["pending_questions"].pop(in_reply_to, None)
             event_task_id = question.get("task_id")
             next_status, next_phase = "running", "collaboration"
