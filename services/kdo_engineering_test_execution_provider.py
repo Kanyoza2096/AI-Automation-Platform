@@ -32,6 +32,8 @@ class EngineeringTestRequest:
     def __post_init__(self) -> None:
         if not isinstance(self.workspace_archive, bytes) or not self.workspace_archive:
             raise EngineeringTestProviderError("workspace_archive_required")
+        if len(self.workspace_archive) > 12_000_000:
+            raise EngineeringTestProviderError("workspace_archive_size_limit_exceeded")
         digest = hashlib.sha256(self.workspace_archive).hexdigest()
         if not isinstance(self.workspace_sha256, str) or digest != self.workspace_sha256:
             raise EngineeringTestProviderError("workspace_archive_digest_mismatch")
