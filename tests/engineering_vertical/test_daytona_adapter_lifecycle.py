@@ -60,3 +60,12 @@ def test_missing_or_invalid_exit_code_remains_unknown(exit_code):
     result = adapter.submit_task(adapter.create_execution(), "synthetic")
     assert result.status == "unknown"
     assert result.exit_code is None
+
+
+from services.kdo_engineering_execution_provider import EngineeringExecutionProvider
+
+
+def test_daytona_adapter_implements_provider_neutral_contract():
+    adapter = DaytonaExecutionAdapter(api_key="fake", client_factory=lambda: None)
+    assert isinstance(adapter, EngineeringExecutionProvider)
+    assert adapter.get_execution_status(object()) == "unknown"
