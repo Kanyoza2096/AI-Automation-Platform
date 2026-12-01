@@ -2,6 +2,9 @@
 -- This is separate from mission state and collaboration provider-attempt receipts.
 -- All writes are performed by narrow, service-role-only transactional RPCs.
 
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+
 CREATE TABLE public.director_supervisors (
     supervisor_id TEXT NOT NULL,
     scope_type TEXT NOT NULL CHECK (scope_type IN ('platform', 'workspace')),
@@ -334,6 +337,9 @@ DECLARE
     supervisor_row public.director_supervisors%ROWTYPE;
     cycle_row public.director_supervisor_cycles%ROWTYPE;
     receipt_count INTEGER;
+    receipt_id_count INTEGER;
+    receipt_id_distinct_count INTEGER;
+    computed_evidence_digest TEXT;
     next_version BIGINT;
 BEGIN
     IF p_scope_type IS NULL OR p_scope_type NOT IN ('platform', 'workspace')
@@ -427,6 +433,26 @@ BEGIN
        OR jsonb_array_length(p_receipt_ids) <> receipt_count THEN
         RAISE EXCEPTION 'director_supervisor_receipt_count_mismatch';
     END IF;
+
+    SELECT count(*), count(DISTINCT ids.value)
+      INTO receipt_id_count, receipt_id_distinct_count
+      FROM jsonb_array_elements_text(p_receipt_ids) AS ids(value);
+    IF receipt_id_count <> receipt_id_distinct_count THEN
+        RAISE EXCEPTION 'director_supervisor_checkpoint_duplicate_receipt_id';
+    END IF;
+
+    SELECT encode(
+        extensions.digest(
+            convert_to(COALESCE(string_agg(ids.value, E'\\n' ORDER BY ids.value COLLATE "C"), ''), 'UTF8'),
+            'sha256'
+        ),
+        'hex'
+    ) INTO computed_evidence_digest
+      FROM jsonb_array_elements_text(p_receipt_ids) AS ids(value);
+    IF computed_evidence_digest IS DISTINCT FROM p_evidence_digest THEN
+        RAISE EXCEPTION 'director_supervisor_checkpoint_evidence_digest_mismatch';
+    END IF;
+
     IF EXISTS (
         SELECT 1 FROM jsonb_array_elements_text(p_receipt_ids) AS ids(value)
         WHERE NOT EXISTS (
