@@ -76,7 +76,12 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     host_factory = _load_factory(factory_spec)
 
     # Verify the execution runtime before constructing DB clients or claiming jobs.
-    validate_docker_runtime(env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"), environ=env)
+    if config.test_execution_mode == "docker":
+        validate_docker_runtime(env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"), environ=env)
+    elif config.test_execution_mode == "remote" and config.remote_tests_enabled is True:
+        logger.info("Remote test execution selected by explicit worker deployment configuration.")
+    else:
+        raise RuntimeError("worker_test_execution_mode_not_authorized")
 
     import psycopg
 
