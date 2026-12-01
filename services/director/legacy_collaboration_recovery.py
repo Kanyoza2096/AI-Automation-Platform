@@ -50,29 +50,75 @@ def assess_legacy_collaboration_run(
     # A persisted terminal partial result is useful evidence, but is not a
     # reason to replay missing contributors.
     consultation_rows = consultations if isinstance(consultations, list) else []
+
+    def _attempt_marker_requires_hold(value: Any) -> bool:
+        # Persisted JSON can be malformed or contain a non-string marker.
+        # Never let unhashable values escape assessment or be treated as proof.
+        if value is None:
+            return False
+        if not isinstance(value, str):
+            return True
+        if value in {"dispatching", "outcome_unknown"}:
+            return True
+        return value not in {"prepared", "result_persisted"}
+
     def _exchange_unresolved(exchange: Any) -> bool:
         if not isinstance(exchange, Mapping):
-            return False
-        if exchange.get("status") == "outcome_unknown":
+            return True
+        status = exchange.get("status")
+        if not isinstance(status, str):
+            return True
+        if status not in {
+            "question_pending", "awaiting_response", "answered",
+            "unavailable", "failed", "outcome_unknown",
+        }:
+            return True
+        if status in {"question_pending", "awaiting_response", "failed", "outcome_unknown"}:
             return True
         return any(
-            exchange.get(key) in {"dispatching", "outcome_unknown"}
+            _attempt_marker_requires_hold(exchange.get(key))
             for key in ("question_attempt_status", "answer_attempt_status")
         )
 
-    unresolved_attempt = any(
-        isinstance(item, Mapping)
-        and (
-            item.get("status") == "outcome_unknown"
-            or item.get("attempt_status") in {"dispatching", "outcome_unknown"}
-            or any(_exchange_unresolved(exchange) for key in ("follow_up_questions", "follow_up_responses")
-                   for exchange in (item.get(key) if isinstance(item.get(key), list) else []))
-        )
-        for item in consultation_rows
-    )
+    def _consultation_unresolved(item: Any) -> bool:
+        if not isinstance(item, Mapping):
+            return True
+        status = item.get("status")
+        if not isinstance(status, str):
+            return True
+        if status not in {
+            "completed", "unavailable", "partial",
+            "running", "failed", "outcome_unknown",
+        }:
+            return True
+        if status in {"running", "failed", "outcome_unknown"}:
+            return True
+        if _attempt_marker_requires_hold(item.get("attempt_status")):
+            return True
+        for key in ("follow_up_questions", "follow_up_responses"):
+            exchanges = item.get(key)
+            if exchanges is None:
+                continue
+            if not isinstance(exchanges, list):
+                return True
+            if any(_exchange_unresolved(exchange) for exchange in exchanges):
+                return True
+        return False
+
+    def _stage_attempt_requires_hold(value: Any) -> bool:
+        if value is None:
+            return False
+        if (
+            not isinstance(value, Mapping)
+            or "status" not in value
+            or value.get("status") is None
+        ):
+            return True
+        return _attempt_marker_requires_hold(value.get("status"))
+
+    unresolved_attempt = any(_consultation_unresolved(item) for item in consultation_rows)
     unresolved_stage = any(
-        isinstance(summary.get(key), Mapping)
-        and summary[key].get("status") in {"dispatching", "outcome_unknown"}
+        _stage_attempt_requires_hold(summary.get(key))
         for key in ("comparison_attempt", "recommendation_attempt", "synthesis_attempt")
     )
     unresolved_attempt = unresolved_attempt or unresolved_stage
