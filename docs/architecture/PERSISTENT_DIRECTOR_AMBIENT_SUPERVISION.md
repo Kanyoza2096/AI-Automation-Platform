@@ -1,0 +1,193 @@
+# Persistent Director & Ambient Supervision — Architecture Contract
+
+**Status:** Proposed design contract; not an implementation or authority grant.  
+**Programme:** KDO-DS-001, Session 2 of 20.  
+**Baseline:** `staging` at `40268e0d0ac286f634cbda92e507ce09f8deebcb` (2026-12-01).  
+**Governing references:** `docs/architecture/KDO_CANONICAL_ARCHITECTURE.md`, `docs/architecture/KDO_SWARM_MISSION_ROADMAP.md`, `docs/architecture/KDO_ENGINEERING_STATE.md`, `docs/architecture/KDO_AGENT_PROTOCOL.md`.
+
+## 1. Purpose and non-goals
+
+Persistent Director & Ambient Supervision makes Director the durable supervisory coordinator for ongoing organisational objectives. It observes trusted operational evidence, preserves supervisory continuity, identifies meaningful conditions, prioritises them, reasons over evidence, prepares recommendations and proposed missions, coordinates authorised specialist work, and evaluates verified outcomes.
+
+This is an evolution of existing KDO infrastructure. It is **not** a second OODA loop, a second event bus, a replacement health monitor, a parallel mission store, or a new execution authority.
+
+Non-goals:
+- Reimplement `core.autonomous_loop.py`, Health Monitor, UnifiedEventBus, MissionRuntimeStore or Action Kernel.
+- Treat event names, source labels, correlation IDs or model output as authenticated provenance.
+- Convert every observation into a mission or every recommendation into execution.
+- Allow the supervisor to bypass native engine contracts, governance, mission admission or approval.
+- Treat process-local state as durable state.
+- Treat platform health as tenant/workspace health.
+
+## 2. Composition model
+
+The intended composition is:
+
+```text
+Trusted platform/workspace observation producers
+  -> existing Health Monitor / UnifiedEventBus / verified event sources
+  -> observation normalizer + provenance/scope validation
+  -> Persistent Supervisory State (durable, versioned, scoped)
+  -> Trigger evaluation (dedup, freshness, confidence, severity, cooldown)
+  -> Director supervisory reasoning and prioritisation
+  -> recommendation / investigation proposal
+  -> canonical mission planning and explicit admission boundary
+  -> existing MissionOrchestrationRuntime + native engine adapters
+  -> evidence, receipts and verified outcomes
+  -> OODA feedback / supervisory state update
+```
+
+Reuse boundaries:
+- `core.autonomous_loop.py` remains the existing platform OODA/event loop. Its current `WorldModel` is process-local in-memory state; it is not the durable organisational supervisory store.
+- `services/health_monitor_service.py` remains the platform health observer. It reports `ok/unknown/down`; it is not a tenant health oracle.
+- `core.platform_state_store.py` and `core.platform_state_publisher.py` remain platform-scoped canonical health snapshot components. They must not be silently repurposed for workspace state.
+- `core.unified_bus.py` remains the in-process event bus. `core.shared_event_bus.py` is for multi-process workers, not a competing in-process bus.
+- `services/director/orchestration/runtime.py`, its state machine/store/contracts and native adapters remain the canonical mission coordination and persistence path.
+- Action Kernel / existing governed execution path remains the only authority for consequential actions.
+
+## 3. Scope and identity model
+
+Every supervisory record has an explicit scope:
+- `platform`: KDO platform operations only.
+- `workspace`: one authenticated workspace/organisation only.
+
+Workspace identity must be derived from trusted authenticated server context or a canonical workspace-owned record. Never infer a workspace from a task label, event payload, chat text, model output or source name.
+
+Actor principal and producer principal are separate:
+- **Actor principal:** authenticated human/service that requested or owns the work, where applicable.
+- **Producer principal:** trusted server-side component that emitted the observation.
+
+Legacy `source` strings and caller-supplied event metadata are diagnostic labels, not authenticated producer identity. An observation without verified producer provenance may be retained as untrusted diagnostic evidence, but it cannot independently trigger autonomous goal derivation or consequential action.
+
+Platform observations cannot be copied into a workspace scope. Cross-workspace aggregation requires an explicit, reviewed policy and must not expose tenant data.
+
+## 4. Canonical observation envelope
+
+The normalised observation contract should carry:
+- `observation_id`: stable unique identity.
+- `schema_version`: explicit contract version.
+- `scope_type` and `scope_id`: platform or exact workspace.
+- `producer_principal_id` and producer verification result.
+- `actor_principal_id` / actor type where applicable.
+- `source_event_id`, `event_type`, `correlation_id`, optional `parent_event_id`.
+- `observed_at`, `received_at`, optional source version/revision.
+- `status`: one of `available`, `empty`, `unknown`, `unavailable`, `failed`, `stale`.
+- `severity`, `confidence`, `evidence_refs`, sanitised summary and bounded attributes.
+
+Semantics:
+- `empty` means the query succeeded and returned zero matching records.
+- `unavailable` means the source could not be queried or reached.
+- `failed` means the observation operation failed.
+- `unknown` means evidence is insufficient or contradictory.
+- `stale` means evidence freshness policy has expired.
+- Missing evidence never means healthy, completed or safe.
+- Raw prompts, credentials, secrets and unbounded payloads are excluded.
+
+## 5. Durable supervisory state
+
+The future state store must be separate in responsibility from the platform health snapshot and canonical mission store, but may reuse their persistence patterns (versioning, compare-and-swap, append-only evidence, idempotency).
+
+Minimum logical records:
+- **Supervisor aggregate:** scope, supervisor identity, lifecycle state, version, last observation cursor, last completed cycle, next due time and policy version.
+- **Observation receipt:** canonical observation identity, provenance, freshness, result classification and evidence references.
+- **Trigger instance:** trigger type, deterministic deduplication key, first/last seen, count, severity, confidence, status, cooldown and expiry.
+- **Assessment:** evidence set, reasoning/model metadata, confidence, limitations, recommendation and status.
+- **Mission proposal reference:** linked proposed plan/mission ID and admission state; proposal is not admission.
+- **Outcome reference:** canonical mission/task outcome, verification evidence and learning eligibility.
+
+State writes must be workspace-scoped, versioned/CAS-protected and idempotent. Event notifications follow successful durable commits; consumers can reload canonical state after missed/duplicate/out-of-order notifications. No process-local cache is authoritative.
+
+## 6. Lifecycle and execution modes
+
+The supervisor has explicit states:
+`STOPPED`, `STARTING`, `OBSERVING`, `ASSESSING`, `PROPOSING`, `WAITING_APPROVAL`, `COORDINATING`, `DEGRADED`, `PAUSED`, `STOPPING`, `FAILED`.
+
+Observation/assessment/proposal may operate automatically only within configured scope and resource limits. Mission admission and execution are separate governed transitions.
+
+Initial rollout must be **observe-and-recommend only**. A later capability may prepare a mission proposal automatically, but admission remains separately authorised. No autonomous consequential execution is included in this first programme release.
+
+Each cycle must have bounded wall-clock time, evidence count, context size, token/cost budget, trigger count and concurrency. It must stop safely on missing identity, unverifiable provenance, stale policy, store conflict, exhausted budget or uncertain side effect.
+
+## 7. Trigger evaluation contract
+
+A trigger is eligible for assessment only when:
+- source and scope are valid;
+- evidence is fresh enough for its type;
+- observation status is interpreted correctly;
+- confidence and severity meet policy thresholds;
+- its deterministic deduplication key is not already active or in cooldown;
+- resource budget and concurrency allow processing.
+
+Trigger identity should be derived from stable source identity, scope, event/observation type and relevant entity key—not from generated prose. Repeated events update the existing trigger rather than create a storm of missions. Resolution requires fresh evidence; expiry alone does not prove resolution.
+
+## 8. Director reasoning and recommendation contract
+
+Director receives a bounded evidence bundle and must return structured output:
+- problem/opportunity statement;
+- affected scope and entities;
+- supporting evidence references;
+- facts vs inference vs unknown/contradicted claims;
+- severity, confidence and expected impact;
+- recommended next step and alternatives;
+- dependencies, risks and resource estimate;
+- whether human approval/admission is required;
+- explicit statement of execution authority (initially `none`).
+
+A model-generated recommendation is not evidence, approval, mission admission or execution. If required evidence is missing or provider output is malformed/empty, the assessment remains partial/unknown and fails closed.
+
+## 9. Mission and swarm integration
+
+Recommendations may create a **proposal reference** through canonical Director planning. A proposal:
+- is workspace-scoped;
+- has deterministic request identity/fingerprint;
+- records originating trigger and evidence refs;
+- is not admitted and cannot dispatch native engines;
+- must be revalidated at admission time against current workspace identity, policy, evidence freshness, dependencies, resource limits and approvals.
+
+After authorised admission, existing mission runtime and native engine adapters own task lifecycle and specialist execution. Director supervises and synthesises; it does not duplicate engine capabilities or bypass native contracts.
+
+## 10. Recovery and multi-instance behavior
+
+- Durable leases/claims or equivalent single-owner coordination prevent concurrent supervisors from processing the same scope/cycle.
+- Same idempotency key + same fingerprint returns the durable prior result; same key + different fingerprint conflicts.
+- Duplicate/out-of-order events are harmless.
+- Process restart resumes from canonical cursor/state, not in-memory queues or world model.
+- Uncertain provider/adapter side effects remain held until authoritative reconciliation; never blindly replay.
+- Partial source/agent failures preserve valid contributions and label missing evidence.
+- Cancellation, pause, policy revocation and workspace disablement are durable and checked before each transition.
+- No global in-memory semaphore is presented as a cross-instance limit.
+
+## 11. Governance and safety invariants
+
+1. Intelligence is not authority.
+2. Recommendation is not admission.
+3. Admission is not approval where approval is separately required.
+4. Approval is not proof that an external action succeeded.
+5. Only the canonical governed execution boundary can invoke consequential actions.
+6. Approver identity and decision must be authoritative, action-bound and scope-bound.
+7. Workspace isolation is enforced on reads, writes, event consumption, state recovery and mission proposals.
+8. Producer provenance is verified independently of workspace scope.
+9. No autonomous payment, deployment, publishing, permission change, secret change or database mutation is enabled by this design.
+10. Audit and receipts are append-only/traceable; unknown outcomes remain visible.
+
+## 12. Session 2 acceptance criteria
+
+- [x] Identify existing components to reuse and explicitly reject duplicate loop/bus/store/execution authority.
+- [x] Define platform vs workspace scope and actor vs producer identity.
+- [x] Define observation status semantics and evidence/provenance requirements.
+- [x] Define durable supervisory records, lifecycle, trigger and recovery contracts.
+- [x] Define recommendation/proposal/admission/execution separation.
+- [ ] Reconcile this proposed contract with Agent B/C/D/E ownership and current P0/P6 gates.
+- [ ] Review against the complete canonical roadmap and relevant existing organism/provenance contracts.
+- [ ] Obtain architecture review before implementation; no code/DB/runtime mutation in this session.
+
+## 13. Explicit implementation gates
+
+Do not implement durable workspace supervisor state or mission preparation until:
+- Phase 0 uncertain-dispatch and persisted-result recovery contracts are accepted and tested;
+- Phase 1 canonical workspace hydration, idempotency, dependency and reconciliation contracts are agreed;
+- Phase 4 recovery/lease semantics are agreed;
+- Phase 6 shared approval/execution boundary is remediated and reviewed;
+- event producer provenance and tenant observation eligibility are verified.
+
+The contract can be refined in parallel, but integration stays gated. This is a proposal for review, not proof that any capability is already implemented.
