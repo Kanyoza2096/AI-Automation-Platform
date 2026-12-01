@@ -1221,6 +1221,8 @@ class MissionOrchestrationRuntime:
         pending = (current.state_snapshot.get("pending_questions") or {}).get(question_message_id)
         if not pending:
             raise MissionTaskNotReady("engine_question_not_pending")
+        if question_message_id in (current.state_snapshot.get("answer_invocations") or {}):
+            raise MissionTaskNotReady("engine_answer_invocation_already_claimed_outcome_unknown")
         task_id = str(pending.get("task_id") or "")
         if not task_id:
             raise MissionTaskNotReady("engine_question_requires_task_scope")
@@ -1240,7 +1242,8 @@ class MissionOrchestrationRuntime:
             limit=500,
         )
         question_event = next(
-            (event for event in events if event.get("message_id") == question_message_id),
+            (event for event in events if event.get("message_id") == question_message_id
+             and event.get("event_type") == "engine.question.asked"),
             None,
         )
         if not question_event:
@@ -1254,6 +1257,31 @@ class MissionOrchestrationRuntime:
             estimated_tokens=1800,
             estimated_provider_calls=1,
         )
+
+        claim_command = MissionEventCommand(
+            event_type="engine.answer.started",
+            idempotency_key=f"{idempotency_prefix}:claim",
+            actor_type="director",
+            actor_id="director",
+            correlation_id=correlation_id,
+            payload={"in_reply_to": question_message_id},
+            recipient_type="engine",
+            recipient_id=recipient_id,
+            task_id=task_id,
+            message_id=answer_message_id,
+            thread_id=f"task:{task_id}",
+            round_number=int(pending.get("round") or 0),
+        )
+        claim_transition = self.state_machine.prepare(current, claim_command)
+        claim_result = await self.store.append_event(claim_transition.event)
+        if not claim_result or claim_result.get("error"):
+            raise MissionRuntimeConflict(
+                str((claim_result or {}).get("error") or "engine_answer_claim_not_acknowledged")
+            )
+        if claim_result.get("replayed"):
+            raise MissionTaskNotReady("engine_answer_invocation_already_claimed_outcome_unknown")
+        if int(claim_result.get("version", -1)) != claim_transition.next_snapshot.version:
+            raise MissionRuntimeConflict("engine_answer_claim_version_acknowledgement_mismatch")
 
         context = MissionTaskContext(
             task_id=task_id,
@@ -1269,50 +1297,78 @@ class MissionOrchestrationRuntime:
             correlation_id=correlation_id,
             timeout_seconds=self.default_timeout_seconds,
         )
-        contribution = await asyncio.wait_for(
-            self.adapters.invoke(recipient_id, context),
-            timeout=context.timeout_seconds,
-        )
-        refs = self._evidence_refs(contribution)
-        if refs:
+        try:
+            contribution = await asyncio.wait_for(
+                self.adapters.invoke(recipient_id, context),
+                timeout=context.timeout_seconds,
+            )
+            refs = self._evidence_refs(contribution)
+            if refs:
+                current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+                await self._commit(
+                    current,
+                    event_type="engine.evidence.submitted",
+                    idempotency_key=f"{idempotency_prefix}:evidence",
+                    actor_type="engine",
+                    actor_id=recipient_id,
+                    correlation_id=correlation_id,
+                    task_id=task_id,
+                    evidence_refs=refs,
+                    payload={"evidence_count": len(refs), "in_reply_to": question_message_id},
+                )
+
             current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
             await self._commit(
                 current,
-                event_type="engine.evidence.submitted",
-                idempotency_key=f"{idempotency_prefix}:evidence",
+                event_type="engine.answer.received",
+                idempotency_key=f"{idempotency_prefix}:answer",
                 actor_type="engine",
                 actor_id=recipient_id,
                 correlation_id=correlation_id,
                 task_id=task_id,
-                evidence_refs=refs,
-                payload={"evidence_count": len(refs), "in_reply_to": question_message_id},
+                recipient_type="engine",
+                recipient_id=asker_id,
+                message_id=answer_message_id,
+                thread_id=f"task:{task_id}",
+                round_number=int(pending.get("round") or 0),
+                payload={
+                    "in_reply_to": question_message_id,
+                    "answer": contribution.summary[:4000],
+                    "status": contribution.status,
+                    "findings": self._bounded_texts(contribution.findings),
+                    "recommendations": self._bounded_texts(contribution.recommendations),
+                    "evidence_refs": [item["ref"] for item in refs],
+                    **self._usage_metadata(contribution),
+                },
             )
-
-        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
-        await self._commit(
-            current,
-            event_type="engine.answer.received",
-            idempotency_key=f"{idempotency_prefix}:answer",
-            actor_type="engine",
-            actor_id=recipient_id,
-            correlation_id=correlation_id,
-            task_id=task_id,
-            recipient_type="engine",
-            recipient_id=asker_id,
-            message_id=answer_message_id,
-            thread_id=f"task:{task_id}",
-            round_number=int(pending.get("round") or 0),
-            payload={
-                "in_reply_to": question_message_id,
-                "answer": contribution.summary[:4000],
-                "status": contribution.status,
-                "findings": self._bounded_texts(contribution.findings),
-                "recommendations": self._bounded_texts(contribution.recommendations),
-                "evidence_refs": [item["ref"] for item in refs],
-                **self._usage_metadata(contribution),
-            },
-        )
-        return contribution
+            return contribution
+        except BaseException as exc:
+            # A claim without a committed answer is never redispatched. Record an
+            # explicit unknown outcome when possible; a process crash still leaves
+            # the durable dispatching claim as a recovery hold.
+            try:
+                latest = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+                invocation = (latest.state_snapshot.get("answer_invocations") or {}).get(question_message_id) or {}
+                if invocation.get("status") == "dispatching":
+                    await asyncio.shield(self._commit(
+                        latest,
+                        event_type="engine.answer.outcome_unknown",
+                        idempotency_key=f"{idempotency_prefix}:unknown",
+                        actor_type="system",
+                        actor_id="system",
+                        correlation_id=correlation_id,
+                        task_id=task_id,
+                        payload={
+                            "in_reply_to": question_message_id,
+                            "reason": type(exc).__name__,
+                        },
+                    ))
+            except Exception:
+                logger.exception(
+                    "director_engine_answer_unknown_outcome_persistence_failed",
+                    extra={"mission_id": mission_id, "question_message_id": question_message_id},
+                )
+            raise
 
     async def resolve_disagreement(
         self,
