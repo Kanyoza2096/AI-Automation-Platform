@@ -159,3 +159,8 @@ def test_unknown_cycle_can_only_commit_with_reconciliation_evidence():
         reconciliation_evidence_refs=("provider-receipt:abc",),
     )
     assert transition.reconciliation_evidence_refs == ("provider-receipt:abc",)
+
+
+def test_evidence_digest_rejects_ambiguous_line_break_ids():
+    with pytest.raises(ValueError, match="line_break"):
+        evidence_set_digest(("receipt-a\\nreceipt-b",))
