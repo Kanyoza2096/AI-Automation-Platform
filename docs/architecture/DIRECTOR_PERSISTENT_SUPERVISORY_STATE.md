@@ -321,3 +321,75 @@ This closes a material part of the prior P0 implementation gap, but it does **no
 - Do not infer supervisor completion from a successful collaboration result. A collaboration can contribute evidence to an assessment, but supervisor cycle commit/checkpoint remains a separate transaction and identity.
 - The supervisor must link to collaboration attempt receipt IDs only as external evidence references, preserving workspace/run/stage scope and receipt immutability.
 - No schema migration, runtime activation, worker enablement, or new provider/mission execution is part of this documentation update.
+
+
+## 14. Implementation-ready persistence blueprint (design only)
+
+This section narrows the logical model into a minimal relational/RPC proposal for the later implementation session. It is not a migration and does not authorize production schema changes.
+
+### 14.1 Proposed core relations
+
+| Relation | Write model | Purpose |
+|---|---|---|
+| `director_supervisor_states` | One mutable row per exact scope/supervisor; versioned CAS | Current status, policy version, cursor vector and latest checkpoint pointer |
+| `director_supervisor_cycles` | Mutable lifecycle projection plus immutable transition journal | Idempotent bounded cycle identity, state, start/end metadata and terminal reason |
+| `director_supervisor_observation_receipts` | Append-only | Exact source observations considered/rejected, provenance decision and evidence references |
+| `director_supervisor_checkpoints` | Append-only immutable | Versioned recovery payload, source cursors and evidence-set digest |
+| `director_supervisor_assessments` | Append-only immutable | Structured assessment status, evidence digest, unknowns, contradictions and advisory recommendation references |
+
+A separate notification outbox is **not** required for the first implementation if consumers can reload by scope/version or poll with a bounded interval. If reliable push is required, add an outbox in the same transaction as the aggregate transition; never retrofit best-effort event publication as proof of atomic delivery.
+
+### 14.2 Required keys and constraints
+
+- State primary key: `(scope_type, scope_id, supervisor_id)`; allowed scope variants are enforced by a CHECK constraint.
+- State version is non-negative and increments exactly once per accepted state transition.
+- Cycle identity: primary key `cycle_id`; unique `(scope_type, scope_id, supervisor_id, idempotency_key)`.
+- Reuse of an idempotency key with a different request fingerprint returns a conflict and preserves the original cycle.
+- Observation identity: unique deterministic `observation_id`; every receipt's scope and cycle must match its parent cycle.
+- Checkpoint identity: unique `checkpoint_id` and unique `(scope_type, scope_id, supervisor_id, aggregate_version)`; checkpoint content is immutable and digest-verified.
+- Assessment identity: unique `assessment_id`; references a committed cycle and exact evidence-set digest.
+- Foreign keys include scope columns where needed so a child cannot be attached to a parent in another workspace.
+- Enforce bounded JSON payload sizes, bounded receipt/assessment counts per cycle, and explicit schema/policy versions.
+- Index the exact scope tuple and descending committed/created time; index open-cycle status only if query plans justify it.
+
+### 14.3 Transactional RPC contract
+
+All writes go through narrow database functions invoked by the trusted backend service. No browser/client role receives direct table write access.
+
+1. `director_supervisor_begin_cycle`: validate trusted server-resolved scope, compare expected aggregate version, reserve deterministic cycle identity, and return an existing cycle only when the request fingerprint matches.
+2. `director_supervisor_append_observation_receipts`: append immutable receipts after validating exact cycle/scope/source bindings; duplicate identical receipts are idempotent, conflicting content is rejected.
+3. `director_supervisor_commit_cycle`: in one transaction, validate cycle ownership and expected aggregate version, insert immutable checkpoint and assessment references, append terminal cycle transition, then CAS-update the aggregate's version/cursors/checkpoint pointer. Any failure rolls back all writes.
+4. `director_supervisor_mark_cycle_unknown`: record an interrupted/uncertain cycle as unknown/needs-reconciliation; it must never dispatch or repeat external work.
+5. `director_supervisor_read_state`: return a bounded read model for one exact authenticated scope; unavailable/failed reads must not be represented as empty state.
+
+A retry of a database commit may return the already committed result only when cycle identity, request fingerprint, checkpoint digest and expected scope all match. A stale aggregate version returns a conflict with no partial state change.
+
+### 14.4 Security and workspace isolation
+
+- Enable RLS on every table in the exposed schema. Revoke direct table privileges from `anon`, `authenticated` and `PUBLIC`; grant only the narrow function execution rights required by the backend service role.
+- Prefer `SECURITY INVOKER` RPCs. If a later design demonstrates a genuine need for `SECURITY DEFINER`, it requires a separate security review, fixed search path, explicit caller authorization and proof that no broader privilege is exposed.
+- Because the backend uses a service-role connection, do not pretend `auth.uid()` alone authenticates a workspace. The API must resolve workspace membership from its trusted auth context before invoking a function; the function must still validate scope consistency across parent/child rows.
+- Never accept a workspace scope solely from model output, event payload, query text or arbitrary client input.
+- Keep platform/platform and workspace/{canonical ID} partitions disjoint. Platform observations are not automatically copied into tenant state.
+- No direct client grants, service-role secret exposure, cross-workspace aggregate query, or policy bypass is allowed.
+
+### 14.5 Commit and recovery invariants
+
+- The only operation that advances the aggregate cursor or checkpoint pointer is the successful `commit_cycle` transaction.
+- Observation receipt insertion alone does not mean the cycle completed.
+- A checkpoint must reference exactly the receipts/assessment evidence digest committed for that cycle.
+- Crash before commit leaves an incomplete cycle; restart marks it unknown or reconciles its database state. It never reruns provider work.
+- Crash after commit is safe: reload the aggregate by exact scope/version; notification loss cannot roll back the committed state.
+- Cycle completion is not mission admission. Recommendations remain advisory references until the canonical governance/mission path independently accepts them.
+
+### 14.6 Implementation sequence after gates pass
+
+1. Reconfirm current staging source contracts and migration numbering; do not assume the proposed relation names are unused.
+2. Produce a migration draft with RLS/grants, indexes, constraints and rollback plan; run it only against an isolated test database first.
+3. Implement typed repository methods and narrow RPCs; prohibit direct table writes in application code.
+4. Implement the supervisor cycle coordinator as a consumer of existing OODA/observation sources, not a second perpetual loop.
+5. Add crash-point, CAS race, duplicate, conflicting fingerprint, cross-workspace, stale-source, unknown-read and no-side-effect tests.
+6. Add a bounded read-only API projection; UI must distinguish empty, stale, partial, unknown and unavailable.
+7. Only after P0/P1/P4/P6 acceptance and schema-owner approval consider production migration and controlled activation.
+
+**Explicit deferral:** lease ownership, fencing tokens, cross-instance scheduling and global concurrency belong to Session 6. This schema must leave room for those fields but must not claim multi-instance safety before that session is implemented and tested.
