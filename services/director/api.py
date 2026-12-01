@@ -695,6 +695,54 @@ def create_app(director: Director):
             log.warning("Director worker-wave detail read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Worker-wave detail is temporarily unavailable") from exc
 
+    @app.post("/missions/{mission_id}/orchestration/worker-waves/{wave_id}/reconcile")
+    async def reconcile_mission_worker_wave(
+        mission_id: str,
+        wave_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Operator-triggered, workspace-scoped stale-wave reconciliation; never retries adapters."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_workspace_task_operator({"workspace_id": workspace_id}, request)
+        if not _worker_wave_observability_enabled():
+            raise HTTPException(404, "Director worker-wave recovery is disabled")
+        runtime = _get_mission_runtime()
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            stale = await runtime.store.assess_stale_worker_waves(
+                workspace_id=workspace_id, mission_id=mission_id, limit=100
+            )
+            assessment = next(
+                (item for item in stale if str(item.get("wave_id")) == str(wave_id)),
+                None,
+            )
+            if assessment is None:
+                raise HTTPException(409, "Worker wave is not currently eligible for stale-lease reconciliation")
+            # The durable RPC is the final authority. It closes only provably
+            # undispatched work and leaves dispatching/running/unknown outcomes held.
+            result = await runtime.store.reconcile_worker_wave(
+                workspace_id=workspace_id, mission_id=mission_id, wave_id=wave_id
+            )
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "wave_id": wave_id,
+                "reconciliation": result,
+                "requested_by": _trusted_actor(request),
+                "automatic_retry_permitted": False,
+                "adapter_execution_started": False,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director worker-wave reconciliation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Worker-wave reconciliation could not be confirmed") from exc
+
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/assign")
     async def assign_mission_task(
         mission_id: str,
