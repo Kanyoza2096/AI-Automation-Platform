@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Sequence
+from typing import ClassVar, Sequence
 
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -157,7 +157,7 @@ class CycleTransition:
     reason_code: str | None = None
     reconciliation_evidence_refs: tuple[str, ...] = ()
 
-    _ALLOWED = {
+    _ALLOWED: ClassVar[dict[CycleStatus | None, set[CycleStatus]]] = {
         None: {CycleStatus.RESERVED},
         CycleStatus.RESERVED: {CycleStatus.RUNNING, CycleStatus.FAILED},
         CycleStatus.RUNNING: {CycleStatus.COMMITTED, CycleStatus.OUTCOME_UNKNOWN, CycleStatus.FAILED},
