@@ -488,6 +488,7 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
         f"ALLOWED EVIDENCE REFERENCES: {json.dumps(sorted(evidence_refs))}\n"
         f"ENGINE CONSULTATIONS (JSON DATA): {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))[:11000]}"
     )
+    recovery_attempt_status = "not_attempted"
     try:
         result = await gateway.complete_async_structured(
             prompt,
@@ -501,14 +502,24 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
             correlation_id=correlation_id,
         )
         if not _structured_payload_is_valid(result, ["agreements", "disagreements", "unresolved_questions", "limitations"], schema):
-            result = await _retry_structured_stage(gateway, prompt, schema, ["agreements", "disagreements", "unresolved_questions", "limitations"], workspace_id, "evidence_comparison", correlation_id=correlation_id) or result
+            recovery_result = await _retry_structured_stage(
+                gateway, prompt, schema,
+                ["agreements", "disagreements", "unresolved_questions", "limitations"],
+                workspace_id, "evidence_comparison", correlation_id=correlation_id,
+            )
+            if recovery_result is None:
+                recovery_attempt_status = "outcome_unknown"
+            else:
+                result = recovery_result
+                recovery_attempt_status = "result_persisted"
         if not _structured_payload_is_valid(result, ["agreements", "disagreements", "unresolved_questions", "limitations"], schema):
             diagnostics = _structured_stage_diagnostics(result, "evidence_comparison")
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
             return {"status": "unavailable", "agreements": [], "disagreements": [],
                     "unresolved_questions": [], "limitations": ["Structured evidence comparison was unavailable."],
                     "diagnostics": diagnostics,
-                    "gateway_correlation_id": getattr(result, "request_id", None)}
+                    "gateway_correlation_id": getattr(result, "request_id", None),
+                    "recovery_attempt_status": recovery_attempt_status}
         data = result.data
         agreements = []
         for item in (data.get("agreements") or [])[:8]:
@@ -535,6 +546,7 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
         return {
             "status": "available", "provider": result.provider, "model": result.model,
             "gateway_correlation_id": getattr(result, "request_id", None),
+            "recovery_attempt_status": recovery_attempt_status,
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "agreements": agreements, "disagreements": disagreements,
             "unresolved_questions": [str(value)[:300] for value in (data.get("unresolved_questions") or [])[:8]],
@@ -546,7 +558,9 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
         return {"status": "unavailable", "agreements": [], "disagreements": [],
                 "unresolved_questions": [], "limitations": ["Structured evidence comparison could not be completed."],
                 "diagnostics": {"stage": "evidence_comparison", "reason_code": "unexpected_exception",
-                                "exception_type": type(exc).__name__}}
+                                "exception_type": type(exc).__name__, "request_id": correlation_id},
+                "gateway_correlation_id": correlation_id,
+                "recovery_attempt_status": "outcome_unknown"}
 
 
 async def _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison, correlation_id=None):
@@ -615,7 +629,16 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
             correlation_id=correlation_id,
         )
         if not _structured_payload_is_valid(result, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], schema):
-            result = await _retry_structured_stage(gateway, prompt, schema, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], workspace_id, "director_recommendation", correlation_id=correlation_id) or result
+            recovery_result = await _retry_structured_stage(
+                gateway, prompt, schema,
+                ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"],
+                workspace_id, "director_recommendation", correlation_id=correlation_id,
+            )
+            if recovery_result is None:
+                recovery_attempt_status = "outcome_unknown"
+            else:
+                result = recovery_result
+                recovery_attempt_status = "result_persisted"
         if not _structured_payload_is_valid(result, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], schema):
             diagnostics = _structured_stage_diagnostics(result, "director_recommendation")
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
@@ -642,6 +665,7 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
         return {
             "status": "available", "headline": str(data.get("headline") or "")[:240],
             "gateway_correlation_id": getattr(result, "request_id", None),
+            "recovery_attempt_status": recovery_attempt_status,
             "recommendation": str(data.get("recommendation") or "")[:1800],
             "priority_actions": actions, "supporting_engines": supporting,
             "risks": [str(value)[:350] for value in (data.get("risks") or [])[:8]],
@@ -658,7 +682,9 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
         logger.warning("Director consolidated recommendation unavailable: %s", type(exc).__name__, exc_info=True)
         return {"status": "unavailable", "headline": "Recommendation unavailable",
                 "diagnostics": {"stage": "director_recommendation", "reason_code": "unexpected_exception",
-                                "exception_type": type(exc).__name__},
+                                "exception_type": type(exc).__name__, "request_id": correlation_id},
+                "gateway_correlation_id": correlation_id,
+                "recovery_attempt_status": "outcome_unknown",
                 "recommendation": "Director could not complete structured recommendation generation.",
                 "priority_actions": [], "supporting_engines": [], "risks": [],
                 "unresolved_questions": [], "success_criteria": [], "constraints": [],
