@@ -42,6 +42,7 @@ Reuse boundaries:
 - `services/health_monitor_service.py` remains the platform health observer. It reports `ok/unknown/down`; it is not a tenant health oracle.
 - `core.platform_state_store.py` and `core.platform_state_publisher.py` remain platform-scoped canonical health snapshot components. They must not be silently repurposed for workspace state.
 - `core.unified_bus.py` remains the in-process event bus. `core.shared_event_bus.py` is for multi-process workers, not a competing in-process bus.
+- `core.event_provenance.py` and `tests/test_event_provenance.py` already exist on the inspected staging baseline as a **prototype** for validated actor identity and composition-root-minted producer capabilities. They are not proof that event publishing, persistence, queue propagation or the organism bridge currently enforce provenance end-to-end. Reuse/evolve this contract rather than inventing a parallel principal/capability model.
 - `services/director/orchestration/runtime.py`, its state machine/store/contracts and native adapters remain the canonical mission coordination and persistence path.
 - Action Kernel / existing governed execution path remains the only authority for consequential actions.
 
@@ -57,7 +58,7 @@ Actor principal and producer principal are separate:
 - **Actor principal:** authenticated human/service that requested or owns the work, where applicable.
 - **Producer principal:** trusted server-side component that emitted the observation.
 
-Legacy `source` strings and caller-supplied event metadata are diagnostic labels, not authenticated producer identity. An observation without verified producer provenance may be retained as untrusted diagnostic evidence, but it cannot independently trigger autonomous goal derivation or consequential action.
+Legacy `source` strings and caller-supplied event metadata are diagnostic labels, not authenticated producer identity. The existing `core/event_provenance.py` prototype derives `ActorPrincipal` only from validated `AuthIdentity`, and `ProducerRegistry` issues opaque in-process `ProducerCapability` objects to registered producers. Its `verify()` currently requires a workspace ID and rejects actor/workspace mismatch. This is a useful workspace-scoped prototype, not a complete platform+workspace provenance solution: platform-scoped producer identity needs an explicit typed scope contract, and asynchronous workers must re-establish/verify provenance from a trusted durable job record rather than serialize an in-process capability. The prototype is not yet wired end-to-end into event publication, persistence or the organism bridge. An observation without verified producer provenance may be retained as untrusted diagnostic evidence, but it cannot independently trigger autonomous goal derivation or consequential action.
 
 Platform observations cannot be copied into a workspace scope. Cross-workspace aggregation requires an explicit, reviewed policy and must not expose tenant data.
 
@@ -82,6 +83,15 @@ Semantics:
 - `stale` means evidence freshness policy has expired.
 - Missing evidence never means healthy, completed or safe.
 - Raw prompts, credentials, secrets and unbounded payloads are excluded.
+
+### Provenance integration requirements
+
+- Preserve the distinction between authenticated actor and server-side producer. Do not substitute one for the other.
+- Reuse the opaque composition-root capability pattern in `core.event_provenance.py`; do not accept producer IDs, `verified` booleans, signatures or trust scores from public payloads.
+- Define separate, explicit platform and workspace scope variants. Do not fake a workspace ID for platform events or widen the current workspace-only verifier without a reviewed contract.
+- For queue boundaries, persist a bounded authenticated job/provenance envelope and re-establish the producer identity in the trusted worker. Never treat a deserialized Python capability/object as proof.
+- Keep legacy/unverified producers at zero trust for goal derivation until publishing, storage, queue/replay and bridge enforcement are integrated and adversarially tested.
+- The existing prototype tests cover identity construction, forged labels/objects, registry mismatch and workspace mismatch. They do not establish bus integration, persistence, queue authenticity, cross-workspace isolation or platform-scope verification; those remain explicit test gaps.
 
 ## 5. Durable supervisory state
 
@@ -177,9 +187,10 @@ After authorised admission, existing mission runtime and native engine adapters 
 - [x] Define observation status semantics and evidence/provenance requirements.
 - [x] Define durable supervisory records, lifecycle, trigger and recovery contracts.
 - [x] Define recommendation/proposal/admission/execution separation.
-- [ ] Reconcile this proposed contract with Agent B/C/D/E ownership and current P0/P6 gates.
-- [ ] Review against the complete canonical roadmap and relevant existing organism/provenance contracts.
-- [ ] Obtain architecture review before implementation; no code/DB/runtime mutation in this session.
+- [x] Reconcile the proposed contract with Agent B/C/D/E ownership boundaries by posting focused review requests to #457, #454, #459 and #456; specialist responses remain pending.
+- [x] Review against the governing canonical architecture, swarm roadmap, agent protocol and active work register; confirm this milestone aligns with the Universal Digital Organism destination and does not create a competing subsystem.
+- [x] Inspect `core/event_provenance.py` and `tests/test_event_provenance.py`; add explicit requirements to reuse the existing capability prototype while acknowledging it is not integrated end-to-end and currently has a workspace-only verifier.
+- [ ] Obtain specialist/architecture review responses and resolve any contract changes before marking Session 2 complete; no code/DB/runtime mutation in this session.
 
 ## 13. Explicit implementation gates
 
