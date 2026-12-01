@@ -147,6 +147,7 @@ SET search_path = pg_catalog, public, pg_temp
 AS $function$
 DECLARE
     receipt public.director_collaboration_attempt_receipts%ROWTYPE;
+    run_status TEXT;
 BEGIN
     IF NULLIF(btrim(p_workspace_id), '') IS NULL
        OR p_run_id IS NULL
@@ -156,6 +157,15 @@ BEGIN
        OR p_result_fingerprint IS NULL
        OR p_result_fingerprint !~ '^[0-9a-fA-F]{64}
         RAISE EXCEPTION 'director_collaboration_attempt_result_invalid';
+    END IF;
+
+    SELECT status INTO run_status
+      FROM public.director_collaboration_runs
+     WHERE id = p_run_id
+       AND workspace_id = p_workspace_id
+     FOR UPDATE;
+    IF NOT FOUND OR run_status <> 'running' THEN
+        RAISE EXCEPTION 'director_collaboration_attempt_run_not_running';
     END IF;
 
     SELECT * INTO receipt
@@ -215,7 +225,17 @@ SET search_path = pg_catalog, public, pg_temp
 AS $function$
 DECLARE
     receipt public.director_collaboration_attempt_receipts%ROWTYPE;
+    run_status TEXT;
 BEGIN
+    SELECT status INTO run_status
+      FROM public.director_collaboration_runs
+     WHERE id = p_run_id
+       AND workspace_id = p_workspace_id
+     FOR UPDATE;
+    IF NOT FOUND OR run_status <> 'running' THEN
+        RAISE EXCEPTION 'director_collaboration_attempt_run_not_running';
+    END IF;
+
     UPDATE public.director_collaboration_attempt_receipts
        SET state = 'outcome_unknown',
            error_code = NULLIF(left(p_error_code, 120), ''),
