@@ -127,7 +127,9 @@ class MissionSwarmAssessBody(BaseModel):
 
 
 class MissionAgentExecuteBody(BaseModel):
-    objective: str = Field(..., min_length=1, max_length=4000)
+    # Retained as optional compatibility fields; the route derives execution
+    # context from the canonical workspace/mission-scoped task and ignores them.
+    objective: Optional[str] = Field(default=None, min_length=1, max_length=4000)
     inputs: dict = Field(default_factory=dict)
     idempotency_prefix: str = Field(..., min_length=8, max_length=120)
     correlation_id: str = Field(..., min_length=8, max_length=128)
@@ -918,17 +920,55 @@ def create_app(director: Director):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Run one registered advisory specialist; never execute canonical or external actions."""
+        """Run one persisted specialist using only its canonical task context."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
         try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            agent = (snapshot.state_snapshot.get("agents") or {}).get(agent_id) or {}
+            task_id = str(agent.get("task_id") or "")
+            if not task_id:
+                raise HTTPException(404, "Mission agent not found")
+            task_row = await runtime.store.get_workspace_task(
+                task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            if task_row is None:
+                raise HTTPException(404, "Mission task not found")
+            task_payload = task_row.get("payload") or {}
+            if not isinstance(task_payload, Mapping):
+                raise HTTPException(409, "Persisted mission task context is invalid")
+            description = str(
+                task_payload.get("description") or task_payload.get("title") or ""
+            ).strip()
+            if not description:
+                raise HTTPException(409, "Persisted mission task has no executable objective")
+            capability = str(
+                task_payload.get("capability") or agent.get("capability") or ""
+            ).strip()
+            criteria_value = task_payload.get("success_criteria") or []
+            depends_value = task_payload.get("depends_on") or []
+            criteria = list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else []
+            depends_on = list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else []
+            derived_objective = (
+                f"Mission task: {description}\\n"
+                f"Required capability: {capability}\\n"
+                f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
+            )[:4000]
+            derived_inputs = {
+                "task_id": task_id,
+                "capability": capability,
+                "success_criteria": criteria,
+                "depends_on": depends_on,
+            }
             contribution = await runtime.execute_agent(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 agent_id=agent_id,
-                objective=body.objective,
-                inputs=body.inputs,
+                objective=derived_objective,
+                inputs=derived_inputs,
                 idempotency_prefix=body.idempotency_prefix,
                 correlation_id=body.correlation_id,
                 timeout_seconds=body.timeout_seconds,
@@ -937,73 +977,69 @@ def create_app(director: Director):
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
-            agent = (snapshot.state_snapshot.get("agents") or {}).get(agent_id) or {}
 
-            # After each advisory contribution, Director automatically reassesses
-            # the same mission task for a justified follow-up specialist wave.
-            # This does not auto-execute newly spawned agents.
+            # Reassess only the same canonical task. This may register a bounded
+            # advisory follow-up; it never auto-executes the newly spawned agents.
             follow_up = {"status": "not_assessed", "spawned_agents": [], "rationale": ""}
-            task = director.tasks.get(str(agent.get("task_id") or ""))
-            if task is not None and task.mission_id == mission_id and _task_in_workspace(task, request):
-                try:
-                    from ai.gateway import get_llm_gateway
-                    followup_prefix = "follow-" + hashlib.sha256(
-                        f"{mission_id}:{agent_id}:{body.idempotency_prefix}".encode("utf-8")
-                    ).hexdigest()[:20]
-                    assessment = await assess_swarm_roster(
-                        gateway=get_llm_gateway(),
-                        workspace_id=workspace_id,
+            try:
+                from ai.gateway import get_llm_gateway
+                followup_prefix = "follow-" + hashlib.sha256(
+                    f"{mission_id}:{agent_id}:{body.idempotency_prefix}".encode("utf-8")
+                ).hexdigest()[:20]
+                assessment = await assess_swarm_roster(
+                    gateway=get_llm_gateway(),
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    idempotency_prefix=followup_prefix,
+                    tasks=[{
+                        "task_id": task_id,
+                        "description": description,
+                        "capability": capability,
+                        "sector": str(task_payload.get("sector") or ""),
+                        "status": str(task_row.get("status") or ""),
+                        "depends_on": depends_on,
+                        "success_criteria": criteria,
+                        "impact_score": task_payload.get("impact_score"),
+                        "mission_priority": task_payload.get("mission_priority"),
+                    }],
+                    adapter_catalogue=runtime.adapters.describe(),
+                    existing_agents=snapshot.state_snapshot.get("agents", {}),
+                )
+                if assessment.candidates:
+                    plan, snapshot = await runtime.spawn_swarm(
                         mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        task_ids=[task_id],
+                        candidates=assessment.candidates,
+                        complexity_score=assessment.complexity_score,
                         idempotency_prefix=followup_prefix,
-                        tasks=[{
-                            "task_id": task.id,
-                            "description": task.description,
-                            "capability": task.capability,
-                            "sector": getattr(task.sector, "value", str(task.sector)),
-                            "status": getattr(task.status, "value", str(task.status)),
-                            "depends_on": list(task.depends_on or []),
-                            "success_criteria": list(task.success_criteria or []),
-                            "impact_score": task.impact_score,
-                            "mission_priority": task.mission_priority,
-                        }],
-                        adapter_catalogue=runtime.adapters.describe(),
-                        existing_agents=snapshot.state_snapshot.get("agents", {}),
+                        correlation_id=body.correlation_id,
+                        director_id=_trusted_actor(request),
                     )
-                    if assessment.candidates:
-                        plan, snapshot = await runtime.spawn_swarm(
-                            mission_id=mission_id,
-                            workspace_id=workspace_id,
-                            task_ids=[task.id],
-                            candidates=assessment.candidates,
-                            complexity_score=assessment.complexity_score,
-                            idempotency_prefix=followup_prefix,
-                            correlation_id=body.correlation_id,
-                            director_id=_trusted_actor(request),
-                        )
-                        follow_up = {
-                            "status": "spawned" if plan.selected else "no_capacity",
-                            "complexity_score": assessment.complexity_score,
-                            "rationale": assessment.rationale,
-                            "spawned_agents": [item.agent_id for item in plan.selected],
-                            "deferred_agents": [item.agent_id for item in plan.deferred],
-                            "execution_started": False,
-                        }
-                    else:
-                        follow_up = {
-                            "status": "not_needed",
-                            "complexity_score": assessment.complexity_score,
-                            "rationale": assessment.rationale,
-                            "spawned_agents": [],
-                            "execution_started": False,
-                        }
-                except SwarmAssessmentUnavailable:
-                    follow_up = {"status": "assessment_unavailable", "spawned_agents": [], "execution_started": False}
-                except (SwarmAssessmentError, ValueError, LookupError, PermissionError) as exc:
-                    log.warning("Director follow-up swarm was rejected: %s", str(exc)[:120])
-                    follow_up = {"status": "rejected", "reason": str(exc)[:160], "spawned_agents": [], "execution_started": False}
-                except Exception as exc:
-                    log.warning("Director follow-up swarm assessment failed: %s", type(exc).__name__)
-                    follow_up = {"status": "unavailable", "spawned_agents": [], "execution_started": False}
+                    follow_up = {
+                        "status": "spawned" if plan.selected else "no_capacity",
+                        "complexity_score": assessment.complexity_score,
+                        "rationale": assessment.rationale,
+                        "spawned_agents": [item.agent_id for item in plan.selected],
+                        "deferred_agents": [item.agent_id for item in plan.deferred],
+                        "execution_started": False,
+                    }
+                else:
+                    follow_up = {
+                        "status": "not_needed",
+                        "complexity_score": assessment.complexity_score,
+                        "rationale": assessment.rationale,
+                        "spawned_agents": [],
+                        "execution_started": False,
+                    }
+            except SwarmAssessmentUnavailable:
+                follow_up = {"status": "assessment_unavailable", "spawned_agents": [], "execution_started": False}
+            except (SwarmAssessmentError, ValueError, LookupError, PermissionError) as exc:
+                log.warning("Director follow-up swarm was rejected: %s", str(exc)[:120])
+                follow_up = {"status": "rejected", "reason": str(exc)[:160], "spawned_agents": [], "execution_started": False}
+            except Exception as exc:
+                log.warning("Director follow-up swarm assessment failed: %s", type(exc).__name__)
+                follow_up = {"status": "unavailable", "spawned_agents": [], "execution_started": False}
 
             return {
                 "accepted": True,
@@ -1016,6 +1052,8 @@ def create_app(director: Director):
                 "external_action_authority_granted": False,
                 "canonical_task_state_changed": False,
             }
+        except HTTPException:
+            raise
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
