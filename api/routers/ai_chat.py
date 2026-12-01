@@ -1058,13 +1058,13 @@ async def ai_chat(
 
     context = body.context if isinstance(body.context, dict) else {}
     operation = str(context.get("operation") or "chat").strip().lower()
-    if operation not in {"list", "load", "chat", "collaboration_list", "collaboration_load", "collaboration_assess"}:
+    if operation not in {"list", "load", "chat", "collaboration_list", "collaboration_load", "collaboration_assess", "collaboration_reconcile"}:
         raise HTTPException(status_code=422, detail="Unsupported conversation operation")
     engine = str(context.get("engine") or "general").strip().lower()
     include_all_engines = context.get("include_all_engines") is True
     if engine not in _VALID_ENGINES and not (operation == "list" and include_all_engines):
         raise HTTPException(status_code=422, detail="Unsupported conversation engine")
-    if operation in {"collaboration_list", "collaboration_load", "collaboration_assess"} and engine != "director":
+    if operation in {"collaboration_list", "collaboration_load", "collaboration_assess", "collaboration_reconcile"} and engine != "director":
         raise HTTPException(status_code=422, detail="Collaboration records are available only through the Director engine")
     collaboration_enabled = context.get("collaboration") is True
     collaboration_engines = []
@@ -1130,6 +1130,41 @@ async def ai_chat(
             "persistence": "supabase_workspace_scoped",
             "execution_authority": "none",
             "read_only": True,
+        })
+
+    if operation == "collaboration_reconcile":
+        request_context = getattr(request.state, "request_context", None)
+        role = str(getattr(request_context, "role", "") or "").lower()
+        has_operator_authority = bool(
+            getattr(request_context, "species_privileges", False)
+            or role in {"owner", "admin", "operator", "superuser"}
+        )
+        if not has_operator_authority:
+            raise HTTPException(status_code=403, detail="Operator role or higher is required to reconcile a collaboration run")
+        run_id = str(context.get("collaboration_id") or "").strip()
+        if not run_id or len(run_id) > 64:
+            raise HTTPException(status_code=422, detail="A valid collaboration_id is required")
+        from services.director.legacy_collaboration_reconciliation import (
+            LegacyCollaborationReconciliationConflict,
+            reconcile_legacy_collaboration_run,
+        )
+        try:
+            reconciliation = await reconcile_legacy_collaboration_run(
+                db,
+                workspace_id=workspace_id,
+                run_id=run_id,
+                db_call=_db_call,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except LegacyCollaborationReconciliationConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return _ok({
+            "collaboration_id": run_id,
+            "reconciliation": reconciliation,
+            "persistence": "supabase_workspace_scoped",
+            "execution_authority": "none",
+            "provider_replay": False,
         })
 
     if operation == "list":
