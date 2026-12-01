@@ -10,7 +10,7 @@ CREATE TABLE public.director_supervisors (
     policy_version TEXT NOT NULL,
     version BIGINT NOT NULL DEFAULT 0 CHECK (version >= 0),
     status TEXT NOT NULL DEFAULT 'idle'
-        CHECK (status IN ('idle', 'running', 'outcome_unknown', 'available', 'degraded', 'unavailable')),
+        CHECK (status IN ('idle', 'running', 'outcome_unknown', 'available', 'degraded', 'unavailable', 'complete', 'partial', 'unknown', 'failed')),
     latest_checkpoint_id TEXT,
     last_cycle_id TEXT,
     source_cursors JSONB NOT NULL DEFAULT '{}'::jsonb
@@ -275,6 +275,9 @@ BEGIN
     IF supervisor_row.status = 'running' THEN
         RETURN jsonb_build_object('conflict', TRUE, 'reason', 'supervisor_cycle_already_running');
     END IF;
+    IF supervisor_row.status = 'outcome_unknown' THEN
+        RETURN jsonb_build_object('conflict', TRUE, 'reason', 'supervisor_outcome_unknown_requires_reconciliation');
+    END IF;
 
     next_version := supervisor_row.version + 1;
     INSERT INTO public.director_supervisor_cycles (
@@ -333,13 +336,13 @@ DECLARE
     receipt_count INTEGER;
     next_version BIGINT;
 BEGIN
-    IF p_scope_type NOT IN ('platform', 'workspace')
+    IF p_scope_type IS NULL OR p_scope_type NOT IN ('platform', 'workspace')
        OR NULLIF(btrim(p_scope_id), '') IS NULL
        OR NULLIF(btrim(p_supervisor_id), '') IS NULL
        OR NULLIF(btrim(p_cycle_id), '') IS NULL
        OR NULLIF(btrim(p_checkpoint_id), '') IS NULL
        OR NULLIF(btrim(p_assessment_id), '') IS NULL
-       OR p_assessment_status NOT IN ('complete', 'partial', 'unknown', 'unavailable', 'failed')
+       OR p_assessment_status IS NULL OR p_assessment_status NOT IN ('complete', 'partial', 'unknown', 'unavailable', 'failed')
        OR p_evidence_digest IS NULL OR p_evidence_digest !~ '^[0-9a-f]{64}$'
        OR p_receipts IS NULL OR jsonb_typeof(p_receipts) IS DISTINCT FROM 'array'
        OR jsonb_array_length(p_receipts) > 100
@@ -361,10 +364,6 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'director_supervisor_not_found';
     END IF;
-    IF supervisor_row.version <> p_expected_version THEN
-        RETURN jsonb_build_object('conflict', TRUE, 'actual_version', supervisor_row.version);
-    END IF;
-
     SELECT * INTO cycle_row
       FROM public.director_supervisor_cycles
      WHERE cycle_id = p_cycle_id
@@ -372,7 +371,31 @@ BEGIN
        AND scope_type = p_scope_type
        AND scope_id = p_scope_id
      FOR UPDATE;
-    IF NOT FOUND OR cycle_row.status <> 'running'
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_supervisor_cycle_not_found';
+    END IF;
+    IF cycle_row.status = 'committed' THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM public.director_supervisor_checkpoints
+             WHERE cycle_id = p_cycle_id AND checkpoint_id = p_checkpoint_id
+               AND evidence_digest = p_evidence_digest
+        ) OR NOT EXISTS (
+            SELECT 1 FROM public.director_supervisor_assessments
+             WHERE cycle_id = p_cycle_id AND assessment_id = p_assessment_id
+               AND evidence_digest = p_evidence_digest
+        ) THEN
+            RAISE EXCEPTION 'director_supervisor_cycle_commit_idempotency_conflict';
+        END IF;
+        RETURN jsonb_build_object(
+            'committed', TRUE, 'replayed', TRUE, 'cycle_id', p_cycle_id,
+            'checkpoint_id', p_checkpoint_id, 'assessment_id', p_assessment_id,
+            'version', supervisor_row.version, 'status', supervisor_row.status
+        );
+    END IF;
+    IF supervisor_row.version <> p_expected_version THEN
+        RETURN jsonb_build_object('conflict', TRUE, 'actual_version', supervisor_row.version);
+    END IF;
+    IF cycle_row.status <> 'running'
        OR supervisor_row.last_cycle_id IS DISTINCT FROM p_cycle_id
        OR supervisor_row.status <> 'running' THEN
         RAISE EXCEPTION 'director_supervisor_cycle_not_current_running';
