@@ -10,8 +10,9 @@ def test_sandbox_creation_failure_is_wrapped_and_does_not_leak_exception():
     def create():
         raise RuntimeError("provider detail with possible secret")
     adapter = DaytonaExecutionAdapter(api_key="fake", client_factory=lambda: SimpleNamespace(create=create))
-    with pytest.raises(DaytonaAdapterError, match="daytona_sandbox_creation_failed"):
+    with pytest.raises(DaytonaAdapterError, match="daytona_sandbox_creation_failed") as error:
         adapter.create_execution()
+    assert error.value.__suppress_context__ is True
 
 
 def test_result_output_is_bounded():
@@ -48,3 +49,14 @@ def test_cancel_remains_explicitly_unverified():
     adapter = DaytonaExecutionAdapter(api_key="fake", client_factory=lambda: None)
     with pytest.raises(DaytonaAdapterError, match="daytona_cancellation_api_not_verified"):
         adapter.cancel_execution(SimpleNamespace())
+
+ 
+@pytest.mark.parametrize("exit_code", [None, "0", True])
+def test_missing_or_invalid_exit_code_remains_unknown(exit_code):
+    sandbox = SimpleNamespace(process=SimpleNamespace(
+        code_run=lambda code: SimpleNamespace(exit_code=exit_code, result="output")
+    ))
+    adapter = DaytonaExecutionAdapter(api_key="fake", client_factory=lambda: SimpleNamespace(create=lambda: sandbox))
+    result = adapter.submit_task(adapter.create_execution(), "synthetic")
+    assert result.status == "unknown"
+    assert result.exit_code is None
