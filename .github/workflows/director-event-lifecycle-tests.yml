@@ -43,7 +43,8 @@ on:
       - "tests/director/test_supervisory_contracts.py"
       - "migrations/197_director_persistent_supervisor_state.sql"
       - "tests/director/test_supervisor_state_migration_contract.py"
-      - "tests/director/test_supervisory_store.py"
+      - "tests/director/test_supervisory_store.py \
+          tests/director/test_supervisory_coordinator.py"
       - "core/event_consumer.py"
       - "lifecycle.py"
       - "tests/test_event_consumer_lifecycle_boot.py"
