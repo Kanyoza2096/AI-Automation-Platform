@@ -2084,10 +2084,18 @@ class Director:
                 if dep_task is not None and dep_task.status in terminal_unsuccessful
             ]
             if missing or failed:
+                previous_status, previous_error, previous_result = task.status, task.error, task.result
                 task.status = Status.BLOCKED
                 task.error = "mission_dependency_unavailable:" + ",".join(missing + failed)
                 task.result = {"status": "blocked", "missing_dependencies": missing, "unsuccessful_dependencies": failed}
-                await self.store.save_task(task)
+                try:
+                    persisted = await self.store.save_task(task)
+                except Exception:
+                    persisted = False
+                if persisted is not True:
+                    task.status, task.error, task.result = previous_status, previous_error, previous_result
+                    log.error("Director dependency block state was not persisted; task remains eligible for reconciliation: %s", tid)
+                    continue
                 _publish_event("task_blocked", {"task_id": tid, "dependencies": missing + failed})
                 continue
             if all(dep_task.status in successful for dep_task in dependency_tasks):
