@@ -53,7 +53,7 @@ def _serialize_result(result: Any) -> dict[str, Any]:
     }
     # Validate JSON serializability before making the database write.
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
-    if len(encoded.encode("utf-8")) > 180_000:
+    if len(encoded.encode("utf-8")) > 150_000:
         raise ValueError("director_attempt_result_exceeds_persistence_limit")
     return json.loads(encoded)
 
@@ -126,6 +126,17 @@ async def call_with_receipt(
         raise
 
     payload = _serialize_result(result)
+    if not payload.get("ok"):
+        try:
+            await _rpc(db, "mark_director_collaboration_attempt_unknown", {
+                "p_workspace_id": workspace_id,
+                "p_run_id": run_id,
+                "p_attempt_id": attempt_id,
+                "p_error_code": "provider_returned_no_usable_result",
+            })
+        except Exception:
+            pass
+        return result
     result_fingerprint = _json_fingerprint(payload)
     try:
         await _rpc(db, "complete_director_collaboration_attempt", {
