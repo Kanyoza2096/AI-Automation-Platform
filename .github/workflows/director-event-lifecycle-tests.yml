@@ -8,6 +8,16 @@ on:
       - "api/routers/ai_chat.py"
       - "tests/test_ai_chat_action_proposals.py"
       - "tests/test_ai_engine_collaboration.py"
+      - "services/director/legacy_collaboration_recovery.py"
+      - "services/director/legacy_collaboration_reconciliation.py"
+      - "services/director/collaboration_attempt_receipts.py"
+      - "migrations/194_director_collaboration_attempt_receipts.sql"
+      - "migrations/195_director_collaboration_attempt_run_fk_index.sql"
+      - "migrations/196_director_collaboration_attempt_receipt_transition_guard.sql"
+      - "tests/director/test_collaboration_attempt_receipts.py"
+      - "tests/director/test_collaboration_attempt_receipt_migration_contract.py"
+      - "tests/director/test_legacy_collaboration_recovery.py"
+      - "tests/director/test_legacy_collaboration_reconciliation.py"
       - "services/director/core.py"
       - "services/director/health_briefing.py"
       - "services/health_monitor_service.py"
@@ -150,6 +160,10 @@ jobs:
             tests/test_ai_provider_fabric.py \
             tests/test_ai_chat_action_proposals.py \
             tests/test_ai_engine_collaboration.py \
+            tests/director/test_collaboration_attempt_receipts.py \
+            tests/director/test_collaboration_attempt_receipt_migration_contract.py \
+            tests/director/test_legacy_collaboration_recovery.py \
+            tests/director/test_legacy_collaboration_reconciliation.py \
             tests/test_director_strategic_plan_persistence.py \
             tests/test_director_auth_boundary.py \
             tests/test_director_executive_report_truth.py \
