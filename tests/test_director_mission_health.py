@@ -608,6 +608,17 @@ def test_verified_task_with_wrong_verification_actor_is_unestablished():
 
 
 
+
+def test_verified_task_handoff_assignment_can_use_authorized_actor_identity():
+    snap = snapshot()
+    events = verified_events(snap)
+    assignment = next(event for event in events if event["event_type"] == "task.assigned")
+    assignment["event_type"] = "task.handoff.accepted"
+    assignment["actor_type"] = "engine"
+    assignment["actor_id"] = "engine-a"
+    assignment["payload"] = {}
+    assert assess(snap, events=events).classification == HEALTHY
+
 def test_verified_task_completion_actor_must_match_assigned_engine():
     snap = snapshot()
     events = verified_events(snap)
