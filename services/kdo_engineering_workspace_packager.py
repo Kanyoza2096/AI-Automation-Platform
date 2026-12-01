@@ -210,3 +210,150 @@ class TaskWorkspacePackager:
             total_uncompressed_bytes=total,
             manifest=manifest,
         )
+
+
+@dataclass(frozen=True)
+class ValidatedWorkspaceFile:
+    path: str
+    content: bytes
+    sha256: str
+
+
+@dataclass(frozen=True)
+class ValidatedWorkspaceResult:
+    files: tuple[ValidatedWorkspaceFile, ...]
+    manifest_sha256: str
+    total_uncompressed_bytes: int
+
+
+class WorkspaceResultValidator:
+    """Validate provider-returned archives without extracting or applying them.
+
+    Every member must be a unique regular file with a safe relative POSIX path.
+    A version-1 manifest must match every member's exact size and SHA-256.
+    This returns in-memory evidence only; a separate governed patch/apply step
+    must decide whether any returned content may enter the task worktree.
+    """
+
+    MANIFEST_NAME = "KDO_WORKSPACE_MANIFEST.json"
+
+    def __init__(
+        self,
+        *,
+        max_files: int = 2000,
+        max_file_bytes: int = 2_000_000,
+        max_total_bytes: int = 10_000_000,
+        max_archive_bytes: int = 12_000_000,
+    ) -> None:
+        for name, value in (
+            ("max_files", max_files),
+            ("max_file_bytes", max_file_bytes),
+            ("max_total_bytes", max_total_bytes),
+            ("max_archive_bytes", max_archive_bytes),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise WorkspaceBundleError(f"{name}_invalid")
+        if max_file_bytes > max_total_bytes:
+            raise WorkspaceBundleError("per_file_limit_exceeds_total_limit")
+        self.max_files = max_files
+        self.max_file_bytes = max_file_bytes
+        self.max_total_bytes = max_total_bytes
+        self.max_archive_bytes = max_archive_bytes
+
+    @staticmethod
+    def _safe_member_path(name: str) -> str:
+        if not isinstance(name, str) or not name or "\\\\" in name or ":" in name:
+            raise WorkspaceBundleError("provider_result_path_invalid")
+        path = PurePosixPath(name)
+        if path.is_absolute() or str(path) != name or any(part in {"", ".", ".."} for part in path.parts):
+            raise WorkspaceBundleError("provider_result_path_invalid")
+        if name.startswith("/") or name.endswith("/"):
+            raise WorkspaceBundleError("provider_result_path_invalid")
+        return path.as_posix()
+
+    def validate(self, archive_bytes: bytes) -> ValidatedWorkspaceResult:
+        if not isinstance(archive_bytes, bytes) or not archive_bytes:
+            raise WorkspaceBundleError("provider_result_archive_required")
+        if len(archive_bytes) > self.max_archive_bytes:
+            raise WorkspaceBundleError("provider_result_archive_size_limit_exceeded")
+
+        files: list[ValidatedWorkspaceFile] = []
+        seen: set[str] = set()
+        total = 0
+        manifest_bytes: bytes | None = None
+
+        try:
+            with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as archive:
+                for member in archive:
+                    if len(seen) > self.max_files:
+                        raise WorkspaceBundleError("provider_result_file_count_limit_exceeded")
+                    path = self._safe_member_path(member.name)
+                    if path in seen:
+                        raise WorkspaceBundleError("provider_result_duplicate_path")
+                    seen.add(path)
+                    if not member.isreg() or getattr(member, "sparse", None):
+                        raise WorkspaceBundleError("provider_result_non_regular_member")
+                    if member.size < 0:
+                        raise WorkspaceBundleError("provider_result_member_size_invalid")
+                    if path == self.MANIFEST_NAME:
+                        if member.size > 2_000_000:
+                            raise WorkspaceBundleError("provider_result_manifest_size_limit_exceeded")
+                    else:
+                        if len(files) >= self.max_files:
+                            raise WorkspaceBundleError("provider_result_file_count_limit_exceeded")
+                        if member.size > self.max_file_bytes:
+                            raise WorkspaceBundleError("provider_result_file_size_limit_exceeded")
+                        if total + member.size > self.max_total_bytes:
+                            raise WorkspaceBundleError("provider_result_total_size_limit_exceeded")
+                    stream = archive.extractfile(member)
+                    if stream is None:
+                        raise WorkspaceBundleError("provider_result_member_read_failed")
+                    data = stream.read(member.size + 1)
+                    if len(data) != member.size:
+                        raise WorkspaceBundleError("provider_result_member_size_mismatch")
+                    if path == self.MANIFEST_NAME:
+                        manifest_bytes = data
+                    else:
+                        digest = hashlib.sha256(data).hexdigest()
+                        files.append(ValidatedWorkspaceFile(path, data, digest))
+                        total += len(data)
+        except WorkspaceBundleError:
+            raise
+        except (OSError, EOFError, tarfile.TarError) as exc:
+            raise WorkspaceBundleError("provider_result_archive_invalid") from exc
+
+        if manifest_bytes is None:
+            raise WorkspaceBundleError("provider_result_manifest_required")
+        try:
+            manifest = json.loads(manifest_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise WorkspaceBundleError("provider_result_manifest_invalid") from exc
+        if not isinstance(manifest, dict) or manifest.get("version") != 1:
+            raise WorkspaceBundleError("provider_result_manifest_version_unsupported")
+        entries = manifest.get("files")
+        if not isinstance(entries, list) or len(entries) != len(files):
+            raise WorkspaceBundleError("provider_result_manifest_file_set_mismatch")
+
+        expected: dict[str, tuple[int, str]] = {}
+        for item in entries:
+            if not isinstance(item, dict):
+                raise WorkspaceBundleError("provider_result_manifest_entry_invalid")
+            path = self._safe_member_path(item.get("path"))
+            size = item.get("size")
+            digest = item.get("sha256")
+            if (path == self.MANIFEST_NAME or path in expected
+                    or isinstance(size, bool) or not isinstance(size, int) or size < 0
+                    or not isinstance(digest, str) or len(digest) != 64
+                    or any(char not in "0123456789abcdef" for char in digest)):
+                raise WorkspaceBundleError("provider_result_manifest_entry_invalid")
+            expected[path] = (size, digest)
+
+        actual = {item.path: (len(item.content), item.sha256) for item in files}
+        if expected != actual:
+            raise WorkspaceBundleError("provider_result_manifest_integrity_mismatch")
+
+        return ValidatedWorkspaceResult(
+            files=tuple(files),
+            manifest_sha256=hashlib.sha256(manifest_bytes).hexdigest(),
+            total_uncompressed_bytes=total,
+        )
