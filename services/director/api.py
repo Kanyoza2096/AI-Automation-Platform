@@ -525,6 +525,16 @@ def create_app(director: Director):
             raise HTTPException(403, "A trusted workspace identity is required")
         return workspace_id
 
+    async def _load_canonical_workspace_task(runtime, *, task_id: str, workspace_id: str, mission_id: str) -> dict:
+        """Read only the task owned by this workspace and mission."""
+        row = await runtime.store.get_workspace_task(
+            task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+        )
+        payload = row.get("payload") if isinstance(row, dict) else None
+        if not isinstance(payload, dict):
+            raise HTTPException(404, "Mission task not found")
+        return payload
+
     @app.get("/missions")
     async def list_workspace_missions(
         request: Request,
@@ -691,11 +701,11 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
         runtime = _get_mission_runtime()
         try:
+            await _load_canonical_workspace_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
             snapshot = await runtime.assign_task(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -724,13 +734,13 @@ def create_app(director: Director):
         """Operator-authorized submission of a candidate roster for Director validation/registration."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        for task_id in body.task_ids:
-            task = director.tasks.get(task_id)
-            if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-                raise HTTPException(404, "Mission task not found")
         from .orchestration.swarm_planning import SwarmCandidate
         runtime = _get_mission_runtime()
         try:
+            for task_id in body.task_ids:
+                await _load_canonical_workspace_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
             plan, snapshot = await runtime.spawn_swarm(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -783,24 +793,24 @@ def create_app(director: Director):
         workspace_id = await _require_workspace_mission(request)
         if len(set(body.task_ids)) != len(body.task_ids):
             raise HTTPException(422, "Duplicate mission task IDs are not allowed")
-        selected_tasks = []
-        for task_id in body.task_ids:
-            task = director.tasks.get(task_id)
-            if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-                raise HTTPException(404, "Mission task not found")
-            selected_tasks.append({
-                "task_id": task.id,
-                "description": task.description,
-                "capability": task.capability,
-                "sector": getattr(task.sector, "value", str(task.sector)),
-                "status": getattr(task.status, "value", str(task.status)),
-                "depends_on": list(task.depends_on or []),
-                "success_criteria": list(task.success_criteria or []),
-                "impact_score": task.impact_score,
-                "mission_priority": task.mission_priority,
-            })
         runtime = _get_mission_runtime()
+        selected_tasks = []
         try:
+            for task_id in body.task_ids:
+                task = await _load_canonical_workspace_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
+                selected_tasks.append({
+                    "task_id": task_id,
+                    "description": str(task.get("description") or task.get("title") or ""),
+                    "capability": str(task.get("capability") or ""),
+                    "sector": str(task.get("sector") or "unknown"),
+                    "status": str(task.get("status") or "unknown"),
+                    "depends_on": list(task.get("depends_on") or []),
+                    "success_criteria": list(task.get("success_criteria") or []),
+                    "impact_score": float(task.get("impact_score", 50) or 50),
+                    "mission_priority": float(task.get("mission_priority", 50) or 50),
+                })
             from ai.gateway import get_llm_gateway
             current = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
