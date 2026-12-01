@@ -837,6 +837,12 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
             "provider": final_result.provider,
             "model": final_result.model,
         },
+        "final_synthesis": {
+            "text": str(final_result.text or "")[:12000],
+            "provider": final_result.provider,
+            "model": final_result.model,
+            "gateway_correlation_id": getattr(final_result, "request_id", None),
+        },
     })
     sections = []
     for item in consultations:
@@ -1250,11 +1256,20 @@ async def ai_chat(
         progress_rows = list(getattr(progress_result, "data", None) or [])
         previous_summary = (progress_rows[0].get("evidence_summary") or {}) if progress_rows else {}
         progress_events = previous_summary.get("progress_events", []) if isinstance(previous_summary, dict) else []
+        run_status = _collaboration_run_status(collaboration_details, evidence_comparison, recommendation)
         evidence_summary = {
-            "phase": "completed",
+            **(previous_summary if isinstance(previous_summary, dict) else {}),
+            "phase": run_status,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
             "progress_events": progress_events[-250:],
             "comparison": evidence_comparison,
             "recommendation": recommendation,
+            "final_synthesis": {
+                "text": str(result.text or "")[:12000],
+                "provider": result.provider,
+                "model": result.model,
+                "gateway_correlation_id": getattr(result, "request_id", None),
+            },
             "engines": {
                 item["engine"]: {
                     "status": item["status"],
@@ -1263,7 +1278,6 @@ async def ai_chat(
                 } for item in collaboration_details
             },
         }
-        run_status = _collaboration_run_status(collaboration_details, evidence_comparison, recommendation)
         await _db_call(lambda: db.table("director_collaboration_runs").update({
             "status": run_status,
             "consultations": collaboration_details,
