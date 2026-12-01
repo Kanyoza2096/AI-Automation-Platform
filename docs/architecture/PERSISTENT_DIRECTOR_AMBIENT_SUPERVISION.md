@@ -169,6 +169,18 @@ After authorised admission, existing mission runtime and native engine adapters 
 
 ## 11. Governance and safety invariants
 
+### Approval evidence is a distinct trust contract
+
+The current Action Kernel / DecisionGate source audit identifies unresolved approval semantics that the supervisor must not paper over:
+- A non-empty decision ID is not authoritative approval evidence.
+- An AI Council/model decision is not automatically a trusted human approval.
+- The existing Decision record does not currently establish a structured human approver identity, approval expiry or revocation state.
+- The Action Kernel inline path has a source-confirmed gap where `inline_with_decision=True` can proceed on decision-ID presence without authoritative decision validation. The live reachability of the finance/IT adapter registrations is not established.
+- The connected KDO Supabase schema snapshot showed approval audit columns expected by application code absent from `action_outbox`; the Render service's exact database binding was not verified. This is a connected-project observation, not proof of the live service database state.
+- Therefore positive human-approval authorization cannot be inferred from the existing decision ID or current schema. The authoritative human approval record, actor/approver separation, scope/action binding, expiry and revocation contract must be defined and implemented at the shared governed execution boundary before any supervised consequential execution is considered.
+
+Until that contract is independently verified, the supervisor may observe, assess and recommend, but must not treat a model decision, a caller-provided approver label, a non-empty ID, or an unverified database field as permission to execute.
+
 1. Intelligence is not authority.
 2. Recommendation is not admission.
 3. Admission is not approval where approval is separately required.
@@ -187,6 +199,7 @@ After authorised admission, existing mission runtime and native engine adapters 
 - [x] Define observation status semantics and evidence/provenance requirements.
 - [x] Define durable supervisory records, lifecycle, trigger and recovery contracts.
 - [x] Define recommendation/proposal/admission/execution separation.
+- [x] Identify and document the current Action Kernel/DecisionGate approval evidence gap and explicitly distinguish an AI Council decision from trusted human approval.
 - [x] Reconcile the proposed contract with Agent B/C/D/E ownership boundaries by posting focused review requests to #457, #454, #459 and #456; specialist responses remain pending.
 - [x] Review against the governing canonical architecture, swarm roadmap, agent protocol and active work register; confirm this milestone aligns with the Universal Digital Organism destination and does not create a competing subsystem.
 - [x] Inspect `core/event_provenance.py` and `tests/test_event_provenance.py`; add explicit requirements to reuse the existing capability prototype while acknowledging it is not integrated end-to-end and currently has a workspace-only verifier.
