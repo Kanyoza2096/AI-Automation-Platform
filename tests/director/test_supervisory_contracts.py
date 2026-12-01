@@ -4,6 +4,7 @@ import pytest
 
 from services.director.supervision.contracts import (
     AssessmentStatus,
+    CycleTransition,
     CycleStatus,
     ObservationReceipt,
     ReceiptDisposition,
@@ -126,3 +127,35 @@ def test_state_version_and_source_cursors_are_validated():
 def test_duplicate_receipt_ids_are_rejected():
     with pytest.raises(ValueError, match="duplicate_receipt_id"):
         evidence_set_digest(("obs-1", "obs-1"))
+
+
+
+def test_cycle_transition_journal_rejects_terminal_rewrites():
+    transition = CycleTransition(
+        "transition-1", "cycle-1",
+        SupervisorScope(ScopeType.WORKSPACE, "ws-test"), 1,
+        None, CycleStatus.RESERVED, "system", "director", NOW,
+    )
+    assert transition.to_status is CycleStatus.RESERVED
+    with pytest.raises(ValueError, match="cycle_transition_not_allowed"):
+        CycleTransition(
+            "transition-2", "cycle-1",
+            SupervisorScope(ScopeType.WORKSPACE, "ws-test"), 2,
+            CycleStatus.COMMITTED, CycleStatus.RUNNING, "system", "director", NOW,
+        )
+
+
+def test_unknown_cycle_can_only_commit_with_reconciliation_evidence():
+    with pytest.raises(ValueError, match="requires_reconciliation_evidence"):
+        CycleTransition(
+            "transition-1", "cycle-1",
+            SupervisorScope(ScopeType.WORKSPACE, "ws-test"), 3,
+            CycleStatus.OUTCOME_UNKNOWN, CycleStatus.COMMITTED, "operator", "owner", NOW,
+        )
+    transition = CycleTransition(
+        "transition-2", "cycle-1",
+        SupervisorScope(ScopeType.WORKSPACE, "ws-test"), 3,
+        CycleStatus.OUTCOME_UNKNOWN, CycleStatus.COMMITTED, "operator", "owner", NOW,
+        reconciliation_evidence_refs=("provider-receipt:abc",),
+    )
+    assert transition.reconciliation_evidence_refs == ("provider-receipt:abc",)
