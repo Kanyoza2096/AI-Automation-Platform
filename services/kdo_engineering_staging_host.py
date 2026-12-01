@@ -28,13 +28,16 @@ def _required(env: Mapping[str, str], name: str) -> str:
 
 
 def _project_ref_from_settings(settings: Any, config: ProductionWorkerConfig,
-                               env: Mapping[str, str]) -> str:
+                               env: Mapping[str, str], *,
+                               expected_environment: str = "staging") -> str:
     expected = _required(env, "KDO_ENGINEERING_EXPECTED_SUPABASE_PROJECT_REF")
-    if (getattr(settings, "environment", "") or "").strip().lower() not in {"staging", "test"}:
-        raise StagingWorkerHostConfigurationError("worker_environment_must_be_staging")
+    actual_environment = (getattr(settings, "environment", "") or "").strip().lower()
+    allowed_environments = {"staging", "test"} if expected_environment == "staging" else {"production"}
+    if actual_environment not in allowed_environments:
+        raise StagingWorkerHostConfigurationError("worker_environment_mismatch")
     supabase_host = urlparse(str(getattr(settings, "supabase_url", "") or "")).hostname
     if supabase_host != f"{expected}.supabase.co":
-        raise StagingWorkerHostConfigurationError("supabase_url_does_not_match_expected_staging_project")
+        raise StagingWorkerHostConfigurationError("supabase_url_does_not_match_expected_project")
 
     database_url = urlparse(config.database_url)
     host = (database_url.hostname or "").lower()
@@ -46,7 +49,7 @@ def _project_ref_from_settings(settings: Any, config: ProductionWorkerConfig,
     else:
         valid_database_identity = False
     if not valid_database_identity:
-        raise StagingWorkerHostConfigurationError("postgres_dsn_does_not_match_expected_staging_project")
+        raise StagingWorkerHostConfigurationError("postgres_dsn_does_not_match_expected_project")
     return expected
 
 
@@ -140,15 +143,21 @@ def _build_authenticated_workflow_authorizer(
     return authorize
 
 
-def build_host_arguments(
+def _build_host_arguments(
     *, config: ProductionWorkerConfig, connection_factory: Any,
     environ: Mapping[str, str] | None = None,
+    expected_environment: str = "staging",
+    expected_project_ref: str | None = None,
 ) -> dict[str, Any]:
-    """Build all trusted dependencies without starting polling or Docker work."""
+    """Build trusted dependencies only after an exact environment/project check."""
     env = os.environ if environ is None else environ
     from config.settings import settings
 
-    _project_ref_from_settings(settings, config, env)
+    project_ref = _project_ref_from_settings(
+        settings, config, env, expected_environment=expected_environment,
+    )
+    if expected_project_ref is not None and project_ref != expected_project_ref:
+        raise StagingWorkerHostConfigurationError("worker_project_ref_not_allowlisted")
     worker_token = _required(env, "KDO_ENGINEERING_WORKER_API_TOKEN")
     if not worker_token.startswith("kny_"):
         raise StagingWorkerHostConfigurationError("workspace_scoped_kny_worker_token_required")
@@ -156,7 +165,7 @@ def build_host_arguments(
     from services.supabase import get_service_client_from_settings
     db = get_service_client_from_settings()
     if db is None or not callable(getattr(db, "table", None)):
-        raise StagingWorkerHostConfigurationError("staging_supabase_service_client_required")
+        raise StagingWorkerHostConfigurationError("canonical_supabase_service_client_required")
 
     token_hash = hashlib.sha256(worker_token.encode("utf-8")).hexdigest()
     token = _one_row(
@@ -258,3 +267,15 @@ def build_host_arguments(
         "cpu_limit": env.get("KDO_ENGINEERING_DOCKER_CPU_LIMIT", "1.0").strip() or "1.0",
         "pids_limit": positive_int("KDO_ENGINEERING_DOCKER_PIDS_LIMIT", 128, 16, 1024),
     }
+
+
+
+def build_host_arguments(
+    *, config: ProductionWorkerConfig, connection_factory: Any,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Staging-only public entrypoint; production has a separate guarded module."""
+    return _build_host_arguments(
+        config=config, connection_factory=connection_factory,
+        environ=environ, expected_environment="staging",
+    )
