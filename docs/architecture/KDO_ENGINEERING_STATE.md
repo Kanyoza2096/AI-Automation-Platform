@@ -4,7 +4,7 @@
 
 **Repository:** Kanyoza2096/AI-Automation-Platform  
 **Operational branch reported by project owner:** `staging`  
-**Last initialized:** 2026-11-28  
+**Last initialized:** 2026-12-01  
 **Update rule:** Every agent must update this file when it claims, completes, blocks or hands off work. Never turn an assumption into a verified fact.
 
 ## Permanent architecture and coordination mandate
@@ -21,28 +21,31 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Read-only reverified 2026-11-30 against staging HEAD `9cdd5856ece9564e8353119726d21564242ec405`, GitHub PR/issue metadata and current source/test files. PR #455 merged schema-safe interruption persistence at `26e685b24b7fa83bab3a5a3b1ba148178f981401`; PR #441 merged Agent B ownership documentation at the current staging HEAD. Issues #444/#450 remain open and Agent A's latest checkpoint keeps Phase 0 NOT PASSED. Agent D refreshed the collaboration matrix and synchronized PR #443's documentation branch to this staging baseline. No repository tests or production runtime behavior were executed by Agent D in this checkpoint; no Render/Supabase runtime query was made.
+- **State confidence:** Reverified 2026-12-01 against staging cfd439fc6162da7c89f9939f174ee11ae68020e, frontend KDO merge c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c, GitHub PR metadata, CI and Render deployment events. Backend PR #471 added provider-attempt correlation and is merged/deployed; backend PR #472 added durable final-synthesis persistence and idempotent workspace-scoped reconciliation and is merged/deployed. Frontend PR #174 added the operator-facing recovery control and is merged/deployed. Backend cross-subsystem tests passed (338); frontend Phase 154 certification and production build passed. Repository-wide frontend lint/contract workflows still report unrelated existing failures. Live UI/API recovery interaction has not yet been exercised, and Phase 0 remains NOT PASSED.
 
 ## 2. Current task checklist
 
 ### P0 / Phase 0 — consultation reliability
-- [ ] Inspect current consultation dispatch and transaction lifecycle in the active branch.
-- [ ] Reproduce and trace the reported `ai.chat` uncertain-dispatch condition.
-- [ ] Reconcile existing transaction state before any retry; prove idempotency.
-- [ ] Verify structured outputs and durable persisted consultation results.
-- [ ] Verify AI Brain, OODA and Content Engine consultation progress and final statuses.
-- [ ] Verify successful zero-record observations are distinguishable from errors/unavailable observations.
-- [ ] Verify evidence classification and provenance in Director synthesis.
-- [ ] Run focused tests plus relevant regression suites.
-- [ ] Verify deployed behavior using runtime evidence.
-- [ ] Record evidence and gate decision below.
+- [x] Inspect current consultation dispatch and transaction lifecycle in the active branch.
+- [x] Trace the uncertain-dispatch attempt lifecycle and identify the safe reconciliation source of truth; ambiguous provider outcomes remain held.
+- [ ] Reproduce a live provider timeout/uncertain-dispatch condition and reconcile it against an authoritative provider receipt.
+- [ ] Reconcile an existing live run only after the backend assessor proves all required receipts are persisted; no provider replay is allowed.
+- [x] Verify structured-output validation and persist consultation/follow-up/comparison/recommendation/final-synthesis attempt identities.
+- [ ] Verify AI Brain, OODA and Content Engine consultation progress and final statuses end-to-end.
+- [ ] Verify successful zero-record observations are distinguishable from errors/unavailable observations end-to-end.
+- [ ] Verify evidence classification and provenance in Director synthesis end-to-end.
+- [x] Run focused tests and regression suites: backend cross-subsystem 338 passed; backend connector contract CI passed; frontend Phase 154 UI certification passed.
+- [x] Compare merged repository commits with Render deployments: backend cfd439fc and frontend c00479ce deployed successfully.
+- [x] Record verified facts, assumptions, unknowns and blockers in this state file.
+- [ ] Verify the new recovery assessment/finalization action against a real workspace collaboration run in the live UI.
 
 ### Cross-cutting current checks
 - [x] Reconcile Agent B's branch against current `staging`: staging `b4198546323a759b403e41529a0d3ba34f2dc4eb`; the branch was 16 ahead / 3 behind at checkpoint start and remains 3 commits behind after documentation-only checkpoint updates. PR #441 remains draft/open/unmerged and changes only the two coordination documents. No merge into staging was performed.
 - [x] Verify PR #419: open, non-draft, unmerged and non-mergeable; current comparison is 44 commits ahead / 45 behind. Ten audited worker-wave source, migration and test files have identical blob SHAs on PR #419 and staging; do not merge the diverged PR blindly.
 - [ ] Verify status of PR #421 (stale backlog diagnostics); do not assume it is merged or deployed.
 - [ ] Verify deployment status of PR #351 (Facebook publish receipt persistence); do not assume it is live without checking.
-- [x] Verify KDO Render service: latest deploy `dep-dc63p50jo6nc73dd2480` is `live` on staging commit `b4198546323a759b403e41529a0d3ba34f2dc4eb`. The error-level log query returned no entries from 2026-11-29 14:54:45–17:08:00 UTC. Service reports one instance and no configured health-check path; this is not a direct HTTP, mission or worker-wave test.
+- [x] Verify KDO backend Render service srv-dc1vqrafngtc738qfh40: deployment dep-dc7a5hvb9u1s73881kt0 succeeded on commit cfd439fc6162da7c89f9939f174ee11ae68020e at 2026-12-01 10:35:25 UTC. Startup logs confirmed the service live; this is not a live collaboration reconciliation request.
+- [x] Verify KDO Command Center Render static site srv-dc4kc4e1egvs738ovie0: deployment dep-dc7ab17b9u1s73888uv0 succeeded on commit c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c at 2026-12-01 10:46:47 UTC. This confirms deployment, not browser interaction or a live recovery action.
 - [x] Verify KDO Supabase migration history and worker-wave RPC/table presence; migrations 191–193 are recorded as applied and all five required RPCs are service-role-only.
 - [ ] Confirm production values of `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED`, `KDO_DIRECTOR_MISSION_RUNTIME_V2` and `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED`; values were not read.
 - [ ] Confirm JobService health and retry-pending diagnostics; Render's internal health monitor reported Director and JobService healthy in the inspected window, but this is not a full operational audit.
@@ -53,7 +56,7 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #455 merged schema-safe interruption persistence at `26e685b`; issues #444/#450 remain open. Agent A's 2026-11-30 checkpoint still says idempotent uncertain-dispatch reconciliation, restart reconstruction and focused repository test execution are unverified. PR #449 remains open/draft, 26 ahead / 4 behind staging and non-mergeable. |
+| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #471 (d1ce37e) added provider-attempt correlation; PR #472 (cfd439f) persists final synthesis and safely finalizes only fully persisted results; both merged and deployed. Backend focused cross-subsystem suite: 338 passed. Frontend PR #174 (c00479c) adds operator-gated recovery controls and is deployed; Phase 154 UI certification and production build passed. Live workspace assessment/finalization has not yet been exercised; ambiguous dispatches remain held and no provider replay is permitted. Issues #444/#450 remain open pending end-to-end evidence. |
 | 1 — Swarm Runtime | BLOCKED — Phase 0 gate | PR #441 merged ownership documentation only; Phase 1 runtime acceptance is not established. Agent B's current register retains workspace task hydration, dependency-write acknowledgement/atomicity, worker-wave reconciliation caller and cross-phase message replay gaps. PR #419 remains open/non-mergeable, 44 ahead / 47 behind; its branch must not be merged blindly. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
 | 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
@@ -264,3 +267,24 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 **Next:** after P0 is evidenced PASSED (or the owner formally changes the gate) and Agent B/C confirm the existing interface seam, add the D-owned test-only collaboration suite: 3-/4-engine ring, bounded follow-ups, evidence-manifest propagation, disagreement filtering, partial/unavailable outputs, workspace denial and advisory-only recommendation. Keep replay/event lookup with B, timeout/recovery with C, P0 restart reconciliation with A, and governance with E.
 
+
+## 14. Agent A — Phase 0 persisted-result recovery checkpoint (2026-12-01)
+
+**Backend delivery**
+- PR #471, merge d1ce37e3fe0f63fcee09376d67a9d807a37dc014: propagates deterministic collaboration attempt IDs through the AI gateway/provider path, logs and persisted consultation/follow-up/comparison/recommendation/final-synthesis results. Bounded correlation IDs contain no prompt or provider payload.
+- PR #472, merge cfd439fc6162da7c89f9939f174ee11ae68020e: persists final synthesis before finalization; preserves attempt markers; adds an operator-role-gated, workspace-scoped, idempotent collaboration_reconcile operation. It finalizes only when all required attempt receipts and final synthesis are already persisted. Missing, mismatched, dispatching or unknown structured-recovery attempts remain held. The operation never calls a provider.
+- Backend validation: 338 cross-subsystem tests passed, including new recovery-assessor and reconciliation tests; Backend GitHub Connector Contract CI passed. Render backend deploy dep-dc7a5hvb9u1s73881kt0 succeeded on the merge commit.
+
+**Frontend delivery**
+- PR #174, merge c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c: adds a selected-run recovery assessment and explicit Finalize persisted result control in Director Mission Control. It uses the governed ai.chat path and displays recoverable, terminal and outcome-unknown states. The control is hidden from non-operator roles.
+- Frontend Phase 154 static certification passed (9 checks); production build passed; security regression passed. Repository-wide TypeScript/lint and contract workflows still report unrelated existing errors outside the recovery UI; these failures were not represented as passes.
+- Render Command Center deploy dep-dc7ab17b9u1s73888uv0 succeeded on the frontend merge commit.
+
+**Remaining P0 gate**
+- The code, focused tests and deployments are verified; actual workspace API/UI behavior is not yet verified. Select a real workspace collaboration run, inspect its assessment, and only if the backend returns finalize_persisted_result allow an operator to invoke the explicit finalization action.
+- A provider call whose outcome is genuinely ambiguous remains outcome_unknown; no automatic replay or provider retry is allowed. This work does not prove provider-side receipt recovery for a call that completed remotely but whose result never reached durable storage.
+- Do not admit missions, execute tasks, enable the engineering worker, or move Phase 1 forward as part of this checkpoint.
+
+**Read-only live workspace observation (2026-12-01):** Supabase returned 10 collaboration runs for workspace ws-e6eb6528d5b9: 4 completed, 6 partial and 0 running. No current run is eligible for restart finalization, so no reconciliation mutation was attempted and no new LLM test run was created. The UI/API interaction remains pending owner verification.
+
+**Gate decision:** Phase 0 remains IN PROGRESS / NOT PASSED pending live workspace assessment/finalization verification and the remaining intelligence/evidence-status checks.

@@ -21,7 +21,7 @@
 
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
-| KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, uncertain-dispatch reconciliation and persisted-result recovery | Agent A (also coordinating Director) | [Issue #444](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #449](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/449) (draft; stale branch, clean staging-based integration required) | IN PROGRESS — NOT PASSED; tests/restart reconciliation/UI consistency not yet evidenced | 2026-11-30 |
+| KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, persisted-result recovery and truthful status reporting | Agent A (also coordinating Director) | [Issues #444/#450](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #471](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/471) / [PR #472](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/472) / frontend [PR #174](https://github.com/Kanyoza2096/KDO-Control-plane-/pull/174) | IN PROGRESS — NOT PASSED; backend recovery and frontend controls merged/deployed, 338 backend tests passed; live workspace action and remaining intelligence/evidence checks pending | 2026-12-01 |
 | KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) | BLOCKED — Phase 0 gate not passed | 2026-11-29 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Agent D (ChatGPT) | `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | IN PROGRESS — source audit refreshed; implementation blocked by P0/P1 readiness | 2026-11-30 |
@@ -44,26 +44,26 @@ Every agent must read the permanent constitution and four coordination documents
 
 ## 3. Task detail and checklist
 
-### KDO-P0-001 — Phase 0 baseline audit
-**Objective:** establish the current verified implementation/runtime state before selecting the next code change.
+### KDO-P0-001 — Phase 0 reliability and persisted-result recovery
+**Objective:** close the P0 reliability gap with evidence-backed provider correlation, durable collaboration results, idempotent workspace-scoped reconciliation and truthful recovery status.
 
-**Scope:** read-only audit of active branch, consultation dispatch lifecycle, transaction reconciliation, persisted outputs, AI Brain/OODA/Content Engine consultation states, relevant tests, open PRs and deployment commit.
+**Scope:** backend dispatch correlation; final-synthesis persistence; preservation of consultation, follow-up, comparison, recommendation and synthesis attempt markers; read-only recovery assessment; operator-gated reconciliation; focused regression tests; deployed Director recovery controls.
 
-**Exclusions:** no production data mutation, no transaction retry, no secret/auth/security change, no publishing action.
+**Exclusions:** no provider replay for ambiguous attempts; no mission admission or task execution; no schema migration, production data mutation, secret/runtime-flag change, publishing or external action.
 
 **Acceptance checklist:**
-- [ ] Confirm active repository branch and latest commit SHA.
-- [ ] Inspect relevant source paths and map the dispatch lifecycle.
-- [ ] Inspect current open PRs/issues and check for overlapping work.
-- [ ] Trace uncertain dispatch behavior and identify reconciliation source of truth.
-- [ ] Verify whether consultation outputs are durably persisted.
-- [ ] Verify consultation status semantics and zero-record vs error distinction.
-- [ ] Inspect focused tests and identify missing regression coverage.
-- [ ] Compare repository commit with deployed service commit, if accessible.
-- [ ] Record verified facts, assumptions, unknowns and blockers in engineering state.
-- [ ] Recommend one bounded next implementation task with acceptance criteria.
+- [x] Confirm active repository branch and latest commit SHA.
+- [x] Inspect relevant source paths and map the dispatch lifecycle.
+- [x] Inspect current open PRs/issues and check for overlapping work.
+- [x] Trace uncertain dispatch behavior and identify the safe reconciliation source of truth.
+- [x] Verify consultation and final-synthesis result persistence; fix the final-synthesis persistence gap and preserve attempt markers.
+- [ ] Verify consultation status semantics and successful zero-record versus error/unavailable observations end-to-end.
+- [x] Inspect focused tests and add regression coverage for persisted recovery, correlation mismatches and idempotent reconciliation.
+- [x] Compare repository merge commits with deployed backend/frontend service commits.
+- [x] Record verified facts, assumptions, unknowns and blockers in engineering state.
+- [x] Deliver one bounded recovery implementation and its operator-facing UI.
 
-**Completion report:** pending. No implementation or runtime verification is claimed by registering this audit task.
+**Completion report (2026-12-01):** PR #471 and PR #472 merged/deployed to the backend; PR #174 merged/deployed to the KDO Command Center. Backend cross-subsystem suite passed 338 tests; frontend Phase 154 certification passed 9 checks and the production build succeeded. Repository-wide frontend typecheck/lint and contract workflows retain unrelated existing failures. The live workspace assessment/finalization action has not yet been exercised. Read-only Supabase inspection found 10 collaboration runs in the selected workspace (4 completed, 6 partial, 0 running), so no current recovery candidate exists; no new LLM test run or database mutation was created. Phase 0 remains NOT PASSED.
 
 ### KDO-P3-001 — Agent D: Engine & Agent Collaboration
 
@@ -108,7 +108,7 @@ Every agent must read the permanent constitution and four coordination documents
 - **Agent B / Phase 1:** PR [#441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) merged at `9cdd5856ece9564e8353119726d21564242ec405`; it registers ownership/documentation and does not constitute Phase 1 runtime acceptance. The task remains blocked by Phase 0. Agent B explicitly owns shared mission state-machine/runtime/store, event identity/idempotency/replay, event lookup, task hydration and worker-wave reconciliation mechanics. PR [#419](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/419) remains open/non-mergeable and is 44 ahead / 47 behind staging; do not merge its diverged branch blindly.
 - **Agent C / Phase 4:** issue [#446](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/446) remains open; PR [#454](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/454) is open/draft, 7 ahead / 2 behind staging, and contains an isolated read-only version-bound mission-health projection. It does not implement durable answer-timeout reconciliation. Agent C owns recovery classifications, evidence requirements and retry-safety semantics; Agent B owns shared runtime mechanics. No Agent D change to those contracts is made.
 - **Agent E / Phase 6:** retains admission, actor provenance, approval, expiry and revocation policy. These governance assertions are outside this Phase 3 task.
-- **Register discrepancy:** the current staging Active Work Register still labels Agent A's P0 row NOT STARTED, while issue #444 and Agent A's latest checkpoint say IN PROGRESS / NOT PASSED. Agent A should reconcile that row; Agent D does not change Agent A's ownership/status.
+- **Register discrepancy resolved 2026-12-01:** Agent A updated the P0 row to reflect PRs #471/#472 and frontend PR #174 as merged/deployed. P0 remains IN PROGRESS / NOT PASSED pending live workspace recovery verification and remaining intelligence/evidence checks; Agent D does not change Agent A's ownership/status.
 
 #### PR / validation checkpoint
 
