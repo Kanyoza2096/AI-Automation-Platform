@@ -77,12 +77,15 @@ async def call_with_receipt(
     allow_dispatch: bool = True,
 ) -> Any:
     """Return a persisted result or perform exactly one newly claimed dispatch."""
-    # Lightweight test doubles without RPC support retain their normal behavior;
-    # the production Supabase service client always exposes rpc().
-    if not callable(getattr(db, "rpc", None)):
-        if not allow_dispatch:
-            raise DirectorAttemptHeld("durable_receipt_store_unavailable")
+    # Direct helper tests may omit a database entirely. A DB test double must
+    # opt into the narrow fallback explicitly; a production client without RPC
+    # support fails closed rather than dispatching without a durable receipt.
+    if db is None:
         return await call()
+    if not callable(getattr(db, "rpc", None)):
+        if allow_dispatch and getattr(db, "_director_attempt_test_fallback", False):
+            return await call()
+        raise DirectorAttemptHeld("durable_receipt_store_unavailable")
 
     attempt_id = f"{run_id}:{stage_key}"
     request_fingerprint = _json_fingerprint({
