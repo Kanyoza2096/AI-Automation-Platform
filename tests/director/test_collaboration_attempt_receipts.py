@@ -230,3 +230,21 @@ def test_gateway_failure_response_is_persisted_as_unknown_not_replayed():
             db, "ws-a", "run-a", "consultation:ooda", "prompt", {}, provider,
         ))
     assert calls == ["called"]
+
+
+def test_recovery_without_receipt_rpc_store_never_calls_provider():
+    class NoRpcDB:
+        pass
+
+    calls = []
+
+    async def provider():
+        calls.append("called")
+        return SimpleNamespace(ok=True, text="unsafe")
+
+    with pytest.raises(DirectorAttemptHeld, match="receipt_store_unavailable"):
+        _run(call_with_receipt(
+            NoRpcDB(), "ws-a", "run-a", "synthesis", "prompt", {}, provider,
+            allow_dispatch=False,
+        ))
+    assert calls == []
