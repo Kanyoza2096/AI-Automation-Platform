@@ -68,3 +68,12 @@ def test_unknown_cycle_is_terminal_and_never_replayed_by_reservation():
     assert "status = 'outcome_unknown'" in sql
     assert "director_supervisor_cycle_not_running" in sql
     assert "status <> 'running'" in sql
+
+
+
+def test_supervisor_latest_cycle_and_checkpoint_pointers_are_scope_bound():
+    sql = MIGRATION.read_text(encoding="utf-8")
+    assert "director_supervisors_last_cycle_fk" in sql
+    assert "director_supervisors_latest_checkpoint_fk" in sql
+    assert "FOREIGN KEY (last_cycle_id, supervisor_id, scope_type, scope_id)" in sql
+    assert "FOREIGN KEY (latest_checkpoint_id, supervisor_id, scope_type, scope_id)" in sql
