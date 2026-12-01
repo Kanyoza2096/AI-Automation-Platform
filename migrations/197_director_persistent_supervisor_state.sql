@@ -71,6 +71,12 @@ CREATE TABLE public.director_supervisor_cycles (
 CREATE INDEX director_supervisor_cycles_scope_started_idx
     ON public.director_supervisor_cycles (scope_type, scope_id, started_at DESC);
 
+ALTER TABLE public.director_supervisors
+    ADD CONSTRAINT director_supervisors_last_cycle_fk
+    FOREIGN KEY (last_cycle_id, supervisor_id, scope_type, scope_id)
+    REFERENCES public.director_supervisor_cycles(cycle_id, supervisor_id, scope_type, scope_id)
+    ON DELETE RESTRICT;
+
 CREATE TABLE public.director_supervisor_cycle_transitions (
     transition_id TEXT PRIMARY KEY,
     cycle_id TEXT NOT NULL,
@@ -160,6 +166,12 @@ CREATE TABLE public.director_supervisor_checkpoints (
     CONSTRAINT director_supervisor_checkpoints_identity_unique
         UNIQUE (checkpoint_id, supervisor_id, scope_type, scope_id)
 );
+
+ALTER TABLE public.director_supervisors
+    ADD CONSTRAINT director_supervisors_latest_checkpoint_fk
+    FOREIGN KEY (latest_checkpoint_id, supervisor_id, scope_type, scope_id)
+    REFERENCES public.director_supervisor_checkpoints(checkpoint_id, supervisor_id, scope_type, scope_id)
+    ON DELETE RESTRICT;
 
 CREATE TABLE public.director_supervisor_assessments (
     assessment_id TEXT PRIMARY KEY,
