@@ -130,7 +130,9 @@ def test_director_collaboration_runs_read_only_consults_then_synthesis(monkeypat
     assert db.evidence_summary["final_synthesis"]["text"]
     assert db.evidence_summary["final_synthesis"]["gateway_correlation_id"] == "run-123:final-synthesis"
     assert db.evidence_summary["comparison"]["gateway_correlation_id"] == "run-123:comparison:recovery"
+    assert db.evidence_summary["comparison"]["recovery_attempt_status"] == "result_persisted"
     assert db.evidence_summary["recommendation"]["gateway_correlation_id"] == "run-123:recommendation:recovery"
+    assert db.evidence_summary["recommendation"]["recovery_attempt_status"] == "result_persisted"
     assert len(db.evidence_summary["progress_events"]) >= 5
     assert db.evidence_summary["progress_events"][-1]["engines"][0]["engine"] == "guardian"
     assert comparison["status"] == "unavailable"
