@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "services/kdo_engineering_*.py"
+      - "services/kdo_engineering_remote_test_runner.py"
       - "services/director/plan_verifier.py"
       - "services/director/planning.py"
       - "services/director/core.py"
@@ -542,6 +543,7 @@ jobs:
             tests/engineering_vertical/test_daytona_adapter_lifecycle.py \
             tests/engineering_vertical/test_workspace_packager.py \
             tests/engineering_vertical/test_test_execution_provider.py \
+            tests/engineering_vertical/test_remote_test_runner.py \
             tests/security/test_phase6_production_tenant_hardening.py \
             tests/security/test_phase2_fail_closed.py \
             tests/security/test_shared_event_bus_safety.py \
