@@ -4,7 +4,10 @@ from contextlib import contextmanager
 import pytest
 
 from services.kdo_engineering_phase16_4 import PostgresEngineeringBuildQueue
-from services.kdo_engineering_worker_bootstrap import ProductionWorkerConfig
+from services.kdo_engineering_worker_bootstrap import (
+    EngineeringWorkerBootstrapError,
+    ProductionWorkerConfig,
+)
 from services.kdo_engineering_worker_composition import (
     EngineeringWorkerCompositionError,
     build_worker_dependencies,
@@ -103,7 +106,6 @@ def test_composition_rejects_unscoped_pipeline_authorizer(tmp_path):
         )
 
 
-
 def test_composition_rejects_missing_host_owned_authority_callbacks(tmp_path):
     source = tmp_path / "source"
     managed = tmp_path / "managed"
@@ -170,7 +172,6 @@ def test_composition_rejects_worker_not_explicitly_enabled(tmp_path):
         )
 
 
-
 def test_gateway_composition_requires_and_wires_task_aware_repair_capabilities(tmp_path):
     source = tmp_path / "source"
     managed = tmp_path / "managed"
@@ -227,10 +228,9 @@ def test_gateway_composition_rejects_missing_task_aware_repair_capabilities(tmp_
             gateway=Gateway(),
             workflow_authorize=lambda *_: True,
             pipeline_authorize=lambda *_: True,
-        admission_receipt_verifier=lambda scope, receipt: True,
+            admission_receipt_verifier=lambda scope, receipt: True,
             repair_capabilities_factory=None,
         )
-
 
 
 def test_gateway_composition_rejects_unscoped_pipeline_authorizer(tmp_path):
@@ -271,7 +271,7 @@ def test_remote_mode_requires_explicit_opt_in_and_trusted_provider(tmp_path):
         pipeline_authorize=ScopedAuthorizer().authorize,
         admission_receipt_verifier=lambda scope, receipt: True,
     )
-    with pytest.raises(EngineeringWorkerCompositionError, match="remote_test_execution_requires_explicit_opt_in"):
+    with pytest.raises(EngineeringWorkerBootstrapError, match="remote_test_execution_requires_explicit_opt_in"):
         build_worker_dependencies(config=config(test_execution_mode="remote"), **args)
     remote_config = config(test_execution_mode="remote", remote_tests_enabled=True)
     with pytest.raises(EngineeringWorkerCompositionError, match="trusted_remote_test_provider_required"):
