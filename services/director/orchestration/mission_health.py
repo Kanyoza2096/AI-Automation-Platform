@@ -179,7 +179,10 @@ def _verified_task_lifecycle_reason(
         assignment_actor_valid = (
             assignment_event.get("actor_type") == "engine"
             and assignment_event.get("actor_id") == engine_id
-            and _text(assignment_payload.get("engine_id")) == engine_id
+            and (
+                not _text(assignment_payload.get("engine_id"))
+                or _text(assignment_payload.get("engine_id")) == engine_id
+            )
         )
     else:
         assignment_actor_valid = (
