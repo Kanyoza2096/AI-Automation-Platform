@@ -3,7 +3,7 @@
 **Programme:** KDO-DS-001 — Persistent Director & Ambient Supervision  
 **Session:** 5 of 20 — Persistent supervisory state  
 **Status:** Design-only contract; implementation blocked by prerequisite gates  
-**Baseline:** `staging` at `40268e0d0ac286f634cbda92e507ce09f8deebcb`  
+**Primary source-review baseline:** `40268e0d0ac286f634cbda92e507ce09f8deebcb`; subsequent staging delta `d1ce37e3fe0f63fcee09376d67a9d807a37dc014` reviewed for overlap  
 **Working branch:** `feat/persistent-director-supervision-contract` (PR #470)  
 **Depends on:** Sessions 2–4 contracts
 
@@ -268,7 +268,7 @@ These are acceptance requirements; none are claimed executed.
 
 ## 11. Dependencies and implementation gate
 
-Implementation remains blocked until all of the following have independently accepted evidence:
+Implementation remains blocked until all of the following have independently accepted evidence. The subsequent staging commit `d1ce37e3fe0f63fcee09376d67a9d807a37dc014` adds bounded correlation propagation/provider-attempt logging and structured collaboration correlation. This is a useful P0 traceability increment, but it does not establish restart-safe uncertain-dispatch reconciliation, persisted result recovery or UI consistency, so P0 remains open:
 
 - P0 (#444): persisted uncertain-dispatch recovery, restart/idempotency and result/UI consistency with focused tests.
 - P1 (#467): canonical workspace hydration, dependency durability, request fingerprint/replay semantics and worker-wave reconciliation/capacity contracts.
