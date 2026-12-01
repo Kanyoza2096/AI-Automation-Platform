@@ -85,11 +85,14 @@ def test_director_collaboration_runs_read_only_consults_then_synthesis(monkeypat
                 provider="test-provider",
                 model="test-model",
                 ai_receipt=None,
-                request_id=f"request-{len(calls)}",
+                request_id=kwargs.get("correlation_id"),
             )
 
         async def complete_async_structured(self, *_args, **_kwargs):
-            return SimpleNamespace(ok=False, data=None, provider=None, model=None)
+            return SimpleNamespace(
+                ok=False, data=None, provider="test-provider", model="test-model",
+                request_id=_kwargs.get("correlation_id"),
+            )
 
     monkeypatch.setattr(ai_chat, "_load_engine_context", fake_context)
     db = FakeCollaborationDB()
@@ -123,6 +126,13 @@ def test_director_collaboration_runs_read_only_consults_then_synthesis(monkeypat
     assert all(item["status"] == "completed" for item in consultations)
     assert result.provider == "test-provider"
     assert db.evidence_summary["phase"] == "final_synthesis_result_persisted"
+    assert db.evidence_summary["synthesis_attempt"]["status"] == "result_persisted"
+    assert db.evidence_summary["final_synthesis"]["text"]
+    assert db.evidence_summary["final_synthesis"]["gateway_correlation_id"] == "run-123:final-synthesis"
+    assert db.evidence_summary["comparison"]["gateway_correlation_id"] == "run-123:comparison:recovery"
+    assert db.evidence_summary["comparison"]["recovery_attempt_status"] == "result_persisted"
+    assert db.evidence_summary["recommendation"]["gateway_correlation_id"] == "run-123:recommendation:recovery"
+    assert db.evidence_summary["recommendation"]["recovery_attempt_status"] == "result_persisted"
     assert len(db.evidence_summary["progress_events"]) >= 5
     assert db.evidence_summary["progress_events"][-1]["engines"][0]["engine"] == "guardian"
     assert comparison["status"] == "unavailable"
@@ -194,7 +204,7 @@ def test_director_structured_stages_use_gateway_supported_signature():
                 }
             return SimpleNamespace(
                 ok=True, data=data, provider="test-provider", model="test-model",
-                reason=None, finish_reason="stop", request_id="structured-test",
+                reason=None, finish_reason="stop", request_id=correlation_id,
             )
 
     consultations = [

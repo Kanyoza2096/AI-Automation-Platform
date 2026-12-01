@@ -123,6 +123,133 @@ def assess_legacy_collaboration_run(
     )
     unresolved_attempt = unresolved_attempt or unresolved_stage
 
+    def _persisted_marker(marker: Any, expected_id: Any = None) -> bool:
+        if not isinstance(marker, Mapping):
+            return False
+        attempt_id = marker.get("attempt_id")
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            return False
+        if marker.get("status") != "result_persisted":
+            return False
+        return expected_id is None or attempt_id == expected_id
+
+    def _persisted_consultation(item: Any) -> bool:
+        if not isinstance(item, Mapping):
+            return False
+        attempt_id = item.get("attempt_id")
+        if (
+            item.get("status") != "completed"
+            or item.get("attempt_status") != "result_persisted"
+            or not isinstance(attempt_id, str)
+            or not attempt_id
+            or item.get("gateway_correlation_id") != attempt_id
+        ):
+            return False
+        for key in ("follow_up_questions", "follow_up_responses"):
+            exchanges = item.get(key) or []
+            if not isinstance(exchanges, list):
+                return False
+            for exchange in exchanges:
+                if not isinstance(exchange, Mapping) or exchange.get("status") != "answered":
+                    return False
+                question_id = exchange.get("question_attempt_id")
+                answer_id = exchange.get("answer_attempt_id")
+                if (
+                    not isinstance(question_id, str) or not question_id
+                    or exchange.get("question_attempt_status") != "result_persisted"
+                    or exchange.get("question_correlation_id") != question_id
+                    or not isinstance(answer_id, str) or not answer_id
+                    or exchange.get("answer_attempt_status") != "result_persisted"
+                    or exchange.get("answer_correlation_id") != answer_id
+                ):
+                    return False
+        return True
+
+    # A running row can be finalized after restart only when every provider
+    # result and every structured stage is already durably present. A mere
+    # dispatch marker or log correlation ID is not a provider result receipt.
+    if status == "running" and not unresolved_attempt:
+        requested = run.get("requested_engines")
+        final_synthesis = summary.get("final_synthesis")
+        all_consultations_persisted = (
+            isinstance(requested, list)
+            and bool(requested)
+            and len(consultation_rows) == len(requested)
+            and all(_persisted_consultation(item) for item in consultation_rows)
+            and {item.get("engine") for item in consultation_rows if isinstance(item, Mapping)} == set(requested)
+        )
+        comparison_marker = summary.get("comparison_attempt")
+        recommendation_marker = summary.get("recommendation_attempt")
+        synthesis_marker = summary.get("synthesis_attempt")
+
+        def _stage_correlation_matches(marker: Any, stage_result: Any) -> bool:
+            if not isinstance(marker, Mapping) or not isinstance(stage_result, Mapping):
+                return False
+            attempt_id = marker.get("attempt_id")
+            correlation_id = stage_result.get("gateway_correlation_id")
+            if not isinstance(attempt_id, str) or correlation_id not in {
+                attempt_id, f"{attempt_id}:recovery"
+            }:
+                return False
+            if stage_result.get("recovery_attempt_status") not in {
+                "not_attempted", "result_persisted"
+            }:
+                return False
+            diagnostics = stage_result.get("diagnostics")
+            if diagnostics is None:
+                return True
+            return (
+                isinstance(diagnostics, Mapping)
+                and diagnostics.get("request_id") == correlation_id
+            )
+
+        comparison_persisted = (
+            _persisted_marker(comparison_marker)
+            and isinstance(comparison, Mapping)
+            and _stage_correlation_matches(comparison_marker, comparison)
+            and comparison.get("status") in {"available", "unavailable"}
+        )
+        recommendation_persisted = (
+            _persisted_marker(recommendation_marker)
+            and isinstance(recommendation, Mapping)
+            and _stage_correlation_matches(recommendation_marker, recommendation)
+            and recommendation.get("status") in {"available", "unavailable"}
+        )
+        synthesis_persisted = (
+            _persisted_marker(synthesis_marker)
+            and isinstance(final_synthesis, Mapping)
+            and isinstance(final_synthesis.get("text"), str)
+            and bool(final_synthesis.get("text", "").strip())
+            and final_synthesis.get("gateway_correlation_id") == synthesis_marker.get("attempt_id")
+            and bool(str(final_synthesis.get("provider") or "").strip())
+            and bool(str(final_synthesis.get("model") or "").strip())
+        )
+        if (
+            all_consultations_persisted
+            and comparison_persisted
+            and recommendation_persisted
+            and synthesis_persisted
+        ):
+            all_completed = all(
+                item.get("status") == "completed"
+                and not bool((item.get("sources") or {}).get("partial"))
+                for item in consultation_rows
+            )
+            terminal_status = (
+                "completed"
+                if all_completed
+                and comparison.get("status") == "available"
+                and recommendation.get("status") == "available"
+                else "partial"
+            )
+            return {
+                **base,
+                "classification": "recoverable_completed" if terminal_status == "completed" else "recoverable_partial",
+                "recovery_action": "finalize_persisted_result",
+                "terminal_status": terminal_status,
+                "reason_code": "all_attempt_results_and_final_synthesis_are_durably_persisted",
+            }
+
     if status == "partial" and completed_at and isinstance(synthesis, str) and not unresolved_attempt:
         return {
             **base,
