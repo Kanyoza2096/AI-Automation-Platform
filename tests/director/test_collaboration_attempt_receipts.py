@@ -208,3 +208,25 @@ def test_provider_exception_marks_attempt_unknown_and_retry_is_held():
             db, "ws-a", "run-a", "consultation:meta", "prompt", {}, provider,
         ))
     assert calls == ["called"]
+
+
+def test_gateway_failure_response_is_persisted_as_unknown_not_replayed():
+    db = _ReceiptDB()
+    calls = []
+
+    async def provider():
+        calls.append("called")
+        return SimpleNamespace(ok=False, text="", provider="provider-a", model="model-a",
+                               request_id="req-failed", reason="provider_unavailable")
+
+    result = _run(call_with_receipt(
+        db, "ws-a", "run-a", "consultation:ooda", "prompt", {}, provider,
+    ))
+    assert result.ok is False
+    assert calls == ["called"]
+    assert db.receipts[("ws-a", "run-a", "consultation:ooda")]["state"] == "outcome_unknown"
+    with pytest.raises(DirectorAttemptHeld):
+        _run(call_with_receipt(
+            db, "ws-a", "run-a", "consultation:ooda", "prompt", {}, provider,
+        ))
+    assert calls == ["called"]
