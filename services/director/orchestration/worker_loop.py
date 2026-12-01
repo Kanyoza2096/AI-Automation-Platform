@@ -194,14 +194,26 @@ async def _run_wave_locked(
                     stop_reason="adapter_timeout_outcome_requires_reconciliation",
                 )
                 return {"agent_id": agent_id, "status": "timeout", "reason": "worker_run_timeout"}
-            except Exception as exc:
+            except MissionTransitionRejected as exc:
+                # A deterministic runtime/policy rejection is a known non-success.
                 await runtime.store.finish_worker_wave_agent(
                     workspace_id=workspace_id, mission_id=mission_id,
                     wave_id=wave_id, agent_id=agent_id, status="failed",
                     result_summary={"error_type": type(exc).__name__},
-                    stop_reason=f"advisory_adapter_failed:{type(exc).__name__}",
+                    stop_reason=f"advisory_agent_rejected:{type(exc).__name__}",
                 )
                 return {"agent_id": agent_id, "status": "failed", "reason": type(exc).__name__}
+            except Exception as exc:
+                # Once a durable claim exists, an adapter/runtime exception may
+                # occur after provider dispatch. Preserve uncertainty; never
+                # relabel it as a confirmed failure or permit automatic replay.
+                await runtime.store.finish_worker_wave_agent(
+                    workspace_id=workspace_id, mission_id=mission_id,
+                    wave_id=wave_id, agent_id=agent_id, status="outcome_unknown",
+                    result_summary={"error_type": type(exc).__name__},
+                    stop_reason=f"advisory_adapter_outcome_unknown:{type(exc).__name__}",
+                )
+                return {"agent_id": agent_id, "status": "outcome_unknown", "reason": type(exc).__name__}
 
             status = "completed" if contribution.status == "completed" else "failed"
             summary = {
