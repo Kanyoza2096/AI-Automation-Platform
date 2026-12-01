@@ -21,11 +21,11 @@
 
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
-| KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, persisted-result recovery and truthful status reporting | Agent A (also coordinating Director) | [Issues #444/#450](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #471](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/471) / [PR #472](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/472) / frontend [PR #174](https://github.com/Kanyoza2096/KDO-Control-plane-/pull/174) | IN PROGRESS — NOT PASSED; backend recovery and frontend controls merged/deployed, 338 backend tests passed; live workspace action and remaining intelligence/evidence checks pending | 2026-12-01 |
-| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) | BLOCKED — Phase 0 gate not passed | 2026-11-29 |
-| KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
-| KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Agent D (ChatGPT) | `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | IN PROGRESS — source audit refreshed; implementation blocked by P0/P1 readiness | 2026-11-30 |
-| KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, persisted-result recovery and truthful status reporting | Agent A (also coordinating Director) | [Issues #444/#450](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #471](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/471) / [PR #472](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/472) / [PR #475](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/475) / frontend [PR #174](https://github.com/Kanyoza2096/KDO-Control-plane-/pull/174) | IN PROGRESS — NOT PASSED; backend correlation/recovery/receipt ledger and frontend controls merged/deployed; migrations 194–196 present; live workspace has 10 pre-ledger runs and 0 durable attempt receipts, so no eligible finalization candidate; live UI/API and intelligence/evidence checks pending | 2026-12-01 |
+| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) (merged ownership docs only) / [PR #483](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/483) (implementation slice) | BLOCKED by P0 — PR #483 is open with focused CI green; P1 gate remains NOT PASSED because dependency persistence is compensating rather than transactional and live restart/mission acceptance is unverified | 2026-12-01 |
+| KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated) | [Issue #446](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/446) / [PR #454](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/454) / [PR #480](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/480) | IN PROGRESS — NOT PASSED; read-only health projection merged; PR #480 has one real failing cancellation-transition test and requires correction/retest | 2026-12-01 |
+| KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Agent D (ChatGPT) | [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) (merged audit docs) / [PR #484](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/484) (cross-phase at-most-once answer slice; stacked on #483) | IN PROGRESS — NOT ESTABLISHED; #484 CI green but 3+/4-engine, replay/read-result, provenance, disagreement and handoff acceptance remain; blocked by P0/P1 | 2026-12-01 |
+| KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated) | [Issue #456](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/456) | REGISTERED — audit evidence matrix and acceptance checklist not yet completed; Phase 6 NOT PASSED | 2026-12-01 |
 
 ## 2A. Permanent architecture and coordination
 
@@ -127,8 +127,8 @@ After Agent A evidences Phase 0 PASSED (or the project owner formally changes th
 - **Priority / roadmap phase:** P1 / Phase 1
 - **Owner / agent:** Agent B (ChatGPT), single implementation owner
 - **Created / last updated:** 2026-11-28 / 2026-11-29
-- **Status:** BLOCKED — Phase 0 gate not passed
-- **Branch / PR:** `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) (draft, unmerged)
+- **Status:** BLOCKED by Phase 0 — PR #483 is an open implementation slice with focused CI green; Phase 1 acceptance remains NOT PASSED.
+- **Branch / PR:** [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) (merged ownership documentation only) / [PR #483](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/483) (open implementation slice)
 - **Objective:** make KDO reliably create, coordinate, track and recover multi-agent missions using the existing Director runtime and canonical task store.
 - **Scope:** canonical mission/task lifecycle; dependency DAG validation and execution ordering; agent assignment/ownership; bounded parallel execution and concurrency; restart persistence/reconciliation; idempotency; native-engine adapter integration; traceable task IDs, owners, statuses, correlation IDs and evidence.
 - **Explicit exclusions:** no AI Brain or Director rebuild; no parallel mutable mission store; no bypass of governance, Action Kernel, KCPG, permissions, approvals, audit or tenant isolation; no production schema/data/runtime activation, feature-flag changes or external publishing without separate authorization.
@@ -305,3 +305,35 @@ Copy this section for each new task:
 6. On handoff, record partial changes, branch/commit, test state and remaining checklist.
 7. Close only with evidence; retain links to PRs and commits.
 8. Keep this register and `KDO_ENGINEERING_STATE.md` synchronized.
+
+
+## 6. 2026-12-01 evening roadmap checkpoint
+
+### Phase 0 — implementation delivered; acceptance still open
+- Backend PRs #471 (provider correlation), #472 (persisted-result reconciliation) and #475 (durable attempt-receipt ledger) are merged. Additive receipt-ledger migrations 194–196 are recorded in the live KDO Supabase migration history; the table, begin/complete/mark-unknown RPCs and immutable transition guard are present.
+- Frontend PR #174 is merged and the Command Center deployment is live. Phase 154 static certification passed 9 checks; the production frontend build and security regression passed.
+- Current read-only workspace snapshot (ws-e6eb6528d5b9): 10 historical collaboration runs (4 completed, 6 partial, 0 running, 0 failed); all 10 have non-empty synthesis and provider fields. Latest run was created 2026-11-27 13:29 UTC. The new receipt ledger contains 0 rows, so these pre-ledger runs are not eligible for persisted-receipt finalization. No reconciliation or provider replay was attempted.
+- Backend Render deploy dep-dc7b749srm7s73cpfd3g is live on cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70; Command Center deploy dep-dc7ab17b9u1s73888uv0 is live on c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c.
+- P0 remains NOT PASSED: a legitimate post-deployment workspace run with persisted receipts must be assessed and, only when the backend permits, finalized through the operator UI with matching persisted/UI state. AI Brain/OODA/Content Engine status, zero-record-vs-error semantics and evidence provenance still require end-to-end verification. No test collaboration or new provider request was created.
+
+### Phase 1 — bounded implementation slice, gate blocked by P0
+- PR #483 is open and its Director Swarm, Cross-Subsystem (367 passed / 4 warnings), Engineering Vertical, Connector Contract, PostgreSQL multi-session concurrency and production DB read-only contract jobs passed.
+- It adds canonical workspace-task hydration, dependency acknowledgement checks/compensation and an operator-only scoped stale-worker-wave reconciliation endpoint that never retries adapters.
+- P1 is not passed: dependency writes remain two sequential writes with best-effort compensation, graph serialization is process-local, and live workspace mission/restart behavior has not been demonstrated. Do not activate workers or treat the PR as accepted runtime readiness.
+
+### Phase 3 — collaboration slice under review; gate not established
+- PR #484 is open and stacked on #483. All four workflow jobs passed; Cross-Subsystem reports 367 passed / 4 warnings.
+- It persists an at-most-once engine-answer claim before adapter invocation and holds duplicate/uncertain outcomes. This does not establish durable replay/read-result semantics, timeout reconciliation, 3-/4-engine collaboration, evidence provenance, disagreement or handoff acceptance.
+
+### Phase 4 — health projection delivered; recovery gate not passed
+- PR #454 merged the read-only, version-bound mission-health projection. Its PR description does not claim that its focused tests were executed.
+- PR #480 remains open and its CI contains a real failure: cancellation cannot transition an outcome_unknown agent to terminated (agent_status_transition_invalid); Cross-Subsystem reports 361 passed / 1 failed / 4 warnings. The correction and rerun are required before further acceptance.
+
+### Phase 6 and later
+- Issue #456 registers Agent E's read-only governance/admission audit, but its source-backed authority matrix and acceptance checklist are not yet complete.
+- P2, P5, P8 and P9 remain NOT ESTABLISHED. PR #477's persistent-supervisor migration 197 remains a review candidate, not applied or runtime-wired. Production worker host PR #486 and experimental Daytona adapter PR #487 remain unmerged/unactivated; do not enable them ahead of P0/P1/P5/P6 gates.
+- PR #447 is a stale documentation snapshot based on an older staging commit; a comment records that it is superseded. Use this checkpoint/current staging state instead.
+
+### Operational guardrails and observation
+- Latest Render health-monitor sample inspected at 2026-12-01 16:13 UTC: 21/22 services OK, 0 down, 1 unknown (Plugin:facebook). JobService and JobStatsService reported healthy; 9/9 jobs published today, 0 failed, 0 retrying, 0 active. This is a bounded health snapshot, not proof of brand-level status.
+- Both publishing brands remain owner-confirmed ACTIVE. No brand/status/schedule changes, test publications, job retries, provider replays, production DB mutations or deployments were performed in this review.
