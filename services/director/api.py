@@ -953,8 +953,8 @@ def create_app(director: Director):
             criteria = list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else []
             depends_on = list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else []
             derived_objective = (
-                f"Mission task: {description}\\n"
-                f"Required capability: {capability}\\n"
+                f"Mission task: {description}\n"
+                f"Required capability: {capability}\n"
                 f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
             )[:4000]
             derived_inputs = {
