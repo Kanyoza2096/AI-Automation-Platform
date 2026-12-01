@@ -61,3 +61,24 @@ provider implementation must demonstrate:
 Until those conditions are implemented and tested, the existing Docker-backed
 governed executor remains the only worker execution path. The Daytona adapter
 remains a synthetic SDK experiment and must not be enabled in production.
+
+
+## Task-scoped workspace packaging prototype
+
+`services/kdo_engineering_workspace_packager.py` now provides a provider-neutral
+workspace packaging boundary. It accepts only a child directory beneath the
+configured managed root and creates a bounded tar.gz archive with a SHA-256
+digest and per-file manifest. It rejects symlinks and special files and enforces
+file-count, per-file and total uncompressed-size limits.
+
+Known credential/config paths are excluded (including `.git`, virtual
+environments, `.env*`, common credential files and private-key extensions).
+This is a denylist, **not** a content-based secret scanner. A trusted host must
+still supply a clean task-scoped workspace with no credentials or unrelated
+tenant data.
+
+The packager does not upload or extract the archive and does not create a
+Daytona sandbox. Provider-side transfer, extraction path validation, pinned
+runtime selection, resource/network enforcement, cancellation and cleanup
+remain separate unverified gates. Do not treat a successfully packaged archive
+as permission to execute it.
