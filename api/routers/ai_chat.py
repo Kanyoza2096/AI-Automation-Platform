@@ -922,6 +922,7 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 max_tokens=180, caller="ai_chat",
                 correlation_id=exchange["question_attempt_id"],
             )
+            exchange["question_correlation_id"] = getattr(question_result, "request_id", None)
             question = str(getattr(question_result, "text", "") or "").strip()[:900] if question_result.ok else ""
             if not question:
                 exchange.update({"status": "outcome_unknown", "question_attempt_status": "outcome_unknown",
@@ -930,7 +931,6 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
             else:
                 exchange.update({"question": question, "question_provider": question_result.provider,
                                  "question_model": question_result.model,
-                                 "question_correlation_id": getattr(question_result, "request_id", None),
                                  "status": "awaiting_response",
                                  "question_attempt_status": "result_persisted"})
                 await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_persisted")
@@ -956,10 +956,11 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                     max_tokens=400, caller="ai_chat",
                     correlation_id=exchange["answer_attempt_id"],
                 )
+                exchange["answer_correlation_id"] = getattr(answer_result, "request_id", None)
                 if answer_result.ok and str(answer_result.text or "").strip():
                     exchange.update({"status": "answered", "answer": str(answer_result.text or "")[:1800],
                                      "answer_provider": answer_result.provider, "answer_model": answer_result.model,
-                                     "answer_correlation_id": getattr(answer_result, "request_id", None),                                     "answer_attempt_status": "result_persisted",
+                                     "answer_attempt_status": "result_persisted",
                                      "answered_at": datetime.now(timezone.utc).isoformat()})
                 else:
                     exchange.update({"status": "outcome_unknown", "answer_attempt_status": "outcome_unknown",
