@@ -65,5 +65,64 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
         self.assertIn("depends_on", constants)
 
 
+    def test_single_agent_route_does_not_trust_request_objective_or_inputs(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "execute_mission_agent"
+        )
+        request_fields = {
+            node.attr for node in ast.walk(route)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "body"
+        }
+        self.assertNotIn("objective", request_fields)
+        self.assertNotIn("inputs", request_fields)
+
+    def test_single_agent_execution_uses_canonical_task_derived_context(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "execute_mission_agent"
+        )
+        canonical_reads = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get_workspace_task"
+        ]
+        self.assertEqual(len(canonical_reads), 1)
+        execute_calls = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "execute_agent"
+        ]
+        self.assertEqual(len(execute_calls), 1)
+        kwargs = {item.arg: item.value for item in execute_calls[0].keywords}
+        self.assertIsInstance(kwargs["objective"], ast.Name)
+        self.assertEqual(kwargs["objective"].id, "derived_objective")
+        self.assertIsInstance(kwargs["inputs"], ast.Name)
+        self.assertEqual(kwargs["inputs"].id, "derived_inputs")
+
+    def test_single_agent_follow_up_assessment_uses_canonical_task_fields(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "execute_mission_agent"
+        )
+        constants = {
+            node.value for node in ast.walk(route)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        for field in (
+            "description", "capability", "success_criteria", "depends_on",
+            "impact_score", "mission_priority", "task_id",
+        ):
+            self.assertIn(field, constants)
+
+
+
 if __name__ == "__main__":
     unittest.main()
