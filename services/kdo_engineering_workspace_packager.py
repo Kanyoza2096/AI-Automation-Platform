@@ -87,7 +87,7 @@ class TaskWorkspacePackager:
     def _excluded(relative: PurePosixPath) -> bool:
         parts = relative.parts
         lowered = tuple(part.lower() for part in parts)
-        if any(part in _DEFAULT_EXCLUDED_DIRS for part in parts):
+        if any(part.lower() in _DEFAULT_EXCLUDED_DIRS for part in parts):
             return True
         name = lowered[-1]
         if name in _DEFAULT_EXCLUDED_NAMES or name.startswith(".env."):
