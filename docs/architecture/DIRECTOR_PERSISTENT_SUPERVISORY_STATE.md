@@ -432,7 +432,7 @@ This section records the actual composition found in current staging. It superse
 | Workspace mission state | `MissionRuntimeStore.get_mission()` and exact scoped mission journal reads | Reference exact mission version/events as evidence | Event reads cap at 500; truncation means history incomplete, not healthy |
 | Collaboration provider results | `director_collaboration_attempt_receipts` via the existing recovery read path | Reference receipt IDs and verified result fingerprints as evidence | Provider-attempt ledger is not the supervisor cycle ledger; never replay providers to fill gaps |
 
-The platform reader is explicitly platform-scoped. Workspace supervisor cycles must obtain workspace identity from the authenticated Director request/runtime context and use exact workspace-scoped mission/evidence reads. They must never relabel a platform snapshot as a workspace observation or trust workspace IDs supplied only by model output or event payload.
+The platform reader is explicitly platform-scoped. Workspace supervisor cycles must obtain workspace identity from the authenticated Director request/runtime context and use exact workspace-scoped mission/evidence reads. They must never relabel a platform snapshot as a workspace observation or trust workspace IDs supplied only by model output or event payload. Every observation receipt therefore carries both the supervisor aggregate scope and a separate explicit source scope. A workspace supervisor may reference a platform snapshot only with `source_scope=(platform, platform)`; it must not rewrite that provenance as workspace-owned.
 
 ### 16.3 Persistence integration
 
