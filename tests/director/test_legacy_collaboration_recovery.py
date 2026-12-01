@@ -268,7 +268,7 @@ def _recoverable_run(*, comparison_status="available", recommendation_status="av
             "status": "completed",
             "attempt_id": attempt_id,
             "attempt_status": "result_persisted",
-            "gateway_correlation_id": attempt_id,
+            "gateway_correlation_id": f"provider-request-{engine}",
             "sources": {"partial": False},
             "follow_up_questions": [],
             "follow_up_responses": [],
@@ -284,13 +284,13 @@ def _recoverable_run(*, comparison_status="available", recommendation_status="av
             "comparison_attempt": {"attempt_id": comparison_id, "status": "result_persisted"},
             "comparison": {
                 "status": comparison_status,
-                "gateway_correlation_id": comparison_id,
+                "gateway_correlation_id": "provider-request-comparison",
                 "recovery_attempt_status": "not_attempted",
             },
             "recommendation_attempt": {"attempt_id": recommendation_id, "status": "result_persisted"},
             "recommendation": {
                 "status": recommendation_status,
-                "gateway_correlation_id": recommendation_id,
+                "gateway_correlation_id": "provider-request-recommendation",
                 "recovery_attempt_status": "not_attempted",
             },
             "synthesis_attempt": {"attempt_id": synthesis_id, "status": "result_persisted"},
@@ -298,7 +298,7 @@ def _recoverable_run(*, comparison_status="available", recommendation_status="av
                 "text": "Persisted advisory synthesis.",
                 "provider": "openrouter",
                 "model": "openrouter/free",
-                "gateway_correlation_id": synthesis_id,
+                "gateway_correlation_id": "provider-request-synthesis",
             },
         },
     )
