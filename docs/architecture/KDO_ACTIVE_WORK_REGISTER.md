@@ -305,3 +305,36 @@ Copy this section for each new task:
 6. On handoff, record partial changes, branch/commit, test state and remaining checklist.
 7. Close only with evidence; retain links to PRs and commits.
 8. Keep this register and `KDO_ENGINEERING_STATE.md` synchronized.
+
+
+## 6. Agent B — Phase 1 audit checkpoint (2026-12-01)
+
+**Task:** KDO-P1-B-001.  
+**Staging baseline:** bf7d0cd475792367963108fa227f8ba0e660fa5c.  
+**Status:** BLOCKED — Phase 0 issues #444/#450 remain open / NOT PASSED.  
+**Ownership:** PR #441 merged ownership documentation only; this checkpoint is a fresh staging-based documentation update.
+
+### Verified coordination state
+
+- PR #419 is open/non-draft/unmerged/non-mergeable, 44 ahead / 88 behind staging. Ten relevant worker-wave source/migration/test blob SHAs match staging.
+- Issues #407/#409/#414 remain open and overlap governed worker-loop behavior, durable wave coordination and read-only observability.
+- PRs #452/#455 are merged P0 corrective changes; PR #463 remains draft with tests unexecuted; PR #449 remains draft/non-mergeable, 26 ahead / 45 behind; PR #466 is merged and deployed.
+- Three PR #466 Actions workflows completed as failures with empty step arrays and unavailable BlobNotFound logs. Latest inspected PR #463/#458 jobs also had empty step arrays. No test execution or test result is claimed.
+
+### Source-backed findings and test plan
+
+1. **Workspace hydration:** startup restore uses the platform-only default list_tasks() scope. The workspace restore fake ignores scope arguments, so the current test can pass while production workspace rows are filtered out. Authenticated mission routes still pre-check the process-local task registry before canonical workspace-scoped reads. Test with a scope-aware fake and a restarted Director where a pre-approval workspace task is absent from memory; assert the authenticated route resolves only the matching workspace/mission row.
+2. **Dependency integrity:** add_task_dependency() writes the dependent and prerequisite separately and ignores both acknowledgements. The native approved execution path checks canonical prerequisites before task.started, but the state-machine transition does not enforce dependency readiness inside the atomic claim. Add first/second write failure, rollback, concurrent edge insertion and prerequisite-change-at-claim tests.
+3. **Advisory dependency policy:** swarm/advisory dispatch does not consume the canonical dependency graph. Decide whether advisory analysis is allowed before prerequisite completion and encode the choice in tests; preserve advisory-only authority.
+4. **Direct-agent idempotency:** concurrent same-key direct execute requests can both pass the initial spawned check and both invoke the adapter after a replayed running-status event. Add a two-request barrier test using a counting adapter; only one invocation may occur, and a duplicate request must read the persisted outcome or return an explicit in-progress/unknown result without redispatch.
+5. **Partial swarm admission:** spawn_swarm() persists one agent.spawned event at a time. Add a failure-after-first-agent test and same-request retry test; define whether the durable roster is atomic or whether partial admission is explicitly returned and safely replayable.
+6. **Worker-wave recovery/replay:** no runtime/API caller invokes reconcile_worker_wave(); GET routes only assess stale waves. Same-key wave replay returns results: [] although the durable wave detail read model carries the summary. Add a caller/result-read contract test, without automatic retry of outcome_unknown work.
+7. **Distributed limits:** same-mission durable wave admission/claims are cross-process, but AdapterRegistry and worker-loop semaphores are process-local. Add multi-instance or shared-capacity contract tests before claiming global engine limits.
+
+### Render evidence
+
+Render deploy dep-dc6t0ch42hec73bca1vg is live on staging commit bf7d0cd475792367963108fa227f8ba0e660fa5c. The service has one instance and no health-check path. The bounded 2026-12-01 05:00–06:25 UTC window contained one content_semantic_reviewer timeout, no HTTP 500/502/503 logs, approximately 0.01 CPU and 274–276 MB memory samples; HTTP request/latency metrics were empty. This is not a mission or worker-wave test.
+
+### Validation/safety
+
+Source and test definitions inspected only; no tests executed. No runtime code, migrations, production data, secrets, flags, deployment, mission admission, adapter invocation, or external publishing was changed or performed. Phase 1 remains blocked by Phase 0.
