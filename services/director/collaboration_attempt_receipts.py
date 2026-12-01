@@ -80,6 +80,8 @@ async def call_with_receipt(
     # Lightweight test doubles without RPC support retain their normal behavior;
     # the production Supabase service client always exposes rpc().
     if not callable(getattr(db, "rpc", None)):
+        if not allow_dispatch:
+            raise DirectorAttemptHeld("durable_receipt_store_unavailable")
         return await call()
 
     attempt_id = f"{run_id}:{stage_key}"
