@@ -601,6 +601,17 @@ def test_native_mission_assignment_endpoint_awaits_workspace_binding_and_calls_r
     )
 
     class FakeRuntime:
+        class Store:
+            async def get_workspace_task(self, **kwargs):
+                assert kwargs == {
+                    "task_id": "task-a",
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-a",
+                }
+                return {"payload": {"task_id": "task-a", "description": "mission task"}}
+
+        store = Store()
+
         async def assign_task(self, **kwargs):
             assert kwargs["workspace_id"] == "ws-a"
             assert kwargs["task_id"] == "task-a"
@@ -773,6 +784,25 @@ def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assig
         return await call_next(request)
 
     class FakeRuntime:
+        class Store:
+            async def get_workspace_task(self, **kwargs):
+                assert kwargs == {
+                    "task_id": "task-a",
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-a",
+                }
+                return {
+                    "payload": {
+                        "task_id": "task-a",
+                        "description": "mission task",
+                        "capability": "self_diagnostic",
+                        "workspace_id": "ws-a",
+                        "mission_id": "mission-a",
+                    }
+                }
+
+        store = Store()
+
         async def load_snapshot(self, *, mission_id, workspace_id):
             assert mission_id == "mission-a"
             assert workspace_id == "ws-a"
