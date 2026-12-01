@@ -123,20 +123,21 @@ def _result_archive(members, manifest_entries=None):
     if manifest_entries is None:
         manifest_entries = [
             {"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-            for name, data in members if isinstance(data, bytes)
+            for name, data in members if isinstance(data, bytes) and data != tarfile.SYMTYPE
         ]
     manifest = json.dumps({"version": 1, "files": manifest_entries}).encode()
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w:gz") as archive:
         for name, data in members:
             info = tarfile.TarInfo(name)
-            if isinstance(data, bytes):
-                info.size = len(data)
-                archive.addfile(info, io.BytesIO(data))
-            else:
-                info.type = data
+            if data == tarfile.SYMTYPE:
+                info.type = tarfile.SYMTYPE
+                info.linkname = "target"
                 info.size = 0
                 archive.addfile(info)
+            else:
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
         info = tarfile.TarInfo("KDO_WORKSPACE_MANIFEST.json")
         info.size = len(manifest)
         archive.addfile(info, io.BytesIO(manifest))
