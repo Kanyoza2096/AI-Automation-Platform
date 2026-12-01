@@ -198,7 +198,7 @@ def assess_legacy_collaboration_run(
             if receipt is None:
                 return False
             actual_request_id = receipt.get("provider_request_id")
-            if expected_request_id not in (None, "") and actual_request_id != expected_request_id:
+            if actual_request_id != expected_request_id:
                 return False
         return True
 
@@ -288,19 +288,26 @@ def assess_legacy_collaboration_run(
                         if isinstance(followup_id, str):
                             required_attempt_ids.append(followup_id)
                             expected_request_ids[followup_id] = exchange.get(correlation_key)
-        for marker, stage_result in (
-            (comparison_marker, comparison),
-            (recommendation_marker, recommendation),
-            (synthesis_marker, final_synthesis),
+        for marker, stage_result, recovery_stage in (
+            (comparison_marker, comparison, "evidence_comparison"),
+            (recommendation_marker, recommendation, "director_recommendation"),
+            (synthesis_marker, final_synthesis, None),
         ):
             if isinstance(marker, Mapping) and isinstance(marker.get("attempt_id"), str):
                 stage_attempt_id = marker["attempt_id"]
                 required_attempt_ids.append(stage_attempt_id)
-                expected_request_ids[stage_attempt_id] = (
+                provider_request_id = (
                     stage_result.get("gateway_correlation_id")
                     if isinstance(stage_result, Mapping)
                     else None
                 )
+                if recovery_stage and isinstance(stage_result, Mapping) and stage_result.get("recovery_attempt_status") == "result_persisted":
+                    recovery_attempt_id = f"{run_id}:{recovery_stage}:recovery"
+                    required_attempt_ids.append(recovery_attempt_id)
+                    expected_request_ids[stage_attempt_id] = None
+                    expected_request_ids[recovery_attempt_id] = provider_request_id
+                else:
+                    expected_request_ids[stage_attempt_id] = provider_request_id
         receipts_prove_results = _durable_attempt_receipts_match(
             required_attempt_ids, expected_request_ids
         )
