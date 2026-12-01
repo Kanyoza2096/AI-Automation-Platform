@@ -13,6 +13,7 @@ from api.v1_helpers import *
 from api.v1_stores import *
 from config.settings import settings
 from api.chat_action_proposals import build_chat_action_proposal
+from services.director.collaboration_attempt_receipts import call_with_receipt
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -405,7 +406,7 @@ def _structured_payload_is_valid(result, required_keys, schema):
     return True
 
 
-async def _retry_structured_stage(gateway, prompt, schema, required_keys, workspace_id, stage, correlation_id=None):
+async def _retry_structured_stage(gateway, prompt, schema, required_keys, workspace_id, stage, correlation_id=None, db=None, run_id=None, allow_dispatch=True):
     """One bounded recovery attempt for incomplete structured provider output."""
     recovery_prompt = (
         "Return ONLY one complete JSON object matching the supplied schema. "
@@ -417,11 +418,21 @@ async def _retry_structured_stage(gateway, prompt, schema, required_keys, worksp
         f"ORIGINAL TASK: {prompt[:9000]}"
     )
     try:
-        result = await gateway.complete_async_structured(
-            recovery_prompt, schema_hint=json.dumps(schema, separators=(',', ':')),
-            workspace_id=workspace_id, temperature=0.0, max_tokens=4000,
-            required_keys=required_keys, caller="director", response_schema=schema,
-            correlation_id=(f"{correlation_id}:recovery" if correlation_id else None),
+        recovery_correlation_id = f"{correlation_id}:recovery" if correlation_id else None
+        request_context = {
+            "schema": schema, "required_keys": required_keys, "temperature": 0.0,
+            "max_tokens": 4000, "caller": "director",
+        }
+        result = await call_with_receipt(
+            db, workspace_id, run_id, f"{stage}:recovery", recovery_prompt,
+            request_context,
+            lambda: gateway.complete_async_structured(
+                recovery_prompt, schema_hint=json.dumps(schema, separators=(',', ':')),
+                workspace_id=workspace_id, temperature=0.0, max_tokens=4000,
+                required_keys=required_keys, caller="director", response_schema=schema,
+                correlation_id=recovery_correlation_id,
+            ),
+            allow_dispatch=allow_dispatch,
         )
         if _structured_payload_is_valid(result, required_keys, schema):
             return result
@@ -433,7 +444,7 @@ async def _retry_structured_stage(gateway, prompt, schema, required_keys, worksp
         return None
 
 
-async def _compare_engine_evidence(gateway, workspace_id, objective, consultations, correlation_id=None):
+async def _compare_engine_evidence(gateway, workspace_id, objective, consultations, correlation_id=None, db=None, run_id=None, allow_dispatch=True):
     """Produce a bounded, structured comparison; never invent evidence references."""
     completed = [item for item in consultations if item.get("status") == "completed"]
     valid_engines = {item.get("engine") for item in completed}
@@ -490,22 +501,32 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
     )
     recovery_attempt_status = "not_attempted"
     try:
-        result = await gateway.complete_async_structured(
-            prompt,
-            schema_hint=json.dumps(schema, separators=(",", ":")),
-            workspace_id=workspace_id,
-            temperature=0.1,
-            max_tokens=2200,
-            required_keys=["agreements", "disagreements", "unresolved_questions", "limitations"],
-            caller="director",
-            response_schema=schema,
-            correlation_id=correlation_id,
+        request_context = {
+            "schema": schema,
+            "required_keys": ["agreements", "disagreements", "unresolved_questions", "limitations"],
+            "temperature": 0.1, "max_tokens": 2200, "caller": "director",
+        }
+        result = await call_with_receipt(
+            db, workspace_id, run_id, "comparison", prompt, request_context,
+            lambda: gateway.complete_async_structured(
+                prompt,
+                schema_hint=json.dumps(schema, separators=(",", ":")),
+                workspace_id=workspace_id,
+                temperature=0.1,
+                max_tokens=2200,
+                required_keys=["agreements", "disagreements", "unresolved_questions", "limitations"],
+                caller="director",
+                response_schema=schema,
+                correlation_id=correlation_id,
+            ),
+            allow_dispatch=allow_dispatch,
         )
         if not _structured_payload_is_valid(result, ["agreements", "disagreements", "unresolved_questions", "limitations"], schema):
             recovery_result = await _retry_structured_stage(
                 gateway, prompt, schema,
                 ["agreements", "disagreements", "unresolved_questions", "limitations"],
                 workspace_id, "evidence_comparison", correlation_id=correlation_id,
+                db=db, run_id=run_id, allow_dispatch=allow_dispatch,
             )
             if recovery_result is None:
                 recovery_attempt_status = "outcome_unknown"
@@ -563,7 +584,7 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
                 "recovery_attempt_status": "outcome_unknown"}
 
 
-async def _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison, correlation_id=None):
+async def _build_director_recommendation(gateway, workspace_id, objective, consultations, evidence_comparison, correlation_id=None, db=None, run_id=None, allow_dispatch=True):
     """Build a structured, advisory Director recommendation grounded in peer outputs."""
     completed = [item for item in consultations if item.get("status") == "completed"]
     valid_engines = {item.get("engine") for item in completed}
@@ -618,22 +639,32 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
     )
     recovery_attempt_status = "not_attempted"
     try:
-        result = await gateway.complete_async_structured(
-            prompt,
-            schema_hint=json.dumps(schema, separators=(",", ":")),
-            workspace_id=workspace_id,
-            temperature=0.1,
-            max_tokens=2400,
-            required_keys=["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"],
-            caller="director",
-            response_schema=schema,
-            correlation_id=correlation_id,
+        request_context = {
+            "schema": schema,
+            "required_keys": ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"],
+            "temperature": 0.1, "max_tokens": 2400, "caller": "director",
+        }
+        result = await call_with_receipt(
+            db, workspace_id, run_id, "recommendation", prompt, request_context,
+            lambda: gateway.complete_async_structured(
+                prompt,
+                schema_hint=json.dumps(schema, separators=(",", ":")),
+                workspace_id=workspace_id,
+                temperature=0.1,
+                max_tokens=2400,
+                required_keys=["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"],
+                caller="director",
+                response_schema=schema,
+                correlation_id=correlation_id,
+            ),
+            allow_dispatch=allow_dispatch,
         )
         if not _structured_payload_is_valid(result, ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"], schema):
             recovery_result = await _retry_structured_stage(
                 gateway, prompt, schema,
                 ["headline", "recommendation", "priority_actions", "supporting_engines", "risks", "unresolved_questions", "success_criteria", "constraints"],
                 workspace_id, "director_recommendation", correlation_id=correlation_id,
+                db=db, run_id=run_id, allow_dispatch=allow_dispatch,
             )
             if recovery_result is None:
                 recovery_attempt_status = "outcome_unknown"
@@ -693,7 +724,7 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
                 "authority": "none"}
 
 
-async def _run_engine_collaboration(gateway, db, workspace_id, objective, engines, run_id):
+async def _run_engine_collaboration(gateway, db, workspace_id, objective, engines, run_id, allow_dispatch=True):
     """Run bounded read-only peer consultations and persist each live phase."""
     consultations = []
     for engine in engines:
@@ -725,14 +756,23 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
             "Return an advisory consultation only. Do not claim to have run scans, cast votes, approved anything, or performed actions."
         )
         try:
-            result = await gateway.complete_async(
-                consultation_prompt,
-                workspace_id=workspace_id,
-                capability="chat",
-                temperature=getattr(settings, "gemini_chat_temperature", 0.7),
-                max_tokens=700,
-                caller="ai_chat",
-                correlation_id=consultations[-1]["attempt_id"],
+            request_context = {
+                "capability": "chat", "temperature": getattr(settings, "gemini_chat_temperature", 0.7),
+                "max_tokens": 700, "caller": "ai_chat",
+            }
+            result = await call_with_receipt(
+                db, workspace_id, run_id, f"consultation:{engine}", consultation_prompt,
+                request_context,
+                lambda: gateway.complete_async(
+                    consultation_prompt,
+                    workspace_id=workspace_id,
+                    capability="chat",
+                    temperature=getattr(settings, "gemini_chat_temperature", 0.7),
+                    max_tokens=700,
+                    caller="ai_chat",
+                    correlation_id=consultations[-1]["attempt_id"],
+                ),
+                allow_dispatch=allow_dispatch,
             )
             if not result.ok:
                 consultations[-1].update({
@@ -771,14 +811,16 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
             await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "consultation_outcome_unknown")
 
     follow_up_exchanges = await _run_engine_followups(
-        gateway, db, workspace_id, objective, engines, consultations, run_id
+        gateway, db, workspace_id, objective, engines, consultations, run_id,
+        allow_dispatch=allow_dispatch,
     )
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparison_dispatching", {
         "comparison_attempt": {"attempt_id": f"{run_id}:comparison", "status": "dispatching"},
     })
     evidence_comparison = await _compare_engine_evidence(
         gateway, workspace_id, objective, consultations,
-        correlation_id=f"{run_id}:comparison",
+        correlation_id=f"{run_id}:comparison", db=db, run_id=run_id,
+        allow_dispatch=allow_dispatch,
     )
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "comparison_result_persisted", {
         "comparison": evidence_comparison,
@@ -789,7 +831,8 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
     })
     recommendation = await _build_director_recommendation(
         gateway, workspace_id, objective, consultations, evidence_comparison,
-        correlation_id=f"{run_id}:recommendation",
+        correlation_id=f"{run_id}:recommendation", db=db, run_id=run_id,
+        allow_dispatch=allow_dispatch,
     )
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "recommendation_result_persisted", {
         "comparison": evidence_comparison,
@@ -839,14 +882,22 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_dispatching", {
         "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "dispatching"},
     })
-    final_result = await gateway.complete_async(
-        synthesis_prompt,
-        workspace_id=workspace_id,
-        capability="chat",
-        temperature=getattr(settings, "gemini_chat_temperature", 0.7),
-        max_tokens=1600,
-        caller="ai_chat",
-        correlation_id=f"{run_id}:final-synthesis",
+    final_result = await call_with_receipt(
+        db, workspace_id, run_id, "final-synthesis", synthesis_prompt,
+        {
+            "capability": "chat", "temperature": getattr(settings, "gemini_chat_temperature", 0.7),
+            "max_tokens": 1600, "caller": "ai_chat",
+        },
+        lambda: gateway.complete_async(
+            synthesis_prompt,
+            workspace_id=workspace_id,
+            capability="chat",
+            temperature=getattr(settings, "gemini_chat_temperature", 0.7),
+            max_tokens=1600,
+            caller="ai_chat",
+            correlation_id=f"{run_id}:final-synthesis",
+        ),
+        allow_dispatch=allow_dispatch,
     )
     if not final_result.ok:
         await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_outcome_unknown", {
@@ -929,7 +980,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
              + "".join(sections) + "\n".join(structured_lines + comparison_lines))
     return reply[:16000], final_result, consultations, evidence_comparison, recommendation
 
-async def _run_engine_followups(gateway, db, workspace_id, objective, engines, consultations, run_id):
+async def _run_engine_followups(gateway, db, workspace_id, objective, engines, consultations, run_id, allow_dispatch=True):
     """Run one bounded, coordinator-mediated peer question/answer round."""
     by_engine = {item.get("engine"): item for item in consultations}
     if len(engines) < 2:
@@ -960,11 +1011,18 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
             })
             source.setdefault("follow_up_questions", []).append(exchange)
             await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_dispatching")
-            question_result = await gateway.complete_async(
-                question_prompt, workspace_id=workspace_id, capability="chat",
-                temperature=getattr(settings, "gemini_chat_temperature", 0.7),
-                max_tokens=180, caller="ai_chat",
-                correlation_id=exchange["question_attempt_id"],
+            question_result = await call_with_receipt(
+                db, workspace_id, run_id, f"followup-question:{source_engine}:{target_engine}",
+                question_prompt,
+                {"capability": "chat", "temperature": getattr(settings, "gemini_chat_temperature", 0.7),
+                 "max_tokens": 180, "caller": "ai_chat"},
+                lambda: gateway.complete_async(
+                    question_prompt, workspace_id=workspace_id, capability="chat",
+                    temperature=getattr(settings, "gemini_chat_temperature", 0.7),
+                    max_tokens=180, caller="ai_chat",
+                    correlation_id=exchange["question_attempt_id"],
+                ),
+                allow_dispatch=allow_dispatch,
             )
             exchange["question_correlation_id"] = getattr(question_result, "request_id", None)
             question = str(getattr(question_result, "text", "") or "").strip()[:900] if question_result.ok else ""
@@ -994,11 +1052,18 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 })
                 target.setdefault("follow_up_responses", []).append(exchange)
                 await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_answer_dispatching")
-                answer_result = await gateway.complete_async(
-                    answer_prompt, workspace_id=workspace_id, capability="chat",
-                    temperature=getattr(settings, "gemini_chat_temperature", 0.7),
-                    max_tokens=400, caller="ai_chat",
-                    correlation_id=exchange["answer_attempt_id"],
+                answer_result = await call_with_receipt(
+                    db, workspace_id, run_id, f"followup-answer:{source_engine}:{target_engine}",
+                    answer_prompt,
+                    {"capability": "chat", "temperature": getattr(settings, "gemini_chat_temperature", 0.7),
+                     "max_tokens": 400, "caller": "ai_chat"},
+                    lambda: gateway.complete_async(
+                        answer_prompt, workspace_id=workspace_id, capability="chat",
+                        temperature=getattr(settings, "gemini_chat_temperature", 0.7),
+                        max_tokens=400, caller="ai_chat",
+                        correlation_id=exchange["answer_attempt_id"],
+                    ),
+                    allow_dispatch=allow_dispatch,
                 )
                 exchange["answer_correlation_id"] = getattr(answer_result, "request_id", None)
                 if answer_result.ok and str(answer_result.text or "").strip():

@@ -38,6 +38,7 @@ class FakeCollaborationQuery:
 
 class FakeCollaborationDB:
     def __init__(self):
+        self._director_attempt_test_fallback = True
         self.evidence_summary = {}
         self.consultations = []
         self.last_update = {}

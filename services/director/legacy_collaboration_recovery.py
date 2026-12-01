@@ -14,6 +14,7 @@ def assess_legacy_collaboration_run(
     run: Mapping[str, Any],
     *,
     workspace_id: str,
+    attempt_receipts: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Classify one persisted run without mutation, time-based guesses, or replay.
 
@@ -142,7 +143,6 @@ def assess_legacy_collaboration_run(
             or item.get("attempt_status") != "result_persisted"
             or not isinstance(attempt_id, str)
             or not attempt_id
-            or item.get("gateway_correlation_id") != attempt_id
         ):
             return False
         for key in ("follow_up_questions", "follow_up_responses"):
@@ -157,17 +157,54 @@ def assess_legacy_collaboration_run(
                 if (
                     not isinstance(question_id, str) or not question_id
                     or exchange.get("question_attempt_status") != "result_persisted"
-                    or exchange.get("question_correlation_id") != question_id
                     or not isinstance(answer_id, str) or not answer_id
                     or exchange.get("answer_attempt_status") != "result_persisted"
-                    or exchange.get("answer_correlation_id") != answer_id
                 ):
                     return False
         return True
 
+    def _durable_attempt_receipts_match(
+        required_attempt_ids: list[str],
+        expected_request_ids: Mapping[str, Any],
+    ) -> bool:
+        # Progress JSON and correlation IDs are not provider receipts. Require
+        # the separate receipt ledger, exact workspace/run scope, a successful
+        # persisted gateway result, and matching provider request identifiers.
+        if not isinstance(attempt_receipts, list) or not attempt_receipts:
+            return False
+        indexed = {}
+        for receipt in attempt_receipts:
+            if not isinstance(receipt, Mapping):
+                return False
+            if str(receipt.get("workspace_id") or "") != workspace_id:
+                return False
+            if str(receipt.get("run_id") or "") != run_id:
+                return False
+            attempt_id = receipt.get("attempt_id")
+            if not isinstance(attempt_id, str) or not attempt_id:
+                return False
+            if receipt.get("state") != "result_persisted":
+                return False
+            payload = receipt.get("result_payload")
+            if not isinstance(payload, Mapping) or payload.get("ok") is not True:
+                return False
+            if not isinstance(receipt.get("result_fingerprint"), str):
+                return False
+            indexed[attempt_id] = receipt
+        if not required_attempt_ids or not set(required_attempt_ids).issubset(indexed):
+            return False
+        for attempt_id, expected_request_id in expected_request_ids.items():
+            receipt = indexed.get(attempt_id)
+            if receipt is None:
+                return False
+            actual_request_id = receipt.get("provider_request_id")
+            if actual_request_id != expected_request_id:
+                return False
+        return True
+
     # A running row can be finalized after restart only when every provider
-    # result and every structured stage is already durably present. A mere
-    # dispatch marker or log correlation ID is not a provider result receipt.
+    # result and every structured stage is durably present in the scoped
+    # attempt ledger. Progress markers and correlation IDs alone are not proof.
     if status == "running" and not unresolved_attempt:
         requested = run.get("requested_engines")
         final_synthesis = summary.get("final_synthesis")
@@ -187,9 +224,9 @@ def assess_legacy_collaboration_run(
                 return False
             attempt_id = marker.get("attempt_id")
             correlation_id = stage_result.get("gateway_correlation_id")
-            if not isinstance(attempt_id, str) or correlation_id not in {
-                attempt_id, f"{attempt_id}:recovery"
-            }:
+            if not isinstance(attempt_id, str) or (
+                correlation_id is not None and not isinstance(correlation_id, str)
+            ):
                 return False
             if stage_result.get("recovery_attempt_status") not in {
                 "not_attempted", "result_persisted"
@@ -220,15 +257,66 @@ def assess_legacy_collaboration_run(
             and isinstance(final_synthesis, Mapping)
             and isinstance(final_synthesis.get("text"), str)
             and bool(final_synthesis.get("text", "").strip())
-            and final_synthesis.get("gateway_correlation_id") == synthesis_marker.get("attempt_id")
+            and (
+                final_synthesis.get("gateway_correlation_id") is None
+                or isinstance(final_synthesis.get("gateway_correlation_id"), str)
+            )
             and bool(str(final_synthesis.get("provider") or "").strip())
             and bool(str(final_synthesis.get("model") or "").strip())
         )
+        required_attempt_ids = []
+        expected_request_ids = {}
+        for item in consultation_rows:
+            if not isinstance(item, Mapping):
+                continue
+            attempt_id = item.get("attempt_id")
+            if isinstance(attempt_id, str):
+                required_attempt_ids.append(attempt_id)
+                expected_request_ids[attempt_id] = item.get("gateway_correlation_id")
+            for key in ("follow_up_questions", "follow_up_responses"):
+                exchanges = item.get(key) or []
+                if not isinstance(exchanges, list):
+                    continue
+                for exchange in exchanges:
+                    if not isinstance(exchange, Mapping):
+                        continue
+                    for attempt_key, correlation_key in (
+                        ("question_attempt_id", "question_correlation_id"),
+                        ("answer_attempt_id", "answer_correlation_id"),
+                    ):
+                        followup_id = exchange.get(attempt_key)
+                        if isinstance(followup_id, str):
+                            required_attempt_ids.append(followup_id)
+                            expected_request_ids[followup_id] = exchange.get(correlation_key)
+        for marker, stage_result, recovery_stage in (
+            (comparison_marker, comparison, "evidence_comparison"),
+            (recommendation_marker, recommendation, "director_recommendation"),
+            (synthesis_marker, final_synthesis, None),
+        ):
+            if isinstance(marker, Mapping) and isinstance(marker.get("attempt_id"), str):
+                stage_attempt_id = marker["attempt_id"]
+                required_attempt_ids.append(stage_attempt_id)
+                provider_request_id = (
+                    stage_result.get("gateway_correlation_id")
+                    if isinstance(stage_result, Mapping)
+                    else None
+                )
+                if recovery_stage and isinstance(stage_result, Mapping) and stage_result.get("recovery_attempt_status") == "result_persisted":
+                    recovery_attempt_id = f"{run_id}:{recovery_stage}:recovery"
+                    required_attempt_ids.append(recovery_attempt_id)
+                    expected_request_ids[recovery_attempt_id] = provider_request_id
+                else:
+                    expected_request_ids[stage_attempt_id] = provider_request_id
+        receipts_prove_results = _durable_attempt_receipts_match(
+            required_attempt_ids, expected_request_ids
+        )
+
         if (
             all_consultations_persisted
             and comparison_persisted
             and recommendation_persisted
             and synthesis_persisted
+            and receipts_prove_results
         ):
             all_completed = all(
                 item.get("status") == "completed"
