@@ -37,7 +37,7 @@ def build_trusted_gateway_worker_host(
     connection_factory: Callable[[], Any],
     source_repository_path: str | Path,
     managed_workspace_root: str | Path,
-    pinned_worker_image: str,
+    pinned_worker_image: str | None,
     gateway: Any,
     action_kernel: Any,
     authenticated_workflow_authorizer: Callable[[str, str, str, str], bool],
@@ -50,6 +50,7 @@ def build_trusted_gateway_worker_host(
     memory_limit: str = "1g",
     cpu_limit: str = "1.0",
     pids_limit: int = 128,
+    remote_test_provider: Any = None,
 ) -> dict[str, Any]:
     """Build a worker host using the canonical durable Action Kernel database.
 
@@ -100,6 +101,7 @@ def build_trusted_gateway_worker_host(
             memory_limit=memory_limit,
             cpu_limit=cpu_limit,
             pids_limit=pids_limit,
+            remote_test_provider=remote_test_provider,
         )
     except TrustedEngineeringWorkerHostError:
         raise

@@ -31,7 +31,7 @@ def build_worker_dependencies(
     connection_factory: Callable[[], Any],
     source_repository_path: str | Path,
     managed_workspace_root: str | Path,
-    pinned_worker_image: str,
+    pinned_worker_image: str | None,
     workflow_authorize: Callable[[str, str, str, str], bool],
     build_executor: Callable[..., Mapping[str, Any]],
     registry_factory: Callable[[Any, str, tuple[str, ...]], Any],
@@ -45,6 +45,7 @@ def build_worker_dependencies(
     memory_limit: str = "1g",
     cpu_limit: str = "1.0",
     pids_limit: int = 128,
+    remote_test_provider: Any = None,
 ) -> dict[str, Any]:
     """Compose the real PostgreSQL queue and task workflow with isolated QA.
 
@@ -66,8 +67,14 @@ def build_worker_dependencies(
     missing = [name for name, callback in required_callbacks.items() if not callable(callback)]
     if missing:
         raise EngineeringWorkerCompositionError("host_owned_dependencies_required:" + ",".join(missing))
-    if not isinstance(pinned_worker_image, str) or "@sha256:" not in pinned_worker_image:
-        raise EngineeringWorkerCompositionError("digest_pinned_worker_image_required")
+    if config.test_execution_mode == "docker":
+        if not isinstance(pinned_worker_image, str) or "@sha256:" not in pinned_worker_image:
+            raise EngineeringWorkerCompositionError("digest_pinned_worker_image_required")
+    elif config.test_execution_mode == "remote":
+        if config.remote_tests_enabled is not True:
+            raise EngineeringWorkerCompositionError("remote_test_execution_requires_explicit_opt_in")
+        if remote_test_provider is None or not callable(getattr(remote_test_provider, "run_tests", None)):
+            raise EngineeringWorkerCompositionError("trusted_remote_test_provider_required")
 
     # Enforce scoped Council/Action Kernel authorization at the shared composition
     # boundary, not only in the gateway convenience wrapper. Otherwise a trusted
@@ -101,6 +108,8 @@ def build_worker_dependencies(
             memory_limit=memory_limit,
             cpu_limit=cpu_limit,
             pids_limit=pids_limit,
+            test_execution_mode=config.test_execution_mode,
+            remote_test_provider=remote_test_provider,
         )
     except (ValueError, EngineeringPipelineCompositionError) as exc:
         raise EngineeringWorkerCompositionError("governed_worker_composition_failed") from exc
@@ -123,7 +132,7 @@ def build_gateway_worker_dependencies(
     connection_factory: Callable[[], Any],
     source_repository_path: str | Path,
     managed_workspace_root: str | Path,
-    pinned_worker_image: str,
+    pinned_worker_image: str | None,
     gateway: Any,
     workflow_authorize: Callable[[str, str, str, str], bool],
     pipeline_authorize: Callable[[str, Mapping[str, Any]], bool] | None = None,
@@ -138,6 +147,7 @@ def build_gateway_worker_dependencies(
     memory_limit: str = "1g",
     cpu_limit: str = "1.0",
     pids_limit: int = 128,
+    remote_test_provider: Any = None,
 ) -> dict[str, Any]:
     """Compose the existing LLM gateway with governed builder and specialist roles.
 
@@ -203,6 +213,7 @@ def build_gateway_worker_dependencies(
         memory_limit=memory_limit,
         cpu_limit=cpu_limit,
         pids_limit=pids_limit,
+        remote_test_provider=remote_test_provider,
     )
     if worker_authorizer is not None:
         # The queue supervisor binds the exact claimed job/plan/lease around this

@@ -12,6 +12,7 @@ import threading
 
 from services.kdo_engineering_phase16_7 import make_dynamic_quality_executor, DynamicQualityLoopError
 from services.kdo_engineering_phase16_12_container_worker import DockerWorkspaceRunner, make_docker_workspace_test_runner
+from services.kdo_engineering_remote_test_runner import make_remote_test_runner_factory
 
 class EngineeringPipelineCompositionError(RuntimeError):
     pass
@@ -19,7 +20,7 @@ class EngineeringPipelineCompositionError(RuntimeError):
 
 def make_containerized_dynamic_quality_executor(
     *, workspace_root: str | Path,
-    pinned_worker_image: str,
+    pinned_worker_image: str | None,
     build_executor: Callable[..., Mapping[str, Any]],
     registry_factory: Callable[[Any, str, tuple[str, ...]], Any],
     repair_capabilities_factory: Callable[[Any, tuple[str, ...]], Iterable[str]],
@@ -31,6 +32,8 @@ def make_containerized_dynamic_quality_executor(
     memory_limit: str = "1g",
     cpu_limit: str = "1.0",
     pids_limit: int = 128,
+    test_execution_mode: str = "docker",
+    remote_test_provider: Any = None,
 ) -> Callable[..., Mapping[str, Any]]:
     """Compose build + Docker-only test runs + dynamic diagnosis/repair/verification.
 
@@ -38,11 +41,24 @@ def make_containerized_dynamic_quality_executor(
     be pinned by digest. Workspace path is validated by DockerWorkspaceRunner for every
     test invocation. All dynamic loop actions still pass through the injected policy.
     """
-    if test_profile not in DockerWorkspaceRunner.ALLOWED_TESTS:
+    if test_profile not in {"pytest", "unittest", "compileall"}:
         raise EngineeringPipelineCompositionError("test_profile_not_allowlisted")
-    runner = DockerWorkspaceRunner(workspace_root=workspace_root, image=pinned_worker_image,
-        docker_binary=docker_binary, timeout_seconds=test_timeout_seconds,
-        memory_limit=memory_limit, cpu_limit=cpu_limit, pids_limit=pids_limit)
+    if test_execution_mode not in {"docker", "remote"}:
+        raise EngineeringPipelineCompositionError("test_execution_mode_invalid")
+    if test_execution_mode == "docker":
+        if not isinstance(pinned_worker_image, str) or "@sha256:" not in pinned_worker_image:
+            raise EngineeringPipelineCompositionError("digest_pinned_worker_image_required")
+        runner = DockerWorkspaceRunner(workspace_root=workspace_root, image=pinned_worker_image,
+            docker_binary=docker_binary, timeout_seconds=test_timeout_seconds,
+            memory_limit=memory_limit, cpu_limit=cpu_limit, pids_limit=pids_limit)
+    else:
+        if remote_test_provider is None or not callable(getattr(remote_test_provider, "run_tests", None)):
+            raise EngineeringPipelineCompositionError("trusted_remote_test_provider_required")
+        runner = None
+        remote_runner_factory = make_remote_test_runner_factory(
+            provider=remote_test_provider, workspace_root=workspace_root,
+            test_profile=test_profile, timeout_seconds=test_timeout_seconds,
+        )
 
     def sandboxed_runner_factory(workspace_path: str, task_contract: Any, steps: tuple[str, ...], cancellation_event: threading.Event | None = None):
         # Validate scope at composition and again inside run_tests for each iteration.
@@ -54,6 +70,8 @@ def make_containerized_dynamic_quality_executor(
             raise EngineeringPipelineCompositionError("workspace_outside_managed_root") from exc
         if workspace == root or not workspace.is_dir():
             raise EngineeringPipelineCompositionError("task_scoped_workspace_required")
+        if test_execution_mode == "remote":
+            return remote_runner_factory(str(workspace), task_contract, steps, cancellation_event=cancellation_event)
         return make_docker_workspace_test_runner(runner, str(workspace), test_profile=test_profile, cancellation_event=cancellation_event)
 
     try:

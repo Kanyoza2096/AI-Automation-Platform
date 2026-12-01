@@ -77,3 +77,47 @@ def test_docker_preflight_uses_allowlisted_runtime_environment():
     assert captured["env"]["DOCKER_HOST"] == "tcp://docker.internal:2376"
     assert captured["env"]["DOCKER_TLS_VERIFY"] == "1"
     assert "DATABASE_URL" not in captured["env"]
+
+
+def test_remote_runtime_mode_skips_docker_preflight_only_with_explicit_opt_in(monkeypatch):
+    import sys
+    import types
+    import services.kdo_engineering_worker_process as process
+
+    env = {
+        "KDO_ENGINEERING_WORKER_ENABLED": "true",
+        "KDO_ENGINEERING_DATABASE_URL": "postgresql://worker:secret@localhost:5432/kdo",
+        "KDO_ENGINEERING_WORKER_ID": "worker-a",
+        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKSPACE_ID": "workspace-a",
+        "KDO_ENGINEERING_WORKER_ACTOR_ID": "engineering-worker",
+        "KDO_ENGINEERING_WORKER_HOST_FACTORY": "trusted.module:factory",
+        "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
+        "KDO_ENGINEERING_REMOTE_TESTS_ENABLED": "true",
+    }
+    monkeypatch.setattr(process, "_load_factory", lambda spec: lambda **kwargs: {})
+    monkeypatch.setattr(process, "validate_docker_runtime", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Docker preflight must not run in explicitly selected remote mode")))
+    monkeypatch.setattr(process, "build_trusted_gateway_worker_host", lambda **kwargs: {
+        "run": lambda **run_kwargs: {"status": "stopped"}
+    })
+    monkeypatch.setattr(process.signal, "signal", lambda *args: None)
+    fake_psycopg = types.SimpleNamespace(connect=lambda *args, **kwargs: object())
+    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+    assert process.run_worker(env) == 0
+
+
+def test_remote_runtime_mode_without_opt_in_fails_before_database_import(monkeypatch):
+    import services.kdo_engineering_worker_process as process
+    env = {
+        "KDO_ENGINEERING_WORKER_ENABLED": "true",
+        "KDO_ENGINEERING_DATABASE_URL": "postgresql://worker:secret@localhost:5432/kdo",
+        "KDO_ENGINEERING_WORKER_ID": "worker-a",
+        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKSPACE_ID": "workspace-a",
+        "KDO_ENGINEERING_WORKER_ACTOR_ID": "engineering-worker",
+        "KDO_ENGINEERING_WORKER_HOST_FACTORY": "trusted.module:factory",
+        "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
+    }
+    monkeypatch.setattr(process, "_load_factory", lambda spec: lambda **kwargs: {})
+    with pytest.raises(RuntimeError, match="worker_test_execution_mode_not_authorized"):
+        process.run_worker(env)
