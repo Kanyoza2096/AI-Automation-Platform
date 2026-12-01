@@ -4,14 +4,15 @@
 
 `Procfile.dev` is a local-development process file. The root `Procfile` remains the Render web-service command and is intentionally unchanged. Install local dependencies with `pip install -r requirements-dev.txt`, then run `honcho start -f Procfile.dev`.
 
-The `engineering-worker` process is fail-closed and disabled by default. With `KDO_ENGINEERING_WORKER_ENABLED` unset or false, it exits without connecting to PostgreSQL or claiming jobs. This lets developers run the API without accidentally starting a worker.
+Both worker entrypoints are fail-closed and disabled by default. `Procfile.dev` runs `scripts.run_kdo_engineering_worker`; when the flag is unset or false, it exits without connecting to PostgreSQL or claiming jobs. The Render root `Procfile` runs `services.kdo_engineering_worker_process`; when disabled, that Honcho-managed process waits for SIGTERM/SIGINT without polling, so the process slot remains supervised but inert.
 
 ## Explicit worker activation
 
 To activate the local worker, configure the existing `ProductionWorkerConfig` variables in the worker process environment and set:
 
 - `KDO_ENGINEERING_WORKER_ENABLED=true`
-- `KDO_ENGINEERING_WORKER_FACTORY=package.module:build_worker_dependencies` (a trusted host wrapper, not the composition function directly)
+- For local `Procfile.dev`: `KDO_ENGINEERING_WORKER_FACTORY=package.module:build_worker_dependencies` (a trusted composition factory, not the composition function directly)
+- For the Render root `Procfile`: `KDO_ENGINEERING_WORKER_HOST_FACTORY=package.module:build_host_arguments` (a trusted host factory returning the arguments for `build_trusted_gateway_worker_host`)
 - `KDO_ENGINEERING_DATABASE_URL` to a non-production PostgreSQL database
 - `KDO_ENGINEERING_WORKER_ID`, `KDO_ENGINEERING_TENANT_ID`, `KDO_ENGINEERING_WORKSPACE_ID`, and `KDO_ENGINEERING_WORKER_ACTOR_ID`
 
@@ -80,3 +81,13 @@ prove the live authority chain or authorize staging execution.
 ## Durable admission receipt enforcement
 
 The shared build queue now stores the Council decision ID and the Action Kernel intent/execution receipt IDs for each admitted job. New queue rows default to unverified; SQLite and PostgreSQL claim queries only return rows whose admission receipt has been verified. The enqueue path records those identifiers only after the configured canonical receipt verifier confirms the matching tenant/workspace/task/action/decision/intent/execution scope. The worker independently calls the same host-supplied authoritative receipt read-back verifier again immediately before task execution; a missing verifier, false result, mismatched scope, or verifier error blocks execution. The trusted worker factory must return admission_receipt_verifier alongside queue, workflow, and executor. A boolean queue flag alone is not accepted as proof of authority.
+
+## Render worker entrypoint contract
+
+The deployed root `Procfile` uses `services.kdo_engineering_worker_process`, not the local `scripts.run_kdo_engineering_worker` entrypoint. The Render process requires `KDO_ENGINEERING_WORKER_HOST_FACTORY`; the local entrypoint uses the different `KDO_ENGINEERING_WORKER_FACTORY` variable. Do not copy the local variable name into the Render service.
+
+When disabled, the Render process logs that the worker is disabled and waits for a termination signal. This is intentional: it does not connect to PostgreSQL, poll the queue, claim jobs, or launch Docker. When enabled, it resolves the trusted host factory, verifies Docker CLI/daemon reachability, constructs the trusted host, and only then enters the governed worker loop.
+
+The current `services.kdo_engineering_staging_host` factory is explicitly staging/test-only. It checks both the application environment and the Supabase project reference against `KDO_ENGINEERING_EXPECTED_SUPABASE_PROJECT_REF`. The checked-in staging example uses project ref `kkzshurcmcptleyqjgzo`; the live KDO project ref is different. Do not enable this staging factory against the live KDO project or weaken its project guard. A separate production-eligible host composition and its isolated synthetic-workspace acceptance evidence would be required before production testing.
+
+The Engineering Vertical focused workflow must run `tests/engineering_vertical/test_worker_process.py` because that suite covers the actual Render process entrypoint. The local `test_worker_entrypoint.py` suite covers only the `Procfile.dev` entrypoint.
