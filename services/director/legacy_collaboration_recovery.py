@@ -190,6 +190,10 @@ def assess_legacy_collaboration_run(
                 attempt_id, f"{attempt_id}:recovery"
             }:
                 return False
+            if stage_result.get("recovery_attempt_status") not in {
+                "not_attempted", "result_persisted"
+            }:
+                return False
             diagnostics = stage_result.get("diagnostics")
             return not isinstance(diagnostics, Mapping) or diagnostics.get("request_id") == correlation_id
 
