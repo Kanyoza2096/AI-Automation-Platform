@@ -129,7 +129,7 @@ Read-only health projection:
 - Issues #444/#450 remain open and Phase 0 remains NOT PASSED. The 10 observed legacy runs predate receipt deployment; the receipt table was empty, and no eligible post-deploy reconciliation/UI-consistency trace exists. PR #449 is closed/superseded by the merged P0 work.
 - PR #468 is the earlier D-002 documentation-only matrix branch. Its head `05f0e891fa07ac3e78f6b837b88f330d912457ce` is 6 ahead / 7 behind current staging and diverged; this refreshed branch is created directly from `cbcbbc3` rather than merging the stale branch.
 - PR #467 is Agent B's current open/draft Phase 1 audit. B retains mission runtime/state-machine/store, event identity/idempotency/replay and event lookup. B requested a contract decision for same-question replay, consumed-answer retry and result lookup beyond the first 500 events before D wires durable replay tests.
-- PR #480 is a separate Agent B uncertain-advisory-outcome change. It does not transfer shared mission-state ownership to D.
+- PR #480 is a separate Agent B uncertain-advisory-outcome change. It does not transfer shared mission-state ownership to D. Its Director Swarm Focused Tests run #157 fails the new outcome-unknown regression (1 failed, 4 passed, 9 deselected), and Cross-Subsystem Event Lifecycle run #950 also fails that same assertion (1 failed, 361 passed, 4 warnings). The fixture attempts `spawned -> outcome_unknown`, while the current transition map allows that state only from `running`; this requires B's contract/test correction, not a D edit. D posted the failure evidence on PR #480.
 - PR #419 remains open and heavily diverged; reuse current staging worker-wave code and do not merge that branch blindly.
 
 ## 5. Coordination and gate decision
