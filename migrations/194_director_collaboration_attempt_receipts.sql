@@ -53,7 +53,8 @@ CREATE OR REPLACE FUNCTION public.begin_director_collaboration_attempt(
     p_run_id UUID,
     p_attempt_id TEXT,
     p_stage_key TEXT,
-    p_request_fingerprint TEXT
+    p_request_fingerprint TEXT,
+    p_allow_create BOOLEAN DEFAULT TRUE
 ) RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -87,13 +88,17 @@ BEGIN
         RAISE EXCEPTION 'director_collaboration_attempt_run_not_running';
     END IF;
 
-    INSERT INTO public.director_collaboration_attempt_receipts (
-        attempt_id, workspace_id, run_id, stage_key, request_fingerprint, state
-    ) VALUES (
-        p_attempt_id, p_workspace_id, p_run_id, p_stage_key, lower(p_request_fingerprint), 'dispatching'
-    )
-    ON CONFLICT (workspace_id, run_id, stage_key) DO NOTHING;
-    GET DIAGNOSTICS inserted_count = ROW_COUNT;
+    IF p_allow_create THEN
+        INSERT INTO public.director_collaboration_attempt_receipts (
+            attempt_id, workspace_id, run_id, stage_key, request_fingerprint, state
+        ) VALUES (
+            p_attempt_id, p_workspace_id, p_run_id, p_stage_key, lower(p_request_fingerprint), 'dispatching'
+        )
+        ON CONFLICT (workspace_id, run_id, stage_key) DO NOTHING;
+        GET DIAGNOSTICS inserted_count = ROW_COUNT;
+    ELSE
+        inserted_count := 0;
+    END IF;
 
     SELECT * INTO receipt
       FROM public.director_collaboration_attempt_receipts
@@ -101,6 +106,10 @@ BEGIN
        AND run_id = p_run_id
        AND stage_key = p_stage_key
      FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_collaboration_attempt_not_found';
+    END IF;
 
     IF receipt.attempt_id IS DISTINCT FROM p_attempt_id
        OR receipt.request_fingerprint IS DISTINCT FROM lower(p_request_fingerprint) THEN
@@ -230,10 +239,10 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.begin_director_collaboration_attempt(TEXT, UUID, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.begin_director_collaboration_attempt(TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.complete_director_collaboration_attempt(TEXT, UUID, TEXT, JSONB, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.mark_director_collaboration_attempt_unknown(TEXT, UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.begin_director_collaboration_attempt(TEXT, UUID, TEXT, TEXT, TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.begin_director_collaboration_attempt(TEXT, UUID, TEXT, TEXT, TEXT, BOOLEAN) TO service_role;
 GRANT EXECUTE ON FUNCTION public.complete_director_collaboration_attempt(TEXT, UUID, TEXT, JSONB, TEXT, TEXT, TEXT, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.mark_director_collaboration_attempt_unknown(TEXT, UUID, TEXT, TEXT) TO service_role;
 
