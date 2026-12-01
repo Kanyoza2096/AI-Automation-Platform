@@ -1,0 +1,144 @@
+"""Idempotent finalization of fully persisted legacy Director collaboration runs.
+
+This module never dispatches or replays provider work. It only seals a running
+workspace-scoped row when the recovery assessor proves that every attempt
+result, structured stage, and final synthesis is already durably persisted.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable
+
+from services.director.legacy_collaboration_recovery import assess_legacy_collaboration_run
+
+
+class LegacyCollaborationReconciliationConflict(RuntimeError):
+    """The run changed concurrently or no longer matches the safe-finalize gate."""
+
+
+async def reconcile_legacy_collaboration_run(
+    db: Any,
+    *,
+    workspace_id: str,
+    run_id: str,
+    db_call: Callable[[Callable[[], Any]], Awaitable[Any]],
+) -> dict[str, Any]:
+    """Finalize an already-persisted result once; never retry provider dispatch.
+
+    Reads and writes are both bound to the authenticated workspace and run ID.
+    The conditional status update plus terminal-row immutability makes repeated
+    requests idempotent. A concurrent winner is re-read and returned as such.
+    """
+    def _read():
+        return db.table("director_collaboration_runs").select(
+            "id,workspace_id,requested_engines,status,consultations,synthesis,"
+            "synthesis_provider,synthesis_model,evidence_summary,started_at,completed_at"
+        ).eq("id", run_id).eq("workspace_id", workspace_id).limit(1).execute()
+
+    result = await db_call(_read)
+    rows = list(getattr(result, "data", None) or [])
+    if not rows:
+        raise LookupError("Director collaboration run not found in this workspace")
+
+    run = rows[0]
+    assessment = assess_legacy_collaboration_run(run, workspace_id=workspace_id)
+    if assessment.get("classification") in {"terminal_completed", "terminal_partial"}:
+        return {
+            "run_id": run_id,
+            "status": run.get("status"),
+            "reconciled": False,
+            "idempotent": True,
+            "recovery_assessment": assessment,
+        }
+
+    if assessment.get("recovery_action") != "finalize_persisted_result":
+        return {
+            "run_id": run_id,
+            "status": run.get("status"),
+            "reconciled": False,
+            "idempotent": False,
+            "recovery_assessment": assessment,
+        }
+
+    summary = run.get("evidence_summary")
+    summary = summary if isinstance(summary, dict) else {}
+    final_synthesis = summary.get("final_synthesis")
+    if not isinstance(final_synthesis, dict):
+        raise LegacyCollaborationReconciliationConflict(
+            "recovery assessment lost its persisted final synthesis"
+        )
+
+    terminal_status = assessment.get("terminal_status")
+    if terminal_status not in {"completed", "partial"}:
+        raise LegacyCollaborationReconciliationConflict(
+            "recovery assessment did not provide an allowed terminal status"
+        )
+
+    now = datetime.now(timezone.utc).isoformat()
+    reconciled_summary = {
+        **summary,
+        "phase": terminal_status,
+        "updated_at": now,
+        "reconciled_at": now,
+        "reconciliation": {
+            "action": "finalize_persisted_result",
+            "source": "durable_attempt_and_synthesis_records",
+            "provider_replay": False,
+            "execution_authority": "none",
+        },
+    }
+    payload = {
+        "status": terminal_status,
+        "completed_at": now,
+        "synthesis": str(final_synthesis["text"])[:12000],
+        "synthesis_provider": str(final_synthesis["provider"])[:120],
+        "synthesis_model": str(final_synthesis["model"])[:160],
+        "evidence_summary": reconciled_summary,
+    }
+
+    def _update():
+        return (
+            db.table("director_collaboration_runs")
+            .update(payload)
+            .eq("id", run_id)
+            .eq("workspace_id", workspace_id)
+            .eq("status", "running")
+            .select("id,status,completed_at")
+            .execute()
+        )
+
+    updated = await db_call(_update)
+    updated_rows = list(getattr(updated, "data", None) or [])
+    if updated_rows:
+        return {
+            "run_id": run_id,
+            "status": terminal_status,
+            "reconciled": True,
+            "idempotent": False,
+            "completed_at": updated_rows[0].get("completed_at") or now,
+            "recovery_assessment": assessment,
+        }
+
+    # A concurrent request may have finalized the same row. Re-read under the
+    # same workspace predicate and accept only an authoritative terminal row.
+    current_result = await db_call(_read)
+    current_rows = list(getattr(current_result, "data", None) or [])
+    if current_rows:
+        current = current_rows[0]
+        current_assessment = assess_legacy_collaboration_run(
+            current, workspace_id=workspace_id
+        )
+        if current_assessment.get("classification") in {
+            "terminal_completed", "terminal_partial"
+        }:
+            return {
+                "run_id": run_id,
+                "status": current.get("status"),
+                "reconciled": False,
+                "idempotent": True,
+                "recovery_assessment": current_assessment,
+            }
+
+    raise LegacyCollaborationReconciliationConflict(
+        "collaboration run changed before safe finalization; re-assess before retrying"
+    )
