@@ -1,0 +1,163 @@
+"""Transactional Supabase boundary for Persistent Director supervisory state.
+
+No direct table writes are exposed here. All mutations use the narrow,
+service-role-only RPCs defined in migration 197.
+"""
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+
+from .contracts import (
+    ObservationReceipt,
+    SupervisoryAssessment,
+    SupervisoryCheckpoint,
+    SupervisoryCycle,
+    SupervisorIdentity,
+)
+
+
+class PersistentSupervisorStoreError(RuntimeError):
+    """The durable supervisory store did not acknowledge the requested operation."""
+
+
+class PersistentSupervisorStore:
+    def __init__(self, director_store: Any) -> None:
+        if not hasattr(director_store, "supabase") or not hasattr(director_store, "_execute_with_retry"):
+            raise TypeError("PersistentSupervisorStore_requires_AsyncSupabaseStore")
+        self._store = director_store
+
+    async def _execute(self, operation: str, function):
+        result = await self._store._execute_with_retry(operation, function)
+        if result is None:
+            raise PersistentSupervisorStoreError(f"supervisor_store_unavailable:{operation}")
+        return result
+
+    @staticmethod
+    def _payload(response: Any) -> dict[str, Any] | None:
+        payload = getattr(response, "data", None)
+        if isinstance(payload, list) and payload:
+            payload = payload[0]
+        return payload if isinstance(payload, dict) else None
+
+    @staticmethod
+    def _scope(identity: SupervisorIdentity) -> dict[str, Any]:
+        scope = identity.scope
+        return {
+            "p_supervisor_id": identity.supervisor_id,
+            "p_scope_type": scope.scope_type.value,
+            "p_scope_id": scope.scope_id,
+            "p_workspace_id": scope.workspace_id,
+        }
+
+    async def reserve_cycle(self, cycle: SupervisoryCycle) -> dict[str, Any]:
+        if cycle.status.value not in {"reserved", "running"}:
+            raise ValueError("only_nonterminal_supervisory_cycles_can_be_reserved")
+        params = {
+            **self._scope(cycle.identity),
+            "p_policy_version": cycle.identity.policy_version,
+            "p_expected_version": cycle.expected_state_version,
+            "p_cycle_id": cycle.cycle_id,
+            "p_idempotency_key": cycle.idempotency_key,
+            "p_request_fingerprint": cycle.request_fingerprint,
+        }
+        response = await self._execute(
+            "reserve persistent Director supervisory cycle",
+            lambda: self._store.supabase.rpc("reserve_director_supervisor_cycle", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise PersistentSupervisorStoreError("supervisor_cycle_reservation_unacknowledged")
+        return payload
+
+    async def commit_cycle(
+        self,
+        *,
+        identity: SupervisorIdentity,
+        cycle_id: str,
+        expected_version: int,
+        checkpoint: SupervisoryCheckpoint,
+        assessment: SupervisoryAssessment,
+        receipts: Sequence[ObservationReceipt],
+        source_cursors: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        if checkpoint.identity != identity or assessment.identity != identity:
+            raise ValueError("supervisor_commit_identity_mismatch")
+        if checkpoint.cycle_id != cycle_id or assessment.cycle_id != cycle_id:
+            raise ValueError("supervisor_commit_cycle_mismatch")
+        if checkpoint.evidence_digest != assessment.evidence_digest:
+            raise ValueError("supervisor_commit_evidence_digest_mismatch")
+        receipt_ids = tuple(sorted(receipt.observation_id for receipt in receipts))
+        if receipt_ids != checkpoint.receipt_ids:
+            raise ValueError("supervisor_commit_receipt_set_mismatch")
+        for receipt in receipts:
+            if receipt.cycle_id != cycle_id or receipt.scope != identity.scope:
+                raise ValueError("supervisor_commit_receipt_scope_mismatch")
+
+        receipt_payload = [
+            {
+                "receipt_id": receipt.observation_id,
+                "source_scope_type": receipt.source_scope.scope_type.value,
+                "source_scope_id": receipt.source_scope.scope_id,
+                "source_workspace_id": receipt.source_scope.workspace_id,
+                "producer_id": receipt.producer_id,
+                "contract_name": receipt.contract_name,
+                "source_version": receipt.source_version,
+                "observed_at": receipt.observed_at.isoformat(),
+                "disposition": receipt.disposition.value,
+                "evidence_ref": receipt.evidence_ref,
+                "correlation_id": receipt.correlation_id,
+                "metadata": {},
+            }
+            for receipt in receipts
+        ]
+        params = {
+            **self._scope(identity),
+            "p_cycle_id": cycle_id,
+            "p_expected_version": expected_version,
+            "p_checkpoint_id": checkpoint.checkpoint_id,
+            "p_assessment_id": assessment.assessment_id,
+            "p_assessment_status": assessment.status.value,
+            "p_evidence_digest": checkpoint.evidence_digest,
+            "p_receipts": receipt_payload,
+            "p_receipt_ids": list(checkpoint.receipt_ids),
+            "p_assessment_payload": {
+                "reason_codes": list(assessment.reason_codes),
+                "unknowns": list(assessment.unknowns),
+                "disagreements": list(assessment.disagreements),
+                "recommendation_refs": list(assessment.recommendation_refs),
+                "authority": "advisory",
+                "grants_execution_authority": False,
+            },
+            "p_source_cursors": dict(source_cursors or {}),
+        }
+        response = await self._execute(
+            "commit persistent Director supervisory checkpoint",
+            lambda: self._store.supabase.rpc("commit_director_supervisor_cycle", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise PersistentSupervisorStoreError("supervisor_cycle_commit_unacknowledged")
+        return payload
+
+    async def mark_cycle_unknown(
+        self,
+        *,
+        identity: SupervisorIdentity,
+        cycle_id: str,
+        expected_version: int,
+        reason_code: str = "process_interrupted",
+    ) -> dict[str, Any]:
+        params = {
+            **self._scope(identity),
+            "p_cycle_id": cycle_id,
+            "p_expected_version": expected_version,
+            "p_reason_code": reason_code,
+        }
+        response = await self._execute(
+            "mark interrupted Director supervisory cycle outcome unknown",
+            lambda: self._store.supabase.rpc("mark_director_supervisor_cycle_unknown", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise PersistentSupervisorStoreError("supervisor_cycle_unknown_transition_unacknowledged")
+        return payload
