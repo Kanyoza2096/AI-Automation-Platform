@@ -110,6 +110,14 @@ def test_engine_question_requires_correlated_answer_and_bounded_rounds():
     current = _advance(machine, current, question)
     assert "question-1" in current.state_snapshot["pending_questions"]
 
+    claim = _command(
+        "engine.answer.started",
+        actor_type="director", actor_id="director",
+        recipient_type="engine", recipient_id="meta_engine",
+        task_id=None, message_id="answer-1", round_number=1,
+        payload={"in_reply_to": "question-1"},
+    )
+    current = _advance(machine, current, claim)
     bad_answer = _command(
         "engine.answer.received",
         actor_type="engine", actor_id="wrong_engine",
