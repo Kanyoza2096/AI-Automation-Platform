@@ -196,7 +196,7 @@ class MissionOrchestrationRuntime:
         existing = dict(current.state_snapshot.get("agents") or {})
         active = [
             item for item in existing.values()
-            if item.get("status") in {"spawned", "running"}
+            if item.get("status") in {"spawned", "running", "outcome_unknown"}
         ]
         base = limits or SwarmLimits()
         remaining_total = 8 - len(existing)
@@ -329,14 +329,14 @@ class MissionOrchestrationRuntime:
         director_id: str = "director",
     ) -> MissionRuntimeSnapshot:
         """Advance a persisted agent lifecycle under Director control."""
-        if status not in {"running", "completed", "failed", "terminated"}:
+        if status not in {"running", "completed", "failed", "terminated", "outcome_unknown"}:
             raise MissionTransitionRejected("agent_status_invalid")
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         payload: dict[str, Any] = {
             "agent_id": agent_id,
             "status": status,
             "finished_at": datetime.now(timezone.utc).isoformat()
-            if status in {"completed", "failed", "terminated"} else "",
+            if status in {"completed", "failed", "terminated", "outcome_unknown"} else "",
         }
         if reason is not None:
             payload["reason"] = str(reason)[:1000]
@@ -428,10 +428,10 @@ class MissionOrchestrationRuntime:
                     mission_id=mission_id,
                     workspace_id=workspace_id,
                     agent_id=agent_id,
-                    status="failed",
-                    idempotency_key=f"{idempotency_prefix}:failed",
+                    status="outcome_unknown",
+                    idempotency_key=f"{idempotency_prefix}:outcome-unknown",
                     correlation_id=correlation_id,
-                    reason=f"Advisory adapter failed: {type(exc).__name__}",
+                    reason=f"Advisory adapter invocation outcome is unknown: {type(exc).__name__}",
                     director_id=director_id,
                 )
             raise
