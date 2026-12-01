@@ -44,6 +44,7 @@ def test_workspace_owner_is_not_downgraded_by_viewer_membership():
     client = FakeSupabase({
         "workspace_members": [{
             "workspace_id": "ws-owner",
+            "user_id": "auth-user-1",
             "role": "viewer",
             "accepted_at": "2026-11-01T00:00:00Z",
         }],
@@ -62,6 +63,7 @@ def test_non_owner_keeps_authoritative_membership_role():
     client = FakeSupabase({
         "workspace_members": [{
             "workspace_id": "ws-member",
+            "user_id": "auth-user-2",
             "role": "viewer",
             "accepted_at": "2026-11-01T00:00:00Z",
         }],

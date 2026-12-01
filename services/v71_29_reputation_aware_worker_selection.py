@@ -93,10 +93,10 @@ class ReputationAwareWorkerSelectionRegistry:
         # Qualification is an eligibility gate, not a ranking signal.
         # Filter before canonical selection so an unqualified worker can never
         # win merely because it scores well on other dimensions.
-        ids = tuple(candidate_agent_ids) if candidate_agent_ids is not None else tuple(
-            a.agent_id for a in self.base_selection.identity_registry.list_agents()
-        )
+        ids = tuple(candidate_agent_ids) if candidate_agent_ids is not None else None
         if self.qualification is not None:
+            if ids is None:
+                ids = tuple(a.agent_id for a in self.base_selection.identity_registry.list_agents())
             qualified_ids = []
             for aid in sorted(set(str(x) for x in ids)):
                 q = self.qualification.get_for_worker(aid, capability)

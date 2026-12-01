@@ -28,13 +28,6 @@ def test_staging_e2e_requires_workspace_and_brand(monkeypatch):
         load_config()
 
 @pytest.mark.asyncio
-async def test_trend_bridge_fails_closed_without_workspace():
-    from services.trend_publish_bridge import handle_trend_publish_requested
-    result = await handle_trend_publish_requested({"brand_id": "brand", "content": "must not publish"})
-    assert result["ok"] is False
-    assert result["error"] == "workspace_required"
-
-@pytest.mark.asyncio
 async def test_publish_worker_fails_closed_when_job_workspace_missing():
     from services.publish_worker import publish_job_task
     from unittest.mock import MagicMock

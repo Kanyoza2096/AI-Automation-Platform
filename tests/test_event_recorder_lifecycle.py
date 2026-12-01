@@ -111,7 +111,7 @@ def test_start_stop_start_does_not_duplicate_delivery():
 
 
 def test_partial_subscription_failure_rolls_back_prior_subscriptions():
-    bus, repo = FakeUnifiedBus(fail_at=3)
+    bus, repo = FakeUnifiedBus(fail_at=3), FakeRepository()
     recorder = EventRecorder(repo, bus)
 
     with pytest.raises(RuntimeError, match="subscription failed"):

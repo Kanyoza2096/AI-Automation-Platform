@@ -1,5 +1,12 @@
+import os
+
 import pytest
 from services.v71_50_workforce_integrity_certification import WorkforceIntegrityCertification
+
+pytestmark = pytest.mark.skipif(
+    not os.path.isdir("/mnt/data/kdo_phase7/work741"),
+    reason="requires the external Phase 7 certification workspace",
+)
 
 
 def test_end_to_end_integrity_certification_is_architecture_certified():

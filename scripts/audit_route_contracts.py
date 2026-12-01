@@ -12,7 +12,7 @@ from collections import Counter
 ROOT = Path(__file__).resolve().parents[1]
 ROUTES = [ROOT/'api', ROOT/'routes', ROOT/'plugins']
 METHODS = {'GET','POST','PUT','PATCH','DELETE','OPTIONS','HEAD'}
-AUTH_TERMS = ('require_auth','require_species','require_admin','require_master','require_workspace_operator','require_workspace_owner','require_workspace_admin','require_auth_context','auth_identity','tenant_guard','assert_workspace_access','_auth_dep','_operator_dep','_owner_dep','_auth')
+AUTH_TERMS = ('require_auth','require_platform_or_species_privileges','require_human_workspace_admin','require_website_connector','require_workspace','require_species','require_admin','require_master','require_workspace_operator','require_workspace_owner','require_workspace_admin','require_auth_context','auth_identity','tenant_guard','assert_workspace_access','_auth_dep','_operator_dep','_owner_dep','_auth')
 SERVICE_PREFIXES = ('services.', 'repositories.', 'core.')
 MUTATING = {'POST','PUT','PATCH','DELETE'}
 

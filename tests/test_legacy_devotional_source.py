@@ -111,4 +111,3 @@ def test_pinned_fetch_rejects_invalid_content_length(monkeypatch):
     with pytest.raises(source.PinnedDatasetError, match="content_length_invalid"):
         source.fetch_pinned_dataset()
     assert response.closed
-\n

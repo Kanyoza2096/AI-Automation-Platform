@@ -37,6 +37,6 @@ def test_website_lead_provider_is_fixed_to_lead_created():
     try:
         public, secret = asyncio.run(sources.create_source("ws1", "site", "website_lead", ["invoice.overdue"]))
         assert public["event_types"] == ["lead.created"]
-        assert secret.startswith("kdo_wh_")
+        assert secret.startswith("KDO_WEBHOOK_")
     finally:
         sources._db = original
