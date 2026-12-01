@@ -42,6 +42,8 @@ def test_commit_is_atomic_and_binds_exact_receipt_set_to_checkpoint():
     sql = MIGRATION.read_text(encoding="utf-8")
     assert "jsonb_to_recordset(p_receipts)" in sql
     assert "director_supervisor_checkpoint_receipt_set_mismatch" in sql
+    assert "extensions.digest(" in sql
+    assert "director_supervisor_checkpoint_evidence_digest_mismatch" in sql
     assert "director_supervisor_checkpoints" in sql
     assert "director_supervisor_assessments" in sql
     assert "SET status = 'committed', finished_at = NOW()" in sql
