@@ -91,7 +91,36 @@ class PersistentSupervisorStore:
                 "load latest persistent Director supervisor cycle",
                 lambda: cycle_query.execute(),
             )
-            result["cycle"] = self._payload(cycle_response)
+            cycle = self._payload(cycle_response)
+            if cycle is None:
+                raise PersistentSupervisorStoreError("supervisor_latest_cycle_reference_missing")
+            result["cycle"] = cycle
+
+            transition_query = (
+                self._store.supabase.table("director_supervisor_cycle_transitions")
+                .select("*")
+                .eq("cycle_id", cycle_id)
+                .order("sequence_number")
+                .limit(50)
+            )
+            transition_response = await self._execute(
+                "load persistent Director supervisor transition journal",
+                lambda: transition_query.execute(),
+            )
+            result["transitions"] = getattr(transition_response, "data", None) or []
+
+            receipt_query = (
+                self._store.supabase.table("director_supervisor_observation_receipts")
+                .select("*")
+                .eq("cycle_id", cycle_id)
+                .order("observed_at", desc=True)
+                .limit(100)
+            )
+            receipt_response = await self._execute(
+                "load persistent Director supervisor observation receipts",
+                lambda: receipt_query.execute(),
+            )
+            result["receipts"] = getattr(receipt_response, "data", None) or []
 
         checkpoint_id = aggregate.get("latest_checkpoint_id")
         if checkpoint_id:
@@ -109,6 +138,8 @@ class PersistentSupervisorStore:
                 lambda: checkpoint_query.execute(),
             )
             checkpoint = self._payload(checkpoint_response)
+            if checkpoint is None:
+                raise PersistentSupervisorStoreError("supervisor_latest_checkpoint_reference_missing")
             result["checkpoint"] = checkpoint
             if checkpoint:
                 assessment_query = (
