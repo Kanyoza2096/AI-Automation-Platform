@@ -50,6 +50,13 @@ class FakeStore:
         self.calls.append(("assess", kwargs))
         return self.stale
 
+    async def reconcile_worker_wave(self, **kwargs):
+        self.calls.append(("reconcile", kwargs))
+        return {
+            "wave_id": kwargs["wave_id"], "status": "needs_reconciliation",
+            "recovery": "outcome_unknown", "automatic_retry_permitted": False,
+        }
+
 
 def _wave():
     return {
@@ -124,6 +131,47 @@ def test_worker_wave_detail_hides_cross_scope_wave(monkeypatch):
         headers={"Authorization": "Bearer valid-user-session"},
     )
     assert response.status_code == 404
+
+
+
+def test_operator_reconciliation_is_workspace_scoped_and_never_retries_unknown_wave(monkeypatch):
+    fake = FakeStore(
+        _wave(),
+        stale=[{
+            "wave_id": "wave-a",
+            "recovery_classification": "outcome_unknown",
+            "automatic_retry_permitted": False,
+        }],
+    )
+    client = TestClient(_app(monkeypatch, fake))
+    response = client.post(
+        "/missions/mission-a/orchestration/worker-waves/wave-a/reconcile",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["automatic_retry_permitted"] is False
+    assert payload["adapter_execution_started"] is False
+    assert payload["external_action_authority_granted"] is False
+    assert payload["reconciliation"]["recovery"] == "outcome_unknown"
+    assert [call[0] for call in fake.calls] == ["assess", "reconcile"]
+    assert fake.calls[0][1] == {
+        "workspace_id": "workspace-a", "mission_id": "mission-a", "limit": 100,
+    }
+    assert fake.calls[1][1] == {
+        "workspace_id": "workspace-a", "mission_id": "mission-a", "wave_id": "wave-a",
+    }
+
+
+def test_operator_reconciliation_rejects_non_stale_wave_without_mutation(monkeypatch):
+    fake = FakeStore(_wave(), stale=[])
+    client = TestClient(_app(monkeypatch, fake))
+    response = client.post(
+        "/missions/mission-a/orchestration/worker-waves/wave-a/reconcile",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 409
+    assert [call[0] for call in fake.calls] == ["assess"]
 
 
 def test_worker_wave_observability_flag_defaults_closed(monkeypatch):
