@@ -97,3 +97,17 @@ The validator returns bounded in-memory file evidence only. It does **not**
 write files into the managed workspace, apply patches, approve a task, or mark a
 build successful. A later governed step must compare the returned content with
 the approved task and use the existing checked patch/apply workflow.
+
+## Upstream SDK provenance check (2026-12-01)
+
+The public `daytonaio/daytona` GitHub repository README states that the repository
+is no longer maintained and that core development moved to a private codebase
+as of June 2026. This does not establish that the hosted Daytona service or its
+current Python SDK is unsupported; it does mean this prototype must not infer
+current SDK behavior from the archived public source. Before adding workspace
+transfer, cancellation, status reconciliation, or resource-policy calls, pin an
+explicit supported Python SDK version and verify those methods against the
+current official documentation or a vendor-confirmed SDK reference. Keep all
+such capabilities fail-closed until verified.
+
+Source checked: https://github.com/daytonaio/daytona (README, accessed 2026-12-01).
