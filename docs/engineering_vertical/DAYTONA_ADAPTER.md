@@ -112,6 +112,27 @@ such capabilities fail-closed until verified.
 
 Source checked: https://github.com/daytonaio/daytona (README, accessed 2026-12-01).
 
+
+### Additional official SDK example found
+
+A separate example in the official `daytonaio/helm-charts` repository installs
+`daytona==0.183.*` and demonstrates the following Python surface:
+
+- `DaytonaConfig(api_key=..., api_url=..., target=...)` and `Daytona(config)`;
+- `client.create(CreateSandboxFromImageParams(image=Image.base(...)), timeout=...)`;
+- `sandbox.process.exec(...)` and `sandbox.process.code_run(...)`;
+- `client.delete(sandbox)` for cleanup.
+
+The example is useful corroboration for basic creation, execution and deletion,
+but it is not a vendor guarantee of hard cancellation, execution-status
+reconciliation, archive upload/download, per-sandbox CPU/memory/disk/network
+limits, or a confirmed free-tier entitlement. It also does not establish that
+`0.183.*` is the currently supported hosted SDK version. Do not pin or deploy
+that version as a production provider solely from this example.
+
+Source: https://github.com/daytonaio/helm-charts/blob/e98cc86320495d9483ea9bded441d55b52f7d1a1/scripts/gcs-setup/e2e.sh
+(accessed 2026-12-01).
+
 ## Exact compatibility mapping to the governed worker
 
 Source inspection of the current `staging` worker shows three distinct execution
