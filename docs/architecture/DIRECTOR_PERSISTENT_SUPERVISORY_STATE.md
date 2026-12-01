@@ -1,0 +1,323 @@
+# Persistent Director Supervisory State — Data and Checkpoint Contract
+
+**Programme:** KDO-DS-001 — Persistent Director & Ambient Supervision  
+**Session:** 5 of 20 — Persistent supervisory state  
+**Status:** Design-only contract; implementation blocked by prerequisite gates  
+**Primary source-review baseline:** `8683306938422380397e9d3f7bb0209e7b2474ce` (current staging after durable collaboration receipt recovery merge)  
+**Working branch:** `feat/persistent-director-supervision-current-staging`  
+**Depends on:** Sessions 2–4 contracts
+
+## 1. Objective and scope
+
+Define the minimum durable, workspace-isolated supervisory state required for Director to resume observation and assessment after process restarts without duplicating cycles, losing evidence, or confusing recommendations with admitted missions.
+
+This session defines logical records, identity, versioning, checkpoint, retention, provenance, read/write boundaries and acceptance tests. It does not create a database schema or runtime implementation.
+
+The supervisory state is a distinct domain from:
+- `platform_state_snapshots` — canonical platform health projection;
+- `director_missions` and `director_mission_events` — canonical admitted mission aggregate and event journal;
+- `director_collaboration_runs` — legacy collaboration progress;
+- `events` / `SharedEventBus` — event transport and delivery;
+- `integration_evidence` — tenant integration evidence;
+- `director_tasks` and worker-wave records — task and worker lifecycle.
+
+Do not repurpose any of those as a general supervisory aggregate. Reuse their proven patterns only after their own correctness gates are accepted.
+
+## 2. Scope and identity
+
+Every durable supervisory record is keyed by an explicit scope tuple:
+
+```
+(scope_type, scope_id, supervisor_id)
+```
+
+Allowed scope variants:
+- Platform: `scope_type="platform"`, `scope_id="platform"`.
+- Workspace: `scope_type="workspace"`, `scope_id={canonical authenticated workspace ID}`.
+
+A workspace supervisor may read and write only its exact workspace partition. Platform state is not inherited into a workspace partition, and a workspace record is never promoted to platform scope. Cross-workspace aggregation requires a separate explicit policy and a privacy-reviewed projection; it is outside this session.
+
+Identity fields remain distinct:
+- `supervisor_id`: stable logical supervisor identity, not a process/instance ID.
+- `writer_instance_id`: ephemeral service instance identity for lease/fencing diagnostics.
+- `actor_principal`: authenticated human/service requester, where applicable.
+- `producer_principal`: trusted component that produced an observation.
+- `policy_version`: immutable policy revision applied to the cycle.
+
+Never use a display name, chat text, model output, source label or caller-provided workspace ID as an authority-bearing identity.
+
+## 3. Logical record model
+
+These are logical records, not a migration prescription. A later schema design must choose normalized tables or another transactional representation while preserving the same constraints.
+
+### 3.1 Supervisor aggregate
+
+One current aggregate per scope and supervisor:
+
+| Field | Meaning |
+|---|---|
+| `supervisor_id` | Stable logical supervisor key |
+| `scope_type`, `scope_id` | Exact scope partition |
+| `status` | `active`, `paused`, `disabled`, `needs_reconciliation` |
+| `version` | Monotonic aggregate version, incremented on every accepted state transition |
+| `policy_version` | Version of active supervisory policy |
+| `last_committed_cycle_id` | Last fully committed cycle identity |
+| `last_observation_cursor` | Per-source cursor vector, not a single opaque global offset |
+| `last_observed_at` | Latest source time considered; separate from commit time |
+| `last_committed_at` | Durable commit timestamp |
+| `next_due_at` | Scheduling hint only; not a lease or execution command |
+| `checkpoint_ref` | Reference to immutable checkpoint content |
+| `created_at`, `updated_at` | Durable timestamps |
+
+The aggregate is a compact current-state pointer. It must not contain unbounded event history, raw provider payloads, prompts or secrets.
+
+### 3.2 Observation receipt
+
+An immutable receipt for every observation accepted or explicitly rejected by the normalizer:
+
+- deterministic `observation_id`;
+- exact scope and source type/ID;
+- source version/revision and original `observed_at`;
+- adapter `read_at`;
+- source/read status and completeness;
+- producer identity and verification result;
+- actor identity when available;
+- evidence references, hashes and correlation IDs;
+- schema/normalizer version;
+- validation outcome and bounded reason codes.
+
+A receipt records what was observed and how it was validated; it does not assert that the source's claim is true beyond its evidence contract. Rejected records may be represented in a bounded quarantine ledger without allowing them into eligible trigger evaluation.
+
+### 3.3 Cycle record
+
+A durable unit of one bounded observation/assessment pass:
+
+- cycle ID and deterministic idempotency key;
+- scope, supervisor ID and expected aggregate version;
+- source cursor vector at cycle start and end;
+- policy and normalizer versions;
+- lifecycle status: `prepared`, `observing`, `assessing`, `committing`, `completed`, `partial`, `failed`, `outcome_unknown`, `abandoned`;
+- bounded observation/trigger/assessment counts;
+- resource budget reservation and actual usage;
+- start, heartbeat and terminal timestamps;
+- result/checkpoint reference and reason codes.
+
+A cycle is not a mission. It cannot contain a task dispatch command or imply execution authority.
+
+### 3.4 Checkpoint
+
+An immutable, versioned recovery point that references:
+- supervisor aggregate version;
+- completed cycle ID;
+- source cursor vector;
+- observation receipt IDs or bounded receipt range references;
+- open trigger IDs and versions;
+- in-progress assessment IDs and statuses;
+- policy/normalizer/schema versions;
+- evidence-set digest;
+- checkpoint creation time and writer identity.
+
+Checkpoint payloads must be bounded and schema-versioned. Large evidence bodies remain in their authoritative source stores; checkpoints contain references and hashes only.
+
+### 3.5 Assessment and recommendation references
+
+Assessment records retain:
+- assessment ID, cycle ID, exact scope;
+- input observation/trigger IDs and evidence-set digest;
+- reasoning engine/model/version metadata;
+- structured result status: `available`, `partial`, `unavailable`, `failed`;
+- explicit unknowns, contradictions and limitations;
+- confidence with evidence basis;
+- recommendation reference and expiry.
+
+A recommendation is immutable and advisory. If later linked to a strategic plan or mission proposal, store the exact reference and state. Do not mutate a recommendation into an admitted mission; admission remains a distinct canonical operation.
+
+### 3.6 Outcome reference
+
+Outcome references may point to canonical mission/task IDs and verified result evidence. They must retain:
+- exact scope;
+- mission/task identity and version;
+- terminal status;
+- verification evidence references;
+- outcome verification timestamp;
+- learning eligibility decision and policy version.
+
+An unverified or partial mission result cannot be recorded as a successful organisational outcome.
+
+
+## 3.7 Storage boundary reconciled against existing staging schema
+
+The source review of staging migrations 166, 176, 181 and 157 establishes these constraints:
+
+- `platform_state_snapshots` is a bounded readiness projection. Migration 166 allows platform/workspace keys at the database constraint/RPC level, but the active `PlatformStatePublisher.publish()` intentionally accepts only `platform/platform`. It is not the Director supervisor's tenant memory or checkpoint store.
+- `director_missions` is a mission aggregate with a required strategic-plan foreign key, mission lifecycle statuses/phases, task IDs and a matching append-only event journal. Its event sequence is coupled to mission version. A supervisor cycle is not a mission, so storing cycles in mission rows/events would corrupt domain semantics and create false mission/admission meaning.
+- `director_mission_events` is append-only and uses a mission-specific event schema, sequence and idempotency identity. Do not attach non-mission supervisor observations to it.
+- `director_collaboration_runs` is legacy workspace collaboration state with a separate lifecycle and a finalization immutability guard. It is not a generic supervisory ledger.
+- Existing mission writes use narrow service-role-only RPCs and atomic version/event/task updates. This is a useful security/transaction pattern to evaluate, not a reusable RPC for supervisor state.
+- Platform snapshot notification is emitted after the snapshot CAS commit and is explicitly best-effort; it is not a transactional outbox. Do not claim an existing general-purpose durable outbox has been proven by this audit.
+
+**Resulting storage recommendation:** if implementation is later approved, use a minimal supervisor aggregate/checkpoint pointer plus append-only cycle/transition ledger, with immutable observation/evidence references only where needed for audit/recovery. Avoid a separate persisted row for every read poll if the source cursor and checkpoint can prove what was considered. Quarantine storage should be bounded and governed by explicit retention. The precise normalized table count is a schema-review decision, not fixed by this logical contract.
+
+**Notification is optional for the first implementation.** The authoritative aggregate can be reloaded by scope/version on bounded polling or an existing best-effort revision hint. If reliable push delivery is later required, introduce a transactional outbox in the same commit as the state transition; do not treat the existing event bus or post-commit platform notification as an outbox.
+
+## 4. Atomicity and versioning
+
+A future write path must commit a logically consistent transition atomically:
+
+1. Verify exact scope and trusted writer context.
+2. Verify expected aggregate version and policy version.
+3. Validate source cursor monotonicity and cycle idempotency.
+4. Append immutable receipts/transition records.
+5. Persist checkpoint content or its immutable reference.
+6. Advance the aggregate version and cursor vector.
+7. If reliable push notification is enabled, persist an outbox record in the same transaction. The initial implementation may omit push and rely on canonical aggregate reload/polling.
+
+If any required write fails, the aggregate must not advance. No success-shaped response may be returned after partial persistence.
+
+Required concurrency semantics:
+- Compare-and-swap on aggregate version.
+- A unique idempotency key for each cycle within exact scope.
+- Same key + same request fingerprint returns the prior durable cycle receipt.
+- Same key + different fingerprint returns a conflict; no overwrite.
+- A cycle commit is all-or-nothing for aggregate pointer, checkpoint reference and required immutable ledger records; an outbox joins that transaction only when reliable push is part of the approved design.
+- If an outbox is used, notification delivery occurs only after the durable transaction commits; the outbox is authoritative for delivery recovery. Without an outbox, notifications are best-effort hints and readers must reload canonical state.
+- Timestamps and cursors advance monotonically; late observations may be retained but cannot roll back a committed cursor.
+
+Do not rely on a process-local lock, in-memory map, queue order, event ID alone or an HTTP 200 response as proof of durable commit.
+
+## 5. Checkpoint and restart semantics
+
+A checkpoint means the supervisor can resume from a known committed boundary; it does not mean every source is current or every in-progress action is safe to repeat.
+
+On restart:
+1. Load the exact scope aggregate and its latest committed checkpoint.
+2. Verify schema, policy, checkpoint digest, aggregate version and scope identity.
+3. Rehydrate only committed receipts and references.
+4. Reconcile source cursors independently per adapter; never assume all sources share one ordering.
+5. Mark any cycle without a committed terminal receipt as `outcome_unknown` or `needs_reconciliation` until its durable state is inspected.
+6. Do not repeat provider calls, mission admission, agent dispatch, publish, payment, deployment, or other external side effects as a recovery shortcut.
+7. Start a new cycle only after ownership, freshness, policy, resource budget and idempotency gates pass.
+
+If checkpoint content is missing, corrupt, from a future schema, scope-mismatched or digest-invalid, fail closed and retain the last known valid checkpoint. Do not rebuild state from model memory or event notifications alone.
+
+## 6. Provenance and trust
+
+Persist both source evidence and the verification result used at ingestion time:
+- producer ID/class and verification mechanism/version;
+- key ID or capability reference where applicable, never private key material;
+- event ID/name and payload digest;
+- receipt IDs/hashes and scope bindings;
+- actor principal separately from producer principal;
+- source observation timestamp and freshness decision;
+- verifier policy version and revocation result.
+
+Verification is not permanent freshness. On each assessment, re-evaluate evidence age, key revocation/retention policy, schema support and scope. Historical authenticity may remain valid while the observation is too stale for current trigger evaluation.
+
+Platform State is trusted through the canonical platform snapshot store and its owner/evidence contract; it is not signed by the tenant Facebook key. Tenant Facebook health is eligible only through the producer-specific signed event and exact receipt binding described in Session 4. Other producers remain untrusted for autonomous supervisory decisions until their own source-specific contracts are established.
+
+## 7. Retention, privacy and boundedness
+
+- Retain minimal metadata and evidence references; do not duplicate source payloads.
+- Define separate retention periods for aggregates, cycles, receipts, checkpoints, quarantined records and audit evidence.
+- Never delete evidence still referenced by an open trigger, assessment, recommendation or outcome.
+- Expiry is not resolution; retention deletion is not proof of recovery.
+- Support explicit workspace deletion/retention policy without cross-workspace leakage.
+- Bound checkpoint size, receipts per cycle, open triggers, assessment history and diagnostics.
+- Avoid storing prompts, secrets, tokens, full social-account records, message bodies or personal data in supervisory state.
+- Record redacted reason codes rather than raw exception text.
+
+## 8. Notification and read model
+
+Notifications are hints, not authoritative state. A consumer receiving a supervisor-state notification must reload the canonical aggregate by exact scope and version.
+
+The future API read model should expose:
+- scope and supervisor identity;
+- lifecycle state and aggregate version;
+- last completed cycle and last observation time;
+- freshness and completeness per source;
+- checkpoint version/time;
+- counts of open triggers and assessments by status;
+- pending recommendation references;
+- explicit blocked/unknown reasons.
+
+It must not expose another workspace's records, private event payloads, secrets or unbounded internal reasoning. UI status must distinguish current, stale, partial, unavailable and unknown. A zero count is valid only after a successful scoped query.
+
+## 9. Prohibited shortcuts
+
+- No single global row that mixes platform and all workspaces.
+- No workspace ID inferred from source event payload or model response.
+- No direct writes to platform health or mission tables to simulate supervisor state.
+- No mutable checkpoint overwritten in place without version/digest history.
+- No event notification treated as a durable commit.
+- No model-generated claim used as provenance or verification.
+- No automatic mission admission from an assessment.
+- No automatic retries/replays of uncertain external work.
+- No cross-instance guarantees based only on asyncio locks/semaphores.
+- No schema or runtime activation while prerequisite gates remain open.
+
+## 10. Proposed test matrix
+
+These are acceptance requirements; none are claimed executed.
+
+| ID | Scenario | Expected |
+|---|---|---|
+| PS-01 | Workspace A reads its aggregate | Only workspace A rows returned |
+| PS-02 | Workspace A requests workspace B scope | Denied; no B metadata disclosed |
+| PS-03 | Platform scope read | Only platform/platform aggregate returned |
+| PS-04 | Aggregate version CAS succeeds | Exactly one next version committed |
+| PS-05 | Stale expected version | Conflict; no partial writes |
+| PS-06 | Same cycle key and same fingerprint | Prior durable receipt returned |
+| PS-07 | Same cycle key and different fingerprint | Conflict; original record preserved |
+| PS-08 | Receipt append fails before aggregate update | No aggregate/checkpoint advancement |
+| PS-09 | Checkpoint persist fails | Cycle not reported completed |
+| PS-10 | Outbox write fails | Transaction rolls back aggregate transition |
+| PS-11 | Notification delivery fails after commit | Outbox retries; state remains committed |
+| PS-12 | Crash before cycle commit | Restart sees incomplete/unknown cycle; no side-effect replay |
+| PS-13 | Crash after commit before notification | Reload/outbox safely reconstructs current state |
+| PS-14 | Checkpoint digest mismatch | Fail closed; last valid checkpoint retained |
+| PS-15 | Unsupported checkpoint schema | Fail closed; migration/review required |
+| PS-16 | Cursor moves backwards | Reject cursor regression; preserve late evidence separately |
+| PS-17 | Authentic but stale Facebook event | Preserve authenticity; mark stale and ineligible |
+| PS-18 | Unsigned source label claims trusted producer | Unverified/quarantined |
+| PS-19 | Recommendation links to mission proposal | Advisory reference only; no admission/dispatch |
+| PS-20 | Any state cycle runs | No provider call, mission admission, dispatch, publish or external side effect |
+
+## 11. Dependencies and implementation gate
+
+Implementation remains blocked until all of the following have independently accepted evidence. The subsequent staging commit `d1ce37e3fe0f63fcee09376d67a9d807a37dc014` adds bounded correlation propagation/provider-attempt logging and structured collaboration correlation. This is a useful P0 traceability increment, but it does not establish restart-safe uncertain-dispatch reconciliation, persisted result recovery or UI consistency, so P0 remains open:
+
+- P0 (#444): persisted uncertain-dispatch recovery, restart/idempotency and result/UI consistency with focused tests.
+- P1 (#467): canonical workspace hydration, dependency durability, request fingerprint/replay semantics and worker-wave reconciliation/capacity contracts.
+- P4: recovery lifecycle, lease ownership, partial outcomes and cancellation/reconciliation semantics accepted with tests.
+- P6 (#456): shared governed Action Kernel approval validation and negative adapter tests accepted.
+- Session 4: actual production source configuration, Facebook public-key verifier/receipt read path and platform snapshot availability verified without enabling new behavior.
+- Schema owner review: least-privilege RLS/GRANT, indexes, immutable history, CAS/RPC security-definer review, retention and rollback plan.
+- Test plan: adversarial tenant-isolation, concurrency, crash-point, duplicate-delivery and no-side-effect tests executable against an isolated database.
+
+No production schema change, service-role grant, secret/flag change, database mutation or deployment is authorized by this design.
+
+## 12. Session 5 exit criteria
+
+- [x] Define explicit platform/workspace scope and stable supervisor identity.
+- [x] Define aggregate, receipt, cycle, checkpoint, assessment, recommendation and outcome references.
+- [x] Define atomic commit, CAS, idempotency and outbox semantics.
+- [x] Define restart/checkpoint recovery and uncertain-cycle behavior.
+- [x] Define provenance retention, freshness, privacy and boundedness.
+- [x] Define read-model requirements and a 20-case test matrix.
+- [x] Reconcile implementation gates and prohibit runtime/schema work while blockers remain.
+- [ ] Architecture-owner final review and explicit session sign-off.
+
+**No runtime code or tests were added/executed. No database, schema, permission, secret, environment flag, provider, mission, worker-wave, publishing or deployment operation was performed.**
+
+
+## 13. Current-staging reconciliation — 2026-12-01
+
+The original design baseline is now superseded by current staging commit `8683306938422380397e9d3f7bb0209e7b2474ce`. The merged Director collaboration receipt work adds a durable provider-attempt ledger, result persistence, explicit unknown-outcome handling, and operator-gated no-replay reconciliation for the legacy collaboration workflow. Its migrations 194–196 are applied to the KDO Supabase project, and its Render deployment is live. The focused lifecycle workflow passed 361 tests with 4 warnings; connector contract CI passed.
+
+This closes a material part of the prior P0 implementation gap, but it does **not** satisfy Persistent Director's full restart/reconciliation gate: current read-only production inspection found 10 historical collaboration runs, 0 running runs and 0 attempt receipts. There is no eligible live run to reconcile, and no historical receipts may be fabricated. P0 therefore remains open pending a genuine receipt-bearing run and UI/read-model consistency proof. P1 workspace task/dependency/worker-wave durability, P4 broader recovery lifecycle, and P6 shared Action Kernel approval validation remain separate blockers. Their acceptance is still required before schema/runtime activation for the ambient supervisor.
+
+### 13.1 Implementation implications
+- Do not reuse `director_collaboration_attempt_receipts` as the supervisor cycle/observation ledger. It is provider-attempt evidence scoped to collaboration runs, not a generic supervisor aggregate.
+- Do not infer supervisor completion from a successful collaboration result. A collaboration can contribute evidence to an assessment, but supervisor cycle commit/checkpoint remains a separate transaction and identity.
+- The supervisor must link to collaboration attempt receipt IDs only as external evidence references, preserving workspace/run/stage scope and receipt immutability.
+- No schema migration, runtime activation, worker enablement, or new provider/mission execution is part of this documentation update.
