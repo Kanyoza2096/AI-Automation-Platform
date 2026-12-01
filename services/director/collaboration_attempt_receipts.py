@@ -81,6 +81,8 @@ async def call_with_receipt(
     # opt into the narrow fallback explicitly; a production client without RPC
     # support fails closed rather than dispatching without a durable receipt.
     if db is None:
+        if not allow_dispatch:
+            raise DirectorAttemptHeld("durable_receipt_store_unavailable")
         return await call()
     if not callable(getattr(db, "rpc", None)):
         if allow_dispatch and getattr(db, "_director_attempt_test_fallback", False):
