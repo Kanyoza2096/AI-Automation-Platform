@@ -507,7 +507,8 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
             logger.warning("Director collaboration structured stage unavailable: %s", diagnostics)
             return {"status": "unavailable", "agreements": [], "disagreements": [],
                     "unresolved_questions": [], "limitations": ["Structured evidence comparison was unavailable."],
-                    "diagnostics": diagnostics}
+                    "diagnostics": diagnostics,
+                    "gateway_correlation_id": getattr(result, "request_id", None)}
         data = result.data
         agreements = []
         for item in (data.get("agreements") or [])[:8]:
