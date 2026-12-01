@@ -1047,9 +1047,12 @@ async def ai_chat(
 ):
     """Workspace-isolated persistent conversation endpoint.
 
-    context.operation supports list/load/chat. All database ownership comes
-    from the authenticated request context; caller-supplied workspace IDs and
-    client-provided conversation history are never used as authority.
+    context.operation supports conversation and workspace-scoped Director
+    collaboration reads. The explicit collaboration_reconcile operation is
+    operator-gated and only finalizes results already persisted by prior
+    attempts; it never dispatches or replays provider work. All database
+    ownership comes from the authenticated request context; caller-supplied
+    workspace IDs and client-provided conversation history are never authority.
     """
     if INJECTION_PATTERNS_RE.search(body.message):
         cid = correlation_id_var.get()
