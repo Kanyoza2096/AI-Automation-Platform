@@ -22,7 +22,7 @@ def _app(monkeypatch, fake_store):
     async def canonical_context(request, call_next):
         request.state.request_context = SimpleNamespace(
             workspace_id="workspace-a", principal_id="trusted-operator",
-            role="viewer", species_privileges=False,
+            role="operator", species_privileges=False,
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
