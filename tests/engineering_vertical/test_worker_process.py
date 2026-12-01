@@ -139,13 +139,7 @@ def test_render_process_main_stays_inert_until_shutdown_when_disabled(monkeypatc
     monkeypatch.setattr(
         process.ProductionWorkerConfig,
         "from_env",
-        classmethod(lambda cls: __import__(
-            "services.kdo_engineering_worker_bootstrap",
-            fromlist=["ProductionWorkerConfig"],
-        ).ProductionWorkerConfig(
-            enabled=False, database_url="", worker_id="", tenant_id="",
-            workspace_id="", actor_id="",
-        )),
+        classmethod(lambda cls: SimpleNamespace(enabled=False)),
     )
 
     with caplog.at_level(logging.INFO):
