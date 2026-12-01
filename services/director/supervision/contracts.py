@@ -145,6 +145,7 @@ class ObservationReceipt:
     observation_id: str
     cycle_id: str
     scope: SupervisorScope
+    source_scope: SupervisorScope
     producer_id: str
     contract_name: str
     source_version: str
@@ -157,7 +158,9 @@ class ObservationReceipt:
     def __post_init__(self) -> None:
         for name in ("observation_id", "cycle_id", "producer_id", "contract_name", "source_version"):
             object.__setattr__(self, name, _required(getattr(self, name), name))
-        if not isinstance(self.scope, SupervisorScope) or not isinstance(self.disposition, ReceiptDisposition):
+        if (not isinstance(self.scope, SupervisorScope)
+                or not isinstance(self.source_scope, SupervisorScope)
+                or not isinstance(self.disposition, ReceiptDisposition)):
             raise ValueError("observation_scope_or_disposition_invalid")
         _aware(self.observed_at, "observation_observed_at")
         for name in ("evidence_ref", "correlation_id", "reason_code"):
