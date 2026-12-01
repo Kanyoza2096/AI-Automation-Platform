@@ -248,3 +248,20 @@ def test_recovery_without_receipt_rpc_store_never_calls_provider():
             allow_dispatch=False,
         ))
     assert calls == []
+
+
+def test_normal_dispatch_fails_closed_when_database_receipt_rpc_is_unavailable():
+    class NoRpcDB:
+        pass
+
+    calls = []
+
+    async def provider():
+        calls.append("called")
+        return SimpleNamespace(ok=True, text="unsafe")
+
+    with pytest.raises(DirectorAttemptHeld, match="receipt_store_unavailable"):
+        _run(call_with_receipt(
+            NoRpcDB(), "ws-a", "run-a", "consultation:meta", "prompt", {}, provider,
+        ))
+    assert calls == []
