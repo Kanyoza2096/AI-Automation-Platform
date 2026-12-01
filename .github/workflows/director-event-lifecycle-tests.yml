@@ -41,6 +41,9 @@ on:
       - "services/director/orchestration/**"
       - "services/director/supervision/**"
       - "tests/director/test_supervisory_contracts.py"
+      - "migrations/197_director_persistent_supervisor_state.sql"
+      - "tests/director/test_supervisor_state_migration_contract.py"
+      - "tests/director/test_supervisory_store.py"
       - "core/event_consumer.py"
       - "lifecycle.py"
       - "tests/test_event_consumer_lifecycle_boot.py"
@@ -167,6 +170,8 @@ jobs:
             tests/director/test_collaboration_attempt_receipts.py \
             tests/director/test_collaboration_attempt_receipt_migration_contract.py \
             tests/director/test_supervisory_contracts.py \
+            tests/director/test_supervisor_state_migration_contract.py \
+            tests/director/test_supervisory_store.py \
             tests/director/test_legacy_collaboration_recovery.py \
             tests/director/test_legacy_collaboration_reconciliation.py \
             tests/test_director_strategic_plan_persistence.py \
