@@ -71,6 +71,7 @@ on:
       - "tests/test_director_collaboration_api.py"
       - "tests/test_director_collaboration_ledger.py"
       - "tests/test_director_collaboration_summary.py"
+      - "tests/test_director_mission_health.py"
       - "tests/test_director_mission_graph.py"
       - "tests/test_director_swarm_planning.py"
       - "tests/test_ai_provider_fabric.py"
@@ -151,6 +152,7 @@ on:
       - "tests/test_director_partial_result.py"
       - "tests/test_director_recovery_api.py"
       - "tests/test_director_recovery_summary.py"
+      - "tests/test_director_mission_health.py"
       - "tests/test_director_mission_graph.py"
       - ".github/workflows/director-event-lifecycle-tests.yml"
   workflow_dispatch:
@@ -243,6 +245,7 @@ jobs:
             tests/test_director_collaboration_api.py \
             tests/test_director_collaboration_ledger.py \
             tests/test_director_collaboration_summary.py \
+            tests/test_director_mission_health.py \
             tests/test_director_mission_graph.py \
             tests/test_director_swarm_planning.py \
             tests/test_event_consumer_platform_recovery.py \
