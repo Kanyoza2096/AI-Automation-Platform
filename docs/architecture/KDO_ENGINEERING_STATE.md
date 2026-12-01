@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Read-only reverified 2026-11-30 against staging HEAD `9cdd5856ece9564e8353119726d21564242ec405`, GitHub PR/issue metadata and current source/test files. PR #455 merged schema-safe interruption persistence at `26e685b24b7fa83bab3a5a3b1ba148178f981401`; PR #441 merged Agent B ownership documentation at the current staging HEAD. Issues #444/#450 remain open and Agent A's latest checkpoint keeps Phase 0 NOT PASSED. Agent D refreshed the collaboration matrix and synchronized PR #443's documentation branch to this staging baseline. No repository tests or production runtime behavior were executed by Agent D in this checkpoint; no Render/Supabase runtime query was made.
+- **State confidence:** Read-only reverified 2026-12-01 against staging HEAD `40268e0d0ac286f634cbda92e507ce09f8deebcb`, current GitHub PR/issue metadata and collaboration source/tests. PR #463 merged malformed-marker fail-closed assessor hardening at this HEAD; PR #443 and #454 are merged documentation/read-only projection slices. Issues #444/#450 remain open and Phase 0 NOT PASSED; PR #449 remains stale/open/draft/non-mergeable. Agent B PR #467 is draft documentation-only and Phase 1 remains blocked. Agent D's D-002 regression matrix is preparation only; no tests were executed by Agent D and no production runtime behavior was exercised.
 
 ## 2. Current task checklist
 
@@ -239,6 +239,8 @@ The active work register is authoritative for ownership. If no owner is recorded
 - 2026-11-30: Agent D refreshed the Phase 3 collaboration matrix and end-to-end trace against staging `9cdd5856`, rechecked A/B/C ownership and PR status, and synchronized the documentation branch. No tests or runtime operations were performed; Phase 3 remains NOT ESTABLISHED and implementation remains blocked by P0/P1 readiness.
 
 
+- 2026-12-01: Agent D re-traced the legacy and durable collaboration paths against staging `40268e0d`, inspected current tests and open PRs, recorded the 20-case D-002 regression matrix and confirmed A/B/C/E ownership boundaries. No tests or runtime operations were performed; P0/P1 gates remain in force.
+
 ## 13. Agent D — Phase 3 collaboration checkpoint (2026-11-30)
 
 **Task:** KDO-P3-001  
@@ -264,3 +266,37 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 **Next:** after P0 is evidenced PASSED (or the owner formally changes the gate) and Agent B/C confirm the existing interface seam, add the D-owned test-only collaboration suite: 3-/4-engine ring, bounded follow-ups, evidence-manifest propagation, disagreement filtering, partial/unavailable outputs, workspace denial and advisory-only recommendation. Keep replay/event lookup with B, timeout/recovery with C, P0 restart reconciliation with A, and governance with E.
 
+
+
+## 14. Agent D — Phase 3 collaboration regression matrix (2026-12-01)
+
+**Task:** KDO-P3-D-002 / Issue #459  
+**Branch:** agent-d/phase3-collaboration-regression-matrix-2026-12-01  
+**Staging baseline:** 40268e0d0ac286f634cbda92e507ce09f8deebcb  
+**Status:** IN PROGRESS — source-backed test design complete; test wiring/runtime integration remain gated.
+
+### Verified findings
+
+- Legacy Director collaboration is a Director-only, workspace-scoped chat workflow with one-to-four selected engines, sequential read-only consultations, one bounded coordinator-mediated ring pass, structured evidence comparison, advisory recommendation and workspace-scoped progress persistence.
+- Current legacy run IDs are persisted in deterministic attempt IDs, but current staging does not pass a run-level correlation_id through the gateway calls. PR #449 proposes propagation but is stale, open/draft and non-mergeable.
+- Current staging records unusable provider responses as outcome_unknown internally; the user-facing synthesis labels that consultation unavailable and not a negative finding. PR #460 marks two older collaboration test expectations strict-xfail on its unmerged branch. Those expectations must be reconciled, not treated as a passing test result.
+- Durable mission question/answer has a successful runtime integration test. The path is still separate from legacy collaboration. The runtime answer path reads the first 500 ascending events, invokes the recipient adapter before durable answer/evidence events, and does not return a persisted answer on retry.
+- The durable state machine attributes evidence to source engine and task, but disagreement detection requires only an ID and summary. Handoff transitions exist without an inspected public runtime/API lifecycle.
+- Agent C's merged version-bound mission-health projection remains read-only; pending collaboration prevents HEALTHY.
+
+### Current coordination
+
+- Agent A: P0 remains NOT PASSED; #463 is merged but its PR states tests were not executed. #444/#450 remain open. No dispatch/replay or provider activation is authorized.
+- Agent B: PR #467 is draft/documentation-only; Phase 1 remains blocked by P0. B owns runtime/store/idempotency/replay/event lookup. The durable result-read/replay contract must be agreed with D before shared event handling changes.
+- Agent C: PR #454 merged the read-only mission-health projection. C retains timeout/recovery classifications and retry-safety semantics; B retains runtime mechanics.
+- Agent E: admission, actor provenance, approval, expiry/revocation and Action Kernel policy remain outside D scope.
+- No shared runtime contract, state machine, store, migration, provider configuration or governance policy was changed.
+
+### Test and validation status
+
+- Inspected: tests/test_ai_engine_collaboration.py; tests/test_ai_chat_engine_context.py; tests/director/test_legacy_collaboration_recovery.py; tests/test_director_mission_state_machine.py; tests/test_director_mission_runtime.py; tests/test_director_auth_boundary.py; tests/test_director_mission_health.py.
+- Agent D tests executed: **none**. This session prepared a test plan only; no repository runtime or test runner was used.
+- The detailed 20-case matrix and exact source references are in docs/architecture/KDO_PHASE3_COLLABORATION_REGRESSION_MATRIX.md.
+- No provider request/replay, mission admission, Action Kernel, production data/secrets, publishing operation, feature flag change or deployment was performed.
+
+**Next:** after P0 is evidenced PASSED (or the project owner formally changes the gate), and B/C confirm the existing message/recovery interface seam, implement fake-only legacy collaboration tests first. Add durable message tests only against the agreed B/C contract. Do not implement replay, timeout recovery, handoff mechanics or governance policy in Agent D scope.
