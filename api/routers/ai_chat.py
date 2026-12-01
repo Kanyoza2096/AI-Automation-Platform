@@ -733,6 +733,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
                 "status": "outcome_unknown", "phase": "outcome_unknown",
                 "attempt_status": "outcome_unknown",
                 "reason": "Consultation was interrupted; provider dispatch outcome is unknown",
+                "gateway_correlation_id": consultations[-1]["attempt_id"],
                 "sources": evidence_context["sources"],
                 "observed_at": evidence_context["observed_at"],
                 "interrupted_at": datetime.now(timezone.utc).isoformat(),
@@ -976,9 +977,17 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
         except Exception:
             logger.warning("Director engine follow-up failed for %s -> %s", source_engine, target_engine, exc_info=True)
             if exchange.get("question_attempt_status") == "dispatching":
-                exchange.update({"status": "outcome_unknown", "question_attempt_status": "outcome_unknown"})
+                exchange.update({
+                    "status": "outcome_unknown",
+                    "question_attempt_status": "outcome_unknown",
+                    "question_correlation_id": exchange.get("question_attempt_id"),
+                })
             elif exchange.get("answer_attempt_status") == "dispatching":
-                exchange.update({"status": "outcome_unknown", "answer_attempt_status": "outcome_unknown"})
+                exchange.update({
+                    "status": "outcome_unknown",
+                    "answer_attempt_status": "outcome_unknown",
+                    "answer_correlation_id": exchange.get("answer_attempt_id"),
+                })
             else:
                 exchange.update({"status": "unavailable"})
             exchange["interrupted_at"] = datetime.now(timezone.utc).isoformat()
