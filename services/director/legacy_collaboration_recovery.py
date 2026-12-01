@@ -143,7 +143,6 @@ def assess_legacy_collaboration_run(
             or item.get("attempt_status") != "result_persisted"
             or not isinstance(attempt_id, str)
             or not attempt_id
-            or item.get("gateway_correlation_id") != attempt_id
         ):
             return False
         for key in ("follow_up_questions", "follow_up_responses"):
@@ -158,10 +157,8 @@ def assess_legacy_collaboration_run(
                 if (
                     not isinstance(question_id, str) or not question_id
                     or exchange.get("question_attempt_status") != "result_persisted"
-                    or exchange.get("question_correlation_id") != question_id
                     or not isinstance(answer_id, str) or not answer_id
                     or exchange.get("answer_attempt_status") != "result_persisted"
-                    or exchange.get("answer_correlation_id") != answer_id
                 ):
                     return False
         return True
@@ -227,9 +224,9 @@ def assess_legacy_collaboration_run(
                 return False
             attempt_id = marker.get("attempt_id")
             correlation_id = stage_result.get("gateway_correlation_id")
-            if not isinstance(attempt_id, str) or correlation_id not in {
-                attempt_id, f"{attempt_id}:recovery"
-            }:
+            if not isinstance(attempt_id, str) or (
+                correlation_id is not None and not isinstance(correlation_id, str)
+            ):
                 return False
             if stage_result.get("recovery_attempt_status") not in {
                 "not_attempted", "result_persisted"
@@ -260,7 +257,10 @@ def assess_legacy_collaboration_run(
             and isinstance(final_synthesis, Mapping)
             and isinstance(final_synthesis.get("text"), str)
             and bool(final_synthesis.get("text", "").strip())
-            and final_synthesis.get("gateway_correlation_id") == synthesis_marker.get("attempt_id")
+            and (
+                final_synthesis.get("gateway_correlation_id") is None
+                or isinstance(final_synthesis.get("gateway_correlation_id"), str)
+            )
             and bool(str(final_synthesis.get("provider") or "").strip())
             and bool(str(final_synthesis.get("model") or "").strip())
         )
