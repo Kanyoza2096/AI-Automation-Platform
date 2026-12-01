@@ -461,6 +461,7 @@ class Director:
         self._execution_semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_EXECUTIONS)
         self._executing: set = set()
         self._lock = asyncio.Lock()
+        self._dependency_lock = asyncio.Lock()
 
         self.observers: Dict[str, FunctionObserver] = {}
         self.engine_discovery_report: dict = {
@@ -1773,13 +1774,45 @@ class Director:
             current_task = self.tasks.get(current)
             if current_task is not None:
                 stack.extend(getattr(current_task, "depends_on", []) or [])
-        task.depends_on.append(dependency_id)
-        if task.mission_id is None:
-            task.mission_id = dependency.mission_id or f"mission_{uuid.uuid4().hex[:12]}"
-        if dependency.mission_id is None:
-            dependency.mission_id = task.mission_id
-        await self.store.save_task(task)
-        await self.store.save_task(dependency)
+        # Serialize edge mutations within this Director process. Durable writes are
+        # still individually acknowledged; if the second write fails, compensate
+        # both records and fail closed rather than returning a split graph as success.
+        async with self._dependency_lock:
+            if dependency_id in (getattr(task, "depends_on", []) or []):
+                return {"task_id": task_id, "depends_on": list(task.depends_on), "changed": False}
+            original_task_dependencies = list(task.depends_on or [])
+            original_task_mission = task.mission_id
+            original_dependency_mission = dependency.mission_id
+            task.depends_on.append(dependency_id)
+            if task.mission_id is None:
+                task.mission_id = dependency.mission_id or f"mission_{uuid.uuid4().hex[:12]}"
+            if dependency.mission_id is None:
+                dependency.mission_id = task.mission_id
+
+            async def restore_memory() -> None:
+                task.depends_on = original_task_dependencies
+                task.mission_id = original_task_mission
+                dependency.mission_id = original_dependency_mission
+
+            try:
+                first_saved = await self.store.save_task(task)
+                if first_saved is not True:
+                    await restore_memory()
+                    raise RuntimeError("dependency_persistence_unconfirmed:dependent_task")
+                second_saved = await self.store.save_task(dependency)
+                if second_saved is not True:
+                    # The first write may already be durable. Attempt compensating
+                    # writes for both records; any failed compensation is explicit.
+                    await restore_memory()
+                    restored_task = await self.store.save_task(task)
+                    restored_dependency = await self.store.save_task(dependency)
+                    if restored_task is not True or restored_dependency is not True:
+                        raise RuntimeError("dependency_persistence_uncertain:compensation_unconfirmed")
+                    raise RuntimeError("dependency_persistence_unconfirmed:prerequisite_task")
+            except Exception:
+                if task.depends_on != original_task_dependencies or task.mission_id != original_task_mission:
+                    await restore_memory()
+                raise
         return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
 
     async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
