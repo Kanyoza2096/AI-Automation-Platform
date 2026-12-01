@@ -112,3 +112,92 @@ def test_rejects_reserved_manifest_filename(tmp_path):
     (task / "KDO_WORKSPACE_MANIFEST.json").write_text("user content", encoding="utf-8")
     with pytest.raises(WorkspaceBundleError, match="workspace_reserved_manifest_path"):
         TaskWorkspacePackager(managed_root=root).package(task)
+
+
+def _result_archive(members, manifest_entries=None):
+    import hashlib
+    import json
+    import tarfile
+    import io
+
+    if manifest_entries is None:
+        manifest_entries = [
+            {"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            for name, data in members if isinstance(data, bytes)
+        ]
+    manifest = json.dumps({"version": 1, "files": manifest_entries}).encode()
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+        for name, data in members:
+            info = tarfile.TarInfo(name)
+            if isinstance(data, bytes):
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            else:
+                info.type = data
+                info.size = 0
+                archive.addfile(info)
+        info = tarfile.TarInfo("KDO_WORKSPACE_MANIFEST.json")
+        info.size = len(manifest)
+        archive.addfile(info, io.BytesIO(manifest))
+    return output.getvalue()
+
+
+def test_result_validator_accepts_manifest_bound_regular_files():
+    from services.kdo_engineering_workspace_packager import WorkspaceResultValidator
+
+    payload = _result_archive([("src/main.py", b"print('ok')"), ("README.md", b"readme")])
+    result = WorkspaceResultValidator().validate(payload)
+    assert [item.path for item in result.files] == ["src/main.py", "README.md"]
+    assert result.files[0].content == b"print('ok')"
+    assert result.total_uncompressed_bytes == len(b"print('ok')readme")
+    assert result.manifest_sha256
+
+
+@pytest.mark.parametrize("name", ["../escape.txt", "/absolute.txt", "C:/drive.txt", "folder\\escape.txt"])
+def test_result_validator_rejects_unsafe_paths(name):
+    from services.kdo_engineering_workspace_packager import WorkspaceResultValidator
+
+    payload = _result_archive([(name, b"bad")])
+    with pytest.raises(WorkspaceBundleError, match="provider_result_path_invalid"):
+        WorkspaceResultValidator().validate(payload)
+
+
+def test_result_validator_rejects_symlink_members():
+    import tarfile
+    from services.kdo_engineering_workspace_packager import WorkspaceResultValidator
+
+    payload = _result_archive([("link", tarfile.SYMTYPE)])
+    with pytest.raises(WorkspaceBundleError, match="provider_result_non_regular_member"):
+        WorkspaceResultValidator().validate(payload)
+
+
+def test_result_validator_rejects_manifest_hash_mismatch():
+    from services.kdo_engineering_workspace_packager import WorkspaceResultValidator
+
+    entries = [{"path": "safe.txt", "size": 4, "sha256": "0" * 64}]
+    payload = _result_archive([("safe.txt", b"data")], entries)
+    with pytest.raises(WorkspaceBundleError, match="provider_result_manifest_integrity_mismatch"):
+        WorkspaceResultValidator().validate(payload)
+
+
+def test_result_validator_rejects_missing_manifest():
+    import io
+    import tarfile
+    from services.kdo_engineering_workspace_packager import WorkspaceResultValidator
+
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+        info = tarfile.TarInfo("file.txt")
+        info.size = 1
+        archive.addfile(info, io.BytesIO(b"x"))
+    with pytest.raises(WorkspaceBundleError, match="provider_result_manifest_required"):
+        WorkspaceResultValidator().validate(output.getvalue())
+
+
+def test_result_validator_rejects_secret_paths_even_with_matching_manifest():
+    from services.kdo_engineering_workspace_packager import WorkspaceResultValidator
+
+    payload = _result_archive([(".env", b"SECRET=value")])
+    with pytest.raises(WorkspaceBundleError, match="provider_result_path_forbidden"):
+        WorkspaceResultValidator().validate(payload)
