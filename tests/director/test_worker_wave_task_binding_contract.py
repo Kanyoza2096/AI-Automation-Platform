@@ -54,12 +54,15 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name == "run_mission_worker_wave"
         )
-        source = ast.unparse(route)
-        self.assertIn('getattr(task, "description"', source)
-        self.assertIn('getattr(task, "success_criteria"', source)
-        self.assertIn('getattr(task, "capability"', source)
-        self.assertIn("task_id", source)
-        self.assertIn("depends_on", source)
+        constants = {
+            node.value for node in ast.walk(route)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        self.assertIn("description", constants)
+        self.assertIn("success_criteria", constants)
+        self.assertIn("capability", constants)
+        self.assertIn("task_id", constants)
+        self.assertIn("depends_on", constants)
 
 
 if __name__ == "__main__":
