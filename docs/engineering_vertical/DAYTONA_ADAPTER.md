@@ -111,3 +111,69 @@ current official documentation or a vendor-confirmed SDK reference. Keep all
 such capabilities fail-closed until verified.
 
 Source checked: https://github.com/daytonaio/daytona (README, accessed 2026-12-01).
+
+## Exact compatibility mapping to the governed worker
+
+Source inspection of the current `staging` worker shows three distinct execution
+layers. They must not be conflated:
+
+1. **Claimed build job and authority remain local.** The worker claims a scoped
+   PostgreSQL job, checks tenant/workspace/worker ownership and lease token,
+   verifies the durable admission receipt and approved plan digest, then binds
+   the exact job/plan/lease into the Council/Action Kernel authorizer. The
+   heartbeat supervisor fences finalization and marks uncertain work for
+   reconciliation; it does not safely kill arbitrary Python threads.
+2. **Build/patch generation remains the governed host-side operation.**
+   `KDOPhase162Workflow.execute_approved_build` creates the task worktree and
+   invokes the configured build executor with
+   `(workspace_path, task_contract, approved_steps, cancellation_event=...)`.
+   The existing gateway build executor proposes a unified diff and applies it
+   through the checked repository patch primitive after Action Kernel
+   authorization. A remote test provider must not replace this executor.
+3. **The isolated test runner is the viable provider seam.** The dynamic quality
+   pipeline accepts a host-created `test_runner_factory` that returns a
+   `Callable[[iteration], Mapping]`. Today this is backed by
+   `DockerWorkspaceRunner`; its test profile is deployment-selected and
+   allowlisted, network is disabled, the filesystem is read-only except bounded
+   temporary storage and the task worktree mount, and CPU/memory/PID/time limits
+   are host configured. A future remote provider should replace only this test
+   runner, not the governed build executor, queue, workflow, patch applier,
+   Action Kernel callbacks, admission receipt verifier or lease supervisor.
+
+### Remote test contract added
+
+`services/kdo_engineering_test_execution_provider.py` now defines
+`EngineeringTestExecutionProvider`, `EngineeringTestRequest` and
+`normalize_test_provider_result`. The request carries only a bounded,
+task-scoped workspace archive, its SHA-256, a host-selected test profile,
+a bounded timeout and the worker cancellation event. It does not accept shell
+commands, model-selected runtime settings, secrets or credentials.
+
+The normalized response is always non-authoritative. A result becomes
+`unknown` unless the archive digest matches, a stable provider execution ID is
+present, cleanup is explicitly confirmed, output types are valid and the
+reported exit status is internally consistent. This is evidence normalization,
+not cryptographic attestation: a provider's own cleanup claim still requires
+independent lifecycle verification before production integration.
+
+### Remaining host-level integration blocker
+
+The current worker process performs a mandatory Docker CLI/daemon preflight
+before it composes the trusted host and begins polling. Therefore a Daytona-only
+test runner cannot yet make the existing Render worker operate without Docker.
+A future provider rollout needs an explicit host runtime mode and preflight
+contract selected by trusted deployment configuration, while preserving the
+current Docker mode unchanged. Do not bypass or weaken the preflight globally.
+
+No Daytona upload/download, cancellation, provider status, hard resource
+enforcement or deletion API has been implemented or assumed. No sandbox has
+been created. The new contract is not wired into `make_containerized_dynamic_quality_executor`
+or the production worker host.
+
+### Test coverage
+
+The focused engineering vertical suite now includes
+`tests/engineering_vertical/test_test_execution_provider.py`, covering archive
+digest binding, timeout bounds, output truncation, advisory-only results and
+fail-closed handling of inconsistent status, execution identity or cleanup
+claims.
