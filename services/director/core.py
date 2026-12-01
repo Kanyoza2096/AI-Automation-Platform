@@ -1792,25 +1792,35 @@ class Director:
                 task.mission_id = original_task_mission
                 dependency.mission_id = original_dependency_mission
 
-            try:
-                first_saved = await self.store.save_task(task)
-                if first_saved is not True:
-                    await restore_memory()
-                    raise RuntimeError("dependency_persistence_unconfirmed:dependent_task")
-                second_saved = await self.store.save_task(dependency)
-                if second_saved is not True:
-                    # The first write may already be durable. Attempt compensating
-                    # writes for both records; any failed compensation is explicit.
-                    await restore_memory()
+            async def compensate_original_pair() -> None:
+                # A failed acknowledgement/exception can occur after a remote
+                # write committed. Restore both original records best-effort.
+                await restore_memory()
+                try:
                     restored_task = await self.store.save_task(task)
                     restored_dependency = await self.store.save_task(dependency)
-                    if restored_task is not True or restored_dependency is not True:
-                        raise RuntimeError("dependency_persistence_uncertain:compensation_unconfirmed")
-                    raise RuntimeError("dependency_persistence_unconfirmed:prerequisite_task")
-            except Exception:
-                if task.depends_on != original_task_dependencies or task.mission_id != original_task_mission:
-                    await restore_memory()
-                raise
+                except Exception as exc:
+                    raise RuntimeError("dependency_persistence_uncertain:compensation_unconfirmed") from exc
+                if restored_task is not True or restored_dependency is not True:
+                    raise RuntimeError("dependency_persistence_uncertain:compensation_unconfirmed")
+
+            try:
+                first_saved = await self.store.save_task(task)
+            except Exception as exc:
+                await compensate_original_pair()
+                raise RuntimeError("dependency_persistence_unconfirmed:dependent_task") from exc
+            if first_saved is not True:
+                await compensate_original_pair()
+                raise RuntimeError("dependency_persistence_unconfirmed:dependent_task")
+
+            try:
+                second_saved = await self.store.save_task(dependency)
+            except Exception as exc:
+                await compensate_original_pair()
+                raise RuntimeError("dependency_persistence_unconfirmed:prerequisite_task") from exc
+            if second_saved is not True:
+                await compensate_original_pair()
+                raise RuntimeError("dependency_persistence_unconfirmed:prerequisite_task")
             return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
 
     async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
