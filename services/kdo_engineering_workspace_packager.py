@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -86,7 +87,7 @@ class TaskWorkspacePackager:
     def _excluded(relative: PurePosixPath) -> bool:
         parts = relative.parts
         lowered = tuple(part.lower() for part in parts)
-        if any(part in _DEFAULT_EXCLUDED_DIRS for part in parts[:-1]):
+        if any(part in _DEFAULT_EXCLUDED_DIRS for part in parts):
             return True
         name = lowered[-1]
         if name in _DEFAULT_EXCLUDED_NAMES or name.startswith(".env."):
@@ -139,8 +140,18 @@ class TaskWorkspacePackager:
                         raise WorkspaceBundleError("workspace_file_size_limit_exceeded")
                     if total + size > self.max_total_bytes:
                         raise WorkspaceBundleError("workspace_total_size_limit_exceeded")
-                    with open(entry.path, "rb") as stream:
-                        data = stream.read(self.max_file_bytes + 1)
+                    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                    descriptor = os.open(entry.path, flags)
+                    try:
+                        opened = os.fstat(descriptor)
+                        if not stat.S_ISREG(opened.st_mode):
+                            raise WorkspaceBundleError("workspace_special_file_forbidden")
+                        if opened.st_size != size:
+                            raise WorkspaceBundleError("workspace_file_changed_during_packaging")
+                        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                            data = stream.read(self.max_file_bytes + 1)
+                    finally:
+                        os.close(descriptor)
                 except WorkspaceBundleError:
                     raise
                 except OSError as exc:
