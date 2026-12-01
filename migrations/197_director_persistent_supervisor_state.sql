@@ -127,6 +127,8 @@ CREATE TABLE public.director_supervisor_observation_receipts (
     ),
     CONSTRAINT director_supervisor_receipts_fields_length CHECK (
         char_length(receipt_id) BETWEEN 1 AND 240
+        AND position(chr(10) IN receipt_id) = 0
+        AND position(chr(13) IN receipt_id) = 0
         AND char_length(producer_id) BETWEEN 1 AND 160
         AND char_length(contract_name) BETWEEN 1 AND 160
         AND char_length(source_version) BETWEEN 1 AND 160
