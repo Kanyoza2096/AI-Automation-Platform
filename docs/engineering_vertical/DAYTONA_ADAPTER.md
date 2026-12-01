@@ -31,3 +31,33 @@ persistence, evidence validation and mission state. A provider result is untrust
 and advisory until the governed worker validates it. Unsupported cancellation,
 cleanup, or status must remain an explicit error or `unknown` outcome; it must
 never be silently treated as success.
+
+
+## Worker integration compatibility gate
+
+The current adapter is **not a drop-in worker executor**. The governed KDO
+worker's executor receives a claimed build-job context and operates through the
+managed repository workspace, Council/Action Kernel authorization context,
+specialist registry, and containerized quality pipeline. This prototype accepts
+only a Python code string through `sandbox.process.code_run`.
+
+Do not pass this adapter directly as the worker's `executor`, and do not translate
+a persisted build job into arbitrary Python source as a workaround. That would
+bypass the existing workspace and governed pipeline contract.
+
+Before Daytona can be considered for worker integration, a separately reviewed
+provider implementation must demonstrate:
+- isolated, task-scoped workspace transfer with path and symlink protections;
+- pinned runtime image and enforced CPU, memory, process, disk and wall-clock
+  budgets;
+- explicit default-deny network policy and no inherited host credentials;
+- cancellation that is confirmed at the provider execution boundary;
+- confirmed cleanup on success, failure, timeout, cancellation and host crash;
+- stable execution identity and status reconciliation after worker restart;
+- bounded logs/artifacts with hashes and provenance, treated as untrusted evidence;
+- compatibility with the existing claimed-job, lease, authorization and
+  admission-receipt context without provider-side authority.
+
+Until those conditions are implemented and tested, the existing Docker-backed
+governed executor remains the only worker execution path. The Daytona adapter
+remains a synthetic SDK experiment and must not be enabled in production.
