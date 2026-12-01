@@ -1720,7 +1720,7 @@ def create_app(director: Director):
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
         """Add a prerequisite edge; both tasks must be visible in this workspace."""
-        await _require_auth(request, credentials)
+        await _require_auth(request, credentials, write=True)
         task = director.tasks.get(task_id)
         dependency = director.tasks.get(dependency_id)
         if task is None or dependency is None:
@@ -1733,6 +1733,9 @@ def create_app(director: Director):
             raise HTTPException(404, "task or dependency not found")
         except ValueError as exc:
             raise HTTPException(409, str(exc))
+        except RuntimeError as exc:
+            log.error("Director dependency persistence was not confirmed: %s", str(exc)[:160])
+            raise HTTPException(503, "Dependency persistence could not be confirmed; reconcile task graph before retrying") from exc
 
     @app.get("/briefing")
     async def get_briefing(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
