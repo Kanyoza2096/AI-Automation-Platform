@@ -74,14 +74,14 @@ def test_cycle_rejects_naive_timestamps_and_invalid_fingerprints():
 def test_observation_receipt_requires_explicit_provenance_and_scope():
     receipt = ObservationReceipt(
         "obs-1", "cycle-1", SupervisorScope(ScopeType.WORKSPACE, "ws-test"),
-        "health-monitor", "platform.snapshot/v1", "rev:4", NOW,
+        SupervisorScope(ScopeType.PLATFORM, "platform"), "health-monitor", "platform.snapshot/v1", "rev:4", NOW,
         ReceiptDisposition.ACCEPTED, evidence_ref="snapshot:platform:4",
     )
     assert receipt.disposition is ReceiptDisposition.ACCEPTED
     with pytest.raises(ValueError, match="producer_id_required"):
         ObservationReceipt(
             "obs-2", "cycle-1", SupervisorScope(ScopeType.WORKSPACE, "ws-test"),
-            "", "platform.snapshot/v1", "rev:4", NOW, ReceiptDisposition.REJECTED,
+            SupervisorScope(ScopeType.WORKSPACE, "ws-test"), "", "platform.snapshot/v1", "rev:4", NOW, ReceiptDisposition.REJECTED,
         )
 
 
