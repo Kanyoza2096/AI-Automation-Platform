@@ -842,6 +842,21 @@ def test_director_mission_state_machine_bounds_engine_followup_rounds():
             payload={"question": "Please challenge the evidence.", "recipient_capability": "challenge_evidence"},
         )
 
+    def claim(recipient, round_number, message_id, in_reply_to):
+        return MissionEventCommand(
+            event_type="engine.answer.started",
+            idempotency_key=f"claim-{message_id}",
+            actor_type="director",
+            actor_id="director",
+            recipient_type="engine",
+            recipient_id=recipient,
+            message_id=message_id,
+            thread_id="thread-round-test",
+            round_number=round_number,
+            correlation_id="corr-round-test",
+            payload={"in_reply_to": in_reply_to},
+        )
+
     def answer(sender, recipient, round_number, message_id, in_reply_to):
         return MissionEventCommand(
             event_type="engine.answer.received",
@@ -861,10 +876,13 @@ def test_director_mission_state_machine_bounds_engine_followup_rounds():
     with pytest.raises(MissionTransitionRejected, match="previous_reasoning_round_has_unanswered_questions"):
         machine.prepare(snapshot, question("meta_engine", "content_intelligence", 2, "q2"))
 
+    snapshot = machine.prepare(snapshot, claim("meta_engine", 1, "a1", "q1")).next_snapshot
     snapshot = machine.prepare(snapshot, answer("meta_engine", "content_intelligence", 1, "a1", "q1")).next_snapshot
     snapshot = machine.prepare(snapshot, question("meta_engine", "content_intelligence", 2, "q2")).next_snapshot
+    snapshot = machine.prepare(snapshot, claim("content_intelligence", 2, "a2", "q2")).next_snapshot
     snapshot = machine.prepare(snapshot, answer("content_intelligence", "meta_engine", 2, "a2", "q2")).next_snapshot
     snapshot = machine.prepare(snapshot, question("content_intelligence", "meta_engine", 3, "q3")).next_snapshot
+    snapshot = machine.prepare(snapshot, claim("meta_engine", 3, "a3", "q3")).next_snapshot
     snapshot = machine.prepare(snapshot, answer("meta_engine", "content_intelligence", 3, "a3", "q3")).next_snapshot
     with pytest.raises(MissionTransitionRejected, match="reasoning_round_limit_exceeded"):
         machine.prepare(snapshot, question("meta_engine", "content_intelligence", 4, "q4"))
