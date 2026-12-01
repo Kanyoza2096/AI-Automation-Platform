@@ -722,6 +722,8 @@ def create_app(director: Director):
             )
             return {"accepted": True, "mission_id": mission_id, "task_id": task_id,
                     "mission_version": snapshot.version, "status": "assigned"}
+        except HTTPException:
+            raise
         except (ValueError, LookupError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -779,6 +781,8 @@ def create_app(director: Director):
                 "execution_started": False,
                 "external_action_authority_granted": False,
             }
+        except HTTPException:
+            raise
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -862,6 +866,8 @@ def create_app(director: Director):
                 "external_action_authority_granted": False,
                 "canonical_task_state_changed": False,
             }
+        except HTTPException:
+            raise
         except SwarmAssessmentUnavailable as exc:
             log.warning("Director swarm assessment unavailable: %s", str(exc)[:120])
             raise HTTPException(503, "Director swarm assessment is temporarily unavailable") from exc
