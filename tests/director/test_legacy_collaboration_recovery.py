@@ -304,8 +304,59 @@ def _recoverable_run(*, comparison_status="available", recommendation_status="av
     )
 
 
+def _attempt_receipts(row):
+    run_id = row["id"]
+    workspace_id = row["workspace_id"]
+    summary = row["evidence_summary"]
+    required = []
+    for item in row.get("consultations", []):
+        if not isinstance(item, dict):
+            continue
+        attempt_id = item.get("attempt_id")
+        if attempt_id:
+            required.append((attempt_id, item.get("gateway_correlation_id")))
+        for key in ("follow_up_questions", "follow_up_responses"):
+            for exchange in item.get(key) or []:
+                if not isinstance(exchange, dict):
+                    continue
+                for attempt_key, request_key in (
+                    ("question_attempt_id", "question_correlation_id"),
+                    ("answer_attempt_id", "answer_correlation_id"),
+                ):
+                    if exchange.get(attempt_key):
+                        required.append((exchange[attempt_key], exchange.get(request_key)))
+    for marker_key, result_key, recovery_stage in (
+        ("comparison_attempt", "comparison", "evidence_comparison"),
+        ("recommendation_attempt", "recommendation", "director_recommendation"),
+        ("synthesis_attempt", "final_synthesis", None),
+    ):
+        marker = summary.get(marker_key) or {}
+        stage_result = summary.get(result_key) or {}
+        attempt_id = marker.get("attempt_id")
+        if not attempt_id:
+            continue
+        request_id = stage_result.get("gateway_correlation_id")
+        if recovery_stage and stage_result.get("recovery_attempt_status") == "result_persisted":
+            required.append((attempt_id, None))
+            required.append((f"{run_id}:{recovery_stage}:recovery", request_id))
+        else:
+            required.append((attempt_id, request_id))
+    return [{
+        "attempt_id": attempt_id,
+        "workspace_id": workspace_id,
+        "run_id": run_id,
+        "state": "result_persisted",
+        "result_payload": {"ok": True, "text": "durable"},
+        "result_fingerprint": "a" * 64,
+        "provider_request_id": request_id,
+    } for attempt_id, request_id in required]
+
+
 def test_running_run_with_all_persisted_attempts_is_recoverable_completed():
-    result = assess_legacy_collaboration_run(_recoverable_run(), workspace_id="ws-a")
+    row = _recoverable_run()
+    result = assess_legacy_collaboration_run(
+        row, workspace_id="ws-a", attempt_receipts=_attempt_receipts(row)
+    )
     assert result["classification"] == "recoverable_completed"
     assert result["recovery_action"] == "finalize_persisted_result"
     assert result["terminal_status"] == "completed"
@@ -313,9 +364,9 @@ def test_running_run_with_all_persisted_attempts_is_recoverable_completed():
 
 
 def test_running_run_with_persisted_unavailable_structured_stage_is_recoverable_partial():
+    row = _recoverable_run(comparison_status="unavailable")
     result = assess_legacy_collaboration_run(
-        _recoverable_run(comparison_status="unavailable"),
-        workspace_id="ws-a",
+        row, workspace_id="ws-a", attempt_receipts=_attempt_receipts(row)
     )
     assert result["classification"] == "recoverable_partial"
     assert result["recovery_action"] == "finalize_persisted_result"
@@ -359,3 +410,43 @@ def test_running_run_with_unknown_structured_recovery_dispatch_is_held():
     assert result["classification"] == "outcome_unknown"
     assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
     assert result["safe_to_replay"] is False
+
+
+def test_running_run_without_attempt_receipt_ledger_is_not_recoverable():
+    row = _recoverable_run()
+    result = assess_legacy_collaboration_run(row, workspace_id="ws-a")
+    assert result["classification"] == "outcome_unknown"
+    assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
+
+
+def test_running_run_with_unknown_provider_receipt_is_not_recoverable():
+    row = _recoverable_run()
+    receipts = _attempt_receipts(row)
+    receipts[0]["state"] = "outcome_unknown"
+    receipts[0]["result_payload"] = None
+    result = assess_legacy_collaboration_run(
+        row, workspace_id="ws-a", attempt_receipts=receipts
+    )
+    assert result["classification"] == "outcome_unknown"
+    assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
+
+
+def test_running_run_with_cross_workspace_attempt_receipt_is_not_recoverable():
+    row = _recoverable_run()
+    receipts = _attempt_receipts(row)
+    receipts[0]["workspace_id"] = "ws-b"
+    result = assess_legacy_collaboration_run(
+        row, workspace_id="ws-a", attempt_receipts=receipts
+    )
+    assert result["classification"] == "outcome_unknown"
+    assert result["recovery_action"] == "hold_for_authoritative_reconciliation"
+
+
+def test_provider_request_id_is_not_confused_with_director_attempt_id():
+    row = _recoverable_run()
+    receipts = _attempt_receipts(row)
+    assert receipts[0]["provider_request_id"] != receipts[0]["attempt_id"]
+    result = assess_legacy_collaboration_run(
+        row, workspace_id="ws-a", attempt_receipts=receipts
+    )
+    assert result["classification"] == "recoverable_completed"
