@@ -97,3 +97,18 @@ def test_rejects_special_files_when_supported(tmp_path):
     os.mkfifo(task / "pipe")
     with pytest.raises(WorkspaceBundleError, match="workspace_special_file_forbidden"):
         TaskWorkspacePackager(managed_root=root).package(task)
+
+
+def test_rejects_symlinked_workspace_ancestor(tmp_path):
+    root, task = _workspace(tmp_path)
+    alias = root / "alias"
+    alias.symlink_to(task.parent, target_is_directory=True)
+    with pytest.raises(WorkspaceBundleError, match="task_workspace_symlink_forbidden"):
+        TaskWorkspacePackager(managed_root=root).package(alias / task.name)
+
+
+def test_rejects_reserved_manifest_filename(tmp_path):
+    root, task = _workspace(tmp_path)
+    (task / "KDO_WORKSPACE_MANIFEST.json").write_text("user content", encoding="utf-8")
+    with pytest.raises(WorkspaceBundleError, match="workspace_reserved_manifest_path"):
+        TaskWorkspacePackager(managed_root=root).package(task)
