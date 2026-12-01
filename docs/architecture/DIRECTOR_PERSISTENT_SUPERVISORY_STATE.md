@@ -471,7 +471,7 @@ The branch now contains a first persistence implementation, still unmerged and u
 
 - `migrations/197_director_persistent_supervisor_state.sql` defines six private relations: supervisor aggregate, cycles, append-only transition facts, source-scoped observation receipts, checkpoints and advisory assessments.
 - `reserve_director_supervisor_cycle` serializes reservation with a row lock, checks aggregate version (CAS), enforces idempotency fingerprint consistency, and records initial lifecycle facts in the same transaction.
-- `commit_director_supervisor_cycle` inserts the bounded receipt set, checks the exact receipt IDs, creates checkpoint and assessment, commits cycle transition, and advances aggregate version atomically.
+- `commit_director_supervisor_cycle` inserts the bounded receipt set, rejects duplicate receipt IDs, verifies the exact receipt ID set, recomputes SHA-256 in PostgreSQL using pgcrypto over C-collated sorted IDs, creates checkpoint and assessment, commits cycle transition, and advances aggregate version atomically.
 - `mark_director_supervisor_cycle_unknown` records interruption as unknown and advances the aggregate; a later reservation is held until an explicit reconciliation path exists.
 - All six tables have RLS enabled, no browser-role access, and no direct service-role table mutation grants. Three fixed-search-path SECURITY DEFINER RPCs are executable only by service_role. Their privilege and ownership behavior still requires database-level verification before applying.
 - `services/director/supervision/store.py` invokes only those RPCs for writes and offers exact-scope reads. A failed read raises; an uninitialized aggregate returns `None`, not a fabricated healthy state.
@@ -480,9 +480,9 @@ The branch now contains a first persistence implementation, still unmerged and u
 ### Known limitations before merge/application
 
 1. The SQL migration has only static contract tests at this point; it has not been executed against PostgreSQL or the KDO Supabase project.
-2. The database stores the supplied evidence digest and exact receipt ID set, but a database-side cryptographic recomputation of the digest is not yet implemented. The Python contract computes it deterministically; DB-side verification is a merge/application gate.
+2. PostgreSQL-side SHA-256 recomputation is now implemented in the migration candidate using the repository's existing pgcrypto/`extensions.digest` convention. It still needs execution against the target PostgreSQL project to validate extension schema and actual RPC behavior.
 3. Unknown-cycle operator reconciliation is deliberately not implemented. Unknown cycles cannot be silently resumed or re-dispatched.
 4. The read method currently loads the aggregate and latest cycle/checkpoint/assessment; a paginated receipt/transition timeline and authenticated Director API read model are subsequent increments.
 5. No runtime loop wiring, feature flag, production migration, DB mutation or deployment has occurred.
 
-The current SQL is a review candidate, not permission to apply it to the live KDO database.
+The current SQL is a review candidate, not permission to apply it to the live KDO database. The Python store additionally enforces checkpoint version = expected CAS version + 1 and treats missing referenced cycle/checkpoint/assessment rows as persistence-integrity errors.
