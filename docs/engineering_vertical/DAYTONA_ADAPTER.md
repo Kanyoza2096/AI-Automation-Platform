@@ -20,3 +20,14 @@ be treated as an activation or readiness claim.
 
 The SDK import is lazy and the client injectable for tests. This prevents the
 optional SDK from being required by normal application imports.
+
+
+## Provider-neutral lifecycle contract
+
+`services/kdo_engineering_execution_provider.py` defines the shared execution
+surface: create, submit, collect, cancel, destroy, and status. The durable KDO
+worker remains responsible for admission, authorization, leases, retries, budgets,
+persistence, evidence validation and mission state. A provider result is untrusted
+and advisory until the governed worker validates it. Unsupported cancellation,
+cleanup, or status must remain an explicit error or `unknown` outcome; it must
+never be silently treated as success.
