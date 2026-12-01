@@ -44,11 +44,13 @@ def _recoverable_run(*, comparison_status="available", recommendation_status="av
             "comparison": {
                 "status": comparison_status,
                 "gateway_correlation_id": comparison_id,
+                "recovery_attempt_status": "not_attempted",
             },
             "recommendation_attempt": {"attempt_id": recommendation_id, "status": "result_persisted"},
             "recommendation": {
                 "status": recommendation_status,
                 "gateway_correlation_id": recommendation_id,
+                "recovery_attempt_status": "not_attempted",
             },
             "synthesis_attempt": {"attempt_id": synthesis_id, "status": "result_persisted"},
             "final_synthesis": {
