@@ -157,8 +157,15 @@ def run_dynamic_quality_loop(
                     "authoritative": True}
         normalized = dict(result)
         normalized["iteration"] = index
-        # A successful result requires a concrete exit code of zero from the host runner.
-        normalized["authoritative"] = True
+        # Legacy host-owned runners are authoritative by contract. An explicitly
+        # advisory provider result must never be promoted by this orchestration layer.
+        authoritative = normalized.get("authoritative", True) is True
+        normalized["authoritative"] = authoritative
+        if not authoritative:
+            if normalized.get("status") != "cancelled":
+                normalized["status"] = "unknown"
+            return normalized
+        # A successful host-owned result requires a concrete zero exit code.
         if normalized.get("status") != "passed" or normalized.get("exit_code") != 0:
             normalized["status"] = "failed" if normalized.get("status") == "passed" else normalized.get("status", "failed")
         return normalized
@@ -172,9 +179,13 @@ def run_dynamic_quality_loop(
         test_runs.append({"status": "blocked", "reason": "test_execution_not_authorized", "iteration": 0})
     else:
         test_runs.append(initial)
-        if initial.get("status") == "passed" and initial.get("exit_code") == 0:
+        if initial.get("status") == "passed" and initial.get("exit_code") == 0 and initial.get("authoritative") is True:
             attempts = 0
             status = "verification_pending"
+        elif initial.get("status") == "unknown" or initial.get("authoritative") is not True:
+            # Unknown/advisory execution evidence is not a reproducible test failure:
+            # do not trigger autonomous diagnosis or patching from it.
+            status = "execution_unknown"
         else:
             for attempt in range(1, max_repair_attempts + 1):
                 attempts = attempt
@@ -252,7 +263,10 @@ def run_dynamic_quality_loop(
                     status = "blocked"
                     break
                 test_runs.append(rerun)
-                if rerun.get("status") == "passed" and rerun.get("exit_code") == 0:
+                if rerun.get("status") == "unknown" or rerun.get("authoritative") is not True:
+                    status = "execution_unknown"
+                    break
+                if rerun.get("status") == "passed" and rerun.get("exit_code") == 0 and rerun.get("authoritative") is True:
                     status = "verification_pending"
                     break
             else:
