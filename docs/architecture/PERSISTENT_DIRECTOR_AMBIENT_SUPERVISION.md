@@ -145,6 +145,19 @@ Director receives a bounded evidence bundle and must return structured output:
 
 A model-generated recommendation is not evidence, approval, mission admission or execution. If required evidence is missing or provider output is malformed/empty, the assessment remains partial/unknown and fails closed.
 
+### Runtime and mission lifecycle dependencies
+
+Agent B's #441/#467 source audit identifies constraints the supervisor must inherit rather than work around:
+- Workspace task hydration must use the canonical workspace-scoped reader before any process-local `director.tasks` cache/precheck; platform-only default restoration is not an acceptable workspace fallback.
+- Dependency persistence must be acknowledged before publishing/scheduling dependent work. A failed save must stop downstream scheduling.
+- The canonical mission state machine must represent/validate prerequisite completion; legacy scheduler dependency labels are not authoritative.
+- Worker-wave reconciliation must have a real runtime/API caller and reconcile canonical state; a GET-time assessment alone does not recover persisted work.
+- Idempotent replay must return the durable prior contribution/result, not only a wave ID/status with empty results. Same-key calls need request-fingerprint conflict detection.
+- Per-process semaphores do not establish global cross-instance capacity. Durable claims/leases and a shared concurrency policy are required.
+- Direct advisory-agent calls need same-key concurrency control and deterministic request identity; partial registration must not appear as complete swarm admission.
+
+These are source-audit findings, not verified runtime failures; Agent B reports no mission-runtime tests executed in #467. Phase 1 remains blocked until P0 passes.
+
 ## 9. Mission and swarm integration
 
 Recommendations may create a **proposal reference** through canonical Director planning. A proposal:
@@ -155,6 +168,19 @@ Recommendations may create a **proposal reference** through canonical Director p
 - must be revalidated at admission time against current workspace identity, policy, evidence freshness, dependencies, resource limits and approvals.
 
 After authorised admission, existing mission runtime and native engine adapters own task lifecycle and specialist execution. Director supervises and synthesises; it does not duplicate engine capabilities or bypass native contracts.
+
+### Collaboration and evidence integration boundary
+
+The supervisor must consume the existing collaboration contracts; it must not invent a second consultation/message protocol:
+- Legacy Director collaboration and durable mission question/answer are distinct paths. Correlation, replay, timeout and evidence semantics must remain explicit per path; do not conflate a legacy run ID with durable mission/task identity.
+- Each engine contribution must retain engine identity, source/provider attempt identity, correlation/parent linkage, workspace scope, timestamps, status and evidence references. A summary string is not provenance.
+- Follow-up consultation rounds must be bounded by explicit round, time, provider-call and token budgets.
+- A disagreement is reportable only when competing claims have attributable evidence references; model-generated disagreement text alone is not evidence.
+- Partial/unavailable engine responses remain partial/unknown and cannot be silently interpreted as agreement or completion.
+- Advisory collaboration may recommend a mission proposal but must not dispatch tools, admit a mission, or invoke Action Kernel.
+- Replay must be idempotent against canonical durable message/attempt IDs; process-local run history and empty replay result arrays are not proof that prior work did not execute.
+
+Agent D's #468 source-backed regression matrix defines 20 assertions across bounded rounds, correlation, evidence-backed disagreement, partial results, workspace isolation and advisory-only boundaries. It is a test design only: Agent D reports no tests executed. These assertions should be adopted as the collaboration test baseline, with execution gated by P0/P1 and B/C recovery-interface agreement.
 
 ## 10. Recovery and multi-instance behavior
 
@@ -200,10 +226,12 @@ Until that contract is independently verified, the supervisor may observe, asses
 - [x] Define durable supervisory records, lifecycle, trigger and recovery contracts.
 - [x] Define recommendation/proposal/admission/execution separation.
 - [x] Identify and document the current Action Kernel/DecisionGate approval evidence gap and explicitly distinguish an AI Council decision from trusted human approval.
+- [x] Reconcile Agent D's 20-assertion collaboration test-design matrix (#468) into the observation, evidence, bounded-follow-up and advisory-only contracts; tests remain unexecuted.
+- [x] Reconcile Agent B's current-staging Phase 1 audit (#467) into workspace hydration, dependency durability, replay fingerprint, reconciliation and cross-instance capacity prerequisites; Phase 1 remains blocked by P0.
 - [x] Reconcile the proposed contract with Agent B/C/D/E ownership boundaries by posting focused review requests to #457, #454, #459 and #456; specialist responses remain pending.
 - [x] Review against the governing canonical architecture, swarm roadmap, agent protocol and active work register; confirm this milestone aligns with the Universal Digital Organism destination and does not create a competing subsystem.
 - [x] Inspect `core/event_provenance.py` and `tests/test_event_provenance.py`; add explicit requirements to reuse the existing capability prototype while acknowledging it is not integrated end-to-end and currently has a workspace-only verifier.
-- [ ] Obtain specialist/architecture review responses and resolve any contract changes before marking Session 2 complete; no code/DB/runtime mutation in this session.
+- [ ] Obtain Agent B/C/D/E-authored review responses or explicit architecture-owner sign-off, resolve any contract changes and approve the contract before marking Session 2 complete; no code/DB/runtime mutation in this session.
 
 ## 13. Explicit implementation gates
 
