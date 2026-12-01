@@ -457,7 +457,7 @@ BEGIN
 
     SELECT encode(
         extensions.digest(
-            convert_to(COALESCE(string_agg(ids.value, E'\\n' ORDER BY ids.value COLLATE "C"), ''), 'UTF8'),
+            convert_to(COALESCE(string_agg(ids.value, E'\n' ORDER BY ids.value COLLATE "C"), ''), 'UTF8'),
             'sha256'
         ),
         'hex'
