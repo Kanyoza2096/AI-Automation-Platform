@@ -50,3 +50,12 @@ def test_provider_result_is_bounded_and_fingerprint_bound():
 def test_attempt_run_foreign_key_has_leading_index():
     sql = (ROOT / "migrations" / "195_director_collaboration_attempt_run_fk_index.sql").read_text(encoding="utf-8")
     assert "ON public.director_collaboration_attempt_receipts (run_id, workspace_id)" in sql
+
+
+def test_attempt_receipt_transition_guard_is_invoker_and_terminal_immutable():
+    sql = (ROOT / "migrations" / "196_director_collaboration_attempt_receipt_transition_guard.sql").read_text(encoding="utf-8")
+    assert "SECURITY INVOKER" in sql
+    assert "OLD.state <> 'dispatching'" in sql
+    assert "NEW.state NOT IN ('result_persisted', 'outcome_unknown')" in sql
+    assert "director_collaboration_attempt_terminal_immutable" in sql
+    assert "director_collaboration_attempt_delete_forbidden" in sql
