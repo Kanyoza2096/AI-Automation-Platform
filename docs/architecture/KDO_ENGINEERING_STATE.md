@@ -75,7 +75,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| 2026-12-01 | Agent D D-002 collaboration matrix refresh | Current staging `cbcbbc3`; D-002 branch based on current staging; PR pending | Current source and test definitions inspected; Agent D ran no tests. Separate Agent A PR #475 CI passed 361 tests / 4 warnings; this is not D test evidence. | Documentation-only; P0 NOT PASSED; Phase 3 test wiring remains blocked |
+| 2026-12-01 | Agent D D-002 collaboration matrix refresh | Current staging `cbcbbc3`; D-002 branch based on current staging; [PR #481](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/481) open/draft | Current source and test definitions inspected; Agent D ran no tests. Separate Agent A PR #475 CI passed 361 tests / 4 warnings; this is not D test evidence. | Documentation-only; P0 NOT PASSED; Phase 3 test wiring remains blocked |
 | 2026-11-30 | Agent D Phase 3 source audit refresh | PR #443 (merged); staging baseline `9cdd5856` | No tests executed by Agent D; earlier PR check had unavailable job logs | Source audit merged; Phase 3 remains NOT ESTABLISHED |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
@@ -294,7 +294,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 **Task:** KDO-P3-001 / D-002 issue #459  
 **Current staging:** `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70`  
-**Branch:** `agent-d/phase3-collaboration-regression-matrix-current-20261201` (created from current staging)  
+**Branch:** `agent-d/phase3-collaboration-regression-matrix-current-20261201` / [PR #481](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/481) (created from current staging)  
 **Status:** Source-backed matrix refreshed; test wiring BLOCKED; Phase 3 acceptance NOT ESTABLISHED.
 
 ### Current source evidence
