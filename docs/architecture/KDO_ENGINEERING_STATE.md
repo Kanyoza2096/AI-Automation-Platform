@@ -75,7 +75,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| 2026-12-01 | Agent D extended Phase 3 gate/CI recheck | Staging `cbcbbc3`; D-002 PR #481 head `7873ca18` (9 ahead / 0 behind); branch refreshed in this checkpoint | PR #481 Backend GitHub Connector Contract CI #3786 passed 8 connector-contract tests and 4 OpenRouter provider tests (one config warning per suite); Agent D ran no collaboration tests. PR #480 Director Swarm Focused Tests #157 and Cross-Subsystem Event Lifecycle #950 fail the new `outcome_unknown` test (1 failure in each); exact transition mismatch is recorded below. | Documentation-only; no D runtime/test implementation; P0 NOT PASSED; Phase 3 test wiring remains blocked |
+| 2026-12-01 | Agent D extended Phase 3 gate/CI recheck | Staging `cbcbbc3`; D-002 PR #481 remains open/draft on a branch based directly on this staging head | PR #481 Backend GitHub Connector Contract CI #3786 passed 8 connector-contract tests and 4 OpenRouter provider tests (one config warning per suite); Agent D ran no collaboration tests. PR #480 Director Swarm Focused Tests #157 and Cross-Subsystem Event Lifecycle #950 fail the new `outcome_unknown` test (1 failure in each); exact transition mismatch is recorded below. | Documentation-only; no D runtime/test implementation; P0 NOT PASSED; Phase 3 test wiring remains blocked |
 | 2026-11-30 | Agent D Phase 3 source audit refresh | PR #443 (merged); staging baseline `9cdd5856` | No tests executed by Agent D; earlier PR check had unavailable job logs | Source audit merged; Phase 3 remains NOT ESTABLISHED |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
@@ -315,7 +315,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 ## 15. Agent D — extended Phase 3 gate and interface recheck (2026-12-01)
 
 **Verified staging:** `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70` (staging compares identical to itself).  
-**D-002 branch / PR:** `agent-d/phase3-collaboration-regression-matrix-current-20261201` / [PR #481](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/481), head `7873ca18b2980acf165093b43d400538d25c5006`, 9 ahead / 0 behind, open/draft/mergeable.  
+**D-002 branch / PR:** `agent-d/phase3-collaboration-regression-matrix-current-20261201` / [PR #481](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/481), based directly on staging `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70`, open/draft/mergeable.  
 **D-owned CI evidence:** Backend GitHub Connector Contract CI run #3786 succeeded: `tests/test_github_connector_contracts.py` 8 passed and `tests/test_openrouter_provider.py` 4 passed; each suite emitted one `asyncio_mode` configuration warning. This is not a Phase 3 collaboration test run. No D test suite was executed.
 
 ### Cross-agent boundary evidence
