@@ -648,7 +648,8 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
                     "priority_actions": [], "supporting_engines": [], "risks": [],
                     "unresolved_questions": [], "success_criteria": [], "constraints": [],
                     "authority": "none", "diagnostics": diagnostics,
-                    "gateway_correlation_id": getattr(result, "request_id", None)}
+                    "gateway_correlation_id": getattr(result, "request_id", None),
+                    "recovery_attempt_status": recovery_attempt_status}
         data = result.data
         supporting = list(dict.fromkeys([name for name in (data.get("supporting_engines") if isinstance(data.get("supporting_engines"), list) else []) if isinstance(name, str) and name in valid_engines]))
         actions = []
