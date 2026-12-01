@@ -532,6 +532,7 @@ async def _compare_engine_evidence(gateway, workspace_id, objective, consultatio
                 disagreements.append({"topic": str(item.get("topic") or "")[:240], "positions": positions, "assessment": str(item.get("assessment") or "")[:700]})
         return {
             "status": "available", "provider": result.provider, "model": result.model,
+            "gateway_correlation_id": getattr(result, "request_id", None),
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "agreements": agreements, "disagreements": disagreements,
             "unresolved_questions": [str(value)[:300] for value in (data.get("unresolved_questions") or [])[:8]],
@@ -637,6 +638,7 @@ async def _build_director_recommendation(gateway, workspace_id, objective, consu
             })
         return {
             "status": "available", "headline": str(data.get("headline") or "")[:240],
+            "gateway_correlation_id": getattr(result, "request_id", None),
             "recommendation": str(data.get("recommendation") or "")[:1800],
             "priority_actions": actions, "supporting_engines": supporting,
             "risks": [str(value)[:350] for value in (data.get("risks") or [])[:8]],
@@ -706,7 +708,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
                     "status": "outcome_unknown", "phase": "outcome_unknown",
                     "attempt_status": "outcome_unknown",
                     "reason": "Provider returned no usable consultation; dispatch outcome cannot be established",
-                    "provider_request_id": getattr(result, "request_id", None),
+                    "gateway_correlation_id": getattr(result, "request_id", None),
                     "sources": evidence_context["sources"],
                     "observed_at": evidence_context["observed_at"],
                     "interrupted_at": datetime.now(timezone.utc).isoformat(),
@@ -772,7 +774,7 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         "completed_at": item.get("completed_at"),
         "provider": item.get("provider"),
         "model": item.get("model"),
-        "provider_request_id": item.get("provider_request_id"),
+        "gateway_correlation_id": item.get("gateway_correlation_id"),
         "follow_up_questions": item.get("follow_up_questions", []),
         "follow_up_responses": item.get("follow_up_responses", []),
         "sources": item["sources"],
@@ -820,7 +822,13 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
         })
         raise HTTPException(status_code=503, detail="Director could not synthesize the engine consultations")
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_result_persisted", {
-        "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "result_persisted"},
+        "synthesis_attempt": {
+            "attempt_id": f"{run_id}:final-synthesis",
+            "status": "result_persisted",
+            "gateway_correlation_id": getattr(final_result, "request_id", None),
+            "provider": final_result.provider,
+            "model": final_result.model,
+        },
     })
     sections = []
     for item in consultations:
@@ -922,7 +930,7 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
             else:
                 exchange.update({"question": question, "question_provider": question_result.provider,
                                  "question_model": question_result.model,
-                                 "question_request_id": getattr(question_result, "request_id", None),
+                                 "question_correlation_id": getattr(question_result, "request_id", None),
                                  "status": "awaiting_response",
                                  "question_attempt_status": "result_persisted"})
                 await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "follow_up_question_persisted")
@@ -951,7 +959,7 @@ async def _run_engine_followups(gateway, db, workspace_id, objective, engines, c
                 if answer_result.ok and str(answer_result.text or "").strip():
                     exchange.update({"status": "answered", "answer": str(answer_result.text or "")[:1800],
                                      "answer_provider": answer_result.provider, "answer_model": answer_result.model,
-                                     "answer_request_id": getattr(answer_result, "request_id", None),                                     "answer_attempt_status": "result_persisted",
+                                     "answer_correlation_id": getattr(answer_result, "request_id", None),                                     "answer_attempt_status": "result_persisted",
                                      "answered_at": datetime.now(timezone.utc).isoformat()})
                 else:
                     exchange.update({"status": "outcome_unknown", "answer_attempt_status": "outcome_unknown",
