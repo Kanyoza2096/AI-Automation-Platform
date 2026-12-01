@@ -80,7 +80,7 @@ No platform-scope signed producer provenance is established by the tenant Facebo
 
 ### Authoritative read path
 
-Read the already-persisted durable event and its referenced health-evidence receipt. Do not call Facebook/Meta, connector refresh, token validation, publishing, or the health producer.
+Read the already-persisted durable event, its `provenance_envelope`, the `connector_health_observations` read-model row, and the referenced `integration_evidence` row. Migration 161's `record_connector_health_observation` RPC atomically appends the evidence record and inserts the health observation; `connector_health_observations.evidence_ref` points to the evidence ID. Do not call Facebook/Meta, connector refresh, token validation, publishing, or the health producer.
 
 The current opt-in producer capability is:
 - producer ID `kdo-tenant-health-facebook`;
@@ -98,14 +98,14 @@ This is a narrow producer-specific path. Other event producers and unsigned even
 3. Verify the Ed25519 envelope against the event ID, event name, workspace ID, brand ID and canonical payload digest, using the configured public-key verifier.
 4. Verify key ownership maps the key ID to the exact Facebook producer ID.
 5. Validate producer ID/class and strict payload schema again at the adapter boundary; never trust a caller-supplied `verified=true`.
-6. Resolve the referenced evidence receipt by `evidence_id` and verify exact workspace, brand, social-account, connection, observation ID, evidence hash and source version bindings.
+6. Resolve the observation row by its observation ID and exact workspace/connection, then resolve `evidence_ref` to the `integration_evidence.evidence_id` row. Verify exact workspace, brand/social-account metadata, connection, observation ID, evidence hash, event type and connector/provider/version bindings. The observation/evidence read model is corroborating receipt data; it does not replace signed event verification.
 7. Require the receipt to be durable and available. A signed event without its referenced receipt is incomplete evidence, not a valid current health observation.
 8. Apply freshness independently from signature validity. Historical signature verification may use `enforce_freshness=false`, but stale evidence must remain `stale` and cannot qualify as a current trigger.
 9. Preserve source status exactly: `healthy`, `degraded`, `unavailable`, `unknown`. Do not map `unknown` to healthy or down.
 
 Scope is exactly the event's authenticated workspace and brand. Brand ID is an entity binding, not a substitute for workspace identity. Any mismatch, unknown/revoked key, signature failure, payload digest mismatch, missing receipt, schema mismatch or cross-workspace reference is `invalid`/quarantined and ineligible for autonomous assessment.
 
-The current durable verifier requires a workspace ID; this adapter must not use it for platform events or invent a platform-scope overload. Public-key availability and runtime installer state are deployment configuration and are not inferred from source code alone.
+The current durable verifier requires a workspace ID; this adapter must not use it for platform events or invent a platform-scope overload. Public-key availability and runtime installer state are deployment configuration and are not inferred from source code alone. The source audit confirmed the atomic write path and schema contract, but did not implement or execute a read adapter against the active production database.
 
 ## 5. Source C — canonical workspace mission snapshots and events
 
