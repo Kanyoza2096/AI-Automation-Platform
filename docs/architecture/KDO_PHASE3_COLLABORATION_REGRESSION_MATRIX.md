@@ -127,7 +127,7 @@ Read-only health projection:
 - PR #447 remains open/draft documentation reconciliation. Its P0 evidence must be reconciled against the current staging baseline.
 - PR #467 is Agent B's open/draft documentation-only Phase 1 audit. It reports 12 connector/provider contract tests passing, not mission-runtime acceptance. Phase 1 remains blocked by P0.
 - PR #419 remains open/non-mergeable and heavily diverged; Agent B's PR #467 records 44 ahead / 88 behind. Do not merge or duplicate its worker-wave runtime.
-- PR #460 is an open, non-mergeable cross-cutting CI/unit-gate PR. Its patch marks two current collaboration tests strict-xfail: the expected final progress phase differs, and current internal unavailable-provider status is outcome_unknown. Treat this as test drift to resolve against the agreed semantics, not as proof that collaboration tests passed.
+- PR #460 is an open, non-mergeable cross-cutting CI/unit-gate PR. Its body reports 4,023 passed, 27 skipped and 28 strict-xfailed on its branch; Agent D did not reproduce that run and it is not a current-staging test result. Its patch marks two collaboration tests strict-xfail: the expected final progress phase differs, and current internal unavailable-provider status is outcome_unknown. Treat this as test drift to resolve against the agreed semantics, not as proof that collaboration tests passed.
 - PR #461 concerns the separate receipt-propagation/action execution chain. Its reported local tests are not Phase 3 collaboration tests.
 
 ## 5. Coordination and gate decision
@@ -140,6 +140,7 @@ Read-only health projection:
 ## 6. Execution record
 
 - Staging baseline inspected: 40268e0d0ac286f634cbda92e507ce09f8deebcb.
+- Documentation PR: [#468](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/468), open/draft; GitHub reports mergeable at the latest metadata check.
 - Source and test definitions inspected; no test command was executed by Agent D.
 - No real provider request, replay, mission admission, Action Kernel call, production data/schema change, secret access, publishing operation, external account action, feature flag change or deployment was performed.
 - This document is a test plan, not evidence that any listed regression test passed.
