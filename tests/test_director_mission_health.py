@@ -351,7 +351,7 @@ def test_assignment_and_result_engine_provenance_must_match():
             "task-1": {
                 "engine_id": "engine-b",
                 "capability": "research",
-                "summary": "Result from another engine",
+                "summary": "Verified result",
             }
         }
     })
@@ -444,7 +444,13 @@ def test_partial_failure_preserves_successful_result_references():
             }
         },
     )
-    result = assess(snap)
+    events = verified_events(snap)
+    completed = next(
+        event for event in events
+        if event["task_id"] == "task-1" and event["event_type"] == "task.completed"
+    )
+    completed["payload"]["summary"] = "Verified contribution retained"
+    result = assess(snap, events=events)
     assert result.classification == DEGRADED
     assert result.preserved_result_task_ids == ("task-1",)
 
@@ -600,6 +606,14 @@ def test_verified_task_with_wrong_verification_actor_is_unestablished():
     verified["actor_id"] = "engine-a"
     assert assess(snap, events=events).classification == UNESTABLISHED
 
+
+
+def test_verified_task_completion_actor_must_match_assigned_engine():
+    snap = snapshot()
+    events = verified_events(snap)
+    completed = next(event for event in events if event["event_type"] == "task.completed")
+    completed["actor_id"] = "engine-b"
+    assert assess(snap, events=events).classification == UNESTABLISHED
 
 def test_verified_task_completion_must_match_started_attempt_and_engine():
     snap = snapshot()
