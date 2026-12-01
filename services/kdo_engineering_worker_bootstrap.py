@@ -36,6 +36,8 @@ class ProductionWorkerConfig:
     heartbeat_interval_seconds: float | None = None
     poll_interval_seconds: float = 2.0
     max_poll_interval_seconds: float = 30.0
+    test_execution_mode: str = "docker"
+    remote_tests_enabled: bool = False
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> "ProductionWorkerConfig":
@@ -52,6 +54,8 @@ class ProductionWorkerConfig:
             heartbeat_interval_seconds=_optional_float(env.get("KDO_ENGINEERING_HEARTBEAT_SECONDS")),
             poll_interval_seconds=_positive_float(env.get("KDO_ENGINEERING_POLL_SECONDS", "2"), "poll_seconds"),
             max_poll_interval_seconds=_positive_float(env.get("KDO_ENGINEERING_MAX_POLL_SECONDS", "30"), "max_poll_seconds"),
+            test_execution_mode=env.get("KDO_ENGINEERING_TEST_EXECUTION_MODE", "docker").strip().lower(),
+            remote_tests_enabled=env.get("KDO_ENGINEERING_REMOTE_TESTS_ENABLED", "").strip().lower() == "true",
         )
 
 
@@ -101,6 +105,10 @@ def validate_production_worker_config(config: ProductionWorkerConfig) -> None:
         raise EngineeringWorkerBootstrapError("heartbeat_interval_out_of_range")
     if config.max_poll_interval_seconds < config.poll_interval_seconds:
         raise EngineeringWorkerBootstrapError("poll_backoff_range_invalid")
+    if config.test_execution_mode not in {"docker", "remote"}:
+        raise EngineeringWorkerBootstrapError("test_execution_mode_invalid")
+    if config.test_execution_mode == "remote" and config.remote_tests_enabled is not True:
+        raise EngineeringWorkerBootstrapError("remote_test_execution_requires_explicit_opt_in")
 
 
 @dataclass
