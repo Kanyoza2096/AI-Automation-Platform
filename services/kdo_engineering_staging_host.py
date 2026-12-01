@@ -34,7 +34,8 @@ def _project_ref_from_settings(settings: Any, config: ProductionWorkerConfig,
     actual_environment = (getattr(settings, "environment", "") or "").strip().lower()
     allowed_environments = {"staging", "test"} if expected_environment == "staging" else {"production"}
     if actual_environment not in allowed_environments:
-        raise StagingWorkerHostConfigurationError("worker_environment_mismatch")
+        reason = "worker_environment_must_be_staging" if expected_environment == "staging" else "worker_environment_must_be_production"
+        raise StagingWorkerHostConfigurationError(reason)
     supabase_host = urlparse(str(getattr(settings, "supabase_url", "") or "")).hostname
     if supabase_host != f"{expected}.supabase.co":
         raise StagingWorkerHostConfigurationError("supabase_url_does_not_match_expected_project")
