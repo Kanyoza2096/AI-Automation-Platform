@@ -181,16 +181,28 @@ def assess_legacy_collaboration_run(
         comparison_marker = summary.get("comparison_attempt")
         recommendation_marker = summary.get("recommendation_attempt")
         synthesis_marker = summary.get("synthesis_attempt")
+        def _stage_correlation_matches(marker: Any, stage_result: Any) -> bool:
+            if not isinstance(marker, Mapping) or not isinstance(stage_result, Mapping):
+                return False
+            attempt_id = marker.get("attempt_id")
+            correlation_id = stage_result.get("gateway_correlation_id")
+            if not isinstance(attempt_id, str) or correlation_id not in {
+                attempt_id, f"{attempt_id}:recovery"
+            }:
+                return False
+            diagnostics = stage_result.get("diagnostics")
+            return not isinstance(diagnostics, Mapping) or diagnostics.get("request_id") == correlation_id
+
         comparison_persisted = (
             _persisted_marker(comparison_marker)
             and isinstance(comparison, Mapping)
-            and comparison.get("gateway_correlation_id") == comparison_marker.get("attempt_id")
+            and _stage_correlation_matches(comparison_marker, comparison)
             and comparison.get("status") in {"available", "unavailable"}
         )
         recommendation_persisted = (
             _persisted_marker(recommendation_marker)
             and isinstance(recommendation, Mapping)
-            and recommendation.get("gateway_correlation_id") == recommendation_marker.get("attempt_id")
+            and _stage_correlation_matches(recommendation_marker, recommendation)
             and recommendation.get("status") in {"available", "unavailable"}
         )
         synthesis_persisted = (
