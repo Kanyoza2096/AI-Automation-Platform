@@ -372,7 +372,7 @@ def parse_structured_json(text: str) -> Optional[Dict[str, Any]]:
         return None
     try:
         data = json.loads(m.group(0))
-        return data if isinstance(data, dict) else {"value": data}
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
 
@@ -382,15 +382,19 @@ def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path:
     """Validate the structural JSON-Schema subset used by KDO structured stages.
 
     Supports types, required/properties, array items, enum/const, additionalProperties,
-    string lengths/patterns and numeric bounds. Unsupported composition/ref keywords
-    fail closed rather than being silently treated as validated.
+    string lengths/patterns and numeric bounds. Unsupported validation keywords fail
+    closed rather than being silently treated as validated.
     """
     if not isinstance(schema, dict):
         return "schema_not_object"
 
-    unsupported = {"$ref", "oneOf", "anyOf", "allOf", "not", "if", "then", "else"}
+    unsupported = {
+        "$ref", "oneOf", "anyOf", "allOf", "not", "if", "then", "else",
+        "patternProperties", "propertyNames", "contains", "prefixItems",
+        "uniqueItems", "minProperties", "maxProperties", "multipleOf", "format",
+    }
     if unsupported.intersection(schema):
-        return "unsupported_schema_composition"
+        return "unsupported_schema_keyword"
 
     if schema.get("nullable") is True and value is None:
         return None
@@ -404,7 +408,7 @@ def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path:
 
     def matches_type(candidate: Any, kind: Any) -> bool:
         if isinstance(kind, list):
-            return any(matches_type(candidate, item) for item in kind)
+            return bool(kind) and any(matches_type(candidate, item) for item in kind)
         if not isinstance(kind, str):
             return False
         name = kind.strip().lower()
@@ -426,8 +430,12 @@ def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path:
 
     if expected is not None and not matches_type(value, expected):
         return f"{path}:type_mismatch"
-    if "enum" in schema and value not in schema["enum"]:
-        return f"{path}:enum_mismatch"
+    if "enum" in schema:
+        enum_values = schema["enum"]
+        if not isinstance(enum_values, list):
+            return f"{path}:invalid_enum_schema"
+        if value not in enum_values:
+            return f"{path}:enum_mismatch"
     if "const" in schema and value != schema["const"]:
         return f"{path}:const_mismatch"
 
@@ -441,9 +449,13 @@ def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path:
         if any(key not in value for key in required):
             return f"{path}:missing_required"
         additional = schema.get("additionalProperties", True)
+        if not isinstance(additional, (bool, dict)):
+            return f"{path}:invalid_additional_properties_schema"
         for key, child in value.items():
-            child_schema = properties.get(key)
-            if child_schema is not None:
+            if key in properties:
+                child_schema = properties[key]
+                if not isinstance(child_schema, dict):
+                    return f"{path}.{key}:invalid_property_schema"
                 error = _structured_schema_error(child, child_schema, f"{path}.{key}")
                 if error:
                     return error
@@ -455,9 +467,17 @@ def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path:
                     return error
 
     if isinstance(value, list):
-        if len(value) < int(schema.get("minItems", 0) or 0):
+        min_items = schema.get("minItems", 0)
+        max_items = schema.get("maxItems")
+        if not isinstance(min_items, int) or isinstance(min_items, bool) or min_items < 0:
+            return f"{path}:invalid_min_items_schema"
+        if max_items is not None and (
+            not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 0
+        ):
+            return f"{path}:invalid_max_items_schema"
+        if len(value) < min_items:
             return f"{path}:too_few_items"
-        if schema.get("maxItems") is not None and len(value) > int(schema["maxItems"]):
+        if max_items is not None and len(value) > max_items:
             return f"{path}:too_many_items"
         items_schema = schema.get("items")
         if items_schema is not None and not isinstance(items_schema, dict):
@@ -469,20 +489,36 @@ def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path:
                     return error
 
     if isinstance(value, str):
-        if len(value) < int(schema.get("minLength", 0) or 0):
+        min_length = schema.get("minLength", 0)
+        max_length = schema.get("maxLength")
+        if not isinstance(min_length, int) or isinstance(min_length, bool) or min_length < 0:
+            return f"{path}:invalid_min_length_schema"
+        if max_length is not None and (
+            not isinstance(max_length, int) or isinstance(max_length, bool) or max_length < 0
+        ):
+            return f"{path}:invalid_max_length_schema"
+        if len(value) < min_length:
             return f"{path}:too_short"
-        if schema.get("maxLength") is not None and len(value) > int(schema["maxLength"]):
+        if max_length is not None and len(value) > max_length:
             return f"{path}:too_long"
         pattern = schema.get("pattern")
         if pattern is not None:
+            if not isinstance(pattern, str):
+                return f"{path}:invalid_pattern_schema"
             import re
             try:
-                if re.search(str(pattern), value) is None:
+                if re.search(pattern, value) is None:
                     return f"{path}:pattern_mismatch"
             except re.error:
                 return f"{path}:invalid_pattern_schema"
 
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        for bound_name in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+            bound = schema.get(bound_name)
+            if bound is not None and (
+                not isinstance(bound, (int, float)) or isinstance(bound, bool)
+            ):
+                return f"{path}:invalid_numeric_bound_schema"
         if schema.get("minimum") is not None and value < schema["minimum"]:
             return f"{path}:below_minimum"
         if schema.get("maximum") is not None and value > schema["maximum"]:
@@ -493,6 +529,7 @@ def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path:
             return f"{path}:above_exclusive_maximum"
 
     return None
+
 
 def _extract_usage_tokens(receipt: Any) -> Optional[int]:
     """Best-effort: pull total tokens used from a provider receipt.
