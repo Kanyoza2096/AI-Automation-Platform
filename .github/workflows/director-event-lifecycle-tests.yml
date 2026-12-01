@@ -176,6 +176,7 @@ jobs:
             tests/director/test_supervisor_state_migration_contract.py \
             tests/director/test_supervisory_store.py \
             tests/director/test_supervisory_coordinator.py \
+            tests/director/test_supervisory_reconciliation.py \
             tests/director/test_legacy_collaboration_recovery.py \
             tests/director/test_legacy_collaboration_reconciliation.py \
             tests/test_director_strategic_plan_persistence.py \
