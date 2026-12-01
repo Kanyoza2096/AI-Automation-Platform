@@ -6,6 +6,7 @@ import pytest
 from services.director.collaboration_attempt_receipts import (
     DirectorAttemptHeld,
     call_with_receipt,
+    _json_fingerprint,
 )
 
 
@@ -125,7 +126,10 @@ def test_dispatching_attempt_is_held_and_never_redispatched():
     key = ("ws-a", "run-a", "recommendation")
     db.receipts[key] = {
         "attempt_id": "run-a:recommendation",
-        "request_fingerprint": "0" * 64,
+        "request_fingerprint": _json_fingerprint({
+            "workspace_id": "ws-a", "run_id": "run-a", "stage_key": "recommendation",
+            "prompt": "prompt", "request_context": {},
+        }),
         "state": "dispatching",
         "result_payload": None,
     }
@@ -147,7 +151,10 @@ def test_unknown_attempt_is_held_even_when_recovery_mode_requests_no_dispatch():
     key = ("ws-a", "run-a", "synthesis")
     db.receipts[key] = {
         "attempt_id": "run-a:synthesis",
-        "request_fingerprint": "0" * 64,
+        "request_fingerprint": _json_fingerprint({
+            "workspace_id": "ws-a", "run_id": "run-a", "stage_key": "synthesis",
+            "prompt": "prompt", "request_context": {},
+        }),
         "state": "outcome_unknown",
         "result_payload": None,
     }
