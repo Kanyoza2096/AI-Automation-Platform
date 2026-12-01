@@ -262,10 +262,13 @@ class WorkspaceResultValidator:
 
     @staticmethod
     def _safe_member_path(name: str) -> str:
-        if not isinstance(name, str) or not name or "\\\\" in name or ":" in name:
+        if (not isinstance(name, str) or not name or "\\" in name or ":" in name):
             raise WorkspaceBundleError("provider_result_path_invalid")
         path = PurePosixPath(name)
-        if path.is_absolute() or str(path) != name or any(part in {"", ".", ".."} for part in path.parts):
+        if (len(name) > 1024 or any(len(part) > 255 for part in path.parts)
+                or any(ord(char) < 32 or ord(char) == 127 for char in name)
+                or path.is_absolute() or str(path) != name
+                or any(part in {"", ".", ".."} for part in path.parts)):
             raise WorkspaceBundleError("provider_result_path_invalid")
         if name.startswith("/") or name.endswith("/"):
             raise WorkspaceBundleError("provider_result_path_invalid")
@@ -328,7 +331,8 @@ class WorkspaceResultValidator:
             manifest = json.loads(manifest_bytes.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise WorkspaceBundleError("provider_result_manifest_invalid") from exc
-        if not isinstance(manifest, dict) or manifest.get("version") != 1:
+        if (not isinstance(manifest, dict) or isinstance(manifest.get("version"), bool)
+                or manifest.get("version") != 1):
             raise WorkspaceBundleError("provider_result_manifest_version_unsupported")
         entries = manifest.get("files")
         if not isinstance(entries, list) or len(entries) != len(files):
@@ -339,6 +343,8 @@ class WorkspaceResultValidator:
             if not isinstance(item, dict):
                 raise WorkspaceBundleError("provider_result_manifest_entry_invalid")
             path = self._safe_member_path(item.get("path"))
+            if path == self.MANIFEST_NAME or TaskWorkspacePackager._excluded(PurePosixPath(path)):
+                raise WorkspaceBundleError("provider_result_path_forbidden")
             size = item.get("size")
             digest = item.get("sha256")
             if (path == self.MANIFEST_NAME or path in expected
