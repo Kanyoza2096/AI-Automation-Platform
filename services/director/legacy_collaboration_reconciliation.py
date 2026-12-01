@@ -41,8 +41,22 @@ async def reconcile_legacy_collaboration_run(
     if not rows:
         raise LookupError("Director collaboration run not found in this workspace")
 
+    def _read_attempt_receipts():
+        return (
+            db.table("director_collaboration_attempt_receipts")
+            .select("attempt_id,workspace_id,run_id,state,result_payload,result_fingerprint,provider_request_id")
+            .eq("run_id", run_id)
+            .eq("workspace_id", workspace_id)
+            .order("started_at")
+            .execute()
+        )
+
+    attempts_result = await db_call(_read_attempt_receipts)
+    attempt_receipts = list(getattr(attempts_result, "data", None) or [])
     run = rows[0]
-    assessment = assess_legacy_collaboration_run(run, workspace_id=workspace_id)
+    assessment = assess_legacy_collaboration_run(
+        run, workspace_id=workspace_id, attempt_receipts=attempt_receipts
+    )
     if assessment.get("classification") in {"terminal_completed", "terminal_partial"}:
         return {
             "run_id": run_id,
@@ -111,7 +125,7 @@ async def reconcile_legacy_collaboration_run(
         "progress_events": progress_events[-250:],
         "reconciliation": {
             "action": "finalize_persisted_result",
-            "source": "durable_attempt_and_synthesis_records",
+            "source": "durable_provider_attempt_receipts_and_synthesis_records",
             "provider_replay": False,
             "execution_authority": "none",
         },
@@ -154,8 +168,11 @@ async def reconcile_legacy_collaboration_run(
     current_rows = list(getattr(current_result, "data", None) or [])
     if current_rows:
         current = current_rows[0]
+        current_attempts_result = await db_call(_read_attempt_receipts)
+        current_attempt_receipts = list(getattr(current_attempts_result, "data", None) or [])
         current_assessment = assess_legacy_collaboration_run(
-            current, workspace_id=workspace_id
+            current, workspace_id=workspace_id,
+            attempt_receipts=current_attempt_receipts,
         )
         if current_assessment.get("classification") in {
             "terminal_completed", "terminal_partial"
