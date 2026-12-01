@@ -264,3 +264,46 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 **Next:** after P0 is evidenced PASSED (or the owner formally changes the gate) and Agent B/C confirm the existing interface seam, add the D-owned test-only collaboration suite: 3-/4-engine ring, bounded follow-ups, evidence-manifest propagation, disagreement filtering, partial/unavailable outputs, workspace denial and advisory-only recommendation. Keep replay/event lookup with B, timeout/recovery with C, P0 restart reconciliation with A, and governance with E.
 
+
+
+## 14. Agent B — Phase 1 audit checkpoint (2026-12-01)
+
+**Task:** KDO-P1-B-001 — Swarm Runtime & Task Lifecycle.  
+**Staging baseline:** bf7d0cd475792367963108fa227f8ba0e660fa5c.  
+**Ownership:** PR #441 merged on 2026-11-30 (ownership/documentation only). This checkpoint is a fresh staging-based, documentation-only Agent B update.  
+**Gate:** Phase 0 remains IN PROGRESS / NOT PASSED; issues #444/#450 remain open. No Phase 1 runtime implementation was started.
+
+### Repository, coordination and CI evidence
+
+- PR #419 is open, non-draft, unmerged and non-mergeable at 44 commits ahead / 88 behind staging. Ten exact worker-wave files were compared by blob SHA and all ten match staging: services/director/orchestration/store.py, worker_loop.py, services/director/api.py, migrations 191–193, and four worker-wave reconciliation/observability/concurrency tests. The durable implementation is already represented on staging; do not merge the diverged branch blindly.
+- Issues #407, #409 and #414 remain open. Their boundaries cover governed worker-loop scope, durable wave admission/claims/replay/recovery, and read-only Mission Control observability. Agent B retains shared runtime/store lifecycle integration.
+- PRs #452 and #455 are merged P0 corrective slices, not proof of authoritative uncertain-dispatch recovery. PR #463 remains draft; its latest inspected Actions job has an empty step list. PR #449 remains draft/non-mergeable at 26 ahead / 45 behind staging. PR #466 merged the OpenRouter gateway-dispatch correction and is included in the current staging deployment.
+- The three Actions workflows associated with PR #466 (Cross-Subsystem Event Lifecycle Tests, Backend GitHub Connector Contract CI, Engineering Vertical Focused Tests) completed with failure and empty job step lists. Job-log retrieval returned BlobNotFound. The latest inspected PR #463 and prior Agent B documentation PR #458 jobs also had empty step lists. This does not establish that checkout or tests ran; no pytest pass or code-test failure is inferred.
+
+### New and reconfirmed source-backed findings
+
+1. **Workspace task restart hydration remains incomplete.** Director._restore_tasks() calls store.list_tasks() without scope arguments; production DirectorStore.list_tasks() defaults to scope_type=platform. The workspace restore test fake accepts **kwargs but ignores the scope filter and returns every row, so it does not exercise the production filter. Authenticated mission routes still pre-check director.tasks.get(task_id) before reaching the canonical MissionRuntimeStore.get_workspace_task() reader. A workspace task absent from the process-local registry after restart can therefore return 404 before the scoped canonical row is consulted. The safe design is request-scoped hydration, not global loading of all tenants into one registry.
+
+2. **Dependency persistence and execution ordering are not one atomic invariant.** Director.add_task_dependency() validates cycles against the in-memory registry, mutates both task objects, then calls save_task() twice sequentially and ignores both boolean acknowledgements. Canonical execute_approved_task() reads scoped prerequisite rows and requires completed/verified before starting, but MissionStateMachine's task.started transition validates assignment and approval only; it does not re-check the dependency graph at the atomic event/task-start claim. This is a read/claim boundary requiring failure-injection and concurrency tests. Advisory spawn_swarm()/execute_agent() do not consume prerequisite statuses; the team must explicitly decide whether advisory analysis may run before dependencies complete. This is not an external-action authority bypass.
+
+3. **Direct advisory-agent execution has a source-derived same-key concurrency race.** The authenticated POST /missions/{mission_id}/orchestration/agents/{agent_id}/execute route calls runtime.execute_agent() directly, outside the durable worker-wave claim path. Two concurrent same-key requests can both load the agent as spawned, then call update_agent_status() with the same :running event identity. MissionStateMachine.commit() returns the current snapshot for a replayed agent.status.changed event (it only rejects replayed task.started), and execute_agent() does not verify unique claim ownership before invoking the adapter. Both requests can therefore reach adapters.invoke(). This is a code-path race, not a reproduced production incident. The direct-agent happy-path test covers one invocation; the worker-loop replay tests cover the separate durable wave-claim path, not concurrent direct execution.
+
+4. **Swarm roster registration is sequential, not batch-atomic.** spawn_swarm() commits one agent.spawned event per selected candidate through spawn_agent(). If a later event fails, earlier agents remain durably registered. A same-request retry can encounter agent_id_already_exists while rebuilding the candidate plan rather than replaying the original roster. Define request-level partial-result/idempotency semantics and add failure-injection tests before implementation.
+
+5. **Worker-wave reconciliation is still not wired into a runtime/API caller.** Current code search finds reconcile_worker_wave only in the store wrapper, documentation and its store test. Mission Control GET routes call read-only assess_stale_worker_waves() and never reconcile or redispatch. Same-key worker-wave replay avoids redispatch but returns results: [], so clients need a documented durable result-read path. Durable admission/per-agent claims protect same-mission waves across processes; the worker-loop lock/semaphore and AdapterRegistry per-engine semaphore are process-local. Render has one instance, so global multi-instance engine capacity is unverified.
+
+### Render evidence
+
+- KDO Render service AI-Automation-Platform remains configured on staging.
+- Latest deploy dep-dc6t0ch42hec73bca1vg is live on commit bf7d0cd475792367963108fa227f8ba0e660fa5c (merged PR #466).
+- Service configuration reports one instance and no health-check path.
+- In the sampled 2026-12-01 05:00–06:25 UTC window, error logs returned one content_semantic_reviewer timeout after 60 seconds; HTTP 500/502/503 logs were empty. CPU samples were about 0.01 CPU and memory about 274–276 MB. HTTP request-count and latency metrics were empty. This is bounded operational evidence, not direct HTTP health, mission execution or worker-wave verification.
+
+### Validation and safety
+
+- Inspected current staging source: services/director/core.py, services/director/stores.py, services/director/api.py, services/director/orchestration/store.py, runtime.py, state_machine.py, worker_loop.py, contracts.py and swarm_planning.py.
+- Inspected test definitions: tests/test_director_mission_graph.py, tests/test_director_mission_runtime.py, tests/test_director_governed_worker_loop.py, tests/test_director_worker_wave_reconciliation_store.py, tests/test_director_worker_wave_concurrency_postgres.py and tests/test_director_worker_wave_observability_api.py.
+- No tests were executed. The GitHub Actions jobs noted above did not expose steps or logs, so their failure is not attributed to code.
+- No runtime code, migrations, production data, secrets, feature flags, service configuration, mission admission, adapter invocation, publishing, restart or deployment changes were made.
+
+**Next:** keep Phase 1 blocked until Agent A provides independently verifiable Phase 0 closure evidence or the project owner formally changes the gate. After the gate, prioritize request-scoped task hydration, atomic dependency persistence/readiness at task-start claim, a durable direct-agent attempt claim, batch-idempotent swarm registration, and the governed worker-wave reconciliation caller. Coordinate recovery with Agent C, durable replay with Agent D, and admission/approval boundaries with Agent E.
