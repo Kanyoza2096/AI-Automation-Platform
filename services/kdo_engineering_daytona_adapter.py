@@ -54,7 +54,7 @@ class DaytonaExecutionAdapter:
     def create_execution(self) -> Any:
         try:
             return self._client().create()
-        except Exception as exc:
+        except Exception:
             raise DaytonaAdapterError("daytona_sandbox_creation_failed") from None
 
     def submit_task(self, sandbox: Any, code: str) -> DaytonaResult:
@@ -64,7 +64,7 @@ class DaytonaExecutionAdapter:
         # not accept shell commands, workspace uploads, secrets, or network policy.
         try:
             response = sandbox.process.code_run(code)
-        except Exception as exc:
+        except Exception:
             raise DaytonaAdapterError("daytona_code_execution_failed_or_unknown") from None
         exit_code = getattr(response, "exit_code", None)
         result = str(getattr(response, "result", "") or "")
@@ -95,7 +95,7 @@ class DaytonaExecutionAdapter:
             close()
         except DaytonaAdapterError:
             raise
-        except Exception as exc:
+        except Exception:
             raise DaytonaAdapterError("daytona_sandbox_cleanup_failed") from None
 
     def get_execution_status(self, sandbox: Any) -> str:
