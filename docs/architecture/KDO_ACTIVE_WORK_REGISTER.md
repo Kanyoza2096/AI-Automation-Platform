@@ -337,4 +337,4 @@ Render deploy dep-dc6t0ch42hec73bca1vg is live on staging commit bf7d0cd47579236
 
 ### Validation/safety
 
-Source and test definitions inspected only; no tests executed. No runtime code, migrations, production data, secrets, flags, deployment, mission admission, adapter invocation, or external publishing was changed or performed. Phase 1 remains blocked by Phase 0.
+No Agent B mission-runtime tests were executed. PR #467 Backend GitHub Connector Contract CI run 46591982050 passed 8 tests in tests/test_github_connector_contracts.py and 4 in tests/test_openrouter_provider.py (12 total); both suites emitted a PytestConfigWarning for unknown config option asyncio_mode. These suites do not validate Phase 1 mission runtime. No runtime code, migrations, production data, secrets, flags, deployment, mission admission, adapter invocation, or external publishing was changed or performed. Phase 1 remains blocked by Phase 0.
