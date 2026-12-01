@@ -486,3 +486,15 @@ The branch now contains a first persistence implementation, still unmerged and u
 5. No runtime loop wiring, feature flag, production migration, DB mutation or deployment has occurred.
 
 The current SQL is a review candidate, not permission to apply it to the live KDO database. The Python store additionally enforces checkpoint version = expected CAS version + 1 and treats missing referenced cycle/checkpoint/assessment rows as persistence-integrity errors.
+
+
+### Live KDO read-only preflight (2026-12-01)
+
+A read-only catalog check against the configured KDO Supabase project `kfgutijhrywnxpsjjacd` confirmed:
+
+- `pgcrypto` is installed in schema `extensions`.
+- `extensions.digest(bytea,text)` is available; `public.digest(bytea,text)` is not.
+- None of the six proposed `director_supervisor_*` relations exists yet, so the candidate names do not collide with current live relations.
+- A read-only SQL digest vector using deliberately reversed input IDs produced the same SHA-256 as the Python contract after C-collated sorting and newline joining.
+
+This validates the extension/schema assumption and one digest test vector only. It does not execute migration 197, validate its DDL/RPC bodies, change the database, or prove the live role grants.
