@@ -124,3 +124,15 @@ def test_malformed_status_type_becomes_unknown():
         "cleanup_confirmed": True,
     }, expected_workspace_sha256=digest)
     assert result.status == "unknown"
+
+
+def test_request_rejects_oversized_workspace_archive():
+    archive = b"x" * 12_000_001
+    with pytest.raises(EngineeringTestProviderError, match="size_limit_exceeded"):
+        EngineeringTestRequest(
+            workspace_archive=archive,
+            workspace_sha256=hashlib.sha256(archive).hexdigest(),
+            test_profile="pytest",
+            timeout_seconds=30,
+            cancellation_event=threading.Event(),
+        )
