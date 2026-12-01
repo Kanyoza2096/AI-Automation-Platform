@@ -82,3 +82,18 @@ Daytona sandbox. Provider-side transfer, extraction path validation, pinned
 runtime selection, resource/network enforcement, cancellation and cleanup
 remain separate unverified gates. Do not treat a successfully packaged archive
 as permission to execute it.
+
+
+## Provider result validation
+
+The workspace module also includes `WorkspaceResultValidator`. It validates
+provider-returned gzip tar archives without extracting them: member paths must
+be safe relative POSIX paths, members must be unique regular files, resource
+limits are enforced, and a version-1 manifest must match every file's size and
+SHA-256. Symlinks, links, special members, secret/config paths, traversal paths,
+and manifest mismatches fail closed.
+
+The validator returns bounded in-memory file evidence only. It does **not**
+write files into the managed workspace, apply patches, approve a task, or mark a
+build successful. A later governed step must compare the returned content with
+the approved task and use the existing checked patch/apply workflow.
