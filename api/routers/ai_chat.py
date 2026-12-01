@@ -421,7 +421,8 @@ async def _retry_structured_stage(gateway, prompt, schema, required_keys, worksp
             recovery_prompt, schema_hint=json.dumps(schema, separators=(',', ':')),
             workspace_id=workspace_id, temperature=0.0, max_tokens=4000,
             required_keys=required_keys, caller="director", response_schema=schema,
-            correlation_id=(f"{correlation_id}:recovery" if correlation_id else None),        )
+            correlation_id=(f"{correlation_id}:recovery" if correlation_id else None),
+        )
         if _structured_payload_is_valid(result, required_keys, schema):
             return result
         logger.warning("Director structured recovery failed for %s: %s", stage,
@@ -818,7 +819,13 @@ async def _run_engine_collaboration(gateway, db, workspace_id, objective, engine
     )
     if not final_result.ok:
         await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_outcome_unknown", {
-            "synthesis_attempt": {"attempt_id": f"{run_id}:final-synthesis", "status": "outcome_unknown"},
+            "synthesis_attempt": {
+                "attempt_id": f"{run_id}:final-synthesis",
+                "status": "outcome_unknown",
+                "gateway_correlation_id": getattr(final_result, "request_id", None),
+                "provider": final_result.provider,
+                "model": final_result.model,
+            },
         })
         raise HTTPException(status_code=503, detail="Director could not synthesize the engine consultations")
     await _persist_collaboration_progress(db, workspace_id, run_id, consultations, "final_synthesis_result_persisted", {
