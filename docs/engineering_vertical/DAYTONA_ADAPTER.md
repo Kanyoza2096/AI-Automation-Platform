@@ -112,6 +112,27 @@ such capabilities fail-closed until verified.
 
 Source checked: https://github.com/daytonaio/daytona (README, accessed 2026-12-01).
 
+
+### Additional official SDK example found
+
+A separate example in the official `daytonaio/helm-charts` repository installs
+`daytona==0.183.*` and demonstrates the following Python surface:
+
+- `DaytonaConfig(api_key=..., api_url=..., target=...)` and `Daytona(config)`;
+- `client.create(CreateSandboxFromImageParams(image=Image.base(...)), timeout=...)`;
+- `sandbox.process.exec(...)` and `sandbox.process.code_run(...)`;
+- `client.delete(sandbox)` for cleanup.
+
+The example is useful corroboration for basic creation, execution and deletion,
+but it is not a vendor guarantee of hard cancellation, execution-status
+reconciliation, archive upload/download, per-sandbox CPU/memory/disk/network
+limits, or a confirmed free-tier entitlement. It also does not establish that
+`0.183.*` is the currently supported hosted SDK version. Do not pin or deploy
+that version as a production provider solely from this example.
+
+Source: https://github.com/daytonaio/helm-charts/blob/e98cc86320495d9483ea9bded441d55b52f7d1a1/scripts/gcs-setup/e2e.sh
+(accessed 2026-12-01).
+
 ## Exact compatibility mapping to the governed worker
 
 Source inspection of the current `staging` worker shows three distinct execution
@@ -158,17 +179,24 @@ independent lifecycle verification before production integration.
 
 ### Remaining host-level integration blocker
 
-The current worker process performs a mandatory Docker CLI/daemon preflight
-before it composes the trusted host and begins polling. Therefore a Daytona-only
-test runner cannot yet make the existing Render worker operate without Docker.
-A future provider rollout needs an explicit host runtime mode and preflight
-contract selected by trusted deployment configuration, while preserving the
-current Docker mode unchanged. Do not bypass or weaken the preflight globally.
+The worker process now supports an explicit host runtime mode. Docker remains
+the default and retains its CLI/daemon preflight. A remote-test deployment may
+skip only that Docker preflight when both trusted configuration gates are set:
+`KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` and
+`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true`. The trusted worker composition must
+also inject a provider implementing `run_tests(request)`; otherwise composition
+fails closed. This is a generic provider seam, not a verified Daytona runtime.
+Do not set these flags on the live worker until a concrete provider has passed
+the lifecycle and isolation gates below.
 
-No Daytona upload/download, cancellation, provider status, hard resource
-enforcement or deletion API has been implemented or assumed. No sandbox has
-been created. The new contract is not wired into `make_containerized_dynamic_quality_executor`
-or the production worker host.
+The provider-neutral remote test contract **is wired** into
+`make_containerized_dynamic_quality_executor`, worker composition and the
+trusted worker host through an injected provider. The Daytona-specific adapter
+is still only a limited code-run prototype: no verified Daytona upload/download,
+cancellation, provider status, hard resource enforcement or deletion lifecycle
+has been implemented. No Daytona sandbox has been created, and no concrete
+Daytona provider is currently constructed or injected by the production host.
+The generic remote mode therefore remains unavailable for live activation.
 
 ### Test coverage
 
