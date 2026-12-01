@@ -144,6 +144,22 @@ Outcome references may point to canonical mission/task IDs and verified result e
 
 An unverified or partial mission result cannot be recorded as a successful organisational outcome.
 
+
+## 3.7 Storage boundary reconciled against existing staging schema
+
+The source review of staging migrations 166, 176, 181 and 157 establishes these constraints:
+
+- `platform_state_snapshots` is a bounded readiness projection. Migration 166 allows platform/workspace keys at the database constraint/RPC level, but the active `PlatformStatePublisher.publish()` intentionally accepts only `platform/platform`. It is not the Director supervisor's tenant memory or checkpoint store.
+- `director_missions` is a mission aggregate with a required strategic-plan foreign key, mission lifecycle statuses/phases, task IDs and a matching append-only event journal. Its event sequence is coupled to mission version. A supervisor cycle is not a mission, so storing cycles in mission rows/events would corrupt domain semantics and create false mission/admission meaning.
+- `director_mission_events` is append-only and uses a mission-specific event schema, sequence and idempotency identity. Do not attach non-mission supervisor observations to it.
+- `director_collaboration_runs` is legacy workspace collaboration state with a separate lifecycle and a finalization immutability guard. It is not a generic supervisory ledger.
+- Existing mission writes use narrow service-role-only RPCs and atomic version/event/task updates. This is a useful security/transaction pattern to evaluate, not a reusable RPC for supervisor state.
+- Platform snapshot notification is emitted after the snapshot CAS commit and is explicitly best-effort; it is not a transactional outbox. Do not claim an existing general-purpose durable outbox has been proven by this audit.
+
+**Resulting storage recommendation:** if implementation is later approved, use a minimal supervisor aggregate/checkpoint pointer plus append-only cycle/transition ledger, with immutable observation/evidence references only where needed for audit/recovery. Avoid a separate persisted row for every read poll if the source cursor and checkpoint can prove what was considered. Quarantine storage should be bounded and governed by explicit retention. The precise normalized table count is a schema-review decision, not fixed by this logical contract.
+
+**Notification is optional for the first implementation.** The authoritative aggregate can be reloaded by scope/version on bounded polling or an existing best-effort revision hint. If reliable push delivery is later required, introduce a transactional outbox in the same commit as the state transition; do not treat the existing event bus or post-commit platform notification as an outbox.
+
 ## 4. Atomicity and versioning
 
 A future write path must commit a logically consistent transition atomically:
@@ -154,7 +170,7 @@ A future write path must commit a logically consistent transition atomically:
 4. Append immutable receipts/transition records.
 5. Persist checkpoint content or its immutable reference.
 6. Advance the aggregate version and cursor vector.
-7. Persist a notification/outbox record in the same transaction.
+7. If reliable push notification is enabled, persist an outbox record in the same transaction. The initial implementation may omit push and rely on canonical aggregate reload/polling.
 
 If any required write fails, the aggregate must not advance. No success-shaped response may be returned after partial persistence.
 
@@ -163,8 +179,8 @@ Required concurrency semantics:
 - A unique idempotency key for each cycle within exact scope.
 - Same key + same request fingerprint returns the prior durable cycle receipt.
 - Same key + different fingerprint returns a conflict; no overwrite.
-- A cycle commit is all-or-nothing for aggregate pointer, checkpoint reference and outbox.
-- Event notification occurs only after the durable transaction commits; the outbox is authoritative for delivery recovery.
+- A cycle commit is all-or-nothing for aggregate pointer, checkpoint reference and required immutable ledger records; an outbox joins that transaction only when reliable push is part of the approved design.
+- If an outbox is used, notification delivery occurs only after the durable transaction commits; the outbox is authoritative for delivery recovery. Without an outbox, notifications are best-effort hints and readers must reload canonical state.
 - Timestamps and cursors advance monotonically; late observations may be retained but cannot roll back a committed cursor.
 
 Do not rely on a process-local lock, in-memory map, queue order, event ID alone or an HTTP 200 response as proof of durable commit.
