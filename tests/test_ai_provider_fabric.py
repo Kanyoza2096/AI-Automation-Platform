@@ -572,6 +572,7 @@ def test_structured_schema_validator_rejects_wrong_nested_types_and_extra_keys()
         },
     }
     assert _structured_schema_error({"items": [{"name": 7}]}, schema) == "$.items[0].name:type_mismatch"
+    assert _structured_schema_error({"items": [{}]}, schema) == "$.items[0]:missing_required"
     assert _structured_schema_error({"items": [{"name": "ok"}], "extra": True}, schema) == "$:unexpected_property"
     assert _structured_schema_error({"items": [{"name": "ok"}]}, schema) is None
 
