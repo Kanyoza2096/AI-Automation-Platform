@@ -1323,9 +1323,9 @@ def create_app(director: Director):
             if not pending:
                 raise HTTPException(404, "Pending engine question not found")
             task_id = str(pending.get("task_id") or "")
-            task = director.tasks.get(task_id)
-            if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-                raise HTTPException(404, "Mission task not found")
+            task = await _load_canonical_workspace_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
             _require_workspace_task_operator(task, request)
             contribution = await runtime.answer_engine_question(
                 mission_id=mission_id,
