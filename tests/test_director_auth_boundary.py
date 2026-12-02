@@ -763,15 +763,11 @@ def test_unsigned_species_service_cannot_approve_workspace_mission_task(monkeypa
 def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assigned_actor(monkeypatch):
     from types import SimpleNamespace
     from services.director import Director, create_app
-    from services.director.models import Task, Sector, Authority, Risk, Status
 
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
     d = Director(supabase_client=None)
-    d.tasks["task-a"] = Task(
-        id="task-a", sector=Sector.CONTENT, description="mission task",
-        capability="self_diagnostic", authority=Authority.AUTO, risk=Risk.LOW,
-        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
-    )
+    # Deliberately leave the process-local task cache empty: both message routes
+    # must use the canonical workspace/mission task reader.
     app = create_app(d)
 
     @app.middleware("http")
