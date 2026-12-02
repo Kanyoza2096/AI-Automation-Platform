@@ -392,3 +392,62 @@ def test_interrupted_collaboration_persistence_uses_schema_supported_running_sta
     assert db.last_update.keys() == {"evidence_summary"}
     assert "status" not in db.last_update
     assert "completed_at" not in db.last_update
+
+def test_content_engine_context_is_workspace_scoped_and_classifies_empty_vs_unavailable():
+    class Query:
+        def __init__(self, db, table):
+            self.db = db
+            self.table = table
+            self.filters = []
+            self.ordering = None
+            self.row_limit = None
+
+        def select(self, *_args):
+            return self
+
+        def eq(self, column, value):
+            self.filters.append((column, value))
+            return self
+
+        def order(self, column, *, desc=False):
+            self.ordering = (column, desc)
+            return self
+
+        def limit(self, value):
+            self.row_limit = value
+            return self
+
+        def execute(self):
+            self.db.calls.append({
+                "table": self.table,
+                "filters": list(self.filters),
+                "ordering": self.ordering,
+                "limit": self.row_limit,
+            })
+            if self.table == "ai_profiles":
+                raise RuntimeError("simulated profile source failure")
+            return SimpleNamespace(data=[])
+
+    class DB:
+        def __init__(self):
+            self.calls = []
+
+        def table(self, name):
+            return Query(self, name)
+
+    db = DB()
+    context = asyncio.run(ai_chat._load_engine_context(db, "workspace-content-a", "content"))
+
+    statuses = context["sources"]["status"]
+    assert statuses["post_history"] == {"status": "empty", "records": 0}
+    assert statuses["ai_profiles"] == {"status": "unavailable", "records": 0}
+    assert context["sources"]["partial"] is True
+    assert context["sources"]["unavailable_tables"] == ["ai_profiles"]
+    assert context["evidence"]["recent_content"] == []
+    assert context["evidence"]["writing_profiles"] == []
+    assert [call["table"] for call in db.calls] == ["post_history", "ai_profiles"]
+    assert all(call["filters"] == [("workspace_id", "workspace-content-a")] for call in db.calls)
+    assert db.calls[0]["ordering"] == ("created_at", True)
+    assert db.calls[1]["ordering"] == ("updated_at", True)
+    assert all(call["limit"] > 0 for call in db.calls)
+
