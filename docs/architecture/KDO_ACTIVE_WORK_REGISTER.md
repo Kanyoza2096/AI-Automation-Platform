@@ -21,8 +21,8 @@
 
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
-| KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, persisted-result recovery and truthful status reporting | Agent A (also coordinating Director) | [Issues #444/#450](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #471](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/471) / [PR #472](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/472) / frontend [PR #174](https://github.com/Kanyoza2096/KDO-Control-plane-/pull/174) | IN PROGRESS — NOT PASSED; backend recovery and frontend controls merged/deployed, 338 backend tests passed; live workspace action and remaining intelligence/evidence checks pending | 2026-12-01 |
-| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) | BLOCKED — Phase 0 gate not passed | 2026-11-29 |
+| KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, persisted-result recovery and truthful status reporting | Agent A (also coordinating Director) | [Issues #444/#450](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #471](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/471) / [PR #472](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/472) / [PR #475](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/475) / frontend [PR #174](https://github.com/Kanyoza2096/KDO-Control-plane-/pull/174) | IN PROGRESS — NOT PASSED; receipt ledger merged/deployed, 361 lifecycle tests passed (4 warnings), but 0 receipts and no eligible post-deploy live run; operator-gated reconciliation/UI parity pending | 2026-12-01
+| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-audit-2026-12-01` / [PR #467](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/467) (draft, docs-only); ownership PR [#441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) merged | BLOCKED — Phase 0 gate not passed | 2026-12-01
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Agent D (ChatGPT) | `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | IN PROGRESS — source audit refreshed; implementation blocked by P0/P1 readiness | 2026-11-30 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
@@ -126,9 +126,9 @@ After Agent A evidences Phase 0 PASSED (or the project owner formally changes th
 
 - **Priority / roadmap phase:** P1 / Phase 1
 - **Owner / agent:** Agent B (ChatGPT), single implementation owner
-- **Created / last updated:** 2026-11-28 / 2026-11-29
+- **Created / last updated:** 2026-11-28 / 2026-12-01
 - **Status:** BLOCKED — Phase 0 gate not passed
-- **Branch / PR:** `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) (draft, unmerged)
+- **Branch / PR:** `agent-b/phase1-audit-2026-12-01` / [PR #467](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/467) (draft, documentation-only); ownership registration [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) merged 2026-11-30.
 - **Objective:** make KDO reliably create, coordinate, track and recover multi-agent missions using the existing Director runtime and canonical task store.
 - **Scope:** canonical mission/task lifecycle; dependency DAG validation and execution ordering; agent assignment/ownership; bounded parallel execution and concurrency; restart persistence/reconciliation; idempotency; native-engine adapter integration; traceable task IDs, owners, statuses, correlation IDs and evidence.
 - **Explicit exclusions:** no AI Brain or Director rebuild; no parallel mutable mission store; no bypass of governance, Action Kernel, KCPG, permissions, approvals, audit or tenant isolation; no production schema/data/runtime activation, feature-flag changes or external publishing without separate authorization.
@@ -165,8 +165,12 @@ After Agent A evidences Phase 0 PASSED (or the project owner formally changes th
 - [x] Trace the scoped canonical workspace-task reader against process-local API prechecks after restart.
 - [x] Compare legacy dependency scheduling with native mission state-machine and worker-wave dispatch behavior.
 - [x] Verify current KDO Render deploy identity, service instance/health-check configuration and bounded post-deploy error logs.
+- [x] Verify PR #479's canonical single-agent task binding, four owner-reported passing workflows and exact Render deployment.
+- [x] Trace remaining process-local task-registry preconditions, direct-agent same-key replay and sequential swarm-roster admission.
+- [x] Read-only query active KDO Supabase counts for workspace missions, worker waves, collaboration runs and attempt receipts.
+- [x] Inspect the current worker/supervisor path and verify the Render worker process is disabled without polling.
 - [ ] Confirm actual runtime feature-flag values; they were not read.
-- [ ] Verify workspace-mission behavior in production; the 2026-11-28 aggregate query returned no workspace task or worker-wave rows.
+- [x] Verify current production aggregate: 0 workspace missions, 0 worker waves, 0 worker-wave agents, 10 collaboration runs (4 completed / 6 partial) and 0 attempt receipts; no live workspace swarm execution or post-deploy receipt candidate is present.
 - [ ] Wait for Phase 0 gate to pass or be formally waived.
 - [ ] Implement the narrow restart-hydration, worker-wave reconciliation and dependency persistence fixes after the gate.
 - [ ] Run focused and regression tests, including disposable-Postgres concurrency tests.
@@ -181,13 +185,13 @@ After Agent A evidences Phase 0 PASSED (or the project owner formally changes th
 6. PR #419 is 44 ahead / 42 behind; the key worker-wave source, migration and test blobs match staging. PR #441 remains draft/unmerged. Phase 0 issue #444 remains open and the Phase 1 task remains blocked.
 
 **Completion evidence**
-- **Commit SHA:** documentation-only branch synchronization/update; see the latest commit on PR #441.
-- **PR URL:** https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441
+- **Commit SHA:** audit refresh `8932e10df627497a4a7704b414e9ac51e70f5c30`; the delivery-log synchronization is a subsequent documentation-only commit in the same PR.
+- **PR URL:** https://github.com/Kanyoza2096/AI-Automation-Platform/pull/467 (draft, documentation-only); ownership PR #441 is merged.
 - **Test commands/results:** no tests executed in this session; relevant test files were inspected.
-- **GitHub status:** the immediately preceding Agent B commit reported Vercel failure; the latest branch head currently reports Vercel pending. No test status was returned; inspect the Vercel target before merge.
-- **Deployment reference:** Render deploy `dep-dc5bcusipgvc73bo5170`, live on staging SHA `ae6b35b07373f074990ee4d9401f57029d301061`; no deploy was triggered by Agent B.
+- **GitHub status:** PR #479 is merged and its owner-recorded four required workflows passed; Agent B did not execute mission-runtime tests in this session. PR #467 remains draft pending shared-document review.
+- **Deployment reference:** Render deploy `dep-dc7b749srm7s73cpfd3g`, live on staging SHA `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70`; no deploy was triggered by Agent B.
 - **Runtime verification:** production migration/RPC metadata and aggregate counts were checked; no production workspace swarm execution was demonstrated.
-- **Remaining risks / follow-up:** Phase 0 gate; workspace task restart hydration; missing worker-wave reconciliation invocation; dependency persistence acknowledgement; runtime feature flags unknown.
+- **Remaining risks / follow-up:** Phase 0 gate; remaining workspace route hydration; direct-agent same-key claim replay; batch swarm admission replay; dependency write/read-claim atomicity; worker-wave reconciliation invocation; global engine capacity and durable supervisor.
 - **Handoff owner / next task:** Agent A to evidence Phase 0; Agent B retains Phase 1 ownership and resumes implementation only after the gate clears.
 
 **Session findings — 2026-11-29 (read-only follow-up)**
@@ -305,3 +309,18 @@ Copy this section for each new task:
 6. On handoff, record partial changes, branch/commit, test state and remaining checklist.
 7. Close only with evidence; retain links to PRs and commits.
 8. Keep this register and `KDO_ENGINEERING_STATE.md` synchronized.
+
+
+### Session findings — 2026-12-01 afternoon (Agent B)
+
+**Current staging:** `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70`. **Current audit PR:** [#467](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/467), draft/docs-only. Ownership PR #441 is merged. Phase 0 remains NOT PASSED.
+
+1. **PR #479 task-context improvement:** the single-agent execute route now reads its task through the canonical workspace/mission-scoped reader and derives objective/inputs from the persisted task payload. The owner-recorded issue #407 update reports all four required workflows passed and the exact merge commit deployed. This does not resolve every restart route: assign, spawn, assessment, worker-wave, recovery-review, task reconciliation, approved task execution and engine-message routes still check `director.tasks` first. The PR #479 AST test does not assert canonical-store hydration for the worker-wave route.
+2. **Direct-agent idempotency risk:** same-key concurrent calls can both read an agent as spawned, then a replayed `agent.status.changed=running` event is treated as a successful snapshot return. `execute_agent()` does not verify unique claim ownership before invoking the adapter. The current direct-agent test covers one happy path, not concurrent same-key requests. Add a durable claim and replay/result contract; bind internal request fingerprints to task/context.
+3. **Batch roster replay risk:** `spawn_swarm()` persists candidates sequentially. Partial failure leaves a durable subset; same-request retry sees existing IDs and fails before event replay. Add request-level idempotency or resumable partial-result semantics.
+4. **Dependency invariant:** the legacy approved executor checks canonical prerequisites before `task.started`, but the check is not atomic with the task-start claim. The state machine does not validate dependencies itself. Dependency writes still ignore two save acknowledgements, and approved tasks remain mutable. Test failure acknowledgements, concurrent edge changes and prerequisite changes between read and claim.
+5. **Worker runtime:** durable same-mission wave admission/claims exist; `reconcile_worker_wave()` still has no runtime/API caller. Adapter semaphores are process-local. The single-agent route registers bounded follow-up specialists but does not execute them; the separate platform recovery event path is not a general workspace supervisor.
+6. **Production evidence:** active KDO Supabase read-only aggregate returned 0 workspace missions, 0 waves/agents, 10 collaboration runs (4 completed, 6 partial) and 0 attempt receipts. Migrations 194–196 are recorded. Render deploy `dep-dc7b749srm7s73cpfd3g` is live on staging; one instance, no health-check path, no error-level logs in the inspected 11:46–13:20 UTC window, and the Engineering Worker logged disabled/waiting without polling.
+7. **Validation/safety:** source and test definitions were inspected; no Agent B tests were executed. No runtime code, migration, production data, flag, service configuration, mission admission, provider call, publishing or deployment was changed. Phase 1 remains blocked by Phase 0.
+
+**Next:** wait for Agent A's post-deploy receipt-bearing live run and operator-gated no-replay reconciliation/UI parity or a formal gate waiver. After that, prioritize the direct-agent durable claim and remaining request-scoped task hydration before broader supervisor and dependency work.
