@@ -56,10 +56,10 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #471 (d1ce37e) added provider-attempt correlation; PR #472 (cfd439f) persists final synthesis and safely finalizes only fully persisted results; both merged and deployed. Backend focused cross-subsystem suite: 338 passed. Frontend PR #174 (c00479c) adds operator-gated recovery controls and is deployed; Phase 154 UI certification and production build passed. Live workspace assessment/finalization has not yet been exercised; ambiguous dispatches remain held and no provider replay is permitted. Issues #444/#450 remain open pending end-to-end evidence. |
+| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #471 (d1ce37e) added provider-attempt correlation; PR #472 (cfd439f) persists final synthesis and operator-gated finalization; PR #475 (8683306) added durable attempt receipts and receipt-verified no-replay reconciliation. PR #475 Cross-Subsystem Event Lifecycle run #912 passed 361 tests (4 warnings); Backend GitHub Connector Contract workflow succeeded. Backend deploy `dep-dc7amsoae00c73avb1e0` is live on `8683306`; frontend PR #174 is deployed. No genuine post-deploy run has produced receipts and completed operator-gated reconciliation/UI consistency verification; all 10 observed runs predate receipt deployment and receipt table was empty. Issues #444/#450 remain open; ambiguous attempts remain held and no provider replay is permitted. |
 | 1 — Swarm Runtime | BLOCKED — Phase 0 gate | PR #441 merged ownership documentation only; Phase 1 runtime acceptance is not established. Agent B's current register retains workspace task hydration, dependency-write acknowledgement/atomicity, worker-wave reconciliation caller and cross-phase message replay gaps. PR #419 remains open/non-mergeable, 44 ahead / 47 behind; its branch must not be merged blindly. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
-| 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
+| 3 — Collaboration | IN PROGRESS (test design) / NOT ESTABLISHED (acceptance); test wiring BLOCKED | Agent D's parent source audit PR #443 is merged; D-002 matrix is refreshed against staging `cbcbbc3`. Legacy run/stage correlation and durable provider-attempt receipts now exist on staging (#471/#472/#475); the current collaboration test file still exercises only a two-engine flow, with no 3-/4-engine ring assertion. P0 remains NOT PASSED pending a genuine post-deploy receipt/reconciliation/UI-consistency trace. Durable mission replay, event lookup, answer-timeout, evidence-backed disagreement and handoff lifecycle tests remain gated by Phase 1 and B/C interface agreement. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
 | 5 — Resource intelligence | NOT ESTABLISHED | Verify measurable/enforced budgets, quotas and safe exhaustion |
 | 6 — Governance/admission | NOT ESTABLISHED | Verify permissions, approvals, audit, revocation and separation of recommendation/admission |
@@ -75,20 +75,21 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| 2026-11-30 | Agent D Phase 3 matrix refresh and branch synchronization | PR #443; staging baseline `9cdd5856ece9564e8353119726d21564242ec405` | Source/test definitions and PR/issue metadata inspected; no tests executed by Agent D; PR #443 CI run `46292637196` job `141439483443` failed with `steps=null`, logs unavailable | Two architecture documents refreshed; Phase 3 remains NOT ESTABLISHED and implementation blocked by P0/P1 |
+| 2026-12-01 | Agent D extended Phase 3 gate/CI recheck | Staging `cbcbbc3`; D-002 PR #481 remains open/draft on a branch based directly on this staging head | PR #481 Backend GitHub Connector Contract CI #3786 passed 8 connector-contract tests and 4 OpenRouter provider tests (one config warning per suite); Agent D ran no collaboration tests. PR #480 Director Swarm Focused Tests #157 and Cross-Subsystem Event Lifecycle #950 fail the new `outcome_unknown` test (1 failure in each); exact transition mismatch is recorded below. | Documentation-only; no D runtime/test implementation; P0 NOT PASSED; Phase 3 test wiring remains blocked |
+| 2026-11-30 | Agent D Phase 3 source audit refresh | PR #443 (merged); staging baseline `9cdd5856` | No tests executed by Agent D; earlier PR check had unavailable job logs | Source audit merged; Phase 3 remains NOT ESTABLISHED |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
 ## 5. Active work snapshot
 
 The active work register is authoritative for ownership. If no owner is recorded there, do not assume a task is unclaimed until checking open PRs/issues and recent commits.
 
-- **KDO-P3-001 — Agent D:** IN PROGRESS for source audit and integration-test planning; PR #443 is documentation-only and synchronized to staging `9cdd5856ece9564e8353119726d21564242ec405`. Phase 3 acceptance remains NOT ESTABLISHED and runtime work is blocked by P0/P1 readiness. See the 2026-11-30 Agent D checkpoint below and the P3 matrix in the Active Work Register.
+- **KDO-P3-001 / KDO-P3-D-002 — Agent D:** parent source audit PR #443 is merged; D-002 matrix is refreshed against staging `cbcbbc3`. Test wiring remains blocked by P0 NOT PASSED. Durable mission test wiring additionally requires Phase 1 readiness and explicit B/C interface agreement. See the current D-002 checkpoint and `KDO_PHASE3_COLLABORATION_REGRESSION_MATRIX.md`.
 
 ## 6. Risks and blockers
 
 | Item | Severity | Evidence | Owner | Next action | Status |
 |---|---|---|---|---|---|
-| Uncertain consultation dispatch / reconciliation | High | Issue #444 remains open; 10 terminal collaboration runs include 6 partial results and idempotent uncertain-dispatch recovery is not evidenced | Agent A | Complete the P0 reconciliation/persistence evidence and close the gate only after review | IN PROGRESS / NOT PASSED |
+| Uncertain consultation dispatch / reconciliation | High | PR #475's durable receipt/reconciliation code and 361-test CI are merged; deploy is live, but all 10 observed runs predate receipt deployment, receipt table had 0 rows, and no operator-gated no-replay finalization/UI consistency trace exists | Agent A | Verify a genuine eligible post-deploy run without creating provider calls for this task; reconcile only persisted receipts, then compare DB/API/UI state | IN PROGRESS / NOT PASSED |
 | Swarm runtime readiness | High | PR #419 is open, 44 ahead / 45 behind and non-mergeable; ten audited worker-wave files match staging. Durable admission/claim/reconciliation schema foundation is already on staging. Production workspace task/wave rows were absent in the 2026-11-28 aggregate snapshot | Agent B | Reuse staging implementation; do not merge PR #419 blindly; keep Phase 1 blocked | Blocked by Phase 0 |
 | Workspace task restart hydration | High | `Director._restore_tasks()` calls `list_tasks()` without scope; production default is `scope_type="platform"`. Runtime-flag-gated approval recovery loads only already-approved workspace tasks. `MissionRuntimeStore.get_workspace_task()` is workspace/mission scoped, but assign/spawn/assessment/worker-wave API routes pre-check `director.tasks` before using canonical reads | Agent B | Replace process-local preconditions with request-scoped canonical reads; never globally preload all tenants | Blocked by Phase 0 |
 | Dependency persistence acknowledgement | High | `add_task_dependency()` mutates both task objects and performs two sequential `save_task()` calls without checking either boolean acknowledgement; the scheduler publishes `task_blocked` after an unchecked save | Agent B | Make edge persistence atomic/fail-closed; add first/second-write failure, rollback and concurrency tests | Blocked by Phase 0 |
@@ -100,7 +101,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 ## 7. Current handoff / next action
 
-**Next action:** Agent A must establish Phase 0 with independently verifiable dispatch reconciliation, restart recovery, outcome persistence and focused test evidence, or obtain a formally approved gate change. Agent B remains blocked and read-only. After the gate, prioritize (1) request-scoped canonical workspace-task hydration using the existing `MissionRuntimeStore.get_workspace_task()` contract, (2) atomic/fail-closed dependency-edge persistence and an explicit dependency-readiness contract for native advisory dispatch, (3) governed worker-wave reconciliation invocation coordinated with Agent C (#446), and (4) explicit cross-process engine-capacity semantics with adapter owners.
+**Next action:** Agent A must establish Phase 0 with the post-deploy receipt/reconciliation/UI-consistency trace or obtain a formally approved gate change. Agent D remains in D-002 test-design mode; after the P0 gate, implement the fake-gateway legacy collaboration tests (3-/4-engine ring, bounded follow-ups, provenance/disagreement, partial outcomes, workspace isolation and advisory-only fields). Keep durable mission replay/event lookup with B and answer-timeout/recovery semantics with C; D must wait for the explicit B/C test seam and Phase 1 readiness before wiring those cases. Agent B's Phase 1 implementation remains blocked by P0. Do not trigger provider work, retries, admission, publishing or Action Kernel actions as part of verification.
 
 **Do not:** start Phase 1 runtime implementation before the Phase 0 gate passes; retry uncertain work automatically; merge the heavily diverged PR #419 blindly; mark a phase complete without evidence; modify production data, schemas, secrets, runtime flags, security settings, publishing schedules or brand status without explicit authorization.
 
@@ -288,3 +289,44 @@ The active work register is authoritative for ownership. If no owner is recorded
 **Read-only live workspace observation (2026-12-01):** Supabase returned 10 collaboration runs for workspace ws-e6eb6528d5b9: 4 completed, 6 partial and 0 running. No current run is eligible for restart finalization, so no reconciliation mutation was attempted and no new LLM test run was created. The UI/API interaction remains pending owner verification.
 
 **Gate decision:** Phase 0 remains IN PROGRESS / NOT PASSED pending live workspace assessment/finalization verification and the remaining intelligence/evidence-status checks.
+
+## 14. Agent D — Phase 3 D-002 checkpoint (2026-12-01)
+
+**Task:** KDO-P3-001 / D-002 issue #459  
+**Current staging:** `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70`  
+**Branch:** `agent-d/phase3-collaboration-regression-matrix-current-20261201` / [PR #481](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/481) (created from current staging)  
+**Status:** Source-backed matrix refreshed; test wiring BLOCKED; Phase 3 acceptance NOT ESTABLISHED.
+
+### Current source evidence
+
+- Legacy Director collaboration now propagates deterministic run/stage correlation IDs into the AI gateway and wraps consultation, follow-up, comparison, recommendation, synthesis and structured-recovery attempts with the durable receipt helper.
+- Provider request IDs are stored separately from Director attempt IDs. The recovery assessor checks workspace/run/stage receipt identity and provider request ID; missing, unknown, malformed, mismatched and cross-workspace receipts remain held with no replay authority.
+- PR #475 is merged and deployed. Its Cross-Subsystem Event Lifecycle workflow passed 361 tests with 4 warnings; Backend GitHub Connector Contract CI also succeeded. These are Agent A/P0 tests, not Agent D execution.
+- P0 remains NOT PASSED. The 10 observed legacy runs predate receipt deployment; the receipt table had 0 rows; no genuine post-deploy operator-gated no-replay reconciliation has been matched to the Director UI/read model.
+- The current `tests/test_ai_engine_collaboration.py` still has no 3-/4-engine ring integration test. Durable mission replay, answer-timeout, event lookup, evidence-backed disagreement and handoff lifecycle remain shared B/C work.
+
+### Ownership and safety
+
+- Agent A owns P0 provider/reconciliation and restart evidence; Agent B owns shared mission runtime/store/event identity/replay; Agent C owns timeout/unknown-outcome and recovery classifications; Agent E owns admission, actor provenance and approval policy; Agent D owns collaboration-flow integration tests.
+- No provider call/replay, production DB mutation, migration, deployment, flag change, secret access, mission admission, Action Kernel call, publishing action or shared runtime edit was performed.
+- Agent D executed no tests in this checkpoint. The documentation refresh is not a test pass or Phase 3 acceptance.
+
+
+## 15. Agent D — extended Phase 3 gate and interface recheck (2026-12-01)
+
+**Verified staging:** `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70` (staging compares identical to itself).  
+**D-002 branch / PR:** `agent-d/phase3-collaboration-regression-matrix-current-20261201` / [PR #481](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/481), based directly on staging `cbcbbc3ae2a4c7dc1708772be27144f0a9ae9a70`, open/draft/mergeable.  
+**D-owned CI evidence:** Backend GitHub Connector Contract CI run #3786 succeeded: `tests/test_github_connector_contracts.py` 8 passed and `tests/test_openrouter_provider.py` 4 passed; each suite emitted one `asyncio_mode` configuration warning. This is not a Phase 3 collaboration test run. No D test suite was executed.
+
+### Cross-agent boundary evidence
+
+- **Agent A / P0:** PRs #471/#472/#475 are merged and their focused CI passed, but issues #444/#450 remain open. The latest recorded read-only live check found 10 historical collaboration runs, zero attempt receipts and no eligible post-deploy run. A genuine post-deploy receipt chain, operator-gated no-provider-replay reconciliation and DB/API/UI terminal-state consistency remain unverified. Do not create a provider run to manufacture evidence.
+- **Agent B / P1:** PR #441 confirms B's ownership of shared mission runtime/state-machine/store, event identity/replay and worker-wave mechanics. PR #480 is open and changes those B-owned files. Its Director Swarm Focused Tests run #157 failed 1 test (4 passed, 9 deselected); Cross-Subsystem Event Lifecycle run #950 failed 1 test (361 passed, 4 warnings). Both failures are `test_outcome_unknown_agent_blocks_mission_completion_and_cancellation_closes_it`: the fixture attempts `spawned -> outcome_unknown`, while the current transition map allows `outcome_unknown` only from `running`. The production-DB read-only contract and worker-wave PostgreSQL concurrency jobs passed. D posted this evidence on PR #480 and did not edit B-owned code. This is a failed test assertion, not a runner-provisioning failure.
+- **Agent C / P4:** PR #454 is merged and provides the isolated, version-bound, read-only mission-health projection. It does not define message-answer timeout/replay semantics. The D request for the exact classification when a recipient adapter may have run but the answer/evidence event was not durably acknowledged has no Agent C-authored answer-specific contract in the inspected records. Agent E's governance note requires such an outcome to remain uncertain and held; it does not replace C's detailed recovery classification or B's persistence contract.
+- **Agent E / P6:** admission, actor provenance, approval expiry/revocation and Action Kernel policy remain E-owned. D does not alter these boundaries.
+
+### D-002 decision
+
+The next D-owned implementation candidate remains the fake-gateway-only legacy collaboration suite: 3-/4-engine consultation order, one-pass follow-up ring bounds, source-manifest/correlation propagation, evidence-backed disagreement filtering, partial/unavailable outcomes, workspace isolation and advisory-only response fields. It does not require a new bus, store, adapter registry or runtime. However, issue #459 explicitly keeps test wiring gated by P0/P1; P0 is still NOT PASSED and P1 remains blocked. Durable mission replay, event lookup, answer-timeout, disagreement-transition and handoff tests additionally require B/C interface agreement. **No runtime or test implementation was started in this session.**
+
+**Changes in this checkpoint:** documentation only (Active Work Register and Engineering State); no D tests executed; no production/provider dispatch, replay, mission admission, Action Kernel, approval, DB/schema, secret, flag, deployment or publishing action performed. Phase 3 remains NOT ESTABLISHED.
