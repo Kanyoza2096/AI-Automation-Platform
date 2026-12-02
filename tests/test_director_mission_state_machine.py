@@ -469,3 +469,42 @@ def test_mission_cannot_complete_with_live_agents_and_cancellation_closes_them()
     assert cancelled.status == "cancelled"
     assert cancelled.state_snapshot["agents"]["agent-live"]["status"] == "terminated"
     assert "Mission cancelled" in cancelled.state_snapshot["agents"]["agent-live"]["reason"]
+
+
+def test_outcome_unknown_agent_blocks_mission_completion_and_cancellation_closes_it():
+    machine = MissionStateMachine()
+    initial = _snapshot()
+    initial_state = dict(initial.state_snapshot)
+    initial_state["task_status"] = {"task-a": "verified"}
+    current = MissionRuntimeSnapshot(
+        mission_id=initial.mission_id,
+        scope_type=initial.scope_type,
+        workspace_id=initial.workspace_id,
+        version=initial.version,
+        status=initial.status,
+        phase=initial.phase,
+        task_ids=initial.task_ids,
+        state_snapshot=initial_state,
+    )
+    current = _advance(machine, current, _command(
+        "agent.spawned", task_id="task-a",
+        payload={
+            "agent_id": "agent-uncertain", "task_id": "task-a",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze", "role": "Researcher",
+            "estimated_tokens": 100,
+        },
+    ))
+    current = _advance(machine, current, _command(
+        "agent.status.changed", task_id="task-a",
+        payload={"agent_id": "agent-uncertain", "status": "outcome_unknown",
+                 "reason": "adapter outcome not confirmed"},
+    ))
+    with pytest.raises(MissionTransitionRejected, match="mission_has_active_agents"):
+        machine.prepare(current, _command("mission.completed"))
+    cancelled = _advance(machine, current, _command(
+        "mission.cancelled", actor_type="operator", actor_id="operator-1",
+        payload={"reason": "Operator cancelled uncertain work"},
+    ))
+    assert cancelled.status == "cancelled"
+    assert cancelled.state_snapshot["agents"]["agent-uncertain"]["status"] == "terminated"
