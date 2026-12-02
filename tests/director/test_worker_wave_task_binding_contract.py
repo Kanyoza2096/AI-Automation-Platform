@@ -131,6 +131,7 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
             "assess_and_spawn_mission_swarm",
             "run_mission_worker_wave",
             "ask_mission_engine",
+            "answer_mission_engine",
         }
         routes = {
             node.name: node for node in ast.walk(self.tree)
