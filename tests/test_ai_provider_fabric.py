@@ -576,6 +576,25 @@ def test_structured_schema_validator_rejects_wrong_nested_types_and_extra_keys()
     assert _structured_schema_error({"items": [{"name": "ok"}]}, schema) is None
 
 
+def test_structured_schema_validator_fails_closed_on_unknown_keywords():
+    from ai.gateway import _structured_schema_error
+
+    schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "dependentRequired": {"name": ["id"]},
+    }
+    assert _structured_schema_error({"name": "example"}, schema) == "unsupported_schema_keyword"
+
+    annotation_schema = {
+        "title": "Example",
+        "description": "A supported annotation.",
+        "type": "object",
+        "properties": {"name": {"type": "string", "description": "Display name"}},
+    }
+    assert _structured_schema_error({"name": "example"}, annotation_schema) is None
+
+
 def test_structured_gateway_skips_provider_with_invalid_article_shape(monkeypatch):
     from ai.gateway import LLMGateway
     from services.ai_provider import AIReceipt
