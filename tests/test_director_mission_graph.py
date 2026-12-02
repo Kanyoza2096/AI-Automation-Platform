@@ -28,6 +28,136 @@ async def test_mission_dependency_is_persisted_and_graph_exposes_edge():
 
 
 @pytest.mark.asyncio
+async def test_dependency_write_failure_fails_closed_and_restores_memory():
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+    dependent, prerequisite = _task("dependent"), _task("prerequisite")
+
+    class FailingStore:
+        def __init__(self, fail_on):
+            self.fail_on = fail_on
+            self.calls = 0
+            self.rows = {}
+
+        async def save_task(self, task):
+            self.calls += 1
+            if self.calls == self.fail_on:
+                return False
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    store = FailingStore(fail_on=1)
+    director.store = store
+    director.tasks = {dependent.id: dependent, prerequisite.id: prerequisite}
+
+    with pytest.raises(RuntimeError, match="dependency_persistence_unconfirmed"):
+        await director.add_task_dependency("dependent", "prerequisite")
+
+    assert dependent.depends_on == []
+    assert dependent.mission_id is None
+    assert prerequisite.mission_id is None
+    assert store.rows["dependent"]["depends_on"] == []
+    assert store.rows["dependent"]["mission_id"] is None
+    assert store.rows["prerequisite"]["mission_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_second_dependency_write_failure_compensates_persisted_pair():
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+    dependent, prerequisite = _task("dependent"), _task("prerequisite")
+
+    class FailingSecondWriteStore:
+        def __init__(self):
+            self.calls = 0
+            self.rows = {}
+
+        async def save_task(self, task):
+            self.calls += 1
+            if self.calls == 2:
+                return False
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    store = FailingSecondWriteStore()
+    director.store = store
+    director.tasks = {dependent.id: dependent, prerequisite.id: prerequisite}
+
+    with pytest.raises(RuntimeError, match="dependency_persistence_unconfirmed:prerequisite_task"):
+        await director.add_task_dependency("dependent", "prerequisite")
+
+    assert dependent.depends_on == []
+    assert dependent.mission_id is None
+    assert prerequisite.mission_id is None
+    assert store.rows["dependent"]["depends_on"] == []
+    assert store.rows["dependent"]["mission_id"] is None
+    assert store.rows["prerequisite"]["mission_id"] is None
+
+
+
+@pytest.mark.asyncio
+async def test_dependency_write_exception_is_compensated_and_reported():
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+    dependent, prerequisite = _task("dependent"), _task("prerequisite")
+
+    class RaisingSecondWriteStore:
+        def __init__(self):
+            self.calls = 0
+            self.rows = {}
+
+        async def save_task(self, task):
+            self.calls += 1
+            if self.calls == 2:
+                raise TimeoutError("write acknowledgement lost")
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    store = RaisingSecondWriteStore()
+    director.store = store
+    director.tasks = {dependent.id: dependent, prerequisite.id: prerequisite}
+
+    with pytest.raises(RuntimeError, match="dependency_persistence_unconfirmed:prerequisite_task"):
+        await director.add_task_dependency("dependent", "prerequisite")
+
+    assert dependent.depends_on == []
+    assert dependent.mission_id is None
+    assert prerequisite.mission_id is None
+    assert store.rows["dependent"]["depends_on"] == []
+    assert store.rows["prerequisite"]["mission_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_scheduler_does_not_publish_blocked_when_persistence_is_unconfirmed(monkeypatch):
+    director = Director(supabase_client=None)
+    prerequisite = _task("failed-prerequisite", Status.FAILED)
+    dependent = _task("dependent")
+    dependent.depends_on = [prerequisite.id]
+    director.tasks = {prerequisite.id: prerequisite, dependent.id: dependent}
+    published = []
+
+    class RejectingStore:
+        async def save_task(self, task):
+            return False
+
+    director.store = RejectingStore()
+    monkeypatch.setattr("services.director.core._publish_event", lambda *args, **kwargs: published.append(args))
+
+    await director._execute_due_async()
+
+    assert dependent.status == Status.PLANNED
+    assert dependent.error is None
+    assert dependent.result is None
+    assert published == []
+
+
+@pytest.mark.asyncio
 async def test_workspace_ownership_survives_task_persistence_and_restore():
     director = Director(supabase_client=None)
     from dataclasses import asdict
@@ -78,6 +208,38 @@ async def test_mission_dependency_rejects_cycles_and_self_edges():
         await director.add_task_dependency("a", "c")
     with pytest.raises(ValueError, match="itself"):
         await director.add_task_dependency("a", "a")
+
+
+
+@pytest.mark.asyncio
+async def test_concurrent_opposite_dependency_edges_cannot_create_cycle():
+    import asyncio
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+
+    class YieldingStore:
+        def __init__(self):
+            self.rows = {}
+
+        async def save_task(self, task):
+            await asyncio.sleep(0)
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    director.store = YieldingStore()
+    director.tasks = {"a": _task("a"), "b": _task("b")}
+    results = await asyncio.gather(
+        director.add_task_dependency("a", "b"),
+        director.add_task_dependency("b", "a"),
+        return_exceptions=True,
+    )
+
+    assert sum(isinstance(item, dict) and item.get("changed") for item in results) == 1
+    assert sum(isinstance(item, ValueError) and "cycle" in str(item) for item in results) == 1
+    graph = director.mission_graph()
+    assert len(graph["edges"]) == 1
 
 
 @pytest.mark.asyncio

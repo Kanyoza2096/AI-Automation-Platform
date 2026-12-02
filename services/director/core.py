@@ -461,6 +461,7 @@ class Director:
         self._execution_semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_EXECUTIONS)
         self._executing: set = set()
         self._lock = asyncio.Lock()
+        self._dependency_lock = asyncio.Lock()
 
         self.observers: Dict[str, FunctionObserver] = {}
         self.engine_discovery_report: dict = {
@@ -1749,38 +1750,78 @@ class Director:
     async def add_task_dependency(self, task_id: str, dependency_id: str) -> dict:
         if task_id == dependency_id:
             raise ValueError("a task cannot depend on itself")
-        task = self.tasks.get(task_id)
-        dependency = self.tasks.get(dependency_id)
-        if task is None or dependency is None:
-            raise KeyError("task and dependency must both exist")
-        if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
-            raise ValueError("dependencies can only be changed before execution")
-        if dependency_id in (getattr(task, "depends_on", []) or []):
-            return {"task_id": task_id, "depends_on": list(task.depends_on), "changed": False}
-        task_mission = getattr(task, "mission_id", None)
-        dependency_mission = getattr(dependency, "mission_id", None)
-        if task_mission and dependency_mission and task_mission != dependency_mission:
-            raise ValueError("tasks already belong to different missions")
+        # Validate the graph only while holding the same lock used for writes;
+        # otherwise two concurrent opposite edges can both pass cycle checks.
+        async with self._dependency_lock:
+            task = self.tasks.get(task_id)
+            dependency = self.tasks.get(dependency_id)
+            if task is None or dependency is None:
+                raise KeyError("task and dependency must both exist")
+            if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
+                raise ValueError("dependencies can only be changed before execution")
+            if dependency_id in (getattr(task, "depends_on", []) or []):
+                return {"task_id": task_id, "depends_on": list(task.depends_on), "changed": False}
+            task_mission = getattr(task, "mission_id", None)
+            dependency_mission = getattr(dependency, "mission_id", None)
+            if task_mission and dependency_mission and task_mission != dependency_mission:
+                raise ValueError("tasks already belong to different missions")
 
-        stack, visited = [dependency_id], set()
-        while stack:
-            current = stack.pop()
-            if current == task_id:
-                raise ValueError("dependency would create a cycle")
-            if current in visited:
-                continue
-            visited.add(current)
-            current_task = self.tasks.get(current)
-            if current_task is not None:
-                stack.extend(getattr(current_task, "depends_on", []) or [])
-        task.depends_on.append(dependency_id)
-        if task.mission_id is None:
-            task.mission_id = dependency.mission_id or f"mission_{uuid.uuid4().hex[:12]}"
-        if dependency.mission_id is None:
-            dependency.mission_id = task.mission_id
-        await self.store.save_task(task)
-        await self.store.save_task(dependency)
-        return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
+            stack, visited = [dependency_id], set()
+            while stack:
+                current = stack.pop()
+                if current == task_id:
+                    raise ValueError("dependency would create a cycle")
+                if current in visited:
+                    continue
+                visited.add(current)
+                current_task = self.tasks.get(current)
+                if current_task is not None:
+                    stack.extend(getattr(current_task, "depends_on", []) or [])
+
+            original_task_dependencies = list(task.depends_on or [])
+            original_task_mission = task.mission_id
+            original_dependency_mission = dependency.mission_id
+            task.depends_on.append(dependency_id)
+            if task.mission_id is None:
+                task.mission_id = dependency.mission_id or f"mission_{uuid.uuid4().hex[:12]}"
+            if dependency.mission_id is None:
+                dependency.mission_id = task.mission_id
+
+            async def restore_memory() -> None:
+                task.depends_on = original_task_dependencies
+                task.mission_id = original_task_mission
+                dependency.mission_id = original_dependency_mission
+
+            async def compensate_original_pair() -> None:
+                # A failed acknowledgement/exception can occur after a remote
+                # write committed. Restore both original records best-effort.
+                await restore_memory()
+                try:
+                    restored_task = await self.store.save_task(task)
+                    restored_dependency = await self.store.save_task(dependency)
+                except Exception as exc:
+                    raise RuntimeError("dependency_persistence_uncertain:compensation_unconfirmed") from exc
+                if restored_task is not True or restored_dependency is not True:
+                    raise RuntimeError("dependency_persistence_uncertain:compensation_unconfirmed")
+
+            try:
+                first_saved = await self.store.save_task(task)
+            except Exception as exc:
+                await compensate_original_pair()
+                raise RuntimeError("dependency_persistence_unconfirmed:dependent_task") from exc
+            if first_saved is not True:
+                await compensate_original_pair()
+                raise RuntimeError("dependency_persistence_unconfirmed:dependent_task")
+
+            try:
+                second_saved = await self.store.save_task(dependency)
+            except Exception as exc:
+                await compensate_original_pair()
+                raise RuntimeError("dependency_persistence_unconfirmed:prerequisite_task") from exc
+            if second_saved is not True:
+                await compensate_original_pair()
+                raise RuntimeError("dependency_persistence_unconfirmed:prerequisite_task")
+            return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
 
     async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or not 1 <= max_age_seconds <= 86400:
@@ -2051,10 +2092,18 @@ class Director:
                 if dep_task is not None and dep_task.status in terminal_unsuccessful
             ]
             if missing or failed:
+                previous_status, previous_error, previous_result = task.status, task.error, task.result
                 task.status = Status.BLOCKED
                 task.error = "mission_dependency_unavailable:" + ",".join(missing + failed)
                 task.result = {"status": "blocked", "missing_dependencies": missing, "unsuccessful_dependencies": failed}
-                await self.store.save_task(task)
+                try:
+                    persisted = await self.store.save_task(task)
+                except Exception:
+                    persisted = False
+                if persisted is not True:
+                    task.status, task.error, task.result = previous_status, previous_error, previous_result
+                    log.error("Director dependency block state was not persisted; task remains eligible for reconciliation: %s", tid)
+                    continue
                 _publish_event("task_blocked", {"task_id": tid, "dependencies": missing + failed})
                 continue
             if all(dep_task.status in successful for dep_task in dependency_tasks):

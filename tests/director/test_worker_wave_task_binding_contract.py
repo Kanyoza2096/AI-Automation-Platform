@@ -124,5 +124,55 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
 
 
 
+    def test_swarm_routes_use_canonical_workspace_task_reader_not_process_cache(self):
+        expected = {
+            "assign_mission_task",
+            "spawn_mission_swarm",
+            "assess_and_spawn_mission_swarm",
+            "run_mission_worker_wave",
+            "ask_mission_engine",
+            "answer_mission_engine",
+        }
+        routes = {
+            node.name: node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        for name in expected:
+            with self.subTest(route=name):
+                route = routes[name]
+                canonical_calls = [
+                    node for node in ast.walk(route)
+                    if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "_load_canonical_workspace_task"
+                ]
+                self.assertGreaterEqual(len(canonical_calls), 1)
+                process_cache_reads = [
+                    node for node in ast.walk(route)
+                    if isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "director"
+                    and node.value.attr == "tasks"
+                ]
+                self.assertEqual(process_cache_reads, [])
+
+    def test_canonical_workspace_task_helper_enforces_scoped_store_contract(self):
+        helper = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_load_canonical_workspace_task"
+        )
+        calls = [
+            node for node in ast.walk(helper)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get_workspace_task"
+        ]
+        self.assertEqual(len(calls), 1)
+        kwargs = {item.arg: item.value for item in calls[0].keywords}
+        self.assertEqual(set(kwargs), {"task_id", "workspace_id", "mission_id"})
+
+
 if __name__ == "__main__":
     unittest.main()
