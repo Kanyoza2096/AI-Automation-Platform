@@ -388,12 +388,20 @@ def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path:
     if not isinstance(schema, dict):
         return "schema_not_object"
 
-    unsupported = {
-        "$ref", "oneOf", "anyOf", "allOf", "not", "if", "then", "else",
-        "patternProperties", "propertyNames", "contains", "prefixItems",
-        "uniqueItems", "minProperties", "maxProperties", "multipleOf", "format",
+    supported = {
+        "type", "nullable", "enum", "const", "required", "properties",
+        "additionalProperties", "items", "minItems", "maxItems",
+        "minLength", "maxLength", "pattern", "minimum", "maximum",
+        "exclusiveMinimum", "exclusiveMaximum",
     }
-    if unsupported.intersection(schema):
+    annotations = {
+        "$schema", "$id", "$anchor", "$comment",
+        "title", "description", "default", "examples", "deprecated",
+        "readOnly", "writeOnly",
+    }
+    # Reject both known unsupported validation keywords and any future/unknown
+    # keyword: silently ignoring a constraint would falsely claim validation.
+    if set(schema).difference(supported | annotations):
         return "unsupported_schema_keyword"
 
     if schema.get("nullable") is True and value is None:
