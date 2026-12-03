@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections import deque
 from pathlib import Path
+import tempfile
 import os, re, shutil, subprocess, time, uuid, threading
 from typing import Callable, Sequence, Mapping, Any
 
@@ -288,6 +289,248 @@ class DockerWorkspaceRunner:
             stop_watchdog.set()
             if watchdog is not None:
                 watchdog.join(timeout=11)
+
+
+    def _verify_container_removed(self, container_name: str) -> bool:
+        """Independently confirm the Docker daemon no longer knows this container."""
+        try:
+            result = self.process_runner(
+                [self.docker_binary, "inspect", container_name],
+                cwd=str(self.workspace_root),
+                env=docker_cli_environment(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                timeout=10,
+                shell=False,
+                close_fds=True,
+            )
+        except Exception as exc:
+            raise ContainerWorkerError("container_cleanup_unverified") from exc
+        if getattr(result, "returncode", 0) == 0:
+            return False
+        stderr = str(getattr(result, "stderr", "") or "").lower()
+        return any(token in stderr for token in ("no such object", "no such container", "not found"))
+
+    def _remove_and_verify_patch_container(self, container_name: str) -> None:
+        self._remove_timed_out_container(container_name)
+        if not self._verify_container_removed(container_name):
+            raise ContainerWorkerError("container_cleanup_unverified")
+
+    def apply_patch(
+        self,
+        workspace: str | Path,
+        patch_text: str,
+        *,
+        cancellation_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Apply a unified diff only inside the restricted, digest-pinned Docker container.
+
+        The diff is staged into a short-lived host tempfile mounted read-only.
+        The task worktree is the sole writable bind mount. A static shell script
+        runs git apply --check followed by git apply; no model text is interpolated
+        into a command or executed by the host.
+        """
+        if not isinstance(patch_text, str) or not patch_text.strip():
+            raise ContainerWorkerError("patch_text_required")
+        if "\x00" in patch_text:
+            raise ContainerWorkerError("patch_text_nul_byte_rejected")
+        if len(patch_text.encode("utf-8")) > 2_000_000:
+            raise ContainerWorkerError("patch_text_too_large")
+        if cancellation_event is not None and not isinstance(cancellation_event, threading.Event):
+            raise ContainerWorkerError("cancellation_event_invalid")
+
+        cwd = self._workspace(workspace)
+        if any(ch in str(cwd) for ch in (",", "\\")):
+            raise ContainerWorkerError("workspace_path_not_mount_safe")
+        if cancellation_event is not None and cancellation_event.is_set():
+            return {
+                "status": "cancelled",
+                "exit_code": None,
+                "execution_started": False,
+                "workspace_mutation": "not_started",
+                "authoritative": True,
+                "container_cleanup": "not_required",
+            }
+        if self.process_runner is subprocess.run and not Path(self.docker_binary).is_absolute() and shutil.which(self.docker_binary) is None:
+            raise ContainerWorkerError("docker_runtime_unavailable")
+
+        container_name = "kdo-engineering-patch-" + uuid.uuid4().hex
+        command_script = (
+            "git apply --check --whitespace=error /tmp/kdo-worker.patch "
+            "&& git apply --whitespace=error /tmp/kdo-worker.patch"
+        )
+        start = time.monotonic()
+        cleanup_lock = threading.Lock()
+        cleanup_done = threading.Event()
+        cleanup_error: list[BaseException] = []
+
+        def cleanup_once() -> None:
+            with cleanup_lock:
+                if cleanup_done.is_set():
+                    if cleanup_error:
+                        raise ContainerWorkerError("container_timeout_cleanup_failed") from cleanup_error[0]
+                    return
+                try:
+                    self._remove_and_verify_patch_container(container_name)
+                except BaseException as exc:
+                    cleanup_error.append(exc)
+                    cleanup_done.set()
+                    raise
+                cleanup_done.set()
+
+        stop_watchdog = threading.Event()
+        watchdog = None
+        with tempfile.TemporaryDirectory(prefix="kdo-patch-") as temp_dir:
+            patch_file = Path(temp_dir) / "patch.diff"
+            patch_file.write_text(patch_text, encoding="utf-8", newline="")
+            try:
+                patch_file.chmod(0o400)
+            except OSError as exc:
+                raise ContainerWorkerError("patch_tempfile_permissions_failed") from exc
+            mount_source = str(patch_file.resolve())
+            if any(ch in mount_source for ch in (",", "\\")):
+                raise ContainerWorkerError("patch_tempfile_path_not_mount_safe")
+            cmd = [
+                self.docker_binary, "run", "--rm", "--name", container_name,
+                "--network", "none", "--read-only",
+                "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--init",
+                "--ipc", "private", "--log-driver", "local",
+                "--log-opt", "max-size=10m", "--log-opt", "max-file=1",
+                "--pids-limit", str(self.pids_limit), "--memory", self.memory_limit,
+                "--memory-swap", self.memory_limit, "--cpus", self.cpu_limit,
+                "--ulimit", "nofile=1024:1024", "--shm-size", "64m",
+                "--user", "65532:65532",
+                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=128m",
+                "--mount", f"type=bind,src={cwd},dst=/workspace,rw",
+                "--mount", f"type=bind,src={mount_source},dst=/tmp/kdo-worker.patch,readonly",
+                "--workdir", "/workspace", "--env", "CI=1", "--env", "HOME=/tmp",
+                "--entrypoint", "/bin/sh", self.image, "-eu", "-c", command_script,
+            ]
+            if cancellation_event is not None:
+                def watch_cancellation() -> None:
+                    while not stop_watchdog.wait(0.05):
+                        if cancellation_event.is_set():
+                            try:
+                                cleanup_once()
+                            except BaseException:
+                                return
+                            return
+                watchdog = threading.Thread(
+                    target=watch_cancellation,
+                    name="kdo-patch-cancellation",
+                    daemon=True,
+                )
+                watchdog.start()
+            try:
+                run_kwargs = dict(
+                    cwd=str(self.workspace_root),
+                    env=docker_cli_environment(),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    errors="replace",
+                    timeout=self.timeout_seconds,
+                    shell=False,
+                    close_fds=True,
+                )
+                if self.process_runner is subprocess.run:
+                    proc = _bounded_subprocess_run(
+                        cmd, output_limit=self.max_output_chars, **run_kwargs
+                    )
+                else:
+                    proc = self.process_runner(cmd, **run_kwargs)
+
+                stop_watchdog.set()
+                if watchdog is not None:
+                    watchdog.join(timeout=11)
+                    if watchdog.is_alive():
+                        raise ContainerWorkerError("container_cancellation_cleanup_timeout")
+                if cleanup_error:
+                    raise ContainerWorkerError("container_timeout_cleanup_failed") from cleanup_error[0]
+
+                if cleanup_done.is_set():
+                    return {
+                        "status": "outcome_unknown",
+                        "exit_code": getattr(proc, "returncode", None),
+                        "duration_seconds": time.monotonic() - start,
+                        "stdout": str(getattr(proc, "stdout", "") or "")[-self.max_output_chars:],
+                        "stderr": str(getattr(proc, "stderr", "") or "")[-self.max_output_chars:],
+                        "execution_started": True,
+                        "workspace_mutation": "unknown",
+                        "authoritative": False,
+                        "container_cleanup": "confirmed",
+                        "sandbox": "docker_network_none_readonly_rootfs",
+                    }
+
+                if not self._verify_container_removed(container_name):
+                    cleanup_once()
+                    if cleanup_error:
+                        raise ContainerWorkerError("container_cleanup_unverified") from cleanup_error[0]
+
+                if cancellation_event is not None and cancellation_event.is_set():
+                    return {
+                        "status": "outcome_unknown",
+                        "exit_code": getattr(proc, "returncode", None),
+                        "duration_seconds": time.monotonic() - start,
+                        "stdout": str(getattr(proc, "stdout", "") or "")[-self.max_output_chars:],
+                        "stderr": str(getattr(proc, "stderr", "") or "")[-self.max_output_chars:],
+                        "execution_started": True,
+                        "workspace_mutation": "unknown",
+                        "authoritative": False,
+                        "container_cleanup": "confirmed",
+                        "sandbox": "docker_network_none_readonly_rootfs",
+                    }
+
+                code = getattr(proc, "returncode", None)
+                success = code == 0
+                return {
+                    "status": "passed" if success else "failed",
+                    "exit_code": code,
+                    "duration_seconds": time.monotonic() - start,
+                    "stdout": str(getattr(proc, "stdout", "") or "")[-self.max_output_chars:],
+                    "stderr": str(getattr(proc, "stderr", "") or "")[-self.max_output_chars:],
+                    "execution_started": True,
+                    "workspace_mutation": "applied" if success else "not_confirmed",
+                    "authoritative": True,
+                    "container_cleanup": "confirmed",
+                    "sandbox": "docker_network_none_readonly_rootfs",
+                    "command": ["git", "apply", "--check", "--whitespace=error", "then", "git", "apply"],
+                }
+            except subprocess.TimeoutExpired as exc:
+                stop_watchdog.set()
+                if watchdog is not None:
+                    watchdog.join(timeout=11)
+                    if watchdog.is_alive():
+                        raise ContainerWorkerError("container_cancellation_cleanup_timeout") from exc
+                if not cleanup_done.is_set():
+                    cleanup_once()
+                if cleanup_error:
+                    raise ContainerWorkerError("container_timeout_cleanup_failed") from cleanup_error[0]
+                return {
+                    "status": "outcome_unknown",
+                    "exit_code": None,
+                    "duration_seconds": time.monotonic() - start,
+                    "stdout": str(getattr(exc, "stdout", "") or "")[-self.max_output_chars:],
+                    "stderr": str(getattr(exc, "stderr", "") or "")[-self.max_output_chars:],
+                    "execution_started": True,
+                    "workspace_mutation": "unknown",
+                    "authoritative": False,
+                    "container_cleanup": "confirmed",
+                    "sandbox": "docker_network_none_readonly_rootfs",
+                }
+            except ContainerWorkerError:
+                raise
+            except Exception as exc:
+                raise ContainerWorkerError("container_patch_execution_failed") from exc
+            finally:
+                stop_watchdog.set()
+                if watchdog is not None:
+                    watchdog.join(timeout=11)
+
 
 def make_docker_workspace_test_runner(runner: DockerWorkspaceRunner, workspace_path: str, *, test_profile: str = "pytest", cancellation_event: threading.Event | None = None):
     """Adapt DockerWorkspaceRunner to the bounded quality-loop test callback."""
