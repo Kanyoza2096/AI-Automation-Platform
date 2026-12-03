@@ -116,7 +116,7 @@ def test_remote_pipeline_mode_uses_injected_provider_and_keeps_result_advisory(t
     task = SimpleNamespace(task_id="task-remote", tenant_id="tenant-1", workspace_id="workspace-1",
         objective="validate change", acceptance_criteria=("tests pass",))
     executor = make_containerized_dynamic_quality_executor(
-        workspace_root=root, pinned_worker_image=None,
+        workspace_root=root, pinned_worker_image="registry.example/worker@sha256:" + "a"*64,
         build_executor=lambda *a, **kw: {"build_status": "completed"},
         registry_factory=lambda *args: _registry(),
         repair_capabilities_factory=lambda *args: {"backend"}, authorize=lambda *args: True,
@@ -139,3 +139,72 @@ def test_remote_pipeline_mode_fails_closed_without_trusted_provider(tmp_path):
             repair_capabilities_factory=lambda *args: {"backend"}, authorize=lambda *args: True,
             test_execution_mode="remote",
         )
+
+
+
+def test_quality_repair_patch_is_applied_only_through_isolated_container(tmp_path, monkeypatch):
+    root = tmp_path / "managed"
+    root.mkdir()
+    task_dir = root / "task-repair"
+    task_dir.mkdir()
+    calls = []
+
+    class FakeDockerRunner:
+        ALLOWED_TESTS = {"pytest", "unittest", "compileall"}
+
+        def __init__(self, **kwargs):
+            calls.append(("runner_init", kwargs))
+
+        def run_tests(self, workspace, test_profile="pytest", cancellation_event=None):
+            iteration = sum(1 for item in calls if item[0] == "sandbox_test")
+            calls.append(("sandbox_test", str(workspace), iteration))
+            if iteration == 0:
+                return {
+                    "status": "failed", "exit_code": 1,
+                    "stdout": "test failed", "stderr": "", "authoritative": True,
+                }
+            return {
+                "status": "passed", "exit_code": 0,
+                "stdout": "tests passed", "stderr": "", "authoritative": True,
+            }
+
+        def apply_patch(self, workspace, patch_text, *, cancellation_event=None):
+            calls.append(("sandbox_patch", str(workspace), patch_text, cancellation_event))
+            return {
+                "status": "passed", "exit_code": 0, "authoritative": True,
+                "container_cleanup": "confirmed",
+                "sandbox": "docker_network_none_readonly_rootfs",
+            }
+
+    monkeypatch.setattr(
+        "services.kdo_engineering_phase16_13_pipeline.DockerWorkspaceRunner",
+        FakeDockerRunner,
+    )
+    monkeypatch.setattr(
+        "services.kdo_engineering_phase16_13_pipeline.make_docker_workspace_test_runner",
+        lambda runner, path, test_profile="pytest", cancellation_event=None:
+            lambda i: runner.run_tests(path, test_profile, cancellation_event),
+    )
+    task = SimpleNamespace(
+        task_id="task-repair",
+        tenant_id="tenant-1",
+        workspace_id="workspace-1",
+        objective="repair a failing test",
+        acceptance_criteria=("tests pass",),
+    )
+    executor = make_containerized_dynamic_quality_executor(
+        workspace_root=root,
+        pinned_worker_image="registry.example/worker@sha256:" + "a" * 64,
+        build_executor=lambda *args, **kwargs: {"build_status": "completed"},
+        registry_factory=lambda *args: _registry(),
+        repair_capabilities_factory=lambda *args: {"backend"},
+        authorize=lambda action, task: True,
+    )
+    result = executor(str(task_dir), task, ("inspect", "repair", "test"))
+
+    assert result["quality_loop"]["status"] == "awaiting_authorization"
+    assert any(call[0] == "sandbox_patch" for call in calls)
+    patch_call = next(call for call in calls if call[0] == "sandbox_patch")
+    assert patch_call[1] == str(task_dir)
+    assert patch_call[2].startswith("diff --git ")
+    assert not (task_dir / "a").exists()
