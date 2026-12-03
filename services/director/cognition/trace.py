@@ -71,6 +71,8 @@ class DecisionCandidate:
     exploration_bonus: float = 0.0
     utility_features: Dict[str, float] = field(default_factory=dict)
     plan_role: Optional[str] = None
+    workspace_id: Optional[str] = None
+    scope_type: str = "legacy_unclassified"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -125,6 +127,8 @@ class DecisionCandidate:
                 for key, value in sorted(self.utility_features.items())
             },
             "plan_role": self.plan_role,
+            "workspace_id": self.workspace_id,
+            "scope_type": self.scope_type,
         }
 
     @classmethod
@@ -182,6 +186,8 @@ class DecisionCandidate:
                 if isinstance(value, (int, float)) and not isinstance(value, bool)
             },
             plan_role=raw.get("plan_role"),
+            workspace_id=raw.get("workspace_id"),
+            scope_type=str(raw.get("scope_type") or "legacy_unclassified"),
         )
 
 
