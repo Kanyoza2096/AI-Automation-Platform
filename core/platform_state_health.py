@@ -86,6 +86,9 @@ def build_platform_state_from_health_reports(
     Only exact canonical service names are accepted. The health provider's
     service_name must match its registry key, which prevents accidental
     aliasing from attributing one provider's report to another service.
+    Missing or unassigned owner observations stay UNKNOWN. A separate,
+    timestamped HealthMonitor observer record documents when the gap was
+    found; it never fills the owner's observed_at field.
     """
     owner_overrides = {
         "redis": "health_monitor",
@@ -122,6 +125,18 @@ def build_platform_state_from_health_reports(
     )
     manifest_by_id = {item.service_id: item for item in manifests}
     observations: list[ServiceObservation] = []
+    # Track source-coverage gaps independently from owner health. A missing
+    # owner report must not be assigned the snapshot timestamp as if the owner
+    # had checked in; HealthMonitor records a separate, timestamped observation
+    # that the report or ownership declaration was absent from this registry read.
+    owner_observation_gaps: dict[str, str] = {
+        manifest.service_id: (
+            "owner_unassigned"
+            if manifest.owner == "unassigned"
+            else "owner_observation_missing"
+        )
+        for manifest in manifests
+    }
     for service_id, report in reports.items():
         manifest = manifest_by_id.get(service_id)
         if manifest is None or manifest.owner == "unassigned" or service_id in owner_overrides:
@@ -130,9 +145,11 @@ def build_platform_state_from_health_reports(
             continue
         reported_name = str(_field(report, "service_name", service_id) or "")
         if reported_name != service_id:
+            owner_observation_gaps[service_id] = "provider_identity_mismatch"
             continue
         observed_at = _timestamp(_field(report, "checked_at"))
         if observed_at is None:
+            owner_observation_gaps[service_id] = "health_report_timestamp_missing"
             continue
         correlation_id = _field(report, "correlation_id")
         metadata = _field(report, "metadata", {})
@@ -153,6 +170,7 @@ def build_platform_state_from_health_reports(
             evidence=(evidence,),
             correlation_id=str(correlation_id) if correlation_id else None,
         ))
+        owner_observation_gaps.pop(service_id, None)
 
     observed_at = _timestamp(supplemental_observed_at) if supplemental_observed_at else None
     for service_id, raw_status in (supplemental_statuses or {}).items():
@@ -179,6 +197,7 @@ def build_platform_state_from_health_reports(
             source_version="health-monitor-probe-v1",
             evidence=(evidence,),
         ))
+        owner_observation_gaps.pop(service_id, None)
 
     # Meta Engine is an independent supervisor, not the owner of the services
     # it observes. Preserve its per-engine assessments as advisory evidence;
@@ -223,6 +242,32 @@ def build_platform_state_from_health_reports(
                 evidence=(evidence,),
                 correlation_id=str(correlation_id) if correlation_id else None,
             ))
+
+    # Record missing owner evidence as a separate HealthMonitor observation.
+    # Its timestamp is when this exact registry snapshot was inspected, not a
+    # substitute timestamp on the service's owner observation. Unknown owner
+    # readiness therefore remains UNKNOWN and cannot be promoted by this gap
+    # detector or by Meta Engine's independent observer results.
+    for service_id, gap_reason in sorted(owner_observation_gaps.items()):
+        source = (
+            "health_monitor:owner_mapping_gap"
+            if gap_reason == "owner_unassigned"
+            else "health_monitor:owner_observation_gap"
+        )
+        evidence = EvidenceRef(
+            source=source,
+            observed_at=current,
+            source_version="platform-state-owner-gap-v1",
+            reference=f"platform-state-owner-gap:{gap_reason}:{service_id}",
+        )
+        observer_observations.append(ObserverObservation(
+            service_id=service_id,
+            observer_id="health_monitor",
+            readiness=Readiness.UNKNOWN,
+            observed_at=current,
+            source_version="platform-state-owner-gap-v1",
+            evidence=(evidence,),
+        ))
 
     snapshot = build_platform_state(
         manifests,
