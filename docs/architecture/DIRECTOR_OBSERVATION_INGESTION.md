@@ -2,7 +2,7 @@
 
 **Programme:** KDO-DS-001 — Persistent Director & Ambient Supervision  
 **Session:** 4 of 20 — Observation ingestion adapters  
-**Status:** Read-only adapters and an explicitly invoked bounded cycle runner implemented; lifecycle wiring remains deferred  
+**Status:** Read-only adapters and a bounded platform-scope cycle runner are implemented; existing Director-loop wiring is opt-in and default-off  
 **Baseline:** `staging` at `48ae784990b219107e570db745b576c1a1e7a356`  
 **Working branch:** `feat/persistent-director-supervision-refresh-staging`
 
@@ -14,7 +14,7 @@ Specify how Director may read three existing evidence sources and normalize them
 2. Tenant Facebook connector health events with verified durable provenance and their bound health-evidence receipt.
 3. Canonical workspace mission aggregate and append-only event journal through `MissionRuntimeStore`.
 
-This increment adds no new store, event bus, scheduler, trigger registry, lease, mission, retry, replay or execution authority. Adapters are read-only. They do not call provider APIs, refresh connector state, mutate snapshots, publish events, write telemetry, stage/admit missions, dispatch agents, reconcile worker waves or invoke Action Kernel.
+The adapter layer adds no event bus, scheduler, trigger registry, lease, mission or execution authority. It remains read-only: adapters do not call provider APIs, refresh connector state, mutate snapshots, publish events, write telemetry, stage/admit missions, dispatch agents, reconcile worker waves or invoke Action Kernel. Durable supervisory checkpoints use a separate private state store and narrow service-role RPCs in migration 197; the source stores remain authoritative for their evidence.
 
 The three adapters are deliberately distinct. A shared envelope does not imply equivalent source authority or provenance.
 
@@ -243,15 +243,21 @@ invokes only adapters valid for the requested platform or workspace scope,
 bounds reads and committed receipts, preserves source status/diagnostics and
 creates an advisory assessment committed through the existing CAS coordinator.
 
-The runner is now called from the existing \`Director._main_loop\` through
-\`Director._run_persistent_supervision_if_enabled()\`, but only when
-\`KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED\` is explicitly truthy. The flag is
+The runner is called once from the existing `Director._main_loop` through
+`Director._run_persistent_supervision_if_enabled()`, but only when
+`KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED` is explicitly truthy. The flag is
 off by default. The hook constructs only a platform-scoped identity and uses
 only the platform snapshot adapter; it does not enumerate workspaces or create
 a workspace supervisor. It uses no timer, background task, event subscription
 or second scheduler. Three consecutive cycle failures open a local circuit;
 initialization failures fail closed until process restart. The hook does not
 admit or dispatch any mission, worker, swarm task, or Action Kernel operation.
+
+Mutating supervisor RPCs use a single attempt with a 32-second call budget
+rather than the Director store's generic retry loop. A timed-out/lost
+reservation response is fenced as `outcome_unknown` when possible; a commit
+response ambiguity is handled through the same version/CAS rule. No provider,
+observation or database mutation is automatically replayed.
 
 A coordinator/store CAS hand-off defect was fixed: the reservation RPC advances
 the supervisor version before commit, so commit now compares against the
@@ -267,9 +273,10 @@ earlier commit in the same PR is not acceptance of later changes.
 
 This implementation is repository code only. Migration 197 has not been applied
 to the live KDO database; the feature flag remains off unless a deployment
-operator explicitly sets it. No live observation cycle has been run and no
-Command Center supervisor-history UI exists. The adapter tests use controlled
-test doubles and do not prove that the live KDO schema contains the Facebook
+operator explicitly sets it. No live observation cycle has been run. A read-only Command Center
+supervision-history panel is proposed in separate frontend PR #175; that PR is
+still draft/unmerged and the panel has not been deployed. The adapter tests use
+controlled test doubles and do not prove that the live KDO schema contains the Facebook
 provenance column, that public verification keys are configured, or that any
 tenant health records are present. A deployment must not enable the flag until
 migration ownership, service-role RPC grants, schema readiness, verifier
