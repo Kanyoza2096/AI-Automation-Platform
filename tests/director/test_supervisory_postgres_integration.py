@@ -374,6 +374,7 @@ def test_table_and_rpc_privileges_are_least_privilege(supervisor_pg_dsn):
             "public.reserve_director_supervisor_cycle(text,text,text,text,text,bigint,text,text,text)",
             "public.commit_director_supervisor_cycle(text,text,text,text,bigint,text,text,text,text,jsonb,jsonb,jsonb,jsonb)",
             "public.mark_director_supervisor_cycle_unknown(text,text,text,text,bigint,text)",
+            "public.reconcile_director_supervisor_unknown_cycle(text,text,text,text,bigint,text,text,jsonb,text)",
         )
         for signature in functions:
             assert conn.execute(
@@ -442,6 +443,15 @@ def test_service_role_can_execute_all_supervisor_rpcs(supervisor_pg_dsn):
         ).fetchone()[0]
         assert unknown["status"] == "outcome_unknown"
         conn.commit()
+        reconciled = _reconcile(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-service", cycle_id=second_cycle, expected_version=4,
+            idempotency_key="service-role-reconcile", actor_id="trusted-owner",
+            evidence_refs=["operator:service-role-review"],
+        )
+        assert reconciled["status"] == "failed"
+        assert reconciled["version"] == 5
+        conn.commit()
 
 
 def test_anon_and_authenticated_cannot_invoke_supervisor_rpcs(supervisor_pg_dsn):
@@ -459,6 +469,11 @@ def test_anon_and_authenticated_cannot_invoke_supervisor_rpcs(supervisor_pg_dsn)
         (
             "SELECT public.mark_director_supervisor_cycle_unknown(%s,%s,%s,%s,%s,%s)",
             ("forbidden", "workspace", "ws-forbidden", "cycle-forbidden", 0, "forbidden"),
+        ),
+        (
+            "SELECT public.reconcile_director_supervisor_unknown_cycle(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            ("forbidden", "workspace", "ws-forbidden", "cycle-forbidden", 0,
+             "reconciliation-key", "attacker", Jsonb(["forged:evidence"]), "forged"),
         ),
     )
     for role in ("anon", "authenticated"):
