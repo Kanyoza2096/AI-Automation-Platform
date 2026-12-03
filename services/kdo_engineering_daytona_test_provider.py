@@ -401,7 +401,7 @@ class DaytonaRemoteTestProvider:
             network_block_all=True,
             network_allow_list=None,
             domain_allow_list=None,
-            auto_stop_interval=5,
+            auto_stop_interval=10,
             ephemeral=True,
         )
 
@@ -733,8 +733,8 @@ class DaytonaRemoteTestProvider:
                                 self._stop_sandbox(client, sandbox)
                                 status = "unknown"
                             elif payload.get("status") == "timed_out":
-                                self._stop_sandbox(client, sandbox)
-                                status = "timed_out"
+                                stop_confirmed = self._stop_sandbox(client, sandbox)
+                                status = "timed_out" if stop_confirmed else "unknown"
                                 stdout = payload["stdout"]
                                 stderr = payload["stderr"]
                             elif payload.get("status") != "completed":
