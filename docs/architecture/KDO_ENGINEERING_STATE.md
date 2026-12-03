@@ -75,6 +75,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
+| 2026-12-03 | Director workspace-task hydration and dependency persistence hardening | local commit `ef6a22a` on `director-advanced-cognition-v2` | 128 focused Director tests passed (`mission_graph`, `mission_runtime`, `auth_boundary`, `strategic_planning`, `advanced_cognition`, `decision_evaluation`); full `tests/director` reports the same 3 pre-existing failures reproduced on parent `c6ab58a` | Local implementation only; not merged or deployed. Adds request-scoped `Director.hydrate_task`, fail-closed dependency-edge writes with rollback, and acknowledged `task_blocked` persistence. |
 | 2026-11-30 | Agent D Phase 3 matrix refresh and branch synchronization | PR #443; staging baseline `9cdd5856ece9564e8353119726d21564242ec405` | Source/test definitions and PR/issue metadata inspected; no tests executed by Agent D; PR #443 CI run `46292637196` job `141439483443` failed with `steps=null`, logs unavailable | Two architecture documents refreshed; Phase 3 remains NOT ESTABLISHED and implementation blocked by P0/P1 |
 | — | Initial shared state file created | — | No runtime verification performed by this documentation change | Documentation initialized |
 
@@ -234,6 +235,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 ## 12. Change history
 
+- 2026-12-03: Implemented request-scoped `Director.hydrate_task` and wired workspace/mission task routes to hydrate from durable storage only after exact scope validation. Made dependency-edge writes fail closed with in-memory rollback and compensating writes, and deferred `task_blocked` publication until persistence is acknowledged. Local commit `ef6a22a`; 128 focused Director tests passed; not merged or deployed.
 - 2026-11-28: Initial shared state created. Current phase and task list are an onboarding baseline, not a claim that live systems have just been inspected.
 - 2026-11-28: Agent B added a read-only Phase 1 audit, verified production migration/RPC metadata and Render deploy/log evidence, recorded workspace-task restart hydration, dependency-write acknowledgement and worker-wave reconciliation gaps; Phase 0 remained not passed and Phase 1 blocked.
 - 2026-11-29: Agent B re-verified staging/PR divergence, eight PR #419 worker-wave file matches, current Render deploy/log window, workspace hydration and dependency persistence paths; added a collaboration replay interface risk and focused test matrix. No tests or runtime mutations were performed; Phase 1 remains blocked by Phase 0.
