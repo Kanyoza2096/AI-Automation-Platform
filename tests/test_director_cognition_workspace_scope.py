@@ -58,6 +58,46 @@ def _record(
     ).to_dict()
 
 
+def test_workspace_observations_do_not_enter_platform_health_or_signals():
+    from services.director.core import Director
+    from services.director.models import Health, Observation
+
+    director = Director(supabase_client=None)
+    now = datetime.now(timezone.utc)
+    director.observations["platform-monitor"] = Observation(
+        source="platform-monitor",
+        sector=Sector.INFRA,
+        status=Health.NOMINAL,
+        timestamp=now,
+    )
+    director.observations["workspace-monitor"] = Observation(
+        source="workspace-monitor",
+        sector=Sector.CONTENT,
+        status=Health.CRITICAL,
+        timestamp=now,
+        workspace_id="workspace-a",
+        issues=[{"type": "failed_service"}],
+        metrics={
+            "director_signal_contract": "metrics.director_signals/v1",
+            "director_signals": [{
+                "capability": "optimize_content_schedule",
+                "description": "Workspace-only recommendation",
+                "params": {},
+                "confidence": 0.9,
+            }],
+        },
+    )
+
+    platform_observations = director._platform_observations()
+    health = director.health()
+    signals = director._engine_decision_signals()
+
+    assert list(platform_observations) == ["platform-monitor"]
+    assert health["score"] == 100.0
+    assert health["issue_count"] == 0
+    assert signals["accepted"] == []
+
+
 def test_legacy_records_without_scope_are_not_assumed_to_be_platform():
     raw = _record("legacy").copy()
     raw.pop("scope_type")
