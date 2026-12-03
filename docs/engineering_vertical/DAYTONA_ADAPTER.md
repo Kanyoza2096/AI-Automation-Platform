@@ -1,8 +1,11 @@
 # Daytona execution adapter — experimental
 
-This adapter is an experimental provider wrapper for synthetic Python/code-run
-experiments. It is not yet connected to the durable worker lifecycle and must not
-be treated as an activation or readiness claim.
+The synthetic-code adapter and a new Daytona-backed remote test provider now
+exist in code. The provider implements the existing provider-neutral test-runner
+contract; it does not replace KDO's governed build executor, queue, lease,
+Council/Action Kernel authority, admission receipts, or release decision. This
+is an implementation checkpoint, not a hosted-service compatibility or
+activation claim.
 
 ## Configuration and safety
 
@@ -12,9 +15,15 @@ be treated as an activation or readiness claim.
   image-based sandbox creation, code execution, stop requests, refreshed status
   lookup and client-side deletion. Stop is an interruption request, not proof of
   hard process cancellation or cleanup after a host crash.
-- Workspace transfer, default-deny network policy, hard CPU/memory/disk/process
-  enforcement, execution-level timeout enforcement and independently verified
-  cleanup remain unimplemented.
+- The remote test provider now packages and uploads a task-scoped archive,
+  validates its manifest before and after transfer, requests Daytona's
+  `network_block_all=True` policy and bounded CPU/memory/disk resources, runs
+  only a host-selected test profile, and forces a sandbox stop on timeout or
+  cancellation. These are code-level controls; they have not been proven against
+  a live hosted Daytona sandbox.
+- PID quotas and independently verified provider-side resource enforcement are
+  still unproven. A returned sandbox state and a successful lookup-after-delete
+  are useful lifecycle evidence, not a vendor-backed hard-kill certification.
 - Task output is truncated to 20,000 characters and is explicitly advisory.
 - A real provider run must first use disposable synthetic code, verify policy,
   cancellation and destruction, and confirm free-tier eligibility and limits.
@@ -192,14 +201,20 @@ fails closed. This is a generic provider seam, not a verified Daytona runtime.
 Do not set these flags on the live worker until a concrete provider has passed
 the lifecycle and isolation gates below.
 
-The provider-neutral remote test contract **is wired** into
+The provider-neutral remote test contract is wired into
 `make_containerized_dynamic_quality_executor`, worker composition and the
-trusted worker host through an injected provider. The Daytona-specific adapter
-now wraps source-corroborated create, stop, status lookup and delete operations.
-It still lacks workspace transfer, hard resource enforcement, default-deny
-egress, execution-boundary timeout/cancellation proof and independently
-verified cleanup. No Daytona sandbox has been created, and no concrete Daytona
-provider is currently constructed or injected by the production host.
+trusted worker host through an injected provider. The new
+`DaytonaRemoteTestProvider` implements that seam for the isolated test runner.
+The staging composition constructs it only when both
+`KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` and
+`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true` are explicitly configured and all
+host-only Daytona settings are supplied. Docker remains the default.
+
+No live Daytona API key has been used and no sandbox has been created. The
+provider has not yet been exercised against the current hosted service, so its
+SDK compatibility, provider policy behavior, forced cancellation, and cleanup
+must still be verified with a disposable vendor-backed test before enabling
+remote mode.
 
 ### Test coverage
 
@@ -208,3 +223,81 @@ The focused engineering vertical suite now includes
 digest binding, timeout bounds, output truncation, advisory-only results and
 fail-closed handling of inconsistent status, execution identity or cleanup
 claims.
+
+
+## Daytona-backed remote test provider implementation — 2026-12-03
+
+`services/kdo_engineering_daytona_test_provider.py` now implements the
+existing `EngineeringTestExecutionProvider` contract. It accepts only an
+`EngineeringTestRequest` containing the bounded task workspace archive,
+matching SHA-256, a host-selected allowlisted profile, a bounded timeout, and
+the worker cancellation event.
+
+Before allocating a sandbox, the provider validates the archive with
+`WorkspaceResultValidator`. It then requests a digest-pinned runtime image,
+private sandbox, `network_block_all=True`, no network allow-list, ephemeral
+lifecycle, and configured CPU, memory and disk bounds. The returned sandbox
+must report the requested network and resource settings or the outcome stays
+unknown. It uploads the archive through the SDK streaming file API with the
+worker cancellation event, then independently checks the archive manifest and
+file paths in the sandbox before writing files into a fresh task directory.
+Credential paths, traversal paths, links and special files are rejected.
+
+The provider runs only one of the host-selected commands: `pytest`,
+`unittest`, or `compileall`. It does not accept arbitrary shell commands,
+model-selected runtimes or provider-side secrets. Build/patch generation stays
+in KDO. Results remain advisory. A nonzero test exit is a failed test result;
+a missing exit code, ambiguous provider response, failed stop, or unconfirmed
+cleanup produces `unknown`. On cancellation or timeout it requests
+`Sandbox.stop(..., force=True)`, waits for a stopped/destroyed state, deletes
+the sandbox and performs a separate lookup to verify absence. Failure at any
+stage prevents the provider result from being treated as a pass.
+
+### Host-only settings
+
+The trusted staging/production composition requires these settings only when
+remote test mode is explicitly selected:
+
+- `KDO_ENGINEERING_DAYTONA_API_KEY`: secret supplied through the trusted host
+  secret manager; never place it in source control, workspace archives or task
+  environment variables.
+- `KDO_ENGINEERING_DAYTONA_WORKER_IMAGE`: immutable OCI image reference with
+  a SHA-256 digest.
+- `KDO_ENGINEERING_DAYTONA_SDK_VERSION`: exact installed Python distribution
+  version that the lazy SDK loader must match.
+- Optional `KDO_ENGINEERING_DAYTONA_CPU_CORES`,
+  `KDO_ENGINEERING_DAYTONA_MEMORY_GIB`,
+  `KDO_ENGINEERING_DAYTONA_DISK_GIB`,
+  `KDO_ENGINEERING_DAYTONA_TARGET`, and
+  `KDO_ENGINEERING_DAYTONA_API_URL`.
+
+No defaults turn remote mode on. Docker remains the default unless a trusted
+deployment explicitly sets both remote execution gates and supplies a provider.
+The host factory constructs the Daytona adapter lazily; construction does not
+create a client session or sandbox.
+
+### SDK provenance and acceptance limits
+
+The public `daytonaio/daytona` repository reports that its main branch is no
+longer maintained and core development moved to a private codebase in June
+2026. The implementation was developed against API surfaces documented in
+the public `v0.190.0` source tag, including file upload, process execution,
+image-based sandbox creation, network blocking, resource configuration and
+forced sandbox stop. This is source inspection of an archived tag, not proof
+that `v0.190.0` is the currently supported hosted SDK release or that the
+hosted service honors these settings identically today. The exact distribution
+version is therefore host-configured and checked at runtime; it must be
+confirmed against current Daytona vendor documentation before deployment.
+
+Focused tests use fake SDK clients and do not invoke Daytona. They cover archive
+validation, workspace upload, allowlisted command selection, remote policy
+mismatch, nonzero exits, timeout/cancellation, and uncertain cleanup. They do
+not prove actual network isolation, disk/PID quotas, forced process termination,
+provider cleanup after host crash, restart reconciliation, or hosted SDK
+compatibility.
+
+No Daytona credentials were supplied, no live sandbox was created, and no
+worker flag, Render setting, database record, or deployment was changed for
+this implementation. The Engineering Worker remains disabled. Do not enable
+remote test mode until the hosted-service compatibility and isolation gates,
+including disposable synthetic task execution, have independent evidence.
