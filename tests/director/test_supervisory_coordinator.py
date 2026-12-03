@@ -14,8 +14,16 @@ NOW = datetime(2026, 12, 1, 13, 0, tzinfo=timezone.utc)
 
 
 class FakeStore:
-    def __init__(self, reservation=None, *, commit_error=None, unknown_error=None):
+    def __init__(
+        self,
+        reservation=None,
+        *,
+        reserve_error=None,
+        commit_error=None,
+        unknown_error=None,
+    ):
         self.reservation = reservation or {"status": "running", "cycle_id": "cycle-1", "version": 1}
+        self.reserve_error = reserve_error
         self.commit_error = commit_error
         self.unknown_error = unknown_error
         self.reserved = []
@@ -24,6 +32,8 @@ class FakeStore:
 
     async def reserve_cycle(self, cycle):
         self.reserved.append(cycle)
+        if self.reserve_error:
+            raise self.reserve_error
         return self.reservation
 
     async def commit_cycle(self, **kwargs):
@@ -73,6 +83,27 @@ async def test_coordinator_reserves_and_commits_advisory_batch():
     assert kwargs["assessment"].grants_execution_authority is False
     assert kwargs["assessment"].recommendation_refs == ("recommendation:director/1",)
     assert kwargs["source_cursors"] == {"platform_state": "rev-1"}
+
+
+@pytest.mark.asyncio
+async def test_coordinator_fences_ambiguous_reservation_without_committing():
+    backend = FakeStore(reserve_error=TimeoutError("reservation response lost"))
+
+    with pytest.raises(TimeoutError, match="reservation response lost"):
+        await PersistentSupervisionCoordinator(backend).commit_observation_batch(
+            identity=identity(),
+            expected_version=4,
+            cycle_id="cycle-1",
+            idempotency_key="idempotency-ambiguous-reservation",
+            receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL,
+        )
+
+    assert len(backend.reserved) == 1
+    assert backend.committed == []
+    assert len(backend.unknown) == 1
+    assert backend.unknown[0]["expected_version"] == 5
+    assert backend.unknown[0]["reason_code"] == "reservation_outcome_unknown"
 
 
 @pytest.mark.asyncio
