@@ -73,6 +73,32 @@ def _reserve(
     ).fetchone()[0]
 
 
+def _reconcile(
+    conn,
+    *,
+    supervisor_id: str,
+    scope_type: str,
+    scope_id: str,
+    cycle_id: str,
+    expected_version: int,
+    idempotency_key: str,
+    actor_id: str,
+    evidence_refs: list[str],
+    reason_code: str = "operator_confirmed_cycle_not_committed",
+):
+    return conn.execute(
+        """
+        SELECT public.reconcile_director_supervisor_unknown_cycle(
+            %s, %s, %s, %s, %s, %s, %s, %s, %s
+        )
+        """,
+        (
+            supervisor_id, scope_type, scope_id, cycle_id, expected_version,
+            idempotency_key, actor_id, Jsonb(evidence_refs), reason_code,
+        ),
+    ).fetchone()[0]
+
+
 def _digest(receipt_ids: list[str]) -> str:
     return hashlib.sha256("\n".join(sorted(receipt_ids)).encode("utf-8")).hexdigest()
 
@@ -442,3 +468,153 @@ def test_anon_and_authenticated_cannot_invoke_supervisor_rpcs(supervisor_pg_dsn)
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     conn.execute(statement, params)
                 conn.rollback()
+
+def test_operator_reconciliation_is_evidence_bound_cas_and_idempotent(supervisor_pg_dsn):
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    cycle_id = f"cycle-{uuid.uuid4().hex}"
+    evidence_refs = ["audit:cycle-checked", "operator:decision-42"]
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        reserved = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=0,
+            cycle_id=cycle_id, idempotency_key="cycle-start", fingerprint="a" * 64,
+        )
+        conn.commit()
+        assert reserved["version"] == 1
+
+        unknown = conn.execute(
+            """
+            SELECT public.mark_director_supervisor_cycle_unknown(
+                %s, 'workspace', 'ws-a', %s, 1, 'worker_interrupted'
+            )
+            """,
+            (supervisor_id, cycle_id),
+        ).fetchone()[0]
+        conn.commit()
+        assert unknown["status"] == "outcome_unknown"
+        assert unknown["version"] == 2
+
+        with pytest.raises(psycopg.Error, match="director_supervisor_reconciliation_version_conflict"):
+            _reconcile(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", cycle_id=cycle_id, expected_version=1,
+                idempotency_key="operator-decision-1", actor_id="owner-1",
+                evidence_refs=evidence_refs,
+            )
+        conn.rollback()
+
+        resolved = _reconcile(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", cycle_id=cycle_id, expected_version=2,
+            idempotency_key="operator-decision-1", actor_id="owner-1",
+            evidence_refs=evidence_refs,
+        )
+        conn.commit()
+        assert resolved == {
+            "cycle_id": cycle_id, "status": "failed", "version": 3, "replayed": False
+        }
+
+        replay = _reconcile(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", cycle_id=cycle_id, expected_version=2,
+            idempotency_key="operator-decision-1", actor_id="owner-1",
+            evidence_refs=evidence_refs,
+        )
+        conn.commit()
+        assert replay == {
+            "cycle_id": cycle_id, "status": "failed", "version": 3, "replayed": True
+        }
+
+        with pytest.raises(psycopg.Error, match="director_supervisor_reconciliation_idempotency_conflict"):
+            _reconcile(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", cycle_id=cycle_id, expected_version=2,
+                idempotency_key="operator-decision-1", actor_id="owner-1",
+                evidence_refs=["audit:changed"],
+            )
+        conn.rollback()
+
+        rows = conn.execute(
+            """
+            SELECT c.status, s.status, s.version, t.sequence_number,
+                   t.from_status, t.to_status, t.actor_type, t.actor_id,
+                   t.reason_code, t.reconciliation_evidence_refs
+              FROM public.director_supervisor_cycles c
+              JOIN public.director_supervisors s
+                ON s.supervisor_id = c.supervisor_id
+               AND s.scope_type = c.scope_type AND s.scope_id = c.scope_id
+              JOIN public.director_supervisor_cycle_transitions t
+                ON t.cycle_id = c.cycle_id
+             WHERE c.cycle_id = %s AND t.sequence_number = 4
+            """,
+            (cycle_id,),
+        ).fetchone()
+        assert rows == (
+            "failed", "failed", 3, 4, "outcome_unknown", "failed",
+            "operator", "owner-1", "operator_confirmed_cycle_not_committed",
+            Jsonb(evidence_refs).obj,
+        )
+
+
+def test_operator_reconciliation_requires_evidence_and_current_scope(supervisor_pg_dsn):
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    cycle_id = f"cycle-{uuid.uuid4().hex}"
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=0,
+            cycle_id=cycle_id, idempotency_key="cycle-start", fingerprint="a" * 64,
+        )
+        conn.commit()
+        conn.execute(
+            """
+            SELECT public.mark_director_supervisor_cycle_unknown(
+                %s, 'workspace', 'ws-a', %s, 1, 'interrupted'
+            )
+            """,
+            (supervisor_id, cycle_id),
+        )
+        conn.commit()
+
+        with pytest.raises(psycopg.Error, match="director_supervisor_reconciliation_evidence_count_invalid"):
+            _reconcile(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", cycle_id=cycle_id, expected_version=2,
+                idempotency_key="operator-decision-2", actor_id="owner-1",
+                evidence_refs=[],
+            )
+        conn.rollback()
+
+        with pytest.raises(psycopg.Error, match="director_supervisor_reconciliation_scope_not_found"):
+            _reconcile(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-b", cycle_id=cycle_id, expected_version=2,
+                idempotency_key="operator-decision-2", actor_id="owner-1",
+                evidence_refs=["audit:confirmed"],
+            )
+        conn.rollback()
+
+        current = conn.execute(
+            "SELECT status, version FROM public.director_supervisors WHERE supervisor_id = %s",
+            (supervisor_id,),
+        ).fetchone()
+        assert current == ("outcome_unknown", 2)
+
+
+def test_operator_reconciliation_rpc_requires_service_role(supervisor_pg_dsn):
+    statement = """
+        SELECT public.reconcile_director_supervisor_unknown_cycle(
+            %s,%s,%s,%s,%s,%s,%s,%s,%s
+        )
+    """
+    params = (
+        "forbidden", "workspace", "ws-forbidden", "cycle-forbidden", 0,
+        "reconciliation-key", "attacker", Jsonb(["forged:evidence"]), "forged",
+    )
+    for role in ("anon", "authenticated"):
+        with psycopg.connect(supervisor_pg_dsn) as conn:
+            conn.execute(f"SET ROLE {role}")
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(statement, params)
+            conn.rollback()
