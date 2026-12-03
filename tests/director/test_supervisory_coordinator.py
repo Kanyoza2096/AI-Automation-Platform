@@ -107,6 +107,27 @@ async def test_coordinator_does_not_fence_a_reservation_that_may_belong_to_a_pee
 
 
 @pytest.mark.asyncio
+async def test_coordinator_does_not_fence_peer_after_same_key_fingerprint_conflict():
+    backend = FakeStore(
+        reserve_error=RuntimeError("director_supervisor_cycle_idempotency_conflict"),
+    )
+
+    with pytest.raises(RuntimeError, match="idempotency_conflict"):
+        await PersistentSupervisionCoordinator(backend).commit_observation_batch(
+            identity=identity(),
+            expected_version=4,
+            cycle_id="cycle-1",
+            idempotency_key="same-window-cycle",
+            receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL,
+        )
+
+    assert len(backend.reserved) == 1
+    assert backend.committed == []
+    assert backend.unknown == []
+
+
+@pytest.mark.asyncio
 async def test_coordinator_stops_when_reservation_is_not_confirmed():
     backend = FakeStore({"status": "outcome_unknown", "cycle_id": "cycle-1"})
     result = await PersistentSupervisionCoordinator(backend).commit_observation_batch(
