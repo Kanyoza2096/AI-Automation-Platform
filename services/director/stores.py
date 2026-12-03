@@ -418,6 +418,7 @@ class AsyncSupabaseStore:
             return False
         await self._prune_recent_records(
             "director_decision_traces", self.MAX_PERSISTED_DECISION_TRACES,
+            scope_type=scope_type, workspace_id=workspace_id,
         )
         return True
 
@@ -518,6 +519,7 @@ class AsyncSupabaseStore:
             return False
         await self._prune_recent_records(
             "director_decision_memory", self.MAX_PERSISTED_MEMORY_RECORDS,
+            scope_type=scope_type, workspace_id=workspace_id,
         )
         return True
 
