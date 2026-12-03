@@ -4,7 +4,7 @@
 
 **Repository:** Kanyoza2096/AI-Automation-Platform  
 **Operational branch reported by project owner:** `staging`  
-**Last initialized:** 2026-12-01  
+**Last initialized:** 2026-12-03  
 **Update rule:** Every agent must update this file when it claims, completes, blocks or hands off work. Never turn an assumption into a verified fact.
 
 ## Permanent architecture and coordination mandate
@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P0 — collaboration and consultation reliability.
 - **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
 - **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Reverified 2026-12-01 against staging cfd439fc6162da7c89f9939f174ee11ae68020e, frontend KDO merge c00479ce1acfaccd63ec9f4695a6ed4c1f91b86c, GitHub PR metadata, CI and Render deployment events. Backend PR #471 added provider-attempt correlation and is merged/deployed; backend PR #472 added durable final-synthesis persistence and idempotent workspace-scoped reconciliation and is merged/deployed. Frontend PR #174 added the operator-facing recovery control and is merged/deployed. Backend cross-subsystem tests passed (338); frontend Phase 154 certification and production build passed. Repository-wide frontend lint/contract workflows still report unrelated existing failures. Live UI/API recovery interaction has not yet been exercised, and Phase 0 remains NOT PASSED.
+- **State confidence:** Reverified 2026-12-03 against backend staging `403add29fa032c0dfea5441f0cf1139e851647ff`, backend Persistent Director PR #500 head `f22fdeaac177f55d1b08cd47b05c068523f635c2`, frontend KDO PR #175 head `446ef90d62c8e6f913671903f694bc07cbe2ff28`, GitHub workflow results and a read-only query of the active KDO Supabase project. PRs #471/#472 backend recovery work and PR #174 frontend recovery controls remain merged/deployed, but live workspace finalization has not been exercised. The KDO database still has 10 collaboration runs (4 completed, 6 partial), 0 durable attempt receipts, latest run created 2026-11-27 13:29:23 UTC, and 0 runs created after migrations 194–196; therefore Phase 0 remains NOT PASSED. Backend PR #500 is staging-current (0 commits behind) and all five backend workflow groups passed on its current head, but migration 197 is not applied, the Persistent Director tables are absent from KDO, its runtime flag remains default-off, and PR #500 remains draft. Frontend PR #175 passes its 9-check Phase 155 UI certification and Gateway-owned auth certification; broader frontend CI still fails on existing TypeScript errors in unrelated pages and the Phase 132 API-key telemetry assertion.
 
 ## 2. Current task checklist
 
@@ -288,3 +288,13 @@ The active work register is authoritative for ownership. If no owner is recorded
 **Read-only live workspace observation (2026-12-01):** Supabase returned 10 collaboration runs for workspace ws-e6eb6528d5b9: 4 completed, 6 partial and 0 running. No current run is eligible for restart finalization, so no reconciliation mutation was attempted and no new LLM test run was created. The UI/API interaction remains pending owner verification.
 
 **Gate decision:** Phase 0 remains IN PROGRESS / NOT PASSED pending live workspace assessment/finalization verification and the remaining intelligence/evidence-status checks.
+
+## 15. Agent A — 2026-12-03 live P0 and Persistent Director checkpoint
+
+**Read-only live KDO evidence:** the active Supabase project `kfgutijhrywnxpsjjacd` is `ACTIVE_HEALTHY`. The migration ledger includes collaboration receipt migrations 194–196 and does not include 197. Read-only aggregate queries returned 10 `director_collaboration_runs` (4 `completed`, 6 `partial`), 0 `director_collaboration_attempt_receipts`, latest run creation at `2026-11-27 13:29:23.512585+00:00`, and 0 runs created since `2026-12-01`. `public.director_supervisors` is absent. No workspace mission execution or provider replay was initiated during this checkpoint.
+
+**Persistent Director code status:** backend PR #500 is staging-current at head `f22fdeaac177f55d1b08cd47b05c068523f635c2`, with 0 commits behind staging. The five backend workflow groups passed on this exact head: Cross-Subsystem Event Lifecycle, Director Swarm Focused Tests, Persistent Director Supervision Focused Tests (including disposable PostgreSQL 16 migration/privilege checks), Engineering Vertical Focused Tests, and Backend GitHub Connector Contract CI. The migration-owner/function-owner/search_path/RLS and least-privilege test assertions were added. PR #500 remains draft because the actual KDO migration mechanism/owner review and isolated target-mechanism rehearsal are still outstanding. Migration 197 has not been applied to KDO; the six supervisor tables are not present there; `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED` remains off by source default. The read-only Command Center panel remains separate in draft PR #175.
+
+**Engineering Worker status:** the Daytona lifecycle/provider and governed worker-host/isolated patch-boundary changes in PRs #487, #493, #499, #505 and #506 are merged to staging. Engineering Vertical Focused Tests passed on the integrated backend head. This is code/contract verification only: no worker was enabled or polled, no real Docker container or Daytona sandbox was launched, no Daytona API key was used, and no Render environment or deployment was changed. Real Docker image/workspace smoke testing and vendor-backed Daytona acceptance remain release gates.
+
+**Gate decision:** Phase 0 remains IN PROGRESS / NOT PASSED because there is no post-ledger live collaboration run and no durable attempt receipt to reconcile. Phase 1 / general Swarm Runtime remains blocked by Phase 0. Persistent Director foundation code and passing CI do not change that gate. No phase is marked PASSED by code presence or CI alone.
