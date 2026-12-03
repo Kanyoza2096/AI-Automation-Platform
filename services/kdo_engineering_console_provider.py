@@ -305,7 +305,20 @@ class PostgresEngineeringConsoleProvider:
                 actor_id=user_id,
             )
         except Exception as exc:
-            if isinstance(exc, (ValueError, EngineeringConsoleProviderError)):
+            from services.kdo_engineering_phase16_2 import Phase162Error
+            from services.kdo_engineering_phase16_3 import Phase163Error
+            from services.kdo_engineering_governed_actions import GovernedEngineeringActionError
+            from services.kdo_engineering_console_admission import (
+                EngineeringBuildAdmissionConfigurationError,
+            )
+            if isinstance(exc, (
+                ValueError,
+                EngineeringConsoleProviderError,
+                Phase162Error,
+                Phase163Error,
+                GovernedEngineeringActionError,
+                EngineeringBuildAdmissionConfigurationError,
+            )):
                 raise
             raise EngineeringConsoleProviderError("governed_build_admission_failed") from exc
 
