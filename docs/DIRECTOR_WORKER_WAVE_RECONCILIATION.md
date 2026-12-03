@@ -1,26 +1,36 @@
 # Director worker-wave bounded reconciliation
 
-**Status:** Draft implementation contract; database validation required  
-**Migration:** `192_director_worker_wave_reconciliation.sql`  
-**Authority:** Advisory-only; no adapter retry or external action.
+**Status:** Draft implementation; audited route and migration validation pending  
+**Migrations:** `192_director_worker_wave_reconciliation.sql` and `194_director_worker_wave_audited_reconciliation.sql`  
+**Authority:** Advisory-only; no adapter retry, cancellation, task approval, verification, or external action.
 
 ## Claim lease barrier
 
-The migration replaces `claim_director_worker_wave_agent` with a lease check under the existing lock order (mission row, then wave row). A claim is rejected when the wave lease is NULL or expired. This prevents a delayed worker from beginning a new adapter invocation after the recovery lease has elapsed.
+Migration 192 hardens `claim_director_worker_wave_agent` with a lease check under the existing lock order (mission row, then wave row). A claim is rejected when the wave lease is NULL or expired. This prevents a delayed worker from beginning a new adapter invocation after the recovery lease has elapsed.
 
-## Reconciliation RPC
+## Read-only recovery assessment
 
-`reconcile_director_worker_wave(workspace_id, mission_id, wave_id)` is service-role-only and transactionally locks the mission, wave, and agent rows in that order.
+The workspace-scoped worker-wave index and detail APIs can assess expired leases without mutating the wave. A wave containing any `dispatching`, `running`, or `outcome_unknown` agent is classified `outcome_unknown`. Reserved-only agents are classified as not dispatched. Every projection reports `automatic_retry_permitted: false`.
 
-- Terminal wave replay returns the existing terminal status without mutation.
-- A live lease is not reconciled.
-- If any agent is `dispatching`, `running`, or `outcome_unknown`, the wave remains `needs_reconciliation`. No agent is retried and no active-wave lock is released.
-- If remaining agents are only `reserved`, those rows become `not_started`; the wave closes as `partial` when at least one agent completed, `completed` when all agents completed, otherwise `failed`.
-- Cancellation requests do not imply adapter cancellation. A cancelled wave is only closed automatically when all remaining agents are still reserved.
-- Repeated reconciliation of terminal waves is idempotent.
+## Audited operator reconciliation
+
+Migration 194 adds `reconcile_director_worker_wave_audited`, a service-role-only RPC called by the gated operator endpoint:
+
+`POST /missions/{mission_id}/orchestration/worker-waves/{wave_id}/reconcile`
+
+The request requires the trusted signed workspace operator, a reason, idempotency key, and correlation ID. The runtime pins the operation to the mission's current version. The database function locks the mission, wave, and agent rows in the established order, checks lease expiry and expected version, then appends `worker_wave.reconciliation.requested` to the append-only Director mission journal in the same transaction as any wave changes.
+
+- A live or unknown lease is not reconciled.
+- If any agent is `dispatching`, `running`, or `outcome_unknown`, the wave remains `needs_reconciliation` and the active-wave lock is retained. The operator request is journaled, and explicit evidence review remains required.
+- If all remaining agents are still `reserved`, they are changed to `not_started` and the expired wave closes as `partial`, `completed`, or `failed`.
+- Replaying an identical idempotency key/fingerprint returns the durable prior decision; a reused key with different contents fails.
+- A stale mission version returns a conflict without changing the wave.
+- Every response explicitly forbids automatic retry and reports that execution authority did not change.
+
+The separate feature flag `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` defaults off. Read-only observability has its own flag. No route automatically reconciles a wave in the background.
 
 ## Safety and release gates
 
-The RPC never invokes adapters, retries work, publishes content, approves tasks, verifies tasks, or grants Action Kernel/KCPG authority. Uncertain invocation outcomes remain held for explicit review.
+Neither the read-only assessment nor the audited operator operation invokes an adapter, restarts a worker, retries work, cancels an in-flight provider, publishes content, approves or verifies a canonical task, or grants Action Kernel/KCPG authority. Possible adapter invocations remain held until an authoritative reconciliation path or further explicit operator review establishes what happened.
 
-Migration 192 has not been applied to production or a disposable database. SQL syntax, transaction behavior, concurrency, and crash-window behavior remain unverified. A disposable PostgreSQL/Supabase-compatible test is required before rollout. The feature remains disabled and the PR remains draft until that validation is complete.
+Migration 194 has **not** been applied to the live KDO database. The feature flag remains off. Release requires disposable PostgreSQL tests against migrations 191–194, API authorization tests, runtime/store tests, and the Director Swarm focused workflow. The migration and code are still on a draft feature branch; no production data has been read or changed by this implementation work.
