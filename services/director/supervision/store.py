@@ -70,9 +70,7 @@ class PersistentSupervisorStore:
                 f"supervisor_store_timeout:{operation}"
             ) from exc
         if result is None:
-            raise PersistentSupervisorStoreError(
-                f"supervisor_store_write_unacknowledged:{operation}"
-            )
+            raise PersistentSupervisorStoreError(f"supervisor_store_unavailable:{operation}")
         return result
 
     @staticmethod
