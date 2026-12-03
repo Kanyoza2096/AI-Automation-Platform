@@ -235,7 +235,8 @@ def test_provider_enforces_deadline_by_stopping_remote_sandbox(tmp_path):
     assert result["status"] == "timed_out"
     assert result["exit_code"] is None
     assert result["cleanup_confirmed"] is True
-    assert client.stop_calls == 1
+    assert sandbox.stop_calls == 1
+    assert sandbox.stop_force_values == [True]
     assert client.delete_calls == 1
 
 
@@ -346,7 +347,7 @@ def test_remote_extractor_rejects_credential_paths_before_writing_workspace(tmp_
         manifest_info.size = len(manifest_bytes)
         archive.addfile(manifest_info, io.BytesIO(manifest_bytes))
 
-    archive_file = tmp_path / archive_path.lstrip("/")
+    archive_file = Path(archive_path)
     archive_file.parent.mkdir(parents=True, exist_ok=True)
     archive_file.write_bytes(buffer.getvalue())
     argv = shlex.split(script_command)
