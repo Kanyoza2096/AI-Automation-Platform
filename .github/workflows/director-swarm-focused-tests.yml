@@ -19,9 +19,11 @@ on:
       - "tests/test_director_worker_wave_reconciliation_store.py"
       - "tests/test_director_worker_wave_observability_store.py"
       - "tests/test_director_worker_wave_observability_api.py"
+      - "tests/test_director_worker_wave_reconciliation_api.py"
       - "migrations/191_director_durable_worker_wave_admission.sql"
       - "migrations/192_director_worker_wave_reconciliation.sql"
       - "migrations/193_director_worker_wave_finish_state_guard.sql"
+      - "migrations/194_director_worker_wave_audited_reconciliation.sql"
       - "tests/test_director_worker_wave_concurrency_postgres.py"
       - ".github/workflows/director-swarm-focused-tests.yml"
   push:
@@ -69,11 +71,11 @@ jobs:
         run: |
           python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py
           python -m pytest -q tests/test_platform_automation_job_diagnostics_adapter.py tests/test_event_consumer_platform_recovery.py
-          python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm"
-          python -m pytest -q tests/test_director_mission_runtime.py -k "agent or swarm"
+          python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm or worker_wave"
+          python -m pytest -q tests/test_director_mission_runtime.py -k "agent or swarm or worker_wave"
           python -m pytest -q tests/test_director_engagement_by_hour_detector.py
           python -m pytest -q tests/test_director_worker_wave_reconciliation_store.py
-          python -m pytest -q tests/test_director_worker_wave_observability_store.py tests/test_director_worker_wave_observability_api.py
+          python -m pytest -q tests/test_director_worker_wave_observability_store.py tests/test_director_worker_wave_observability_api.py tests/test_director_worker_wave_reconciliation_api.py
 
   production-db-readonly-contract:
     runs-on: ubuntu-latest

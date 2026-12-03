@@ -829,6 +829,71 @@ class MissionOrchestrationRuntime:
         )
         return reconciliation
 
+    async def reconcile_worker_wave(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        wave_id: str,
+        operator_id: str,
+        reason: str,
+        idempotency_key: str,
+        correlation_id: str,
+    ) -> dict[str, Any]:
+        """Audit and reconcile one expired worker wave without retrying adapter work."""
+        for name, value, limit in (
+            ("wave_id", wave_id, 128),
+            ("operator_id", operator_id, 128),
+            ("reason", reason, 1000),
+            ("idempotency_key", idempotency_key, 128),
+            ("correlation_id", correlation_id, 128),
+        ):
+            normalized = str(value or "").strip()
+            if not normalized:
+                raise ValueError(f"worker_wave_{name}_required")
+            if len(normalized) > limit:
+                raise ValueError(f"worker_wave_{name}_too_long")
+        if not workspace_id or not mission_id:
+            raise ValueError("worker_wave_workspace_mission_scope_required")
+
+        current = await self.load_snapshot(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+        )
+        request_identity = {
+            "contract": "director-worker-wave-reconciliation/v1",
+            "workspace_id": workspace_id,
+            "mission_id": mission_id,
+            "wave_id": wave_id,
+            "operator_id": operator_id,
+            "reason": reason.strip()[:1000],
+            "idempotency_key": idempotency_key,
+            "correlation_id": correlation_id,
+        }
+        request_fingerprint = hashlib.sha256(
+            json.dumps(
+                request_identity,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        durable_key = f"worker-wave-reconciliation:{idempotency_key}"
+        result = await self.store.reconcile_worker_wave_audited(
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            wave_id=wave_id,
+            expected_version=current.version,
+            idempotency_key=durable_key,
+            request_fingerprint=request_fingerprint,
+            actor_id=operator_id,
+            correlation_id=correlation_id,
+            reason=reason.strip()[:1000],
+        )
+        if result.get("error"):
+            raise MissionRuntimeConflict(str(result["error"]))
+        return result
+
     async def review_task_recovery(
         self,
         *,

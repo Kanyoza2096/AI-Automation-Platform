@@ -148,6 +148,12 @@ class MissionWorkerWaveBody(BaseModel):
     timeout_seconds: float = Field(default=120.0, gt=0, le=120)
 
 
+class MissionWorkerWaveReconciliationBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class MissionTaskRecoveryReviewBody(BaseModel):
     decision: str = Field(..., pattern="^(hold|request_reconciliation)$")
     reason: str = Field(..., min_length=1, max_length=1000)
@@ -159,12 +165,12 @@ class MissionTaskReconciliationBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
-
 class PersistentSupervisorReconciliationBody(BaseModel):
     expected_version: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
     reason_code: str = Field(..., min_length=1, max_length=120)
+
 
 
 class MissionEngineMessageBody(BaseModel):
@@ -427,8 +433,12 @@ def create_app(director: Director):
             _require_platform_scope(request)
         return str(principal_id)[:160]
 
+
     def _worker_wave_observability_enabled() -> bool:
         return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def _worker_wave_reconciliation_enabled() -> bool:
+        return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
 
     def _safe_evidence_refs(value):
         if not isinstance(value, list):
@@ -564,6 +574,20 @@ def create_app(director: Director):
         except Exception as exc:
             log.exception("Director native mission runtime initialization failed")
             raise HTTPException(503, "Director native mission runtime is not ready") from exc
+
+    async def _get_workspace_mission_task(runtime, *, task_id: str, workspace_id: str, mission_id: str):
+        """Load one canonical task through its exact workspace and mission scope."""
+        task_row = await runtime.store.get_workspace_task(
+            task_id=task_id,
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+        )
+        if task_row is None:
+            raise HTTPException(404, "Mission task not found")
+        task_payload = task_row.get("payload")
+        if not isinstance(task_payload, Mapping):
+            raise HTTPException(409, "Persisted mission task context is invalid")
+        return task_row, task_payload
 
     async def _require_workspace_mission(request):
         workspace_id = _workspace_id(request)
@@ -735,6 +759,58 @@ def create_app(director: Director):
             log.warning("Director worker-wave detail read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Worker-wave detail is temporarily unavailable") from exc
 
+    @app.post("/missions/{mission_id}/orchestration/worker-waves/{wave_id}/reconcile")
+    async def reconcile_mission_worker_wave(
+        mission_id: str,
+        wave_id: str,
+        body: MissionWorkerWaveReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record an operator request and safely close only provably undispatched agents."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        if not _worker_wave_reconciliation_enabled():
+            raise HTTPException(404, "Director worker-wave reconciliation is disabled")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        try:
+            result = await runtime.reconcile_worker_wave(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                wave_id=wave_id,
+                operator_id=_trusted_actor(request),
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            if result.get("recovery") == "lease_not_expired":
+                raise HTTPException(409, "Worker-wave lease has not expired")
+            recovery = str(result.get("recovery") or "outcome_unknown")
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "wave_id": wave_id,
+                "event_id": result.get("event_id"),
+                "status": result.get("status"),
+                "recovery": recovery,
+                "counts": result.get("counts") or {},
+                "mission_version": result.get("mission_version"),
+                "replayed": bool(result.get("replayed", False)),
+                "operator_review_required": recovery == "outcome_unknown",
+                "automatic_retry_permitted": False,
+                "execution_authority_changed": False,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except (MissionRuntimeConflict, MissionRuntimeNotFound, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director worker-wave reconciliation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Worker-wave reconciliation could not be confirmed") from exc
+
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/assign")
     async def assign_mission_task(
         mission_id: str,
@@ -745,9 +821,6 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
         runtime = _get_mission_runtime()
         try:
             snapshot = await runtime.assign_task(
@@ -778,13 +851,13 @@ def create_app(director: Director):
         """Operator-authorized submission of a candidate roster for Director validation/registration."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        for task_id in body.task_ids:
-            task = director.tasks.get(task_id)
-            if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-                raise HTTPException(404, "Mission task not found")
         from .orchestration.swarm_planning import SwarmCandidate
         runtime = _get_mission_runtime()
         try:
+            for task_id in body.task_ids:
+                await _get_workspace_mission_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
             plan, snapshot = await runtime.spawn_swarm(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -819,6 +892,8 @@ def create_app(director: Director):
                 "execution_started": False,
                 "external_action_authority_granted": False,
             }
+        except HTTPException:
+            raise
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -837,24 +912,31 @@ def create_app(director: Director):
         workspace_id = await _require_workspace_mission(request)
         if len(set(body.task_ids)) != len(body.task_ids):
             raise HTTPException(422, "Duplicate mission task IDs are not allowed")
-        selected_tasks = []
-        for task_id in body.task_ids:
-            task = director.tasks.get(task_id)
-            if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-                raise HTTPException(404, "Mission task not found")
-            selected_tasks.append({
-                "task_id": task.id,
-                "description": task.description,
-                "capability": task.capability,
-                "sector": getattr(task.sector, "value", str(task.sector)),
-                "status": getattr(task.status, "value", str(task.status)),
-                "depends_on": list(task.depends_on or []),
-                "success_criteria": list(task.success_criteria or []),
-                "impact_score": task.impact_score,
-                "mission_priority": task.mission_priority,
-            })
         runtime = _get_mission_runtime()
         try:
+            selected_tasks = []
+            for task_id in body.task_ids:
+                task_row, task_payload = await _get_workspace_mission_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
+                description = str(task_payload.get("description") or task_payload.get("title") or "").strip()
+                capability = str(task_payload.get("capability") or "").strip()
+                if not description or not capability:
+                    raise HTTPException(409, "Persisted mission task metadata is incomplete")
+                sector = task_payload.get("sector") or ""
+                criteria_value = task_payload.get("success_criteria") or []
+                depends_value = task_payload.get("depends_on") or []
+                selected_tasks.append({
+                    "task_id": str(task_row.get("id") or task_id),
+                    "description": description,
+                    "capability": capability,
+                    "sector": str(getattr(sector, "value", sector)),
+                    "status": str(task_row.get("status") or ""),
+                    "depends_on": list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else [],
+                    "success_criteria": list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else [],
+                    "impact_score": task_payload.get("impact_score"),
+                    "mission_priority": task_payload.get("mission_priority"),
+                })
             from ai.gateway import get_llm_gateway
             current = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
@@ -907,6 +989,8 @@ def create_app(director: Director):
             raise HTTPException(503, "Director swarm assessment is temporarily unavailable") from exc
         except SwarmAssessmentError as exc:
             raise HTTPException(422, str(exc)[:200]) from exc
+        except HTTPException:
+            raise
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -931,27 +1015,48 @@ def create_app(director: Director):
             derived_inputs: dict[str, dict] = {}
             for agent_id in body.agent_ids:
                 agent = agents.get(agent_id) or {}
-                task = director.tasks.get(str(agent.get("task_id") or ""))
-                if task is None or task.mission_id != mission_id or not _task_in_workspace(task, request):
+                task_id = str(agent.get("task_id") or "").strip()
+                if not task_id:
                     raise HTTPException(404, "Mission agent not found")
-                _require_workspace_task_operator(task, request)
+                # Hydrate from the canonical workspace/mission-scoped store. The
+                # process-local Director registry is intentionally not authoritative
+                # and may be empty after a restart.
+                task_row, task_payload = await _get_workspace_mission_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
+                context = getattr(request.state, "request_context", None)
+                if (
+                    context is None
+                    or getattr(context, "species_privileges", False)
+                    or str(getattr(context, "workspace_id", "") or "") != workspace_id
+                ):
+                    raise HTTPException(403, "A signed human workspace operator is required for task decisions")
                 # Bind each specialist to its canonical persisted task. Client-
                 # supplied objective/input text is intentionally ignored.
-                description = str(getattr(task, "description", "") or "").strip()
+                description = str(
+                    task_payload.get("description") or task_payload.get("title") or ""
+                ).strip()
                 if not description:
                     raise HTTPException(409, "Persisted mission task has no executable objective")
-                criteria = list(getattr(task, "success_criteria", None) or [])
-                capability = str(getattr(task, "capability", "") or "")
+                criteria_value = task_payload.get("success_criteria") or []
+                depends_value = task_payload.get("depends_on") or []
+                criteria = list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else []
+                depends_on = list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else []
+                capability = str(
+                    task_payload.get("capability") or agent.get("capability") or ""
+                ).strip()
+                if capability != str(agent.get("capability") or "").strip():
+                    raise HTTPException(409, "Persisted mission task capability does not match its agent assignment")
                 derived_objectives[agent_id] = (
                     f"Mission task: {description}\n"
                     f"Required capability: {capability}\n"
                     f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
                 )[:4000]
                 derived_inputs[agent_id] = {
-                    "task_id": str(task.id),
+                    "task_id": str(task_row.get("id") or task_id),
                     "capability": capability,
-                    "success_criteria": criteria[:20],
-                    "depends_on": list(getattr(task, "depends_on", None) or [])[:20],
+                    "success_criteria": criteria,
+                    "depends_on": depends_on,
                 }
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
@@ -1534,6 +1639,7 @@ def create_app(director: Director):
                     "side_effects": "unknown",
                 },
             ) from exc
+
 
     @app.get("/decision-context")
     async def get_decision_context(

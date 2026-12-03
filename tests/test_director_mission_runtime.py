@@ -2001,3 +2001,98 @@ async def test_advisory_recovery_does_not_finalize_while_specialist_is_active():
 
     assert store.row["status"] == "running"
     assert store.events == []
+
+
+
+@pytest.mark.asyncio
+async def test_runtime_audited_worker_wave_reconciliation_binds_scope_version_and_operator():
+    store = MemoryMissionStore()
+    calls = []
+
+    async def reconcile_worker_wave_audited(**kwargs):
+        calls.append(kwargs)
+        return {
+            "wave_id": kwargs["wave_id"],
+            "status": "needs_reconciliation",
+            "recovery": "outcome_unknown",
+            "mission_version": kwargs["expected_version"] + 1,
+            "replayed": False,
+            "automatic_retry_permitted": False,
+        }
+
+    store.reconcile_worker_wave_audited = reconcile_worker_wave_audited
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+
+    result = await runtime.reconcile_worker_wave(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        wave_id="wave-uncertain",
+        operator_id="operator-1",
+        reason="A provider acknowledgement was lost; hold for evidence review.",
+        idempotency_key="request-123456",
+        correlation_id="correlation-123",
+    )
+
+    assert result["recovery"] == "outcome_unknown"
+    assert result["automatic_retry_permitted"] is False
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["workspace_id"] == store.workspace_id
+    assert call["mission_id"] == store.mission_id
+    assert call["wave_id"] == "wave-uncertain"
+    assert call["expected_version"] == 0
+    assert call["actor_id"] == "operator-1"
+    assert call["reason"].startswith("A provider acknowledgement")
+    assert call["idempotency_key"] == "worker-wave-reconciliation:request-123456"
+    assert len(call["request_fingerprint"]) == 64
+    assert call["correlation_id"] == "correlation-123"
+
+
+@pytest.mark.asyncio
+async def test_runtime_audited_worker_wave_reconciliation_fails_closed_on_foreign_scope():
+    store = MemoryMissionStore()
+    calls = []
+
+    async def reconcile_worker_wave_audited(**kwargs):
+        calls.append(kwargs)
+        return {}
+
+    store.reconcile_worker_wave_audited = reconcile_worker_wave_audited
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+
+    with pytest.raises(MissionRuntimeNotFound):
+        await runtime.reconcile_worker_wave(
+            mission_id=store.mission_id,
+            workspace_id="foreign-workspace",
+            wave_id="wave-uncertain",
+            operator_id="operator-1",
+            reason="Review",
+            idempotency_key="request-123456",
+            correlation_id="correlation-123",
+        )
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_audited_worker_wave_reconciliation_validates_operator_request():
+    store = MemoryMissionStore()
+    calls = []
+
+    async def reconcile_worker_wave_audited(**kwargs):
+        calls.append(kwargs)
+        return {}
+
+    store.reconcile_worker_wave_audited = reconcile_worker_wave_audited
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+
+    with pytest.raises(ValueError, match="worker_wave_reason_required"):
+        await runtime.reconcile_worker_wave(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            wave_id="wave-uncertain",
+            operator_id="operator-1",
+            reason=" ",
+            idempotency_key="request-123456",
+            correlation_id="correlation-123",
+        )
+    assert calls == []

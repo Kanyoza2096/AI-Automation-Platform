@@ -24,6 +24,10 @@ class DynamicQualityLoopError(RuntimeError):
     """Invalid task, missing runtime capability, or unsafe orchestration request."""
 
 
+class DynamicQualityExecutionUnknown(DynamicQualityLoopError):
+    """An isolated mutation may have started but its terminal outcome is unconfirmed."""
+
+
 @dataclass(frozen=True)
 class QualityLoopResult:
     task_id: str
@@ -245,8 +249,17 @@ def run_dynamic_quality_loop(
                     break
                 try:
                     applied = apply_patch(patch_text)
+                except DynamicQualityExecutionUnknown:
+                    raise
                 except Exception as exc:
                     applied = {"status": "failed", "error_type": type(exc).__name__}
+                if isinstance(applied, Mapping) and (
+                    applied.get("status") == "outcome_unknown"
+                    or applied.get("authoritative") is False
+                ):
+                    raise DynamicQualityExecutionUnknown(
+                        "repair_patch_application_outcome_unknown"
+                    )
                 if not isinstance(applied, Mapping) or applied.get("status") != "passed":
                     repairs.append({"attempt": attempt, "status": "failed", "repair_agent_id": current_repair_id,
                                     "reason": "patch_application_failed", "apply_result": dict(applied) if isinstance(applied, Mapping) else {}})
@@ -344,7 +357,8 @@ def make_dynamic_quality_executor(*, build_executor: Callable[..., Mapping[str, 
         repair_capabilities_factory: Callable[[Any, tuple[str, ...]], Iterable[str]],
         authorize: Callable[[str, Mapping[str, Any]], bool],
         max_repair_attempts: int = 2, test_timeout_seconds: int = 60,
-        test_runner_factory: Callable[..., Callable[[int], Mapping[str, Any]]] | None = None) -> Callable[..., Mapping[str, Any]]:
+        test_runner_factory: Callable[..., Callable[[int], Mapping[str, Any]]] | None = None,
+        patch_applier_factory: Callable[..., Callable[[str], Mapping[str, Any]]] | None = None) -> Callable[..., Mapping[str, Any]]:
     """Wrap an existing Phase 16.2 build executor with dynamic QA and repair.
 
     Pass the returned callable as ``executor=`` to ``KDOPhase162Workflow``. The
@@ -371,6 +385,10 @@ def make_dynamic_quality_executor(*, build_executor: Callable[..., Mapping[str, 
             build_output = build_executor(workspace_path, task_contract, steps)
         if not isinstance(build_output, Mapping):
             raise DynamicQualityLoopError("build_executor_must_return_mapping")
+        if build_output.get("status") in {"outcome_unknown", "cancelled"}:
+            # The initial patch may have started or been interrupted. Do not
+            # begin QA/repair or convert this into a normal failed build.
+            raise DynamicQualityExecutionUnknown("initial_build_patch_outcome_unknown")
         task_data = {"task_id": task_contract.task_id, "tenant_id": task_contract.tenant_id,
                      "workspace_id": task_contract.workspace_id, "objective": task_contract.objective,
                      "acceptance_criteria": list(task_contract.acceptance_criteria)}
@@ -387,12 +405,37 @@ def make_dynamic_quality_executor(*, build_executor: Callable[..., Mapping[str, 
             test_runner = make_workspace_test_runner(workspace_path, command, timeout_seconds=test_timeout_seconds)
         if not callable(test_runner):
             raise DynamicQualityLoopError("test_runner_factory_must_return_callable")
-        patch_applier = make_workspace_patch_applier(workspace_path)
+        if patch_applier_factory is not None:
+            patch_applier = patch_applier_factory(
+                workspace_path, task_contract, steps,
+                cancellation_event=cancellation_event,
+            )
+        else:
+            patch_applier = make_workspace_patch_applier(workspace_path)
+        if not callable(patch_applier):
+            raise DynamicQualityLoopError("patch_applier_factory_must_return_callable")
 
         def guarded_patch_applier(patch_text: str) -> Mapping[str, Any]:
             if cancellation_event is not None and cancellation_event.is_set():
                 return {"status": "blocked", "reason": "execution_cancelled"}
-            return patch_applier(patch_text)
+            try:
+                result = patch_applier(patch_text)
+            except DynamicQualityExecutionUnknown:
+                raise
+            except Exception as exc:
+                # A sandbox/host transport error after invocation cannot prove
+                # that a mutation did not occur. Preserve uncertainty upstream.
+                raise DynamicQualityExecutionUnknown(
+                    "repair_patch_application_transport_outcome_unknown"
+                ) from exc
+            if isinstance(result, Mapping) and (
+                result.get("status") == "outcome_unknown"
+                or result.get("authoritative") is False
+            ):
+                raise DynamicQualityExecutionUnknown(
+                    "repair_patch_application_outcome_unknown"
+                )
+            return result
 
         quality = run_dynamic_quality_loop(task=task_data, registry=registry,
             test_runner=test_runner,
