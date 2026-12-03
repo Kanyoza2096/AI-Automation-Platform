@@ -1256,7 +1256,9 @@ class Director:
             "errors": 0,
         }
         try:
-            rows = await self.store.list_decision_traces(limit=200)
+            rows = await self.store.list_decision_traces(
+                limit=200, scope_type="platform",
+            )
         except Exception as exc:
             summary["errors"] += 1
             log.warning("Director cognition trace restore failed: %s", sanitize_error_message(exc))
@@ -1276,7 +1278,9 @@ class Director:
                 log.warning("Skipping invalid persisted Director trace: %s", sanitize_error_message(exc))
 
         try:
-            records = await self.store.list_memory_records(limit=2000)
+            records = await self.store.list_memory_records(
+                limit=2000, scope_type="platform",
+            )
         except Exception as exc:
             summary["errors"] += 1
             log.warning("Director decision memory restore failed: %s", sanitize_error_message(exc))
@@ -1365,8 +1369,31 @@ class Director:
             )
 
     def _persist_cognition(self, cycle) -> None:
+        payload = cycle.trace.to_dict()
+        task_candidates = [
+            item for item in cycle.trace.candidates
+            if getattr(item, "kind", "") == "task"
+        ]
+        scopes = {
+            (
+                str(getattr(item, "scope_type", "legacy_unclassified") or "legacy_unclassified"),
+                str(getattr(item, "workspace_id", "") or "").strip() or None,
+            )
+            for item in task_candidates
+        }
+        if not scopes or scopes == {("platform", None)}:
+            scope_type, workspace_id = "platform", None
+        elif len(scopes) == 1:
+            scope_type, workspace_id = next(iter(scopes))
+            if scope_type != "workspace" or not workspace_id:
+                scope_type, workspace_id = "legacy_unclassified", None
+        else:
+            # A mixed-scope cycle cannot safely be attributed to one tenant.
+            scope_type, workspace_id = "legacy_unclassified", None
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
         self._schedule_cognition_persistence(
-            self._save_decision_trace_safe(cycle.trace.to_dict())
+            self._save_decision_trace_safe(payload)
         )
 
     @staticmethod
