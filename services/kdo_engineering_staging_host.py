@@ -57,10 +57,7 @@ def _build_daytona_remote_test_provider(
         raise StagingWorkerHostConfigurationError("remote_test_execution_requires_explicit_opt_in")
 
     try:
-        from services.kdo_engineering_daytona_test_provider import (
-            DaytonaRemoteTestProvider,
-            DaytonaRemoteTestProviderError,
-        )
+        from services.kdo_engineering_daytona_test_provider import DaytonaRemoteTestProvider
 
         return DaytonaRemoteTestProvider(
             api_key=_required(environ, "KDO_ENGINEERING_DAYTONA_API_KEY"),
@@ -83,13 +80,9 @@ def _build_daytona_remote_test_provider(
         )
     except StagingWorkerHostConfigurationError:
         raise
-    except DaytonaRemoteTestProviderError as exc:
-        raise StagingWorkerHostConfigurationError(
-            "daytona_remote_test_provider_configuration_invalid"
-        ) from exc
     except Exception as exc:
         raise StagingWorkerHostConfigurationError(
-            "daytona_remote_test_provider_unavailable"
+            "daytona_remote_test_provider_configuration_invalid"
         ) from exc
 
 
