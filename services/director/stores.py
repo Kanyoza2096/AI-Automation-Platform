@@ -438,7 +438,15 @@ class AsyncSupabaseStore:
             "list from director_decision_traces",
             lambda: query.order("timestamp", desc=True).limit(limit).execute(),
         )
-        return [dict(row) for row in (result.data or [])] if result else []
+        rows = [dict(row) for row in (result.data or [])] if result else []
+        for row in rows:
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload["scope_type"] = row.get("scope_type") or "legacy_unclassified"
+                payload["workspace_id"] = row.get("workspace_id")
+                row["payload"] = payload
+        return rows
 
     async def save_runtime_state(
         self, key: str, value: dict, *, updated_by: str = "",
@@ -543,8 +551,8 @@ class AsyncSupabaseStore:
             if isinstance(payload, dict):
                 payload = dict(payload)
                 payload.setdefault("record_id", row.get("id"))
-                payload.setdefault("scope_type", row.get("scope_type") or "legacy_unclassified")
-                payload.setdefault("workspace_id", row.get("workspace_id"))
+                payload["scope_type"] = row.get("scope_type") or "legacy_unclassified"
+                payload["workspace_id"] = row.get("workspace_id")
                 out.append(payload)
         return out
 
