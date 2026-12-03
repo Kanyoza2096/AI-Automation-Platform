@@ -2452,7 +2452,11 @@ def create_app(director: Director):
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
         await _require_auth(request, credentials)
-        return [safe(asdict(d)) for d in list(director.decisions)[-limit:]]
+        platform_decisions = [
+            decision for decision in director.decisions
+            if director._is_process_global_decision_record(safe(asdict(decision)))
+        ]
+        return [safe(asdict(d)) for d in platform_decisions[-limit:]]
 
     @app.get("/evaluation")
     async def get_decision_evaluation(
@@ -2939,16 +2943,20 @@ def create_app(director: Director):
     ):
         """Show recent VERIFIED vs INEFFECTIVE outcomes."""
         await _require_auth(request, credentials)
+        platform_decisions = [
+            decision for decision in director.decisions
+            if director._is_process_global_decision_record(safe(asdict(decision)))
+        ]
         verified = [
-            safe(asdict(d)) for d in list(director.decisions)
+            safe(asdict(d)) for d in platform_decisions
             if d.outcome == "verified"
         ][-limit:]
         ineffective = [
-            safe(asdict(d)) for d in list(director.decisions)
+            safe(asdict(d)) for d in platform_decisions
             if d.outcome == "ineffective"
         ][-limit:]
-        total_verified = len([d for d in director.decisions if d.outcome == "verified"])
-        total_ineffective = len([d for d in director.decisions if d.outcome == "ineffective"])
+        total_verified = len([d for d in platform_decisions if d.outcome == "verified"])
+        total_ineffective = len([d for d in platform_decisions if d.outcome == "ineffective"])
         return {
             "verified_count": total_verified,
             "ineffective_count": total_ineffective,
