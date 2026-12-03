@@ -86,7 +86,7 @@ async def test_coordinator_reserves_and_commits_advisory_batch():
 
 
 @pytest.mark.asyncio
-async def test_coordinator_fences_ambiguous_reservation_without_committing():
+async def test_coordinator_does_not_fence_a_reservation_that_may_belong_to_a_peer():
     backend = FakeStore(reserve_error=TimeoutError("reservation response lost"))
 
     with pytest.raises(TimeoutError, match="reservation response lost"):
@@ -101,9 +101,9 @@ async def test_coordinator_fences_ambiguous_reservation_without_committing():
 
     assert len(backend.reserved) == 1
     assert backend.committed == []
-    assert len(backend.unknown) == 1
-    assert backend.unknown[0]["expected_version"] == 5
-    assert backend.unknown[0]["reason_code"] == "reservation_outcome_unknown"
+    # The durable reservation may belong to another instance. A failed
+    # response must not let this caller fence that peer's still-live cycle.
+    assert backend.unknown == []
 
 
 @pytest.mark.asyncio
@@ -216,9 +216,7 @@ async def test_coordinator_rejects_invalid_reserved_version_before_commit(reserv
         )
     assert len(backend.reserved) == 1
     assert backend.committed == []
-    assert len(backend.unknown) == 1
-    assert backend.unknown[0]["expected_version"] == 1
-    assert backend.unknown[0]["reason_code"] == "reservation_response_unverified"
+    assert backend.unknown == []
 
 
 @pytest.mark.asyncio
