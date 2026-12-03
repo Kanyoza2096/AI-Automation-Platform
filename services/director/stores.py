@@ -66,6 +66,20 @@ from .models import (
 log = logging.getLogger("kanyoza.director")
 
 
+def _cognition_scope_fields(payload: dict):
+    """Return validated ownership metadata; missing legacy metadata stays unclassified."""
+    raw_scope = str(payload.get("scope_type") or "").strip()
+    workspace_id = str(payload.get("workspace_id") or "").strip() or None
+    if workspace_id:
+        if raw_scope not in {"", "workspace"}:
+            return None
+        return "workspace", workspace_id
+    scope_type = raw_scope or "legacy_unclassified"
+    if scope_type not in {"platform", "legacy_unclassified"}:
+        return None
+    return scope_type, None
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # ASYNC SUPABASE STORE
 # ═══════════════════════════════════════════════════════════════════════════
@@ -358,12 +372,21 @@ class AsyncSupabaseStore:
     async def save_decision_trace(self, trace: dict) -> bool:
         if not isinstance(trace, dict) or not trace.get("trace_id"):
             return False
+        scope = _cognition_scope_fields(trace)
+        if scope is None:
+            log.error("Director DB: refusing decision trace with inconsistent ownership scope")
+            return False
+        scope_type, workspace_id = scope
         payload = safe(trace)
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
         result = await self._execute_with_retry(
             "upsert director_decision_traces",
             lambda: self.supabase.table("director_decision_traces").upsert({
                 "id": trace["trace_id"],
                 "cycle_id": str(trace.get("cycle_id") or ""),
+                "scope_type": scope_type,
+                "workspace_id": workspace_id,
                 "payload": payload,
                 "timestamp": trace.get("created_at") or iso_now(),
             }).execute(),
@@ -375,11 +398,22 @@ class AsyncSupabaseStore:
         )
         return True
 
-    async def list_decision_traces(self, limit: int = 200) -> List[dict]:
+    async def list_decision_traces(
+        self, limit: int = 200, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director trace scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace trace reads")
+        query = self.supabase.table("director_decision_traces").select("*").eq(
+            "scope_type", scope_type,
+        )
+        if scope_type == "workspace":
+            query = query.eq("workspace_id", workspace_id.strip())
         result = await self._execute_with_retry(
             "list from director_decision_traces",
-            lambda: self.supabase.table("director_decision_traces")
-            .select("*").order("timestamp", desc=True).limit(limit).execute(),
+            lambda: query.order("timestamp", desc=True).limit(limit).execute(),
         )
         return [dict(row) for row in (result.data or [])] if result else []
 
@@ -428,7 +462,14 @@ class AsyncSupabaseStore:
     async def save_memory_record(self, record: dict) -> bool:
         if not isinstance(record, dict) or not record.get("record_id"):
             return False
+        scope = _cognition_scope_fields(record)
+        if scope is None:
+            log.error("Director DB: refusing memory record with inconsistent ownership scope")
+            return False
+        scope_type, workspace_id = scope
         payload = safe(record)
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
         result = await self._execute_with_retry(
             "upsert director_decision_memory",
             lambda: self.supabase.table("director_decision_memory").upsert({
@@ -436,6 +477,8 @@ class AsyncSupabaseStore:
                 "task_id": str(record.get("task_id") or ""),
                 "capability": str(record.get("capability") or ""),
                 "sector": str(record.get("sector") or ""),
+                "scope_type": scope_type,
+                "workspace_id": workspace_id,
                 "payload": payload,
                 "timestamp": record.get("timestamp") or iso_now(),
             }).execute(),
@@ -447,11 +490,22 @@ class AsyncSupabaseStore:
         )
         return True
 
-    async def list_memory_records(self, limit: int = 2000) -> List[dict]:
+    async def list_memory_records(
+        self, limit: int = 2000, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director memory scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace memory reads")
+        query = self.supabase.table("director_decision_memory").select("*").eq(
+            "scope_type", scope_type,
+        )
+        if scope_type == "workspace":
+            query = query.eq("workspace_id", workspace_id.strip())
         result = await self._execute_with_retry(
             "list from director_decision_memory",
-            lambda: self.supabase.table("director_decision_memory")
-            .select("*").order("timestamp", desc=True).limit(limit).execute(),
+            lambda: query.order("timestamp", desc=True).limit(limit).execute(),
         )
         if not result or not result.data:
             return []
@@ -466,6 +520,8 @@ class AsyncSupabaseStore:
             if isinstance(payload, dict):
                 payload = dict(payload)
                 payload.setdefault("record_id", row.get("id"))
+                payload.setdefault("scope_type", row.get("scope_type") or "legacy_unclassified")
+                payload.setdefault("workspace_id", row.get("workspace_id"))
                 out.append(payload)
         return out
 
