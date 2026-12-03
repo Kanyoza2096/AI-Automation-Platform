@@ -373,6 +373,44 @@ class DockerWorkspaceRunner:
         """Independently confirm the Docker daemon no longer knows this container."""
         return not self._container_exists(container_name)
 
+    def _cleanup_patch_container_after_interruption(
+        self,
+        container_name: str,
+        *,
+        startup_grace_seconds: float = 10.0,
+    ) -> None:
+        """Wait briefly for an in-flight docker run to publish its container, then remove it.
+
+        Killing the local Docker CLI does not prove the daemon rejected the
+        create/start request. Poll by the unique container name during a bounded
+        grace period; remove it if it appears, and only report absence after a
+        final daemon inspection.
+        """
+        if (
+            isinstance(startup_grace_seconds, bool)
+            or not isinstance(startup_grace_seconds, (int, float))
+            or not 0 <= startup_grace_seconds <= 30
+        ):
+            raise ContainerWorkerError("container_cleanup_grace_invalid")
+        deadline = time.monotonic() + float(startup_grace_seconds)
+        last_error: BaseException | None = None
+        while True:
+            try:
+                if self._container_exists(container_name):
+                    self._remove_and_verify_patch_container(container_name)
+                    return
+            except ContainerWorkerError as exc:
+                last_error = exc
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        try:
+            if self._verify_container_removed(container_name):
+                return
+        except ContainerWorkerError as exc:
+            last_error = exc
+        raise ContainerWorkerError("container_cleanup_unverified") from last_error
+
     def _remove_and_verify_patch_container(self, container_name: str) -> None:
         self._remove_timed_out_container(container_name)
         if not self._verify_container_removed(container_name):
@@ -434,7 +472,7 @@ class DockerWorkspaceRunner:
                         raise ContainerWorkerError("container_timeout_cleanup_failed") from cleanup_error[0]
                     return
                 try:
-                    self._remove_and_verify_patch_container(container_name)
+                    self._cleanup_patch_container_after_interruption(container_name)
                 except BaseException as exc:
                     cleanup_error.append(exc)
                     cleanup_done.set()
