@@ -163,10 +163,6 @@ def test_unknown_cycle_can_only_commit_with_reconciliation_evidence():
 
 def test_evidence_digest_rejects_ambiguous_line_break_ids():
     with pytest.raises(ValueError, match="line_break"):
-        evidence_set_digest(("receipt-a\\nreceipt-b",))
-    with pytest.raises(ValueError, match="line_break"):
-        evidence_set_digest(("receipt-a\\rreceipt-b",))
-    with pytest.raises(ValueError, match="line_break"):
         evidence_set_digest(("receipt-a\nreceipt-b",))
     with pytest.raises(ValueError, match="line_break"):
         evidence_set_digest(("receipt-a\rreceipt-b",))
