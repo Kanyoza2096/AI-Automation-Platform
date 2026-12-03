@@ -49,6 +49,7 @@ class PersistentSupervisionCycleRunner:
         coordinator: PersistentSupervisionCoordinator | None = None,
         read_timeout_seconds: float = 12.0,
         cycle_window_seconds: int = 60,
+        max_running_seconds: int = 90,
         max_receipts: int = 100,
     ) -> None:
         if not callable(getattr(store, "load_state", None)):
@@ -66,6 +67,12 @@ class PersistentSupervisionCycleRunner:
         ):
             raise ValueError("cycle_window_seconds_out_of_range")
         if (
+            isinstance(max_running_seconds, bool)
+            or not isinstance(max_running_seconds, int)
+            or not 15 <= max_running_seconds <= 3600
+        ):
+            raise ValueError("max_running_seconds_out_of_range")
+        if (
             isinstance(max_receipts, bool)
             or not isinstance(max_receipts, int)
             or not 1 <= max_receipts <= 100
@@ -78,6 +85,7 @@ class PersistentSupervisionCycleRunner:
         self._coordinator = coordinator or PersistentSupervisionCoordinator(store)
         self._read_timeout_seconds = float(read_timeout_seconds)
         self._cycle_window_seconds = int(cycle_window_seconds)
+        self._max_running_seconds = max_running_seconds
         self._max_receipts = int(max_receipts)
 
     @staticmethod
@@ -246,6 +254,101 @@ class PersistentSupervisionCycleRunner:
             source_cursors,
         )
 
+    @staticmethod
+    def _aware_timestamp(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None and value.utcoffset() is not None else None
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
+
+    async def _fence_interrupted_cycle(
+        self,
+        *,
+        identity: SupervisorIdentity,
+        aggregate: Mapping[str, Any],
+        state: Mapping[str, Any],
+        read_at: datetime,
+    ) -> dict[str, Any] | None:
+        """Never replay an existing cycle; fence only a provably stale reservation."""
+        status = str(aggregate.get("status") or "").strip().lower()
+        if status == "outcome_unknown":
+            return {
+                "status": "outcome_unknown",
+                "cycle_id": aggregate.get("last_cycle_id"),
+                "reason_code": "operator_reconciliation_required",
+                "side_effects": False,
+                "provider_replay_performed": False,
+            }
+        if status != "running":
+            return None
+
+        cycle = state.get("cycle")
+        cycle_id = aggregate.get("last_cycle_id")
+        version = aggregate.get("version")
+        if (
+            not isinstance(cycle, Mapping)
+            or not isinstance(cycle_id, str)
+            or not cycle_id.strip()
+            or cycle.get("cycle_id") != cycle_id
+            or cycle.get("status") != "running"
+            or isinstance(version, bool)
+            or not isinstance(version, int)
+            or version < 1
+            or cycle.get("reserved_version") != version
+        ):
+            raise PersistentSupervisionRunnerError("running_supervisor_cycle_state_inconsistent")
+
+        started_at = self._aware_timestamp(cycle.get("started_at"))
+        if started_at is None:
+            raise PersistentSupervisionRunnerError("running_supervisor_cycle_start_time_unavailable")
+        age_seconds = (read_at - started_at.astimezone(timezone.utc)).total_seconds()
+        if age_seconds < -30:
+            raise PersistentSupervisionRunnerError("running_supervisor_cycle_start_time_in_future")
+        if age_seconds <= self._max_running_seconds:
+            return {
+                "status": "running",
+                "cycle_id": cycle_id,
+                "age_seconds": max(0, round(age_seconds, 2)),
+                "reason_code": "supervisor_cycle_still_within_runtime_budget",
+                "side_effects": False,
+                "provider_replay_performed": False,
+            }
+
+        mark_unknown = getattr(self._store, "mark_cycle_unknown", None)
+        if not callable(mark_unknown):
+            raise PersistentSupervisionRunnerError("supervisor_unknown_transition_unavailable")
+        try:
+            result = await asyncio.wait_for(
+                mark_unknown(
+                    identity=identity,
+                    cycle_id=cycle_id,
+                    expected_version=version,
+                    reason_code="supervisor_cycle_runtime_budget_expired",
+                ),
+                timeout=self._read_timeout_seconds,
+            )
+        except Exception as exc:
+            raise PersistentSupervisionRunnerError(
+                "stale_supervisor_cycle_could_not_be_fenced"
+            ) from exc
+        if (
+            not isinstance(result, Mapping)
+            or result.get("status") != "outcome_unknown"
+            or result.get("cycle_id") != cycle_id
+        ):
+            raise PersistentSupervisionRunnerError("stale_supervisor_cycle_fence_unconfirmed")
+        return {
+            **dict(result),
+            "reason_code": "supervisor_cycle_runtime_budget_expired",
+            "side_effects": True,
+            "provider_replay_performed": False,
+        }
+
     async def run_cycle(
         self,
         identity: SupervisorIdentity,
@@ -304,6 +407,14 @@ class PersistentSupervisionCycleRunner:
                 or expected_version < 0
             ):
                 raise PersistentSupervisionRunnerError("supervisor_state_version_invalid")
+            fenced = await self._fence_interrupted_cycle(
+                identity=identity,
+                aggregate=aggregate,
+                state=current,
+                read_at=read_at,
+            )
+            if fenced is not None:
+                return fenced
 
         if identity.scope.scope_type is ScopeType.PLATFORM:
             source_specs = {
