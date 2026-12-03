@@ -2230,6 +2230,88 @@ async def test_registered_swarm_agent_invokes_native_adapter_and_persists_adviso
     ]
 
 
+@pytest.mark.asyncio
+async def test_registered_swarm_agent_replays_persisted_contribution_without_dispatch():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter(
+        "content_intelligence",
+        "Three evidence-backed findings were collected.",
+    )
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-replay",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-replay",
+        correlation_id="corr-swarm-replay",
+    )
+
+    first = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-replay",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-replay",
+        correlation_id="corr-swarm-replay",
+    )
+    assert len(researcher.calls) == 1
+
+    replayed = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-replay",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-replay",
+        correlation_id="corr-swarm-replay",
+    )
+    assert len(researcher.calls) == 1
+    assert replayed.source_metadata["replayed"] is True
+    assert replayed.summary == first.summary
+    assert replayed.evidence[0]["ref"] == "source:content_intelligence"
+    assert store.row["state_snapshot"]["agents"]["swarm-researcher-replay"]["status"] == "completed"
+
+    # Simulate a crash after the contribution committed but before the agent
+    # reached its completed state. Replay must repair the lifecycle without
+    # invoking the adapter again.
+    store.events.pop()
+    store.idempotency.pop("swarm-agent-run-replay:completed", None)
+    store.row["version"] -= 1
+    store.row["state_snapshot"]["agents"]["swarm-researcher-replay"]["status"] = "running"
+    repaired = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-replay",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-replay",
+        correlation_id="corr-swarm-replay",
+    )
+    assert repaired.source_metadata["replayed"] is True
+    assert store.row["state_snapshot"]["agents"]["swarm-researcher-replay"]["status"] == "completed"
+    assert len(researcher.calls) == 1
+
+    with pytest.raises(MissionRuntimeConflict, match="agent_execution_replay_conflict"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-replay",
+            objective="A different objective under the same attempt identity.",
+            inputs={"topic": "Malawi SME digital adoption"},
+            idempotency_prefix="swarm-agent-run-replay",
+            correlation_id="corr-swarm-replay",
+        )
+    assert len(researcher.calls) == 1
+
+
 class PlatformAdvisoryMissionStore:
     def __init__(self, *, agent_status="completed"):
         self.row = {

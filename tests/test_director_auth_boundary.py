@@ -1017,6 +1017,91 @@ def test_native_mission_question_reconciliation_is_operator_only_and_never_dispa
     assert len(runtime.calls) == 2
 
 
+def test_native_mission_agent_execute_replay_skips_follow_up_assessment(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+    from services.director.models import Task, Sector, Authority, Risk, Status
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    d = Director(supabase_client=None)
+    d.tasks["task-agent-replay"] = Task(
+        id="task-agent-replay", sector=Sector.CONTENT, description="mission task",
+        capability="self_diagnostic", authority=Authority.AUTO, risk=Risk.LOW,
+        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
+    )
+    app = create_app(d)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    async def fail_if_assessed(**kwargs):
+        raise AssertionError("replayed agent execution must not reassess the swarm")
+
+    monkeypatch.setattr("services.director.api.assess_swarm_roster", fail_if_assessed)
+
+    class FakeStore:
+        async def get_workspace_task(self, **kwargs):
+            return {
+                "id": "task-agent-replay",
+                "status": "approved",
+                "payload": {
+                    "description": "Mission task objective.",
+                    "capability": "research.analyze",
+                    "success_criteria": ["Return evidence."],
+                    "depends_on": [],
+                },
+            }
+
+    class FakeRuntime:
+        def __init__(self):
+            self.store = FakeStore()
+            self.calls = []
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(
+                version=4,
+                state_snapshot={"agents": {
+                    "agent-replay": {
+                        "task_id": "task-agent-replay",
+                        "engine_id": "content_intelligence",
+                        "capability": "research.analyze",
+                        "status": "completed",
+                    },
+                }},
+            )
+
+        async def execute_agent(self, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(
+                status="completed",
+                source_metadata={"replayed": True},
+            )
+
+    runtime = FakeRuntime()
+    app.state.director_mission_runtime = runtime
+    client = TestClient(app)
+
+    response = client.post(
+        "/missions/mission-a/orchestration/agents/agent-replay/execute",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "idempotency_prefix": "agent-replay-idempotency",
+            "correlation_id": "agent-replay-correlation",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["replayed"] is True
+    assert response.json()["execution_started"] is False
+    assert response.json()["follow_up"]["status"] == "replayed"
+    assert len(runtime.calls) == 1
+
+
 def test_native_mission_task_rejection_is_journalled_through_runtime(monkeypatch):
     from types import SimpleNamespace
     from services.director import Director, create_app

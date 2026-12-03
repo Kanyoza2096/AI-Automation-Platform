@@ -13,11 +13,15 @@ class FakeStore:
         self.claim = claim
         self.agent_results = {}
         self.admissions = []
+        self.wave_detail = None
 
     async def admit_worker_wave(self, **kwargs):
         self.admissions.append(kwargs)
         return {"wave_id": "wave-1", "status": "completed" if self.replay else "admitted",
                 "replayed": self.replay}
+
+    async def get_worker_wave(self, **kwargs):
+        return self.wave_detail
 
     async def claim_worker_wave_agent(self, **kwargs):
         return {"claimed": self.claim, "status": "dispatching" if self.claim else "completed"}
@@ -94,10 +98,16 @@ async def test_worker_loop_allows_completed_agent_to_reach_durable_replay_check(
 @pytest.mark.asyncio
 async def test_worker_loop_rejects_missing_objective_and_over_capacity():
     runtime = FakeRuntime()
-    with pytest.raises(MissionTransitionRejected, match="objective_required"):
+    with pytest.raises(MissionTransitionRejected, match="objectives_must_match_selected_agents"):
         await run_spawned_wave(
             runtime, mission_id="m", workspace_id="w", agent_ids=["a"],
             objectives={}, idempotency_prefix="worker-run-01",
+            correlation_id="correlation-01",
+        )
+    with pytest.raises(MissionTransitionRejected, match="objective_required_per_agent"):
+        await run_spawned_wave(
+            runtime, mission_id="m", workspace_id="w", agent_ids=["a"],
+            objectives={"a": ""}, idempotency_prefix="worker-run-01",
             correlation_id="correlation-01",
         )
     with pytest.raises(MissionTransitionRejected, match="agent_count_out_of_range"):
@@ -180,6 +190,32 @@ async def test_worker_loop_replay_never_redispatches_agents():
     )
     assert result["replayed"] is True
     assert result["wave_id"] == "wave-1"
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_worker_loop_replay_returns_persisted_results():
+    runtime = FakeRuntime(replay=True)
+    runtime.store.wave_detail = {
+        "status": "completed",
+        "result_summary": {
+            "results": [{
+                "agent_id": "a",
+                "status": "completed",
+                "summary": "Persisted advisory result.",
+            }],
+            "mission_version": 7,
+        },
+    }
+    result = await run_spawned_wave(
+        runtime, mission_id="m-replay", workspace_id="w", agent_ids=["a"],
+        objectives={"a": "inspect"}, idempotency_prefix="worker-run-replay",
+        correlation_id="correlation-replay",
+    )
+    assert result["replayed"] is True
+    assert result["status"] == "completed"
+    assert result["mission_version"] == 7
+    assert result["results"][0]["summary"] == "Persisted advisory result."
     assert runtime.calls == []
 
 

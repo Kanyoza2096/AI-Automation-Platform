@@ -416,11 +416,77 @@ class MissionOrchestrationRuntime:
         agent = dict((current.state_snapshot.get("agents") or {}).get(agent_id) or {})
         if not agent:
             raise MissionTaskNotReady("mission_agent_not_found")
-        if agent.get("status") != "spawned":
-            raise MissionTaskNotReady("mission_agent_not_ready")
         task_id = str(agent.get("task_id") or "")
         engine_id = str(agent.get("engine_id") or "")
         capability = str(agent.get("capability") or "")
+        if not task_id:
+            raise MissionTaskNotReady("mission_agent_task_missing")
+        objective_value = str(objective or "").strip()[:4000]
+        bounded_inputs = self._bounded_input_mapping(inputs)
+        objective_sha256 = self._sha256_json(objective_value)
+        input_sha256 = self._sha256_json(bounded_inputs)
+        requested_timeout = (
+            float(timeout_seconds) if timeout_seconds is not None else None
+        )
+        request_fingerprint = self._sha256_json({
+            "contract": "director-agent-execution/v1",
+            "agent_id": agent_id,
+            "task_id": task_id,
+            "engine_id": engine_id,
+            "capability": capability,
+            "objective_sha256": objective_sha256,
+            "input_sha256": input_sha256,
+            "timeout_seconds": requested_timeout,
+        })
+
+        prior_event = await self.store.find_event(
+            mission_id=mission_id,
+            scope_type=current.scope_type,
+            workspace_id=workspace_id,
+            idempotency_key=f"{idempotency_prefix}:contribution",
+            event_type="agent.contribution.recorded",
+            task_id=task_id,
+        )
+        if prior_event:
+            prior_payload = dict(prior_event.get("payload") or {})
+            if (
+                str(prior_event.get("actor_id") or "") != engine_id
+                or str(prior_event.get("task_id") or "") != task_id
+                or str(prior_payload.get("agent_id") or "") != agent_id
+                or str(prior_payload.get("capability") or "") != capability
+                or str(prior_payload.get("request_fingerprint") or "") != request_fingerprint
+            ):
+                raise MissionRuntimeConflict("agent_execution_replay_conflict")
+            if agent.get("status") == "running":
+                try:
+                    await self.update_agent_status(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        agent_id=agent_id,
+                        status="completed",
+                        idempotency_key=f"{idempotency_prefix}:completed",
+                        correlation_id=correlation_id,
+                        director_id=director_id,
+                    )
+                except (MissionRuntimeConflict, MissionTransitionRejected):
+                    latest = await self.load_snapshot(
+                        mission_id=mission_id, workspace_id=workspace_id
+                    )
+                    latest_agent = (
+                        latest.state_snapshot.get("agents") or {}
+                    ).get(agent_id) or {}
+                    if latest_agent.get("status") != "completed":
+                        raise
+            return self._replayed_agent_contribution(
+                prior_event,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                capability=capability,
+                scope_type=current.scope_type,
+            )
+
+        if agent.get("status") != "spawned":
+            raise MissionTaskNotReady("mission_agent_not_ready")
         adapter = self.adapters.get(engine_id)
         if capability not in adapter.capabilities:
             raise MissionTransitionRejected("agent_engine_capability_unavailable")
@@ -445,13 +511,13 @@ class MissionOrchestrationRuntime:
             workspace_id=workspace_id,
             scope_type=current.scope_type,
             capability=capability,
-            objective=str(objective or "").strip()[:4000],
-            inputs=self._bounded_input_mapping(inputs),
+            objective=objective_value,
+            inputs=bounded_inputs,
             correlation_id=correlation_id,
             attempt_id=idempotency_prefix,
             timeout_seconds=min(
                 float(adapter.timeout_seconds),
-                float(timeout_seconds) if timeout_seconds is not None else float(adapter.timeout_seconds),
+                requested_timeout if requested_timeout is not None else float(adapter.timeout_seconds),
             ),
         )
         try:
@@ -510,6 +576,9 @@ class MissionOrchestrationRuntime:
             payload={
                 "agent_id": agent_id,
                 "capability": capability,
+                "request_fingerprint": request_fingerprint,
+                "objective_sha256": objective_sha256,
+                "input_sha256": input_sha256,
                 "contribution_status": contribution.status,
                 "summary": contribution.summary[:2000] or "No advisory summary returned.",
                 "findings": self._bounded_texts(contribution.findings),
@@ -731,6 +800,14 @@ class MissionOrchestrationRuntime:
                     if isinstance(item, (str, int, float, bool)) or item is None
                 ]
         return bounded
+
+    @staticmethod
+    def _sha256_json(value: Any) -> str:
+        return hashlib.sha256(
+            json.dumps(
+                value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+        ).hexdigest()
 
     @staticmethod
     def _usage_int(value: Any) -> int:
@@ -1244,6 +1321,73 @@ class MissionOrchestrationRuntime:
             return f"{question_message_id}{suffix}"
         digest = hashlib.sha256(question_message_id.encode("utf-8")).hexdigest()[:12]
         return f"{question_message_id[:100]}{suffix}:{digest}"
+
+    @staticmethod
+    def _replayed_agent_contribution(
+        event: Mapping[str, Any],
+        *,
+        mission_id: str,
+        workspace_id: str | None,
+        capability: str,
+        scope_type: str,
+    ) -> EngineContribution:
+        payload = dict(event.get("payload") or {})
+
+        def texts(key: str, count: int, width: int) -> tuple[str, ...]:
+            values = payload.get(key)
+            if not isinstance(values, (list, tuple)):
+                return ()
+            return tuple(
+                str(value).strip()[:width]
+                for value in list(values)[:count]
+                if str(value).strip()
+            )
+
+        evidence = []
+        for ref in payload.get("evidence") or []:
+            if isinstance(ref, Mapping) and ref.get("ref"):
+                evidence.append({
+                    "ref": str(ref.get("ref"))[:500],
+                    "title": str(ref.get("title") or "")[:200],
+                    "url": str(ref.get("url") or "")[:1000],
+                })
+        status = str(payload.get("contribution_status") or payload.get("status") or "completed")
+        if status not in {"completed", "partial", "unavailable", "failed"}:
+            status = "completed"
+        confidence = payload.get("confidence")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0.0 <= float(confidence) <= 1.0
+        ):
+            confidence = None
+        return EngineContribution(
+            engine_id=str(event.get("actor_id") or ""),
+            capability=str(payload.get("capability") or capability or ""),
+            task_id=str(event.get("task_id") or ""),
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            status=status,
+            summary=str(payload.get("summary") or "")[:4000],
+            findings=texts("findings", 8, 500),
+            recommendations=texts("recommendations", 6, 500),
+            evidence=tuple(evidence),
+            limitations=texts("limitations", 6, 300),
+            confidence=float(confidence) if confidence is not None else None,
+            source_metadata={
+                "replayed": True,
+                "usage_tokens": MissionOrchestrationRuntime._usage_int(payload.get("usage_tokens")),
+                "provider_calls": max(
+                    1,
+                    min(
+                        MissionOrchestrationRuntime._usage_int(payload.get("provider_calls")) or 1,
+                        12,
+                    ),
+                ),
+            },
+            correlation_id=str(event.get("correlation_id") or ""),
+            scope_type=scope_type,
+        )
 
     @staticmethod
     def _replayed_answer_contribution(
