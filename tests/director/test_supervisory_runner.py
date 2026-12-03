@@ -137,7 +137,14 @@ async def test_platform_cycle_uses_only_platform_adapter_and_persists_advisory_r
     platform = _FakeAdapter(_batch(
         scope,
         source="platform-state",
-        observations=(_observation(scope=scope, source="platform-service"),),
+        observations=tuple(
+            _observation(
+                scope=scope,
+                source=f"platform-service-{index}",
+                observation_id=f"platform-service-{index}",
+            )
+            for index in range(65)
+        ),
     ))
     mission = _FakeAdapter(_batch(scope, source="must-not-read"))
     facebook = _FakeAdapter(_batch(scope, source="must-not-read"))
@@ -162,14 +169,14 @@ async def test_platform_cycle_uses_only_platform_adapter_and_persists_advisory_r
 
     assert result["status"] == "committed"
     assert platform.calls[0][0] == scope
-    assert platform.calls[0][1]["limit"] == 50
+    assert platform.calls[0][1]["limit"] == 100
     assert mission.calls == []
     assert facebook.calls == []
     call = coordinator.calls[0]
     assert call["expected_version"] == 7
     assert call["status"] is AssessmentStatus.COMPLETE
-    assert len(call["receipts"]) == 1
-    assert call["receipts"][0].scope == scope
+    assert len(call["receipts"]) == 65
+    assert all(receipt.scope == scope for receipt in call["receipts"])
     assert call["receipts"][0].disposition is ReceiptDisposition.ACCEPTED
     assert call["source_cursors"]["platform_state"].startswith("platform-state_revision_7")
     assert store.calls[0][1]["transition_limit"] == 1
