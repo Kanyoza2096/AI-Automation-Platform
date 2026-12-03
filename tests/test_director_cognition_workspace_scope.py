@@ -91,11 +91,14 @@ def test_workspace_observations_do_not_enter_platform_health_or_signals():
     platform_observations = director._platform_observations()
     health = director.health()
     signals = director._engine_decision_signals()
+    trusted, evidence_gate = director._trusted_diagnosis_observations(director.observations)
 
     assert list(platform_observations) == ["platform-monitor"]
     assert health["score"] == 100.0
     assert health["issue_count"] == 0
     assert signals["accepted"] == []
+    assert list(trusted) == ["platform-monitor"]
+    assert evidence_gate["input_count"] == 1
 
 
 def test_platform_decision_evidence_must_match_exact_observation_scope():
