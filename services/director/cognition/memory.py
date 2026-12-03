@@ -155,9 +155,12 @@ class OutcomeRecord:
             ),
             plan_id=raw.get("plan_id"),
             workspace_id=(str(raw.get("workspace_id")).strip() if raw.get("workspace_id") else None),
-            # Rows written before ownership metadata was introduced are
-            # ambiguous and must never be promoted into shared platform learning.
-            scope_type=str(raw.get("scope_type") or "legacy_unclassified"),
+            # A recorded workspace owner is sufficient to classify a tenant row;
+            # absent ownership metadata remains legacy-unclassified.
+            scope_type=str(
+                raw.get("scope_type")
+                or ("workspace" if raw.get("workspace_id") else "legacy_unclassified")
+            ),
         )
 
 
