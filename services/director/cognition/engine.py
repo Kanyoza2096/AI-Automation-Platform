@@ -44,6 +44,7 @@ from .world_model import WorldModel, build_world_model
 
 COGNITION_POLICY_VERSION = "director-cognition-v2.0"
 _COGNITION_MODES = {"off", "shadow", "enforce", "adaptive"}
+COGNITION_MODES = frozenset(_COGNITION_MODES)
 _RISK_PENALTY = {
     Risk.LOW: 0.0,
     Risk.MEDIUM: 5.0,
@@ -1051,6 +1052,7 @@ def _signal_counts(engine_signals: Any) -> Tuple[int, int]:
 
 __all__ = [
     "COGNITION_POLICY_VERSION",
+    "COGNITION_MODES",
     "AUTHORITY_VERSION",
     "AuthorityDecision",
     "AuthorityGovernor",

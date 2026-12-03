@@ -102,6 +102,11 @@ class StrategicObjectiveBody(BaseModel):
     constraints: list[str] = Field(default_factory=list, max_length=20)
 
 
+class CognitionAuthorityModeBody(BaseModel):
+    mode: str = Field(..., min_length=1, max_length=20)
+    reason: str = Field(..., min_length=8, max_length=500)
+
+
 class MissionTaskAssignBody(BaseModel):
     engine_id: str = Field(..., min_length=1, max_length=100)
     capability: str = Field(..., min_length=1, max_length=120)
@@ -1572,6 +1577,34 @@ def create_app(director: Director):
     async def get_status(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
         await _require_auth(request, credentials)
         return director.status()
+
+    @app.get("/platform/cognition/authority")
+    async def get_platform_cognition_authority(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return platform-wide cognition authority state for operators."""
+        await _require_auth(request, credentials)
+        _require_platform_scope(request)
+        return director.cognition_authority_state()
+
+    @app.post("/platform/cognition/authority/mode")
+    async def set_platform_cognition_authority_mode(
+        body: CognitionAuthorityModeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Change the platform-wide cognition mode with an audit reason."""
+        await _require_auth(request, credentials, write=True)
+        _require_platform_scope(request)
+        try:
+            change = director.set_cognition_mode(body.mode, reason=body.reason)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {
+            **director.cognition_authority_state(),
+            "change": change,
+        }
 
     @app.get("/organism/state")
     async def get_organism_state(

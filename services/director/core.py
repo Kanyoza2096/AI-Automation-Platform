@@ -87,7 +87,13 @@ from .proposals import (
 )
 from .planning import build_strategic_plan
 from .plan_verifier import verify_strategic_plan as verify_plan_contract
-from .cognition import DecisionEvaluator, DecisionTrace, DirectorCognitionEngine, EvaluationThresholds
+from .cognition import (
+    COGNITION_MODES,
+    DecisionEvaluator,
+    DecisionTrace,
+    DirectorCognitionEngine,
+    EvaluationThresholds,
+)
 
 log = logging.getLogger("kanyoza.director")
 
@@ -534,6 +540,11 @@ class Director:
 
         self.topology = SystemTopology()
         self.cognition = DirectorCognitionEngine(topology=self.topology)
+        self._cognition_mode_source = (
+            "environment"
+            if str(os.getenv("KDO_DIRECTOR_CONTROL_PLANE_MODE", "") or "").strip()
+            else "default"
+        )
         self.decision_policy = self.cognition
         self.root_cause_analyzer = RootCauseAnalyzer(self.topology)
         self.impact_assessor = ImpactAssessor(self.topology)
@@ -1095,6 +1106,44 @@ class Director:
             self.briefing(Briefing.CHECKPOINT)
         except Exception as exc:
             log.exception("Startup failed: %s", sanitize_error_message(exc))
+
+    def cognition_authority_state(self) -> dict:
+        """Read-only authority projection for platform operators."""
+        trace = self.last_decision_trace
+        return {
+            "configured_mode": self.cognition.mode,
+            "mode_source": self._cognition_mode_source,
+            "mode_persistence": "process_only",
+            "execution_authority": False,
+            "governor": self.cognition.authority_governor.describe(),
+            "last_decision": dict(trace.authority) if trace is not None else {},
+            "last_trace_id": trace.trace_id if trace is not None else None,
+            "last_trace_at": (
+                trace.created_at.isoformat() if trace is not None else None
+            ),
+            "calibration": self.cognition.calibrator.evaluate().to_dict(),
+        }
+
+    def set_cognition_mode(self, mode: str, *, reason: str) -> dict:
+        """Apply a platform operator authority mode with an explicit audit reason."""
+        normalized = str(mode or "").strip().lower()
+        if normalized not in COGNITION_MODES:
+            raise ValueError("invalid_cognition_mode")
+        audit_reason = str(reason or "").strip()
+        if not audit_reason:
+            raise ValueError("cognition_mode_reason_required")
+        previous = self.cognition.mode
+        updated = self.cognition.set_mode(normalized)
+        self._cognition_mode_source = "operator"
+        change = {
+            "previous_mode": previous,
+            "mode": updated,
+            "reason": audit_reason,
+            "mode_source": self._cognition_mode_source,
+            "execution_authority": False,
+        }
+        _publish_event("director_cognition_mode_changed", change)
+        return change
 
     async def _restore_cognition(self) -> dict:
         """Restore durable decision traces, memory and calibration state."""

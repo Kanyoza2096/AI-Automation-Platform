@@ -117,6 +117,15 @@ class AuthorityGovernor:
         self._ready_streak = max(0, min(self.required_promotion_cycles, streak))
         return self._ready_streak
 
+    def describe(self) -> Dict[str, Any]:
+        return {
+            "required_promotion_cycles": self.required_promotion_cycles,
+            "promotion_streak": self._ready_streak,
+            "min_decision_confidence": self.min_decision_confidence,
+            "max_forecast_risk": self.max_forecast_risk,
+            "demotion_target": "shadow",
+        }
+
     @staticmethod
     def _normalize_mode(mode: str) -> str:
         normalized = str(mode or "shadow").strip().lower()

@@ -29,6 +29,7 @@ from .causality import (
 )
 from .engine import (
     COGNITION_POLICY_VERSION,
+    COGNITION_MODES,
     CognitionCycle,
     DirectorCognitionEngine,
 )
@@ -98,6 +99,7 @@ __all__ = [
     "DecisionCandidate",
     "DecisionTrace",
     "COGNITION_POLICY_VERSION",
+    "COGNITION_MODES",
     "AUTHORITY_VERSION",
     "AuthorityDecision",
     "AuthorityGovernor",
