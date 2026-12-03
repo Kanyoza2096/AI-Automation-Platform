@@ -311,3 +311,63 @@ def test_load_state_rejects_invalid_page_bounds_and_unavailable_page_data():
     ])
     with pytest.raises(PersistentSupervisorStoreError, match="transition_page_read_unacknowledged"):
         __import__("asyncio").run(PersistentSupervisorStore(unavailable).load_state(identity()))
+
+
+def test_reconcile_unknown_cycle_uses_service_rpc_and_exact_scope():
+    backend = FakeDirectorStore(SimpleNamespace(data={
+        "cycle_id": "cycle-a", "status": "failed", "version": 3, "replayed": False,
+    }))
+    store = PersistentSupervisorStore(backend)
+    ident = identity()
+    result = __import__("asyncio").run(store.reconcile_unknown_cycle(
+        identity=ident,
+        cycle_id="cycle-a",
+        expected_version=2,
+        idempotency_key="operator-decision-1",
+        actor_id="trusted-owner-123",
+        evidence_refs=("audit:cycle-a", "operator:review-42"),
+        reason_code="confirmed_not_committed",
+    ))
+    name, params = backend.supabase.calls[0]
+    assert name == "reconcile_director_supervisor_unknown_cycle"
+    assert params == {
+        "p_supervisor_id": "director-ambient",
+        "p_scope_type": "workspace",
+        "p_scope_id": "ws-a",
+        "p_cycle_id": "cycle-a",
+        "p_expected_version": 2,
+        "p_idempotency_key": "operator-decision-1",
+        "p_actor_id": "trusted-owner-123",
+        "p_evidence_refs": ["audit:cycle-a", "operator:review-42"],
+        "p_reason_code": "confirmed_not_committed",
+    }
+    assert result["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "overrides,code",
+    [
+        ({"evidence_refs": ()}, "evidence_count_invalid"),
+        ({"evidence_refs": ("audit:a", "audit:a")}, "evidence_duplicate"),
+        ({"evidence_refs": (" audit:a",)}, "evidence_invalid"),
+        ({"actor_id": " "}, "actor_id_invalid"),
+        ({"expected_version": True}, "expected_version_invalid"),
+    ],
+)
+def test_reconcile_unknown_cycle_rejects_invalid_input_before_rpc(overrides, code):
+    backend = FakeDirectorStore(SimpleNamespace(data={}))
+    kwargs = {
+        "identity": identity(),
+        "cycle_id": "cycle-a",
+        "expected_version": 2,
+        "idempotency_key": "operator-decision-1",
+        "actor_id": "trusted-owner-123",
+        "evidence_refs": ("audit:cycle-a",),
+        "reason_code": "confirmed_not_committed",
+    }
+    kwargs.update(overrides)
+    with pytest.raises(ValueError, match=code):
+        __import__("asyncio").run(
+            PersistentSupervisorStore(backend).reconcile_unknown_cycle(**kwargs)
+        )
+    assert backend.supabase.calls == []
