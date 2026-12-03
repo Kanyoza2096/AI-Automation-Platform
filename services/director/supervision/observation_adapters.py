@@ -728,7 +728,7 @@ class TenantFacebookHealthObservationAdapter:
     def _load_evidence(self, evidence_id: str) -> dict[str, Any] | None:
         rows = self._rows(
             self._client.table("integration_evidence")
-            .select("evidence_id,workspace_id,connection_id,connector_key,event_type,occurred_at,outcome,provider,connector_version,correlation_id,metadata,evidence_hash,sequence_no")
+            .select("evidence_id,workspace_id,connection_id,connector_key,event_type,occurred_at,outcome,reason_codes,action,correlation_id,actor,provider,connector_version,payload_fingerprint,metadata,previous_hash,evidence_hash,sequence_no")
             .eq("evidence_id", evidence_id)
             .eq("workspace_id", self._workspace_id)
             .limit(2)
@@ -853,6 +853,40 @@ class TenantFacebookHealthObservationAdapter:
         sequence = evidence.get("sequence_no")
         if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 1:
             return None, "facebook_event_evidence_sequence_invalid", True
+        reason_codes = evidence.get("reason_codes") or []
+        if isinstance(reason_codes, str):
+            try:
+                reason_codes = json.loads(reason_codes)
+            except (TypeError, ValueError):
+                return None, "facebook_event_evidence_reason_codes_invalid", True
+        if not isinstance(reason_codes, list) or any(not isinstance(item, str) for item in reason_codes):
+            return None, "facebook_event_evidence_reason_codes_invalid", True
+        try:
+            from services.v69_integration_evidence import IntegrationEvidence, compute_evidence_hash
+            evidence_record = IntegrationEvidence(
+                evidence_id=str(evidence.get("evidence_id") or ""),
+                workspace_id=str(evidence.get("workspace_id") or ""),
+                connection_id=str(evidence.get("connection_id") or ""),
+                connector_key=str(evidence.get("connector_key") or ""),
+                event_type=str(evidence.get("event_type") or ""),
+                occurred_at=_aware_datetime(evidence.get("occurred_at")),
+                outcome=str(evidence.get("outcome") or ""),
+                reason_codes=tuple(reason_codes),
+                action=str(evidence.get("action") or ""),
+                correlation_id=evidence.get("correlation_id"),
+                actor=str(evidence.get("actor") or "system"),
+                provider=str(evidence.get("provider") or ""),
+                connector_version=str(evidence.get("connector_version") or ""),
+                payload_fingerprint=str(evidence.get("payload_fingerprint") or "").strip(),
+                metadata=metadata,
+                previous_hash=str(evidence.get("previous_hash") or "").strip(),
+                evidence_hash=str(evidence.get("evidence_hash") or "").strip(),
+            )
+            recomputed_hash = compute_evidence_hash(evidence_record)
+        except Exception:
+            return None, "facebook_event_evidence_record_invalid", True
+        if recomputed_hash != evidence_hash:
+            return None, "facebook_event_evidence_hash_recomputation_mismatch", True
         age = (read_at - observed_at).total_seconds()
         if age < -30:
             return None, "facebook_event_observation_from_future", True
