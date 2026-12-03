@@ -40,7 +40,7 @@ def _digest(value: str, name: str) -> str:
 def evidence_set_digest(receipt_ids: Sequence[str]) -> str:
     """Stable digest over a sorted, unique set of immutable receipt identities."""
     normalized = tuple(sorted(_required(item, "receipt_id") for item in receipt_ids))
-    if any("\\n" in item or "\\r" in item for item in normalized):
+    if any("\n" in item or "\r" in item for item in normalized):
         raise ValueError("receipt_id_contains_line_break")
     if len(normalized) != len(set(normalized)):
         raise ValueError("duplicate_receipt_id")
@@ -210,6 +210,13 @@ class ObservationReceipt:
                 or not isinstance(self.source_scope, SupervisorScope)
                 or not isinstance(self.disposition, ReceiptDisposition)):
             raise ValueError("observation_scope_or_disposition_invalid")
+        if (self.scope.scope_type is ScopeType.PLATFORM
+                and self.source_scope.scope_type is ScopeType.WORKSPACE):
+            raise ValueError("platform_supervisor_cannot_ingest_workspace_source")
+        if (self.scope.scope_type is ScopeType.WORKSPACE
+                and self.source_scope.scope_type is ScopeType.WORKSPACE
+                and self.scope.scope_id != self.source_scope.scope_id):
+            raise ValueError("supervisor_source_workspace_scope_mismatch")
         _aware(self.observed_at, "observation_observed_at")
         for name in ("evidence_ref", "correlation_id", "reason_code"):
             value = getattr(self, name)
