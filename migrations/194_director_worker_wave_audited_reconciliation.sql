@@ -33,7 +33,8 @@ DECLARE
     v_recovery TEXT;
     v_stop_reason TEXT;
     v_payload JSONB;
-    v_event_result JSONB;
+    v_event_id TEXT;
+    v_next_version BIGINT;
 BEGIN
     IF p_workspace_id IS NULL OR length(trim(p_workspace_id)) NOT BETWEEN 1 AND 128
        OR p_mission_id IS NULL OR length(trim(p_mission_id)) NOT BETWEEN 1 AND 128
@@ -179,43 +180,34 @@ BEGIN
         )
     );
 
-    -- Append the operator's decision before changing wave rows. Both the
-    -- append-only journal event and worker-wave mutations roll back together.
-    v_event_result := public.append_director_mission_event(
-        'workspace',
-        p_workspace_id,
-        p_mission_id,
-        p_expected_version,
-        p_idempotency_key,
-        p_request_fingerprint,
-        'worker_wave.reconciliation.requested',
-        'operator',
-        p_actor_id,
-        NULL,
-        NULL,
-        NULL,
-        NULL,
-        NULL,
-        0,
-        p_correlation_id,
-        v_payload,
-        '[]'::jsonb,
-        v_mission.status,
-        'recovery',
-        v_mission.state_snapshot
-    );
+    -- Append the narrowly defined operator decision directly to the
+    -- append-only mission journal. The surrounding function transaction makes
+    -- this insert, mission version change, and any wave mutation atomic.
+    v_next_version := v_mission.version + 1;
+    INSERT INTO public.director_mission_events (
+        mission_id, scope_type, workspace_id, sequence_number, event_type,
+        actor_type, actor_id, recipient_type, recipient_id, task_id,
+        message_id, thread_id, round_number, correlation_id, idempotency_key,
+        request_fingerprint, payload, evidence_refs
+    ) VALUES (
+        p_mission_id, 'workspace', p_workspace_id, v_next_version,
+        'worker_wave.reconciliation.requested', 'operator', p_actor_id,
+        NULL, NULL, NULL, NULL, NULL, 0, p_correlation_id,
+        p_idempotency_key, p_request_fingerprint, v_payload, '[]'::jsonb
+    ) RETURNING event_id INTO v_event_id;
 
-    IF v_event_result ? 'error' THEN
-        RAISE EXCEPTION 'director_worker_wave_reconciliation_journal_failed:%',
-            v_event_result ->> 'error';
-    END IF;
-    IF COALESCE((v_event_result ->> 'replayed')::BOOLEAN, FALSE) THEN
-        -- The mission lock serializes this function. This path is defensive;
-        -- the explicit event lookup above is the normal replay path.
-        RETURN v_payload || jsonb_build_object(
-            'mission_version', v_event_result -> 'version',
-            'replayed', TRUE
-        );
+    UPDATE public.director_missions
+       SET version = v_next_version,
+           phase = 'recovery',
+           state_snapshot = v_mission.state_snapshot,
+           updated_at = NOW()
+     WHERE mission_id = p_mission_id
+       AND scope_type = 'workspace'
+       AND workspace_id = p_workspace_id
+       AND version = p_expected_version;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_worker_wave_mission_version_changed_during_reconciliation';
     END IF;
 
     IF v_recovery <> 'outcome_unknown' AND v_reserved > 0 THEN
@@ -241,7 +233,8 @@ BEGIN
        AND mission_id = p_mission_id;
 
     RETURN v_payload || jsonb_build_object(
-        'mission_version', v_event_result -> 'version',
+        'event_id', v_event_id,
+        'mission_version', v_next_version,
         'replayed', FALSE
     );
 END;
