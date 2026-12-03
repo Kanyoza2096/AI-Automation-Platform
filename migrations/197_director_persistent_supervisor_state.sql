@@ -402,15 +402,104 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'director_supervisor_cycle_not_found';
     END IF;
+
+    -- Validate the caller's receipt identity set before either a first commit
+    -- or an idempotent replay. A replay must prove it is the same durable
+    -- evidence, not merely reuse the same checkpoint ID and SHA digest field.
+    IF jsonb_array_length(p_receipts) <> jsonb_array_length(p_receipt_ids)
+       OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(p_receipts) AS item(value)
+             WHERE jsonb_typeof(item.value) IS DISTINCT FROM 'object'
+       )
+       OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(p_receipt_ids) AS item(value)
+             WHERE jsonb_typeof(item.value) IS DISTINCT FROM 'string'
+                OR NULLIF(btrim(item.value #>> '{}'), '') IS NULL
+                OR char_length(item.value #>> '{}') > 240
+                OR position(chr(10) IN item.value #>> '{}') > 0
+                OR position(chr(13) IN item.value #>> '{}') > 0
+       ) THEN
+        RAISE EXCEPTION 'director_supervisor_cycle_commit_receipt_input_invalid';
+    END IF;
+
+    SELECT count(*), count(DISTINCT ids.value)
+      INTO receipt_id_count, receipt_id_distinct_count
+      FROM jsonb_array_elements_text(p_receipt_ids) AS ids(value);
+    IF receipt_id_count <> receipt_id_distinct_count THEN
+        RAISE EXCEPTION 'director_supervisor_checkpoint_duplicate_receipt_id';
+    END IF;
+
+    SELECT encode(
+        extensions.digest(
+            convert_to(COALESCE(string_agg(ids.value, E'\\n' ORDER BY ids.value COLLATE "C"), ''), 'UTF8'),
+            'sha256'
+        ),
+        'hex'
+    ) INTO computed_evidence_digest
+      FROM jsonb_array_elements_text(p_receipt_ids) AS ids(value);
+    IF computed_evidence_digest IS DISTINCT FROM p_evidence_digest THEN
+        RAISE EXCEPTION 'director_supervisor_checkpoint_evidence_digest_mismatch';
+    END IF;
+
     IF cycle_row.status = 'committed' THEN
         IF NOT EXISTS (
-            SELECT 1 FROM public.director_supervisor_checkpoints
-             WHERE cycle_id = p_cycle_id AND checkpoint_id = p_checkpoint_id
-               AND evidence_digest = p_evidence_digest
+            SELECT 1
+              FROM public.director_supervisor_checkpoints checkpoint
+             WHERE checkpoint.cycle_id = p_cycle_id
+               AND checkpoint.checkpoint_id = p_checkpoint_id
+               AND checkpoint.evidence_digest = p_evidence_digest
+               AND jsonb_array_length(checkpoint.receipt_ids) = jsonb_array_length(p_receipt_ids)
+               AND NOT EXISTS (
+                    SELECT 1
+                      FROM jsonb_array_elements_text(p_receipt_ids) AS ids(value)
+                     WHERE NOT (checkpoint.receipt_ids ? ids.value)
+               )
         ) OR NOT EXISTS (
-            SELECT 1 FROM public.director_supervisor_assessments
-             WHERE cycle_id = p_cycle_id AND assessment_id = p_assessment_id
-               AND evidence_digest = p_evidence_digest
+            SELECT 1
+              FROM public.director_supervisor_assessments assessment
+             WHERE assessment.cycle_id = p_cycle_id
+               AND assessment.assessment_id = p_assessment_id
+               AND assessment.status = p_assessment_status
+               AND assessment.evidence_digest = p_evidence_digest
+               AND assessment.assessment_payload =
+                   p_assessment_payload || jsonb_build_object(
+                       'authority', 'advisory',
+                       'grants_execution_authority', FALSE
+                   )
+        ) OR (
+            SELECT count(*)
+              FROM public.director_supervisor_observation_receipts receipt
+             WHERE receipt.cycle_id = p_cycle_id
+               AND receipt.supervisor_id = p_supervisor_id
+               AND receipt.scope_type = p_scope_type
+               AND receipt.scope_id = p_scope_id
+        ) <> jsonb_array_length(p_receipts)
+        OR EXISTS (
+            SELECT 1
+              FROM jsonb_to_recordset(p_receipts) AS x(
+                  receipt_id TEXT, source_scope_type TEXT, source_scope_id TEXT,
+                  source_workspace_id TEXT, producer_id TEXT, contract_name TEXT,
+                  source_version TEXT, observed_at TIMESTAMPTZ, disposition TEXT,
+                  evidence_ref TEXT, correlation_id TEXT, metadata JSONB
+              )
+              LEFT JOIN public.director_supervisor_observation_receipts receipt
+                ON receipt.cycle_id = p_cycle_id
+               AND receipt.supervisor_id = p_supervisor_id
+               AND receipt.scope_type = p_scope_type
+               AND receipt.scope_id = p_scope_id
+               AND receipt.receipt_id = x.receipt_id
+             WHERE receipt.receipt_id IS NULL
+                OR receipt.source_scope_type IS DISTINCT FROM x.source_scope_type
+                OR receipt.source_scope_id IS DISTINCT FROM x.source_scope_id
+                OR receipt.source_workspace_id IS DISTINCT FROM x.source_workspace_id
+                OR receipt.producer_id IS DISTINCT FROM x.producer_id
+                OR receipt.contract_name IS DISTINCT FROM x.contract_name
+                OR receipt.source_version IS DISTINCT FROM x.source_version
+                OR receipt.observed_at IS DISTINCT FROM x.observed_at
+                OR receipt.disposition IS DISTINCT FROM x.disposition
+                OR receipt.evidence_ref IS DISTINCT FROM x.evidence_ref
+                OR receipt.correlation_id IS DISTINCT FROM x.correlation_id
+                OR receipt.metadata IS DISTINCT FROM COALESCE(x.metadata, '{}'::jsonb)
         ) THEN
             RAISE EXCEPTION 'director_supervisor_cycle_commit_idempotency_conflict';
         END IF;
