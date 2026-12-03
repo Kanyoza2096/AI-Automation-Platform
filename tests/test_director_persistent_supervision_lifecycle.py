@@ -104,6 +104,38 @@ async def test_director_loop_hook_constructs_only_platform_scoped_runner_when_ex
 
 
 @pytest.mark.asyncio
+async def test_director_supervision_hook_is_rate_limited_to_one_attempt_per_cycle_window(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED", "true")
+    monkeypatch.setattr(
+        "services.director.supervision.store.PersistentSupervisorStore",
+        _FakePersistentStore,
+    )
+    monkeypatch.setattr(
+        "services.director.supervision.runner.PersistentSupervisionCycleRunner",
+        _FakeRunner,
+    )
+    clock = {"now": 100.0}
+    monkeypatch.setattr("services.director.core.time.monotonic", lambda: clock["now"])
+    director = Director()
+    director.store = SimpleNamespace(
+        supabase=object(),
+        _execute_with_retry=lambda *_args, **_kwargs: None,
+    )
+    director._platform_state_reader = _FakePlatformReader()
+
+    first = await director._run_persistent_supervision_if_enabled()
+    repeated = await director._run_persistent_supervision_if_enabled()
+
+    assert first == {"status": "committed", "cycle_id": "cycle-test"}
+    assert repeated is None
+    assert len(director._persistent_supervision_runner.calls) == 1
+
+    clock["now"] += 60.0
+    next_window = await director._run_persistent_supervision_if_enabled()
+    assert next_window == {"status": "committed", "cycle_id": "cycle-test"}
+    assert len(director._persistent_supervision_runner.calls) == 2
+
+
 async def test_director_supervision_hook_opens_local_circuit_after_three_failures(monkeypatch):
     monkeypatch.setenv("KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED", "true")
     monkeypatch.setattr(
@@ -121,8 +153,11 @@ async def test_director_supervision_hook_opens_local_circuit_after_three_failure
     )
     director._platform_state_reader = _FakePlatformReader()
 
+    clock = {"now": 100.0}
+    monkeypatch.setattr("services.director.core.time.monotonic", lambda: clock["now"])
     for _ in range(3):
         assert await director._run_persistent_supervision_if_enabled() is None
+        clock["now"] += 60.0
 
     runner = director._persistent_supervision_runner
     assert len(runner.calls) == 3
