@@ -135,7 +135,7 @@ class PersistentSupervisionCycleRunner:
 
         async def invoke() -> ObservationBatch:
             if source == "platform_state":
-                return await read(identity.scope, limit=50, now=read_at)
+                return await read(identity.scope, limit=min(self._max_receipts, 100), now=read_at)
             if source == "workspace_missions":
                 return await read(
                     identity.scope,
