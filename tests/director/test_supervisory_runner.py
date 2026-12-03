@@ -308,6 +308,48 @@ async def test_runner_preserves_unknown_and_stale_source_statuses_in_partial_ass
 
 
 @pytest.mark.asyncio
+async def test_runner_skips_source_reads_when_same_window_cycle_is_already_committed():
+    identity = _identity()
+    cycle_id, _ = PersistentSupervisionCycleRunner._cycle_identity(identity, NOW, 60)
+    mission = _FakeAdapter(_batch(
+        identity.scope,
+        observations=(_observation(scope=identity.scope),),
+    ))
+    store = _FakeStore(
+        {
+            "supervisor_id": "director-ambient",
+            "scope_type": "workspace",
+            "scope_id": "ws-a",
+            "policy_version": "supervision/v1",
+            "version": 5,
+            "status": "complete",
+            "last_cycle_id": cycle_id,
+        },
+        cycle={
+            "cycle_id": cycle_id,
+            "status": "committed",
+            "reserved_version": 4,
+            "started_at": NOW.isoformat(),
+        },
+    )
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store,
+        workspace_missions=mission,
+        coordinator=coordinator,
+        cycle_window_seconds=60,
+    )
+
+    result = await runner.run_cycle(identity, now=NOW + timedelta(seconds=20))
+
+    assert result["status"] == "committed"
+    assert result["reason_code"] == "cycle_window_already_recorded"
+    assert result["observation_reads_performed"] is False
+    assert mission.calls == []
+    assert coordinator.calls == []
+
+
+@pytest.mark.asyncio
 async def test_runner_cycle_identity_is_idempotent_within_window_and_changes_after_window():
     identity = _identity()
     mission = _FakeAdapter(_batch(
