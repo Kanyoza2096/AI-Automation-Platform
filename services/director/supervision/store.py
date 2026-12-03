@@ -5,6 +5,7 @@ service-role-only RPCs defined in migration 197.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Mapping, Sequence
 
 from .contracts import (
@@ -21,15 +22,57 @@ class PersistentSupervisorStoreError(RuntimeError):
 
 
 class PersistentSupervisorStore:
-    def __init__(self, director_store: Any) -> None:
+    def __init__(
+        self,
+        director_store: Any,
+        *,
+        rpc_timeout_seconds: float = 32.0,
+    ) -> None:
         if not hasattr(director_store, "supabase") or not hasattr(director_store, "_execute_with_retry"):
             raise TypeError("PersistentSupervisorStore_requires_AsyncSupabaseStore")
+        if (
+            isinstance(rpc_timeout_seconds, bool)
+            or not isinstance(rpc_timeout_seconds, (int, float))
+            or not 0.01 <= rpc_timeout_seconds <= 60.0
+        ):
+            raise ValueError("supervisor_rpc_timeout_out_of_range")
         self._store = director_store
+        # The canonical Supabase HTTP transport has a 30s request timeout.
+        # Leave a small scheduling margin, but never enter its general retry
+        # loop for state-changing supervisor RPCs: a lost response is unknown,
+        # not permission to issue the mutation again.
+        self._rpc_timeout_seconds = float(rpc_timeout_seconds)
 
     async def _execute(self, operation: str, function):
         result = await self._store._execute_with_retry(operation, function)
         if result is None:
             raise PersistentSupervisorStoreError(f"supervisor_store_unavailable:{operation}")
+        return result
+
+    async def _execute_once(self, operation: str, function):
+        """Execute one mutating RPC attempt within the supervisor write budget.
+
+        No retry is permitted after a transport ambiguity. The RPC's own CAS
+        and idempotency contract plus the caller's outcome-unknown handling
+        decide what may happen next.
+        """
+        try:
+            result = await asyncio.wait_for(
+                self._store._execute_with_retry(
+                    operation,
+                    function,
+                    max_retries=0,
+                ),
+                timeout=self._rpc_timeout_seconds,
+            )
+        except asyncio.TimeoutError as exc:
+            raise PersistentSupervisorStoreError(
+                f"supervisor_store_timeout:{operation}"
+            ) from exc
+        if result is None:
+            raise PersistentSupervisorStoreError(
+                f"supervisor_store_write_unacknowledged:{operation}"
+            )
         return result
 
     @staticmethod
@@ -220,7 +263,7 @@ class PersistentSupervisorStore:
             "p_idempotency_key": cycle.idempotency_key,
             "p_request_fingerprint": cycle.request_fingerprint,
         }
-        response = await self._execute(
+        response = await self._execute_once(
             "reserve persistent Director supervisory cycle",
             lambda: self._store.supabase.rpc("reserve_director_supervisor_cycle", params).execute(),
         )
@@ -294,7 +337,7 @@ class PersistentSupervisorStore:
             },
             "p_source_cursors": dict(source_cursors or {}),
         }
-        response = await self._execute(
+        response = await self._execute_once(
             "commit persistent Director supervisory checkpoint",
             lambda: self._store.supabase.rpc("commit_director_supervisor_cycle", params).execute(),
         )
@@ -319,7 +362,7 @@ class PersistentSupervisorStore:
             "p_expected_version": expected_version,
             "p_reason_code": reason_code,
         }
-        response = await self._execute(
+        response = await self._execute_once(
             "mark interrupted Director supervisory cycle outcome unknown",
             lambda: self._store.supabase.rpc("mark_director_supervisor_cycle_unknown", params).execute(),
         )
@@ -383,7 +426,7 @@ class PersistentSupervisorStore:
             "p_evidence_refs": list(normalized_refs),
             "p_reason_code": reason_code.strip(),
         }
-        response = await self._execute(
+        response = await self._execute_once(
             "reconcile unknown persistent Director cycle by operator",
             lambda: self._store.supabase.rpc(
                 "reconcile_director_supervisor_unknown_cycle", params
