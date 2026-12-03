@@ -243,11 +243,15 @@ invokes only adapters valid for the requested platform or workspace scope,
 bounds reads and committed receipts, preserves source status/diagnostics and
 creates an advisory assessment committed through the existing CAS coordinator.
 
-The runner is **not** scheduled, subscribed, started by application lifespan,
-or wired to \`Director._main_loop\`. It creates no timer/background task and
-does not admit or dispatch any mission, worker, swarm task, or Action Kernel
-operation. The existing Director/OODA lifecycle remains the only loop to reuse
-when a separately approved integration is designed.
+The runner is now called from the existing \`Director._main_loop\` through
+\`Director._run_persistent_supervision_if_enabled()\`, but only when
+\`KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED\` is explicitly truthy. The flag is
+off by default. The hook constructs only a platform-scoped identity and uses
+only the platform snapshot adapter; it does not enumerate workspaces or create
+a workspace supervisor. It uses no timer, background task, event subscription
+or second scheduler. Three consecutive cycle failures open a local circuit;
+initialization failures fail closed until process restart. The hook does not
+admit or dispatch any mission, worker, swarm task, or Action Kernel operation.
 
 A coordinator/store CAS hand-off defect was fixed: the reservation RPC advances
 the supervisor version before commit, so commit now compares against the
@@ -262,12 +266,14 @@ earlier commit in the same PR is not acceptance of later changes.
 ### Verification and deployment boundary
 
 This implementation is repository code only. Migration 197 has not been applied
-to the live KDO database; there is no supervisor-loop feature flag enabled,
-no \`run_cycle()\` call in the existing Director loop, no Command Center
-supervisor-history UI, and no live observation cycle has been run. The adapter
-tests use controlled test doubles and do not prove that the live KDO schema
-contains the Facebook provenance column, that public verification keys are
-configured, or that any tenant health records are present.
+to the live KDO database; the feature flag remains off unless a deployment
+operator explicitly sets it. No live observation cycle has been run and no
+Command Center supervisor-history UI exists. The adapter tests use controlled
+test doubles and do not prove that the live KDO schema contains the Facebook
+provenance column, that public verification keys are configured, or that any
+tenant health records are present. A deployment must not enable the flag until
+migration ownership, service-role RPC grants, schema readiness, verifier
+configuration and runtime resource bounds are independently confirmed.
 
 This session advances the read-only foundation and callable cycle runner, but
 does not close the P0/P1/P4/P6 gates or the operational acceptance requirements
