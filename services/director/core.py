@@ -1808,9 +1808,13 @@ class Director:
         async with self._lock:
             self.observations = new_observations
         self.last_observation = now()
-        for name, obs in new_observations.items():
+        platform_observations = {
+            name: obs for name, obs in new_observations.items()
+            if self._is_platform_observation(obs)
+        }
+        for name, obs in platform_observations.items():
             self.topology.update_health(name, obs.status)
-        self._run_diagnosis(new_observations)
+        self._run_diagnosis(platform_observations)
         return self.observations
 
     def _snapshot_observations(self) -> Dict[str, Dict[str, Any]]:
@@ -1834,6 +1838,10 @@ class Director:
         sector_statuses: Dict[str, set] = defaultdict(set)
         sector_members: Dict[str, list] = defaultdict(list)
 
+        observations = {
+            name: obs for name, obs in (observations or {}).items()
+            if self._is_platform_observation(obs)
+        }
         for name, obs in observations.items():
             stamp = getattr(obs, "timestamp", None)
             if not isinstance(stamp, datetime) or not getattr(obs, "timestamp_valid", True):
@@ -1870,6 +1878,10 @@ class Director:
         }
 
     def _run_diagnosis(self, observations: Dict[str, Observation]) -> None:
+        observations = {
+            name: obs for name, obs in (observations or {}).items()
+            if self._is_platform_observation(obs)
+        }
         trusted_observations, evidence_gate = self._trusted_diagnosis_observations(observations)
         self.last_diagnosis_evidence = evidence_gate
         if not trusted_observations:
