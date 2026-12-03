@@ -327,3 +327,71 @@ class PersistentSupervisorStore:
         if payload is None:
             raise PersistentSupervisorStoreError("supervisor_cycle_unknown_transition_unacknowledged")
         return payload
+
+    async def reconcile_unknown_cycle(
+        self,
+        *,
+        identity: SupervisorIdentity,
+        cycle_id: str,
+        expected_version: int,
+        idempotency_key: str,
+        actor_id: str,
+        evidence_refs: Sequence[str],
+        reason_code: str,
+    ) -> dict[str, Any]:
+        """Close one unknown cycle as failed after an explicit operator review.
+
+        This records an operator decision and its evidence references. It never
+        retries provider work or reconstructs an interrupted execution.
+        """
+        if not isinstance(identity, SupervisorIdentity):
+            raise ValueError("supervisor_reconciliation_identity_invalid")
+        for name, value, limit in (
+            ("cycle_id", cycle_id, 240),
+            ("idempotency_key", idempotency_key, 128),
+            ("actor_id", actor_id, 160),
+            ("reason_code", reason_code, 120),
+        ):
+            if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+                raise ValueError(f"supervisor_reconciliation_{name}_invalid")
+            if "\n" in value or "\r" in value:
+                raise ValueError(f"supervisor_reconciliation_{name}_invalid")
+
+        if not isinstance(evidence_refs, (list, tuple)) or not 1 <= len(evidence_refs) <= 20:
+            raise ValueError("supervisor_reconciliation_evidence_count_invalid")
+        normalized_refs: list[str] = []
+        for ref in evidence_refs:
+            if not isinstance(ref, str):
+                raise ValueError("supervisor_reconciliation_evidence_invalid")
+            normalized = ref.strip()
+            if not normalized or len(normalized) > 512 or normalized != ref:
+                raise ValueError("supervisor_reconciliation_evidence_invalid")
+            normalized_refs.append(normalized)
+        if len(normalized_refs) != len(set(normalized_refs)):
+            raise ValueError("supervisor_reconciliation_evidence_duplicate")
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 0:
+            raise ValueError("supervisor_reconciliation_expected_version_invalid")
+
+        scope_params = self._scope(identity)
+        scope_params.pop("p_workspace_id", None)
+        params = {
+            **scope_params,
+            "p_cycle_id": cycle_id.strip(),
+            "p_expected_version": expected_version,
+            "p_idempotency_key": idempotency_key.strip(),
+            "p_actor_id": actor_id.strip(),
+            "p_evidence_refs": list(normalized_refs),
+            "p_reason_code": reason_code.strip(),
+        }
+        response = await self._execute(
+            "reconcile unknown persistent Director cycle by operator",
+            lambda: self._store.supabase.rpc(
+                "reconcile_director_supervisor_unknown_cycle", params
+            ).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise PersistentSupervisorStoreError(
+                "supervisor_cycle_reconciliation_unacknowledged"
+            )
+        return payload
