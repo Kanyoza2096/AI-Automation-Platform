@@ -530,7 +530,10 @@ async def test_facebook_adapter_rejects_missing_receipt_and_evidence_hash_mutati
         missing, workspace_id="ws-a", provenance_verifier=_verifier(),
     ).read(SupervisorScope(ScopeType.WORKSPACE, "ws-a"), now=NOW)
 
-    evidence["outcome"] = "degraded"
+    # Keep the health-state binding intact while mutating a field covered
+    # by the durable evidence hash. This reaches hash recomputation rather
+    # than being rejected earlier as an observation/evidence mismatch.
+    evidence["payload_fingerprint"] = "b" * 64
     tampered = _FakeSupabase({
         "events": [event],
         "connector_health_observations": [observation],
