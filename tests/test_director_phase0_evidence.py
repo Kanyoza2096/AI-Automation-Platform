@@ -44,6 +44,8 @@ class FakeQuery:
         return self
 
     def execute(self):
+        if self.table in self.db.unavailable:
+            raise RuntimeError("relation does not exist")
         rows = list(self.db.rows.get(self.table, []))
         for key, expected in self.filters.items():
             if isinstance(expected, tuple) and expected[0] == "lte":
@@ -56,8 +58,9 @@ class FakeQuery:
 
 
 class FakeDB:
-    def __init__(self, rows):
+    def __init__(self, rows, unavailable=()):
         self.rows = rows
+        self.unavailable = set(unavailable)
 
     def table(self, name):
         return FakeQuery(self, name)
@@ -141,3 +144,36 @@ def test_collect_evidence_skips_assessment_without_workspace():
     assert report["collaboration"]["assessments"] == []
     assert report["collaboration"]["assessment_skipped"]
     assert report["collaboration"]["recent_status_counts"] == {"completed": 1}
+
+
+def test_collect_evidence_reports_missing_optional_tables():
+    module = _load_script()
+    db = FakeDB(
+        rows={
+            "director_collaboration_runs": [{
+                "id": "run-1",
+                "workspace_id": "ws-1",
+                "status": "running",
+                "requested_engines": ["brain"],
+                "consultations": [],
+                "synthesis": None,
+                "evidence_summary": {},
+                "completed_at": None,
+            }],
+        },
+        unavailable=(
+            "director_collaboration_attempt_receipts",
+            "director_worker_waves",
+        ),
+    )
+
+    report = asyncio.run(module.collect_evidence(db, workspace_id="ws-1"))
+
+    collaboration = report["collaboration"]
+    assert collaboration["collaboration_runs_available"] is True
+    assert collaboration["attempt_receipts_available"] is False
+    assert collaboration["attempt_receipt_rows_read"] is None
+    assert collaboration["assessments"][0]["error"] == "RuntimeError"
+    assert report["worker_waves"]["stale_waves_available"] is False
+    assert report["worker_waves"]["stale_wave_count"] is None
+    assert report["worker_waves"]["reconciliation_invoked"] is False

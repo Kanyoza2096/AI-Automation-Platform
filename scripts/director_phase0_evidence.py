@@ -53,6 +53,13 @@ async def _read_rows_async(query: Any) -> list[dict[str, Any]]:
     return await asyncio.to_thread(_read_rows, query)
 
 
+async def _read_rows_checked(query: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
+    try:
+        return await _read_rows_async(query), None
+    except Exception as exc:
+        return None, type(exc).__name__
+
+
 async def _db_call(operation: Callable[[], Any]) -> Any:
     return await asyncio.to_thread(operation)
 
@@ -68,8 +75,18 @@ async def _read_collaboration(
     )
     if workspace_id:
         runs_query = runs_query.eq("workspace_id", workspace_id)
-    runs = await _read_rows_async(runs_query)
-    receipts = await _read_rows_async(
+    runs, runs_error = await _read_rows_checked(runs_query)
+    if runs is None:
+        return {
+            "recent_run_count": None,
+            "recent_status_counts": {},
+            "attempt_receipt_rows_read": None,
+            "assessed_workspace": workspace_id or None,
+            "assessments": [],
+            "collaboration_runs_available": False,
+            "error": runs_error,
+        }
+    receipts, receipts_error = await _read_rows_checked(
         db.table("director_collaboration_attempt_receipts")
         .select("attempt_id,workspace_id,run_id,state")
         .limit(5000)
@@ -77,10 +94,14 @@ async def _read_collaboration(
     result: dict[str, Any] = {
         "recent_run_count": len(runs),
         "recent_status_counts": _count_by_status(runs),
-        "attempt_receipt_rows_read": len(receipts),
+        "attempt_receipt_rows_read": len(receipts) if receipts is not None else None,
+        "collaboration_runs_available": True,
+        "attempt_receipts_available": receipts is not None,
         "assessed_workspace": workspace_id or None,
         "assessments": [],
     }
+    if receipts_error:
+        result["attempt_receipts_error"] = receipts_error
     if not workspace_id:
         result["assessment_skipped"] = "KDO_PHASE0_WORKSPACE_ID is not set"
         return result
@@ -115,7 +136,7 @@ async def _read_collaboration(
 
 
 async def _read_stale_waves(db: Any, *, wave_limit: int) -> dict[str, Any]:
-    waves = await _read_rows_async(
+    waves, waves_error = await _read_rows_checked(
         db.table("director_worker_waves")
         .select("wave_id,mission_id,workspace_id,status,lease_expires_at,updated_at")
         .in_("status", list(STALE_WAVE_STATUSES))
@@ -123,9 +144,19 @@ async def _read_stale_waves(db: Any, *, wave_limit: int) -> dict[str, Any]:
         .order("lease_expires_at")
         .limit(wave_limit)
     )
+    if waves is None:
+        return {
+            "stale_wave_count": None,
+            "stale_status_counts": {},
+            "stale_waves_available": False,
+            "error": waves_error,
+            "waves": [],
+            "reconciliation_invoked": False,
+        }
     return {
         "stale_wave_count": len(waves),
         "stale_status_counts": _count_by_status(waves),
+        "stale_waves_available": True,
         "waves": [
             {
                 "wave_id": row.get("wave_id"),
