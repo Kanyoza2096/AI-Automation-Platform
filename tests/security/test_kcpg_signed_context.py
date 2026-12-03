@@ -123,3 +123,30 @@ def test_legacy_signed_context_without_platform_role_remains_workspace_scoped(mo
     assert result is not None
     assert result.platform_role == ""
     assert result.has_permission("platform:control_plane:access") is False
+
+
+def test_signed_platform_super_admin_with_selected_workspace_uses_platform_supervisor_scope():
+    from services.director.api import _is_platform_supervisor_scope
+
+    context = RequestContext(
+        principal_id="platform-admin-1",
+        workspace_id="ws-selected",
+        role="owner",
+        platform_role="super_admin",
+        principal_type="human",
+        auth_method="supabase_jwt",
+    )
+    assert _is_platform_supervisor_scope(context) is True
+
+
+def test_workspace_owner_without_platform_grant_remains_workspace_scoped():
+    from services.director.api import _is_platform_supervisor_scope
+
+    context = RequestContext(
+        principal_id="workspace-owner-1",
+        workspace_id="ws-selected",
+        role="owner",
+        principal_type="human",
+        auth_method="supabase_jwt",
+    )
+    assert _is_platform_supervisor_scope(context) is False
