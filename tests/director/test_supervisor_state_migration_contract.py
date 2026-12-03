@@ -22,11 +22,12 @@ def test_supervisor_relations_are_private_and_rls_enabled():
 
 def test_supervisor_rpc_surface_is_narrow_and_service_role_only():
     sql = MIGRATION.read_text(encoding="utf-8")
-    assert sql.count("SECURITY DEFINER") == 3
-    assert sql.count("SET search_path = pg_catalog, public, pg_temp") == 3
+    assert sql.count("SECURITY DEFINER") == 4
+    assert sql.count("SET search_path = pg_catalog, public, pg_temp") == 4
     assert "GRANT EXECUTE ON FUNCTION public.reserve_director_supervisor_cycle" in sql
     assert "GRANT EXECUTE ON FUNCTION public.commit_director_supervisor_cycle" in sql
     assert "GRANT EXECUTE ON FUNCTION public.mark_director_supervisor_cycle_unknown" in sql
+    assert "GRANT EXECUTE ON FUNCTION public.reconcile_director_supervisor_unknown_cycle" in sql
     assert "FROM PUBLIC, anon, authenticated" in sql
 
 
@@ -83,3 +84,13 @@ def test_workspace_supervisor_source_scope_cannot_cross_tenants():
     assert "director_supervisor_receipts_source_access_scope" in sql
     assert "(scope_type = 'platform' AND source_scope_type = 'platform')" in sql
     assert "source_scope_type = 'workspace' AND source_scope_id = scope_id" in sql
+
+def test_unknown_cycle_operator_reconciliation_is_evidence_bound_and_idempotent():
+    sql = MIGRATION.read_text(encoding="utf-8")
+    assert "reconcile_director_supervisor_unknown_cycle" in sql
+    assert "p_evidence_refs JSONB" in sql
+    assert "reconciliation_evidence_refs" in sql
+    assert "director_supervisor_reconciliation_idempotency_conflict" in sql
+    assert "director_supervisor_reconciliation_version_conflict" in sql
+    assert "director_supervisor_reconciliation_partial_commit_artifacts" in sql
+    assert "pg_advisory_xact_lock(hashtextextended(transition_key, 0))" in sql
