@@ -77,3 +77,9 @@ def test_supervisor_latest_cycle_and_checkpoint_pointers_are_scope_bound():
     assert "director_supervisors_latest_checkpoint_fk" in sql
     assert "FOREIGN KEY (last_cycle_id, supervisor_id, scope_type, scope_id)" in sql
     assert "FOREIGN KEY (latest_checkpoint_id, supervisor_id, scope_type, scope_id)" in sql
+
+def test_workspace_supervisor_source_scope_cannot_cross_tenants():
+    sql = MIGRATION.read_text(encoding="utf-8")
+    assert "director_supervisor_receipts_source_access_scope" in sql
+    assert "(scope_type = 'platform' AND source_scope_type = 'platform')" in sql
+    assert "source_scope_type = 'workspace' AND source_scope_id = scope_id" in sql
