@@ -2269,6 +2269,18 @@ def create_app(director: Director):
         await _require_auth(request, credentials)
         return [safe(asdict(d)) for d in list(director.decisions)[-limit:]]
 
+    @app.get("/evaluation")
+    async def get_decision_evaluation(
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return read-only decision-quality metrics for persisted traces."""
+        await _require_auth(request, credentials)
+        if limit < 1 or limit > 500:
+            raise HTTPException(400, "limit must be between 1 and 500")
+        return director.evaluate_decisions(limit=limit)
+
     @app.get("/alerts")
     async def get_alerts(
         request: Request,

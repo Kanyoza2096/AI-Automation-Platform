@@ -27,6 +27,14 @@ from .engine import (
     CognitionCycle,
     DirectorCognitionEngine,
 )
+from .evaluation import (
+    EVALUATION_VERSION,
+    CycleEvaluation,
+    DecisionEvaluator,
+    EvaluationReport,
+    EvaluationThresholds,
+    ReplayCase,
+)
 from .forecast import (
     FORECAST_VERSION,
     ForecastModel,
@@ -88,6 +96,12 @@ __all__ = [
     "CognitionCycle",
     "DirectorCognitionEngine",
     "DirectorDecisionPolicy",
+    "EVALUATION_VERSION",
+    "CycleEvaluation",
+    "DecisionEvaluator",
+    "EvaluationReport",
+    "EvaluationThresholds",
+    "ReplayCase",
     "CALIBRATION_VERSION",
     "CalibrationReport",
     "CalibrationResult",

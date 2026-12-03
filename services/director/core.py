@@ -87,7 +87,7 @@ from .proposals import (
 )
 from .planning import build_strategic_plan
 from .plan_verifier import verify_strategic_plan as verify_plan_contract
-from .cognition import DecisionTrace, DirectorCognitionEngine
+from .cognition import DecisionEvaluator, DecisionTrace, DirectorCognitionEngine, EvaluationThresholds
 
 log = logging.getLogger("kanyoza.director")
 
@@ -3679,6 +3679,27 @@ class Director:
         if score > 0:
             return Health.CRITICAL
         return Health.OFFLINE
+
+    def evaluate_decisions(
+        self,
+        *,
+        limit: int = 200,
+        outcomes: Any = None,
+        thresholds: Optional[EvaluationThresholds] = None,
+    ) -> dict:
+        """Score persisted decision traces without executing or mutating tasks."""
+        traces = [
+            trace for trace in list(self.decision_traces)
+            if isinstance(trace, DecisionTrace)
+        ]
+        traces.sort(key=lambda trace: trace.created_at)
+        if limit is not None:
+            traces = traces[-max(1, int(limit)):]
+        evaluator = DecisionEvaluator(thresholds or EvaluationThresholds())
+        return evaluator.evaluate_traces(
+            traces,
+            self.cognition.memory.records if outcomes is None else outcomes,
+        ).to_dict()
 
     def status(self) -> dict:
         health = self.health()
