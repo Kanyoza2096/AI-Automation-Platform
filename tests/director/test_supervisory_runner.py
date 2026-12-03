@@ -1,0 +1,337 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from services.director.supervision.contracts import (
+    AssessmentStatus,
+    ObservationReceipt,
+    ReceiptDisposition,
+    ScopeType,
+    SupervisorIdentity,
+    SupervisorScope,
+)
+from services.director.supervision.observation_adapters import (
+    NormalizedObservation,
+    ObservationBatch,
+    ObservationBatchStatus,
+    ObservationCompleteness,
+    ObservationProvenance,
+)
+from services.director.supervision.runner import (
+    PersistentSupervisionCycleRunner,
+    PersistentSupervisionRunnerError,
+)
+
+
+NOW = datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)
+
+
+def _identity(scope_type=ScopeType.WORKSPACE, scope_id="ws-a"):
+    return SupervisorIdentity(
+        SupervisorScope(scope_type, scope_id),
+        "director-ambient",
+        "supervision/v1",
+    )
+
+
+def _observation(
+    *,
+    scope,
+    source="source-a",
+    observation_id="obs-1",
+    status="available",
+    source_scope=None,
+    provenance=ObservationProvenance.NOT_APPLICABLE_BY_CONTRACT,
+):
+    return NormalizedObservation(
+        observation_id=observation_id,
+        scope=scope,
+        source_scope=source_scope or scope,
+        source_type=source,
+        source_id=f"{source}-id",
+        source_version="version-1",
+        observed_at=NOW - timedelta(seconds=10),
+        read_at=NOW,
+        status=status,
+        source_status="healthy",
+        producer_id=f"{source}-producer",
+        contract_name=f"{source}/v1",
+        provenance=provenance,
+        evidence_refs=(f"evidence:{observation_id}",),
+    )
+
+
+def _batch(scope, *, source="source-a", observations=None, status=ObservationBatchStatus.AVAILABLE,
+           completeness=ObservationCompleteness.COMPLETE, diagnostics=(), quarantined_count=0):
+    return ObservationBatch(
+        status=status,
+        observations=tuple(observations or ()),
+        source_version=f"{source}:revision:7",
+        read_at=NOW,
+        completeness=completeness,
+        diagnostics=tuple(diagnostics),
+        quarantined_count=quarantined_count,
+    )
+
+
+class _FakeAdapter:
+    def __init__(self, batch, *, error=None):
+        self.batch = batch
+        self.error = error
+        self.calls = []
+
+    async def read(self, scope, **kwargs):
+        self.calls.append((scope, kwargs))
+        if self.error:
+            raise self.error
+        return self.batch
+
+
+class _FakeStore:
+    def __init__(self, aggregate=None, *, error=None):
+        self.aggregate = aggregate
+        self.error = error
+        self.calls = []
+
+    async def load_state(self, identity, **kwargs):
+        self.calls.append((identity, kwargs))
+        if self.error:
+            raise self.error
+        return {"aggregate": self.aggregate} if self.aggregate is not None else None
+
+
+class _FakeCoordinator:
+    def __init__(self):
+        self.calls = []
+
+    async def commit_observation_batch(self, **kwargs):
+        self.calls.append(kwargs)
+        return {
+            "status": "committed",
+            "cycle_id": kwargs["cycle_id"],
+            "expected_version": kwargs["expected_version"],
+            "receipts": len(kwargs["receipts"]),
+        }
+
+
+@pytest.mark.asyncio
+async def test_platform_cycle_uses_only_platform_adapter_and_persists_advisory_receipts():
+    identity = _identity(ScopeType.PLATFORM, "platform")
+    scope = identity.scope
+    platform = _FakeAdapter(_batch(
+        scope,
+        source="platform-state",
+        observations=(_observation(scope=scope, source="platform-service"),),
+    ))
+    mission = _FakeAdapter(_batch(scope, source="must-not-read"))
+    facebook = _FakeAdapter(_batch(scope, source="must-not-read"))
+    store = _FakeStore({
+        "supervisor_id": "director-ambient",
+        "scope_type": "platform",
+        "scope_id": "platform",
+        "policy_version": "supervision/v1",
+        "version": 7,
+        "status": "complete",
+    })
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store,
+        platform_state=platform,
+        workspace_missions=mission,
+        facebook_health=facebook,
+        coordinator=coordinator,
+    )
+
+    result = await runner.run_cycle(identity, now=NOW)
+
+    assert result["status"] == "committed"
+    assert platform.calls[0][0] == scope
+    assert platform.calls[0][1]["limit"] == 50
+    assert mission.calls == []
+    assert facebook.calls == []
+    call = coordinator.calls[0]
+    assert call["expected_version"] == 7
+    assert call["status"] is AssessmentStatus.COMPLETE
+    assert len(call["receipts"]) == 1
+    assert call["receipts"][0].scope == scope
+    assert call["receipts"][0].disposition is ReceiptDisposition.ACCEPTED
+    assert call["source_cursors"]["platform_state"].startswith("platform_state_revision_7")
+    assert store.calls[0][1]["transition_limit"] == 1
+
+
+@pytest.mark.asyncio
+async def test_workspace_cycle_uses_only_exact_workspace_adapters_and_merges_partial_status():
+    identity = _identity()
+    scope = identity.scope
+    mission = _FakeAdapter(_batch(
+        scope,
+        source="workspace-missions",
+        observations=(_observation(scope=scope, source="mission-event"),),
+    ))
+    facebook = _FakeAdapter(_batch(
+        scope,
+        source="facebook-health",
+        status=ObservationBatchStatus.UNAVAILABLE,
+        completeness=ObservationCompleteness.UNKNOWN,
+        diagnostics=("facebook_provenance_verifier_missing",),
+    ))
+    platform = _FakeAdapter(_batch(scope, source="platform-should-not-run"))
+    store = _FakeStore({
+        "supervisor_id": "director-ambient",
+        "scope_type": "workspace",
+        "scope_id": "ws-a",
+        "policy_version": "supervision/v1",
+        "version": 2,
+        "status": "partial",
+    })
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store,
+        platform_state=platform,
+        workspace_missions=mission,
+        facebook_health=facebook,
+        coordinator=coordinator,
+    )
+
+    await runner.run_cycle(identity, now=NOW)
+
+    assert platform.calls == []
+    assert mission.calls[0][0] == scope
+    assert facebook.calls[0][0] == scope
+    assert all(call[0].scope_id == "ws-a" for call in (mission.calls + facebook.calls))
+    call = coordinator.calls[0]
+    assert call["expected_version"] == 2
+    assert call["status"] is AssessmentStatus.PARTIAL
+    assert len(call["receipts"]) == 1
+    assert any("facebook_health_unavailable" in code for code in call["reason_codes"])
+    assert any("facebook_health" in item for item in call["unknowns"])
+
+
+@pytest.mark.asyncio
+async def test_runner_fails_closed_when_supervisor_state_cannot_be_read():
+    identity = _identity()
+    platform = _FakeAdapter(_batch(identity.scope))
+    store = _FakeStore(error=RuntimeError("database unavailable"))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store, workspace_missions=platform, coordinator=coordinator,
+    )
+
+    with pytest.raises(PersistentSupervisionRunnerError, match="supervisor_state_read_unavailable"):
+        await runner.run_cycle(identity, now=NOW)
+
+    assert platform.calls == []
+    assert coordinator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runner_uses_zero_version_only_when_supervisor_aggregate_is_absent():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(
+        identity.scope,
+        observations=(_observation(scope=identity.scope),),
+    ))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=_FakeStore(),
+        workspace_missions=mission,
+        coordinator=coordinator,
+    )
+
+    await runner.run_cycle(identity, now=NOW)
+
+    assert coordinator.calls[0]["expected_version"] == 0
+
+
+@pytest.mark.asyncio
+async def test_runner_rejects_aggregate_with_wrong_scope_or_policy_before_source_read():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(identity.scope))
+    store = _FakeStore({
+        "supervisor_id": "director-ambient",
+        "scope_type": "workspace",
+        "scope_id": "ws-other",
+        "policy_version": "supervision/v1",
+        "version": 4,
+        "status": "partial",
+    })
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store, workspace_missions=mission, coordinator=coordinator,
+    )
+
+    with pytest.raises(PersistentSupervisionRunnerError, match="identity_or_policy_mismatch"):
+        await runner.run_cycle(identity, now=NOW)
+
+    assert mission.calls == []
+    assert coordinator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runner_preserves_unknown_and_stale_source_statuses_in_partial_assessment():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(
+        identity.scope,
+        observations=(
+            _observation(scope=identity.scope, observation_id="obs-unknown", status="unknown"),
+            _observation(scope=identity.scope, observation_id="obs-stale", status="stale"),
+        ),
+    ))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=_FakeStore(), workspace_missions=mission, coordinator=coordinator,
+    )
+
+    await runner.run_cycle(identity, now=NOW)
+
+    call = coordinator.calls[0]
+    assert call["status"] is AssessmentStatus.PARTIAL
+    assert len(call["receipts"]) == 2
+    assert any("unknown" in item for item in call["unknowns"])
+    assert any("stale" in item for item in call["unknowns"])
+
+
+@pytest.mark.asyncio
+async def test_runner_cycle_identity_is_idempotent_within_window_and_changes_after_window():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(
+        identity.scope,
+        observations=(_observation(scope=identity.scope),),
+    ))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=_FakeStore(), workspace_missions=mission, coordinator=coordinator,
+        cycle_window_seconds=60,
+    )
+
+    first = await runner.run_cycle(identity, now=NOW)
+    second = await runner.run_cycle(identity, now=NOW + timedelta(seconds=20))
+    third = await runner.run_cycle(identity, now=NOW + timedelta(seconds=80))
+
+    assert first["cycle_id"] == second["cycle_id"]
+    assert first["cycle_id"] != third["cycle_id"]
+    assert coordinator.calls[0]["idempotency_key"] == coordinator.calls[1]["idempotency_key"]
+    assert coordinator.calls[0]["idempotency_key"] != coordinator.calls[2]["idempotency_key"]
+
+
+@pytest.mark.asyncio
+async def test_runner_caps_committed_receipts_and_marks_assessment_partial():
+    identity = _identity()
+    observations = tuple(
+        _observation(scope=identity.scope, observation_id=f"obs-{i}")
+        for i in range(3)
+    )
+    mission = _FakeAdapter(_batch(identity.scope, observations=observations))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=_FakeStore(), workspace_missions=mission, coordinator=coordinator,
+        max_receipts=2,
+    )
+
+    await runner.run_cycle(identity, now=NOW)
+
+    call = coordinator.calls[0]
+    assert call["status"] is AssessmentStatus.PARTIAL
+    assert len(call["receipts"]) == 2
+    assert "observation_receipt_batch_capped" in call["unknowns"]
