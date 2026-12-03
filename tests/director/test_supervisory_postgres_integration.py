@@ -378,7 +378,37 @@ def test_table_and_rpc_privileges_are_least_privilege(supervisor_pg_dsn):
             "public.mark_director_supervisor_cycle_unknown(text,text,text,text,bigint,text)",
             "public.reconcile_director_supervisor_unknown_cycle(text,text,text,text,bigint,text,text,jsonb,text)",
         )
+        table_names = (
+            "public.director_supervisors",
+            "public.director_supervisor_cycles",
+            "public.director_supervisor_cycle_transitions",
+            "public.director_supervisor_observation_receipts",
+            "public.director_supervisor_checkpoints",
+            "public.director_supervisor_assessments",
+        )
+        table_owner = conn.execute(
+            "SELECT relowner FROM pg_class WHERE oid = 'public.director_supervisors'::regclass"
+        ).fetchone()[0]
+
+        # SECURITY DEFINER RPCs must run as the migration/table owner. This
+        # makes the privileged write boundary explicit and catches migrations
+        # accidentally created under a role that cannot own the private tables.
+        # The fixed search_path keeps caller-controlled schemas out of name
+        # resolution while the table/function names remain schema-qualified.
         for signature in functions:
+            security = conn.execute(
+                """
+                SELECT proowner, prosecdef, COALESCE(proconfig, ARRAY[]::text[])
+                  FROM pg_proc
+                 WHERE oid = %s::regprocedure
+                """,
+                (signature,),
+            ).fetchone()
+            assert security is not None
+            function_owner, security_definer, settings = security
+            assert function_owner == table_owner
+            assert security_definer is True
+            assert "search_path=pg_catalog, public, pg_temp" in settings
             assert conn.execute(
                 "SELECT has_function_privilege('service_role', %s, 'EXECUTE')",
                 (signature,),
@@ -389,15 +419,27 @@ def test_table_and_rpc_privileges_are_least_privilege(supervisor_pg_dsn):
                     (role, signature),
                 ).fetchone()[0] is False
 
-        assert conn.execute(
-            "SELECT has_table_privilege('service_role', 'public.director_supervisors', 'SELECT')"
-        ).fetchone()[0] is True
-        assert conn.execute(
-            "SELECT has_table_privilege('service_role', 'public.director_supervisors', 'INSERT')"
-        ).fetchone()[0] is False
-        assert conn.execute(
-            "SELECT has_table_privilege('anon', 'public.director_supervisors', 'SELECT')"
-        ).fetchone()[0] is False
+        for table in table_names:
+            row_security, force_row_security = conn.execute(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = %s::regclass",
+                (table,),
+            ).fetchone()
+            assert row_security is True
+            assert force_row_security is False
+            assert conn.execute(
+                "SELECT has_table_privilege('service_role', %s, 'SELECT')",
+                (table,),
+            ).fetchone()[0] is True
+            for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"):
+                assert conn.execute(
+                    "SELECT has_table_privilege('service_role', %s, %s)",
+                    (table, privilege),
+                ).fetchone()[0] is False
+            for role in ("anon", "authenticated"):
+                assert conn.execute(
+                    "SELECT has_table_privilege(%s, %s, 'SELECT')",
+                    (role, table),
+                ).fetchone()[0] is False
 
 def test_service_role_can_execute_all_supervisor_rpcs(supervisor_pg_dsn):
     supervisor_id = f"supervisor-{uuid.uuid4().hex}"
