@@ -29,3 +29,14 @@ CREATE INDEX IF NOT EXISTS idx_director_decision_memory_timestamp
 
 CREATE INDEX IF NOT EXISTS idx_director_decision_memory_capability
     ON public.director_decision_memory (capability, sector);
+
+-- These records are internal Director state. Only the trusted backend service
+-- role may access them; browser-facing roles must never read or write them.
+ALTER TABLE public.director_decision_traces ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.director_decision_memory ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.director_decision_traces FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON TABLE public.director_decision_memory FROM PUBLIC, anon, authenticated;
+
+GRANT ALL ON TABLE public.director_decision_traces TO service_role;
+GRANT ALL ON TABLE public.director_decision_memory TO service_role;
