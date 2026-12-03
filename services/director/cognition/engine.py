@@ -1000,13 +1000,11 @@ class DirectorCognitionEngine:
             if scope_type == "platform" and workspace_id is None
             else None
         )
-        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
-            scope_type = "legacy_unclassified"
-        if scope_type == "workspace" and not workspace_id:
-            scope_type = "legacy_unclassified"
-
         record = OutcomeRecord(
-            record_id=f"task:{task.id}",
+            record_id=(
+                f"task:{workspace_id}:{task.id}" if workspace_id
+                else f"task:{task.id}"
+            ),
             timestamp=datetime.now(timezone.utc),
             task_id=str(task.id),
             trace_id=getattr(trace, "trace_id", None),
