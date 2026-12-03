@@ -252,12 +252,11 @@ class DaytonaRemoteTestProvider:
         self._output_limit = output_limit
         self._daytona_client: Any = None
 
-    def _client(self) -> Any:
-        if self._daytona_client is not None:
-            return self._daytona_client
+    def validate_runtime_dependency(self) -> None:
+        """Fail during trusted host composition if the optional SDK is absent or mismatched."""
         if self._client_factory is not None:
-            self._daytona_client = self._client_factory()
-            return self._daytona_client
+            # An injected client is a test seam; production host composition never injects one.
+            return
         try:
             installed_version = importlib.metadata.version("daytona")
         except importlib.metadata.PackageNotFoundError as exc:
@@ -265,9 +264,25 @@ class DaytonaRemoteTestProvider:
         if installed_version != self._expected_sdk_version:
             raise DaytonaRemoteTestProviderError("daytona_sdk_version_mismatch")
         try:
-            from daytona import Daytona, DaytonaConfig
+            from daytona import (
+                CreateSandboxFromImageParams,
+                Daytona,
+                DaytonaConfig,
+                Resources,
+            )
         except ImportError as exc:
             raise DaytonaRemoteTestProviderError("daytona_sdk_import_failed") from exc
+        # Resolve the lazy SDK symbols now, before the worker can claim a job.
+        _ = (CreateSandboxFromImageParams, Daytona, DaytonaConfig, Resources)
+
+    def _client(self) -> Any:
+        if self._daytona_client is not None:
+            return self._daytona_client
+        if self._client_factory is not None:
+            self._daytona_client = self._client_factory()
+            return self._daytona_client
+        self.validate_runtime_dependency()
+        from daytona import Daytona, DaytonaConfig
         config = DaytonaConfig(
             api_key=self._api_key,
             api_url=self._api_url,
