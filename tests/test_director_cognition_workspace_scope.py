@@ -125,6 +125,31 @@ def test_workspace_pending_candidates_never_enter_process_global_memory():
 
 
 @pytest.mark.asyncio
+async def test_workspace_learning_loop_outcomes_are_not_applied_or_persisted():
+    from services.director.core import Director
+
+    director = Director(supabase_client=None)
+    task = Task(
+        id="workspace-a-verified-task",
+        sector=Sector.CONTENT,
+        description="Workspace A verified task",
+        capability="publish_content",
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+        status=Status.VERIFIED,
+        confidence=0.9,
+        workspace_id="workspace-a",
+    )
+
+    persisted = await director._record_verified_learning(task)
+
+    assert persisted is False
+    assert list(director.learning_loop.signals) == []
+    assert director.learning_loop.capability_stats == {}
+    assert director.store.learnings == []
+
+
+@pytest.mark.asyncio
 async def test_in_memory_store_filters_cognition_records_by_scope():
     store = InMemoryStore()
     await store.save_memory_record(_record("platform"))
