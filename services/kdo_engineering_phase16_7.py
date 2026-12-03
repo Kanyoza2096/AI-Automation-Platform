@@ -385,6 +385,10 @@ def make_dynamic_quality_executor(*, build_executor: Callable[..., Mapping[str, 
             build_output = build_executor(workspace_path, task_contract, steps)
         if not isinstance(build_output, Mapping):
             raise DynamicQualityLoopError("build_executor_must_return_mapping")
+        if build_output.get("status") in {"outcome_unknown", "cancelled"}:
+            # The initial patch may have started or been interrupted. Do not
+            # begin QA/repair or convert this into a normal failed build.
+            raise DynamicQualityExecutionUnknown("initial_build_patch_outcome_unknown")
         task_data = {"task_id": task_contract.task_id, "tenant_id": task_contract.tenant_id,
                      "workspace_id": task_contract.workspace_id, "objective": task_contract.objective,
                      "acceptance_criteria": list(task_contract.acceptance_criteria)}
