@@ -159,6 +159,14 @@ class MissionTaskReconciliationBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+
+class PersistentSupervisorReconciliationBody(BaseModel):
+    expected_version: int = Field(..., ge=0)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    reason_code: str = Field(..., min_length=1, max_length=120)
+
+
 class MissionEngineMessageBody(BaseModel):
     task_id: str = Field(..., min_length=1, max_length=100)
     recipient_engine_id: str = Field(..., min_length=1, max_length=100)
@@ -372,6 +380,52 @@ def create_app(director: Director):
                         status_code=403,
                         detail="Director mutation requires operator role or above",
                     )
+
+    def _persistent_supervisor_identity(request):
+        from .supervision.contracts import ScopeType, SupervisorIdentity, SupervisorScope
+
+        context = getattr(request.state, "request_context", None) if request is not None else None
+        workspace_id = getattr(context, "workspace_id", None) if context is not None else None
+        if workspace_id and not getattr(context, "species_privileges", False):
+            return SupervisorIdentity(
+                SupervisorScope(ScopeType.WORKSPACE, str(workspace_id)),
+                "director-ambient",
+                "supervision/v1",
+            )
+        _require_platform_scope(request)
+        return SupervisorIdentity(
+            SupervisorScope(ScopeType.PLATFORM, "platform"),
+            "director-ambient",
+            "supervision/v1",
+        )
+
+    def _persistent_supervisor_store():
+        from .supervision.store import PersistentSupervisorStore
+        try:
+            return PersistentSupervisorStore(director.store)
+        except TypeError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Persistent Director storage is not configured",
+            ) from exc
+
+    def _require_supervisor_reconciliation_operator(request) -> str:
+        context = getattr(request.state, "request_context", None) if request is not None else None
+        identity = getattr(request.state, "auth_identity", None) if request is not None else None
+        principal_id = getattr(context, "principal_id", None) if context is not None else None
+        if context is None or identity is None or not getattr(identity, "valid", False) or not principal_id:
+            raise HTTPException(
+                status_code=403,
+                detail="A signed human operator identity is required for supervisory reconciliation",
+            )
+        workspace_id = getattr(context, "workspace_id", None)
+        if workspace_id and not getattr(context, "species_privileges", False):
+            role = str(getattr(context, "role", "viewer") or "viewer").lower()
+            if role not in {"operator", "admin", "owner"}:
+                raise HTTPException(403, "Workspace operator role is required for supervisory reconciliation")
+        else:
+            _require_platform_scope(request)
+        return str(principal_id)[:160]
 
     def _worker_wave_observability_enabled() -> bool:
         return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
@@ -1373,6 +1427,111 @@ def create_app(director: Director):
                     "message": "Persisted engineering history could not be loaded.",
                     "retryable": True,
                     "side_effects": False,
+                },
+            ) from exc
+
+    @app.get("/supervision/state")
+    async def get_persistent_supervisor_state(
+        request: Request,
+        transition_offset: int = 0,
+        transition_limit: int = 50,
+        receipt_offset: int = 0,
+        receipt_limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read one caller-scoped page of durable Director supervisory evidence."""
+        await _require_auth(request, credentials)
+        if (
+            transition_offset < 0 or transition_offset > 1_000_000
+            or receipt_offset < 0 or receipt_offset > 1_000_000
+            or transition_limit < 1 or transition_limit > 100
+            or receipt_limit < 1 or receipt_limit > 100
+        ):
+            raise HTTPException(400, "Supervisor evidence pagination bounds are invalid")
+        identity = _persistent_supervisor_identity(request)
+        store = _persistent_supervisor_store()
+        try:
+            state = await store.load_state(
+                identity,
+                transition_offset=transition_offset,
+                transition_limit=transition_limit,
+                receipt_offset=receipt_offset,
+                receipt_limit=receipt_limit,
+            )
+            if state is None:
+                return {
+                    "status": "uninitialized",
+                    "supervisor_id": identity.supervisor_id,
+                    "scope_type": identity.scope.scope_type.value,
+                    "scope_id": identity.scope.scope_id,
+                    "authority": "advisory",
+                    "grants_execution_authority": False,
+                }
+            return {
+                **state,
+                "supervisor_id": identity.supervisor_id,
+                "scope_type": identity.scope.scope_type.value,
+                "scope_id": identity.scope.scope_id,
+                "authority": "advisory",
+                "grants_execution_authority": False,
+            }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)[:160]) from exc
+        except Exception as exc:
+            log.warning("Persistent Director supervisor state unavailable: %s", type(exc).__name__)
+            raise HTTPException(
+                503,
+                detail={
+                    "code": "PERSISTENT_SUPERVISOR_STATE_UNAVAILABLE",
+                    "message": "Persistent Director supervisory state could not be read.",
+                    "retryable": True,
+                    "side_effects": False,
+                },
+            ) from exc
+
+    @app.post("/supervision/cycles/{cycle_id}/reconcile")
+    async def reconcile_persistent_supervisor_cycle(
+        cycle_id: str,
+        body: PersistentSupervisorReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a human-reviewed, evidence-referenced closure of an unknown cycle.
+
+        The operation only transitions outcome_unknown to failed. It never
+        retries providers, recreates work or grants execution authority.
+        """
+        await _require_auth(request, credentials, write=True)
+        actor_id = _require_supervisor_reconciliation_operator(request)
+        identity = _persistent_supervisor_identity(request)
+        store = _persistent_supervisor_store()
+        try:
+            result = await store.reconcile_unknown_cycle(
+                identity=identity,
+                cycle_id=cycle_id,
+                expected_version=body.expected_version,
+                idempotency_key=body.idempotency_key,
+                actor_id=actor_id,
+                evidence_refs=body.evidence_refs,
+                reason_code=body.reason_code,
+            )
+            return {
+                **result,
+                "authority": "advisory",
+                "grants_execution_authority": False,
+                "provider_replay_performed": False,
+            }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)[:160]) from exc
+        except Exception as exc:
+            log.warning("Persistent Director cycle reconciliation unavailable: %s", type(exc).__name__)
+            raise HTTPException(
+                503,
+                detail={
+                    "code": "PERSISTENT_SUPERVISOR_RECONCILIATION_UNAVAILABLE",
+                    "message": "The supervisory cycle could not be reconciled. Its existing state is unchanged unless the database acknowledged the transaction.",
+                    "retryable": False,
+                    "side_effects": "unknown",
                 },
             ) from exc
 
