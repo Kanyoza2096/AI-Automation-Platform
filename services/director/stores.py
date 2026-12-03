@@ -67,9 +67,32 @@ log = logging.getLogger("kanyoza.director")
 
 
 def _cognition_scope_fields(payload: dict):
-    """Return validated ownership metadata; missing legacy metadata stays unclassified."""
+    """Return validated ownership metadata; old ambiguous records stay unclassified."""
     raw_scope = str(payload.get("scope_type") or "").strip()
     workspace_id = str(payload.get("workspace_id") or "").strip() or None
+    if not raw_scope and not workspace_id:
+        candidates = payload.get("candidates")
+        task_candidates = [
+            item for item in (candidates if isinstance(candidates, list) else [])
+            if isinstance(item, dict) and item.get("kind") == "task"
+        ]
+        if task_candidates:
+            inferred = set()
+            for item in task_candidates:
+                candidate_scope = str(item.get("scope_type") or "").strip()
+                candidate_workspace = str(item.get("workspace_id") or "").strip() or None
+                if candidate_workspace:
+                    if candidate_scope not in {"", "workspace"}:
+                        return None
+                    inferred.add(("workspace", candidate_workspace))
+                elif candidate_scope in {"platform", "legacy_unclassified"}:
+                    inferred.add((candidate_scope, None))
+                else:
+                    inferred.add(("legacy_unclassified", None))
+            if len(inferred) == 1:
+                raw_scope, workspace_id = next(iter(inferred))
+            else:
+                raw_scope = "legacy_unclassified"
     if workspace_id:
         if raw_scope not in {"", "workspace"}:
             return None
