@@ -2,9 +2,9 @@
 
 **Programme:** KDO-DS-001 — Persistent Director & Ambient Supervision  
 **Session:** 5 of 20 — Persistent supervisory state  
-**Status:** Design-only contract; implementation blocked by prerequisite gates  
+**Status:** Design contract with a partial implementation addendum in PR #500; migration 197 remains unapplied and the runtime flag remains off  
 **Primary source-review baseline:** `8683306938422380397e9d3f7bb0209e7b2474ce` (current staging after durable collaboration receipt recovery merge)  
-**Working branch:** `feat/persistent-director-supervision-current-staging`  
+**Current implementation branch:** `feat/persistent-director-supervision-refresh-staging`  
 **Depends on:** Sessions 2–4 contracts
 
 ## 1. Objective and scope
@@ -12,6 +12,7 @@
 Define the minimum durable, workspace-isolated supervisory state required for Director to resume observation and assessment after process restarts without duplicating cycles, losing evidence, or confusing recommendations with admitted missions.
 
 This session defines logical records, identity, versioning, checkpoint, retention, provenance, read/write boundaries and acceptance tests. It does not create a database schema or runtime implementation.
+**Implementation status update — 2026-12-03:** Backend PR #500 now contains the private schema/RPC implementation, authenticated read/reconciliation API, restart fencing and a bounded platform-only cycle call inside the existing `Director._main_loop`. The call is gated by `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED` and remains off by default. It does not enumerate or schedule workspace supervisors. All mutating supervisor RPCs are single-attempt and time-bounded; ambiguous outcomes remain unknown rather than being retried. Migration 197 has not been applied to live KDO. The read-only Command Center panel is in separate draft frontend PR #175 and is not merged or deployed.
 
 The supervisory state is a distinct domain from:
 - `platform_state_snapshots` — canonical platform health projection;
@@ -485,9 +486,10 @@ The branch contains a durable implementation foundation, still unmerged and unap
 
 1. Migration 197 and all four RPCs have been executed in the PR's disposable PostgreSQL 16 CI service, including CAS, idempotency, atomic commit/rollback, source-scope isolation, service-role execution and direct `anon`/`authenticated` denial. This is not a substitute for migration review and verification under the actual KDO Supabase migration executor/owner roles.
 2. The operator reconciliation evidence references are recorded as operator attestations. The RPC does not fetch or independently verify the external evidence they name; that review remains a human responsibility. Its only resolution is `outcome_unknown` → `failed`. It cannot reconstruct a checkpoint, mark work committed, or replay a provider.
-3. The read API returns bounded pages of current aggregate/cycle/checkpoint/assessment plus receipt and transition rows. A polished Command Center UI, cursor navigation and a complete operational history view remain future work.
+3. The read API returns bounded pages of current aggregate/cycle/checkpoint/assessment plus receipt and transition rows. A read-only Command Center panel with bounded history paging is proposed in separate draft frontend PR #175; it remains unmerged and undeployed.
 4. A disposable CI database tests role grants and RPC behavior, but does not validate project-specific Supabase policies, migration ownership, schema drift, backup/rollback, or live service bindings.
-5. No `Director._main_loop()` wiring, runtime feature flag, production migration, live KDO database mutation, or worker activation has occurred.
+5. A bounded platform-scope call is wired into the existing `Director._main_loop()` behind a default-off runtime flag. The flag is not activated; migration 197 is not applied; no live KDO database mutation or worker activation has occurred.
+6. Workspace-scoped adapters and API projections exist, but workspace cycles are not scheduled by the current platform-only loop hook. Workspace orchestration requires its own reviewed, exact-scope admission and resource policy.
 
 ### Live KDO read-only preflight (2026-12-01)
 
