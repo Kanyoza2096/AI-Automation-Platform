@@ -73,6 +73,23 @@ from .orchestration.director_swarm import (
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
 log = logging.getLogger("kanyoza.director")
 
+def _is_platform_supervisor_scope(context) -> bool:
+    """Identify a trusted platform-wide Director supervisor context.
+
+    A signed human Super Admin may carry the currently selected workspace in
+    the gateway envelope. The platform grant, not that UI workspace selector,
+    determines the persistent supervisor scope.
+    """
+    if context is None:
+        return False
+    if bool(getattr(context, "species_privileges", False)):
+        return True
+    return (
+        str(getattr(context, "principal_type", "") or "").lower() == "human"
+        and str(getattr(context, "platform_role", "") or "").lower() == "super_admin"
+    )
+
+
 class StrategicMissionAdmissionBody(BaseModel):
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     step_parameters: dict[str, dict] = Field(..., min_length=1, max_length=12)
@@ -392,7 +409,7 @@ def create_app(director: Director):
 
         context = getattr(request.state, "request_context", None) if request is not None else None
         workspace_id = getattr(context, "workspace_id", None) if context is not None else None
-        if workspace_id and not getattr(context, "species_privileges", False):
+        if workspace_id and not _is_platform_supervisor_scope(context):
             return SupervisorIdentity(
                 SupervisorScope(ScopeType.WORKSPACE, str(workspace_id)),
                 "director-ambient",
@@ -425,7 +442,7 @@ def create_app(director: Director):
                 detail="A signed human operator identity is required for supervisory reconciliation",
             )
         workspace_id = getattr(context, "workspace_id", None)
-        if workspace_id and not getattr(context, "species_privileges", False):
+        if workspace_id and not _is_platform_supervisor_scope(context):
             role = str(getattr(context, "role", "viewer") or "viewer").lower()
             if role not in {"operator", "admin", "owner"}:
                 raise HTTPException(403, "Workspace operator role is required for supervisory reconciliation")
