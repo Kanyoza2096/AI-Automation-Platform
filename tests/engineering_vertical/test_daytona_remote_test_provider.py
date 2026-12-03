@@ -372,3 +372,14 @@ def test_remote_extractor_rejects_credential_paths_before_writing_workspace(tmp_
     assert result.returncode != 0
     assert "workspace_archive_credential_path_forbidden" in result.stderr
     assert not (sandbox_home / "kdo-workspace").exists()
+
+
+def test_sdk_reads_without_timeout_parameters_are_bounded():
+    sandbox = _FakeSandbox()
+    provider = _provider(_FakeDaytona(sandbox))
+    release = threading.Event()
+
+    with pytest.raises(DaytonaRemoteTestProviderError, match="synthetic-read_timed_out"):
+        provider._call_bounded("synthetic-read", release.wait, 1)
+
+    release.set()
