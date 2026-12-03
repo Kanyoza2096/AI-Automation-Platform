@@ -20,6 +20,7 @@ from psycopg.types.json import Jsonb
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "migrations" / "197_director_persistent_supervisor_state.sql"
+MIGRATION_FIX = ROOT / "migrations" / "198_director_supervisor_digest_delimiter.sql"
 
 
 @pytest.fixture(scope="session")
@@ -46,6 +47,7 @@ def supervisor_pg_dsn():
         # The database is an ephemeral PostgreSQL service owned by the CI job.
         # Applying the migration here tests real DDL/RPC behavior, not SQL text.
         conn.execute(MIGRATION.read_text(encoding="utf-8"))
+        conn.execute(MIGRATION_FIX.read_text(encoding="utf-8"))
 
     return dsn
 
@@ -377,6 +379,46 @@ def test_commit_is_atomic_replayable_and_unknown_blocks_new_cycles(supervisor_pg
         assert blocked["conflict"] is True
         assert blocked["reason"] == "supervisor_outcome_unknown_requires_reconciliation"
 
+
+
+def test_digest_uses_newline_between_multiple_receipts(supervisor_pg_dsn):
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    cycle_id = f"cycle-{uuid.uuid4().hex}"
+    receipts = [_receipt("receipt-z"), _receipt("receipt-a")]
+    receipt_ids = ["receipt-z", "receipt-a"]
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        reserved = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="platform",
+            scope_id="platform", workspace_id=None, expected_version=0,
+            cycle_id=cycle_id, idempotency_key="multiple-receipt-digest",
+            fingerprint="b" * 64,
+        )
+        conn.commit()
+        assert reserved["version"] == 1
+
+        committed = _commit(
+            conn, supervisor_id=supervisor_id, scope_type="platform",
+            scope_id="platform", cycle_id=cycle_id, expected_version=1,
+            checkpoint_id=f"checkpoint:{cycle_id}",
+            assessment_id=f"assessment:{cycle_id}",
+            receipts=receipts, receipt_ids=receipt_ids,
+        )
+        conn.commit()
+        assert committed["committed"] is True
+        assert committed["version"] == 2
+
+        # The committed replay path performs the same digest validation before
+        # comparing the full persisted receipt facts.
+        replay = _commit(
+            conn, supervisor_id=supervisor_id, scope_type="platform",
+            scope_id="platform", cycle_id=cycle_id, expected_version=1,
+            checkpoint_id=f"checkpoint:{cycle_id}",
+            assessment_id=f"assessment:{cycle_id}",
+            receipts=receipts, receipt_ids=receipt_ids,
+        )
+        conn.commit()
+        assert replay["replayed"] is True
 
 def test_cross_workspace_source_receipt_is_rejected_by_database(supervisor_pg_dsn):
     supervisor_id = f"supervisor-{uuid.uuid4().hex}"
