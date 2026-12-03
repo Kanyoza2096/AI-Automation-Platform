@@ -387,7 +387,7 @@ class DockerWorkspaceRunner:
             patch_file = Path(temp_dir) / "patch.diff"
             patch_file.write_text(patch_text, encoding="utf-8", newline="")
             try:
-                patch_file.chmod(0o400)
+                patch_file.chmod(0o444)
             except OSError as exc:
                 raise ContainerWorkerError("patch_tempfile_permissions_failed") from exc
             mount_source = str(patch_file.resolve())
