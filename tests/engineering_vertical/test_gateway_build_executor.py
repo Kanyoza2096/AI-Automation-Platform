@@ -59,20 +59,52 @@ def _patch(path="calculator.py"):
     )
 
 
+def _patch_applier(calls):
+    def apply(workspace_path, patch_text, *, cancellation_event=None):
+        calls.append({
+            "workspace": workspace_path,
+            "patch": patch_text,
+            "cancellation_event": cancellation_event,
+        })
+        return {
+            "status": "passed",
+            "exit_code": 0,
+            "authoritative": True,
+            "container_cleanup": "confirmed",
+            "sandbox": "docker_network_none_readonly_rootfs",
+        }
+    return apply
+
+
 def test_gateway_builder_applies_patch_only_after_host_authorization(tmp_path):
     root, workspace = _workspace(tmp_path)
     gateway = FakeGateway(_patch())
-    decisions = []
+    events = []
+    patch_calls = []
     builder = make_gateway_build_executor(
-        gateway=gateway, workspace_root=str(root),
-        authorize=lambda action, task: decisions.append((action, task)) or True,
+        gateway=gateway,
+        workspace_root=str(root),
+        authorize=lambda action, task: events.append(("authorize", action, task)) or True,
+        patch_applier=lambda workspace_path, patch_text, **kwargs:
+            events.append(("apply", workspace_path, patch_text, kwargs))
+            or patch_calls.append(patch_text)
+            or {
+                "status": "passed", "authoritative": True,
+                "container_cleanup": "confirmed",
+                "sandbox": "docker_network_none_readonly_rootfs",
+            },
     )
     result = builder(str(workspace), _task(), ("Inspect the repository", "Implement calculator"))
     assert result["status"] == "build_patch_applied"
     assert result["tests_run"] is False
     assert result["release_authorized"] is False
-    assert (workspace / "calculator.py").read_text(encoding="utf-8") == "def add(a, b):\n    return a + b\n"
-    assert decisions[0][0] == "build_patch"
+    assert result["evidence_authority"] == "isolated_docker_patch_application"
+    assert result["patch_application"]["sandbox"] == "docker_network_none_readonly_rootfs"
+    assert not (workspace / "calculator.py").exists()
+    assert patch_calls == []  # No host-side mutation.
+    assert events[0][0:2] == ("authorize", "build_patch")
+    assert events[1][0] == "apply"
+    assert patch_calls == [_patch()]
     assert gateway.calls[0][1]["caller"] == "code_intelligence"
     assert "ROLE TEMPLATE (implementer v1)" in gateway.calls[0][0]
     assert "Implement only the assigned objective" in gateway.calls[0][0]
@@ -80,9 +112,13 @@ def test_gateway_builder_applies_patch_only_after_host_authorization(tmp_path):
 
 def test_gateway_builder_denied_authorization_does_not_mutate_workspace(tmp_path):
     root, workspace = _workspace(tmp_path)
+    patch_calls = []
     builder = make_gateway_build_executor(
         gateway=FakeGateway(_patch()), workspace_root=str(root),
         authorize=lambda *_: False,
+        patch_applier=lambda *args, **kwargs: patch_calls.append(args) or {
+            "status": "passed", "authoritative": True, "container_cleanup": "confirmed"
+        },
     )
     with pytest.raises(GatewayAgentError, match="not_authorized"):
         builder(str(workspace), _task(), ("Implement calculator",))
@@ -92,9 +128,13 @@ def test_gateway_builder_denied_authorization_does_not_mutate_workspace(tmp_path
 def test_gateway_builder_rejects_traversal_patch_before_authorization(tmp_path):
     root, workspace = _workspace(tmp_path)
     called = []
+    patch_calls = []
     builder = make_gateway_build_executor(
         gateway=FakeGateway(_patch("../outside.py")), workspace_root=str(root),
         authorize=lambda *_: called.append(True) or True,
+        patch_applier=lambda *args, **kwargs: patch_calls.append(args) or {
+            "status": "passed", "authoritative": True, "container_cleanup": "confirmed"
+        },
     )
     with pytest.raises(GatewayAgentError, match="patch_path_not_allowed"):
         builder(str(workspace), _task(), ("Implement calculator",))
@@ -109,6 +149,7 @@ def test_gateway_builder_rejects_workspace_outside_managed_root(tmp_path):
     builder = make_gateway_build_executor(
         gateway=FakeGateway(_patch()), workspace_root=str(root),
         authorize=lambda *_: True,
+        patch_applier=lambda *_a, **_k: {"status": "passed", "authoritative": True, "container_cleanup": "confirmed"},
     )
     with pytest.raises(GatewayAgentError, match="workspace_outside_managed_root"):
         builder(str(outside), _task(), ("Implement calculator",))
@@ -126,7 +167,37 @@ def test_gateway_builder_rejects_deployment_and_infrastructure_paths(tmp_path, u
     builder = make_gateway_build_executor(
         gateway=FakeGateway(_patch(unsafe_path)), workspace_root=str(root),
         authorize=lambda *_: authorized.append(True) or True,
+        patch_applier=lambda *_a, **_k: {"status": "passed", "authoritative": True, "container_cleanup": "confirmed"},
     )
     with pytest.raises(GatewayAgentError, match="patch_path_not_allowed"):
         builder(str(workspace), _task(), ("Implement calculator",))
     assert authorized == []
+
+
+
+def test_gateway_builder_marks_patch_transport_uncertainty_for_worker_reconciliation(tmp_path):
+    root, workspace = _workspace(tmp_path)
+    builder = make_gateway_build_executor(
+        gateway=FakeGateway(_patch()),
+        workspace_root=str(root),
+        authorize=lambda *_: True,
+        patch_applier=lambda *_args, **_kwargs: {
+            "status": "outcome_unknown",
+            "authoritative": False,
+            "workspace_mutation": "unknown",
+            "container_cleanup": "confirmed",
+        },
+    )
+    with pytest.raises(GatewayAgentError, match="outcome_unknown"):
+        builder(str(workspace), _task(), ("Implement calculator",))
+    assert not (workspace / "calculator.py").exists()
+
+
+def test_gateway_builder_requires_explicit_isolated_patch_applier(tmp_path):
+    root, workspace = _workspace(tmp_path)
+    with pytest.raises(TypeError):
+        make_gateway_build_executor(
+            gateway=FakeGateway(_patch()),
+            workspace_root=str(root),
+            authorize=lambda *_: True,
+        )
