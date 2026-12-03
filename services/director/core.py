@@ -1113,7 +1113,9 @@ class Director:
         return {
             "configured_mode": self.cognition.mode,
             "mode_source": self._cognition_mode_source,
-            "mode_persistence": "process_only",
+            "mode_persistence": (
+                "restart_durable" if getattr(self.store, "durable", False) else "in_memory"
+            ),
             "execution_authority": False,
             "governor": self.cognition.authority_governor.describe(),
             "last_decision": dict(trace.authority) if trace is not None else {},
@@ -1124,14 +1126,30 @@ class Director:
             "calibration": self.cognition.calibrator.evaluate().to_dict(),
         }
 
-    def set_cognition_mode(self, mode: str, *, reason: str) -> dict:
-        """Apply a platform operator authority mode with an explicit audit reason."""
+    async def set_cognition_mode(
+        self, mode: str, *, reason: str, actor: str = "",
+    ) -> dict:
+        """Persist and apply a platform operator authority mode with an audit reason."""
         normalized = str(mode or "").strip().lower()
         if normalized not in COGNITION_MODES:
             raise ValueError("invalid_cognition_mode")
         audit_reason = str(reason or "").strip()
         if not audit_reason:
             raise ValueError("cognition_mode_reason_required")
+        persist = getattr(self.store, "save_runtime_state", None)
+        if not callable(persist):
+            raise RuntimeError("cognition_mode_persistence_unavailable")
+        persisted = await persist(
+            "cognition_mode",
+            {
+                "mode": normalized,
+                "reason": audit_reason,
+                "updated_at": now().isoformat(),
+            },
+            updated_by=str(actor or "")[:200],
+        )
+        if not persisted:
+            raise RuntimeError("cognition_mode_persistence_failed")
         previous = self.cognition.mode
         updated = self.cognition.set_mode(normalized)
         self._cognition_mode_source = "operator"
@@ -1139,6 +1157,7 @@ class Director:
             "previous_mode": previous,
             "mode": updated,
             "reason": audit_reason,
+            "actor": str(actor or "")[:200],
             "mode_source": self._cognition_mode_source,
             "execution_authority": False,
         }
@@ -1151,6 +1170,7 @@ class Director:
             "traces_restored": 0,
             "memory_records_restored": 0,
             "calibration_samples_restored": 0,
+            "cognition_mode_restored": None,
             "authority_state_restored": False,
             "authority_promotion_streak": 0,
             "errors": 0,
@@ -1185,6 +1205,26 @@ class Director:
         summary["memory_records_restored"] = loaded.get("memory_records", 0)
         summary["calibration_samples_restored"] = loaded.get("calibration_samples", 0)
         summary["learned_weight_samples_restored"] = loaded.get("learned_weight_samples", 0)
+
+        try:
+            mode_state = await self.store.get_runtime_state("cognition_mode")
+        except Exception as exc:
+            summary["errors"] += 1
+            log.warning(
+                "Director cognition mode restore failed: %s",
+                sanitize_error_message(exc),
+            )
+            mode_state = None
+        if isinstance(mode_state, dict):
+            persisted_mode = str(mode_state.get("mode") or "").strip().lower()
+            if persisted_mode in COGNITION_MODES:
+                self.cognition.set_mode(persisted_mode)
+                self._cognition_mode_source = "persisted_operator"
+                summary["cognition_mode_restored"] = persisted_mode
+            else:
+                summary["errors"] += 1
+                log.warning("Ignoring invalid persisted Director cognition mode")
+
         if self.decision_traces:
             # Stores return newest first; restore preserves that order.
             self.last_decision_trace = self.decision_traces[0]

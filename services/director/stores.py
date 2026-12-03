@@ -73,6 +73,8 @@ log = logging.getLogger("kanyoza.director")
 class AsyncSupabaseStore:
     """PostgreSQL-backed store via Supabase (async)."""
 
+    durable = True
+
     def __init__(self, supabase_client):
         self.supabase = supabase_client
         self._client_factory: Optional[Callable[[], Any]] = None
@@ -380,6 +382,42 @@ class AsyncSupabaseStore:
             .select("*").order("timestamp", desc=True).limit(limit).execute(),
         )
         return [dict(row) for row in (result.data or [])] if result else []
+
+    async def save_runtime_state(
+        self, key: str, value: dict, *, updated_by: str = "",
+    ) -> bool:
+        state_key = str(key or "").strip()
+        if not state_key or not isinstance(value, dict):
+            return False
+        result = await self._execute_with_retry(
+            "upsert director_runtime_state",
+            lambda: self.supabase.table("director_runtime_state").upsert({
+                "key": state_key,
+                "value": safe(value),
+                "updated_by": str(updated_by or "")[:200],
+                "updated_at": iso_now(),
+            }).execute(),
+        )
+        return result is not None
+
+    async def get_runtime_state(self, key: str) -> Optional[dict]:
+        state_key = str(key or "").strip()
+        if not state_key:
+            return None
+        result = await self._execute_with_retry(
+            "get director_runtime_state",
+            lambda: self.supabase.table("director_runtime_state")
+            .select("value").eq("key", state_key).limit(1).execute(),
+        )
+        if not result or not result.data:
+            return None
+        value = result.data[0].get("value")
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except Exception:
+                return None
+        return dict(value) if isinstance(value, dict) else None
 
     async def save_memory_record(self, record: dict) -> bool:
         if not isinstance(record, dict) or not record.get("record_id"):
@@ -737,6 +775,8 @@ class InMemoryStore:
     without durable storage.
     """
 
+    durable = False
+
     MAX_TASKS = 500
     MAX_DECISIONS = 200
     MAX_OBSERVATIONS = 500
@@ -754,6 +794,7 @@ class InMemoryStore:
         self.decision_traces: deque = deque(maxlen=self.MAX_DECISION_TRACES)
         self.memory_records: Dict[str, dict] = {}
         self.strategic_plans: Dict[str, dict] = {}
+        self.runtime_state: Dict[str, dict] = {}
 
     async def save_task(self, task: Task) -> bool:
         if len(self.tasks) >= self.MAX_TASKS:
@@ -815,6 +856,21 @@ class InMemoryStore:
 
     async def list_decision_traces(self, limit: int = 200) -> List[dict]:
         return list(self.decision_traces)[-limit:][::-1]
+
+    async def save_runtime_state(
+        self, key: str, value: dict, *, updated_by: str = "",
+    ) -> bool:
+        state_key = str(key or "").strip()
+        if not state_key or not isinstance(value, dict):
+            return False
+        payload = safe(value)
+        payload["updated_by"] = str(updated_by or "")[:200]
+        self.runtime_state[state_key] = payload
+        return True
+
+    async def get_runtime_state(self, key: str) -> Optional[dict]:
+        value = self.runtime_state.get(str(key or "").strip())
+        return dict(value) if isinstance(value, dict) else None
 
     async def save_memory_record(self, record: dict) -> bool:
         if not isinstance(record, dict) or not record.get("record_id"):

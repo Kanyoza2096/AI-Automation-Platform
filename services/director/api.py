@@ -1598,9 +1598,16 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         _require_platform_scope(request)
         try:
-            change = director.set_cognition_mode(body.mode, reason=body.reason)
+            change = await director.set_cognition_mode(
+                body.mode,
+                reason=body.reason,
+                actor=_trusted_actor(request, fallback="platform-operator"),
+            )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        except RuntimeError as exc:
+            log.warning("Director cognition mode change could not be persisted: %s", str(exc)[:200])
+            raise HTTPException(503, str(exc)[:200]) from exc
         return {
             **director.cognition_authority_state(),
             "change": change,

@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -31,7 +32,7 @@ def test_platform_operator_reads_authority_state(monkeypatch):
     payload = response.json()
     assert payload["configured_mode"] == director.cognition.mode
     assert payload["mode_source"] == "default"
-    assert payload["mode_persistence"] == "process_only"
+    assert payload["mode_persistence"] == "in_memory"
     assert payload["execution_authority"] is False
     assert payload["last_decision"] == {}
     assert payload["governor"]["required_promotion_cycles"] >= 1
@@ -56,7 +57,43 @@ def test_platform_operator_changes_authority_mode(monkeypatch):
     assert payload["change"]["previous_mode"] == "shadow"
     assert payload["change"]["mode"] == "adaptive"
     assert payload["change"]["execution_authority"] is False
+    assert payload["change"]["actor"] == "platform-operator"
     assert director.cognition.mode == "adaptive"
+    assert director.store.runtime_state["cognition_mode"]["mode"] == "adaptive"
+
+
+def test_operator_mode_restores_from_store_after_restart(monkeypatch):
+    director, app = _build_director_app(monkeypatch)
+    TestClient(app).post(
+        "/platform/cognition/authority/mode",
+        headers={"Authorization": "Bearer master-test-token"},
+        json={"mode": "adaptive", "reason": "enable bounded adaptive admission"},
+    )
+
+    restored = type(director)(supabase_client=None)
+    restored.store = director.store
+    summary = asyncio.run(restored._restore_cognition())
+
+    assert summary["cognition_mode_restored"] == "adaptive"
+    assert restored.cognition.mode == "adaptive"
+    assert restored.cognition_authority_state()["mode_source"] == "persisted_operator"
+
+
+def test_authority_mode_change_fails_closed_when_persistence_fails(monkeypatch):
+    director, app = _build_director_app(monkeypatch)
+
+    async def fail_persistence(*_args, **_kwargs):
+        return False
+
+    director.store = SimpleNamespace(save_runtime_state=fail_persistence)
+    response = TestClient(app).post(
+        "/platform/cognition/authority/mode",
+        headers={"Authorization": "Bearer master-test-token"},
+        json={"mode": "adaptive", "reason": "persistence failure must not apply"},
+    )
+
+    assert response.status_code == 503
+    assert director.cognition.mode == "shadow"
 
 
 def test_platform_operator_rejects_unknown_authority_mode(monkeypatch):
