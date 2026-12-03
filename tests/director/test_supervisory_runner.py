@@ -204,7 +204,7 @@ async def test_workspace_cycle_uses_only_exact_workspace_adapters_and_merges_par
     assert call["expected_version"] == 2
     assert call["status"] is AssessmentStatus.PARTIAL
     assert len(call["receipts"]) == 1
-    assert any("facebook_health_unavailable" in code for code in call["reason_codes"])
+    assert any("facebook_health.unavailable" in code for code in call["reason_codes"])
     assert any("facebook_health" in item for item in call["unknowns"])
 
 
@@ -335,3 +335,32 @@ async def test_runner_caps_committed_receipts_and_marks_assessment_partial():
     assert call["status"] is AssessmentStatus.PARTIAL
     assert len(call["receipts"]) == 2
     assert "observation_receipt_batch_capped" in call["unknowns"]
+
+
+@pytest.mark.asyncio
+async def test_runner_marks_duplicate_receipt_identity_partial_across_sources():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(
+        identity.scope,
+        source="mission",
+        observations=(_observation(scope=identity.scope, source="mission", observation_id="duplicate"),),
+    ))
+    facebook = _FakeAdapter(_batch(
+        identity.scope,
+        source="facebook",
+        observations=(_observation(scope=identity.scope, source="facebook", observation_id="duplicate"),),
+    ))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=_FakeStore(),
+        workspace_missions=mission,
+        facebook_health=facebook,
+        coordinator=coordinator,
+    )
+
+    await runner.run_cycle(identity, now=NOW)
+
+    call = coordinator.calls[0]
+    assert call["status"] is AssessmentStatus.PARTIAL
+    assert len(call["receipts"]) == 1
+    assert "facebook_duplicate_observation_id" in call["unknowns"]
