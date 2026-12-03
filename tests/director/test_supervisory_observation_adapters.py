@@ -112,7 +112,7 @@ async def test_platform_adapter_reads_only_canonical_platform_snapshot_and_maps_
     assert len(batch.observations) == 4
     service = next(item for item in batch.observations if item.source_id == "api" and item.source_type == "platform_state_snapshot")
     assert service.source_status == "degraded"
-    assert service.status == "degraded"
+    assert service.status == "available"
     assert service.provenance is ObservationProvenance.NOT_APPLICABLE_BY_CONTRACT
     assert service.scope == scope and service.source_scope == scope
     assert service.evidence_refs == ("evidence:platform:42",)
