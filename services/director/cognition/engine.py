@@ -50,6 +50,9 @@ _RISK_PENALTY = {
     Risk.CRITICAL: 25.0,
 }
 _INELIGIBLE_STATUSES = {
+    # Pending operator approval is a governance boundary, not a utility signal.
+    # Cognition must neither admit nor suppress a task awaiting explicit approval.
+    Status.APPROVAL: "awaiting_explicit_approval",
     Status.SKIPPED: "skipped_by_learning_policy",
     Status.BLOCKED: "blocked_by_dependency",
     Status.CANCELLED: "cancelled",
