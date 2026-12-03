@@ -165,16 +165,17 @@ layers. They must not be conflated:
    authorization. A remote test provider must not replace this executor.
 3. **The isolated test runner is the viable provider seam.** The dynamic quality
    pipeline accepts a host-created `test_runner_factory` that returns a
-   \`DockerWorkspaceRunner\`. The digest-pinned Docker runner is used for both
+   `DockerWorkspaceRunner`. The digest-pinned Docker runner is used for both
    initial builder diffs and later QA repair diffs, as well as allowlisted test
    execution. Patch input is mounted read-only; the task worktree is the only
    writable mount; network is disabled; the root filesystem is read-only;
    capabilities are dropped; and CPU/memory/PID/time limits are bounded.
    Container removal is checked against the Docker daemon. A timeout or
-   cancellation after patch execution starts is \`outcome_unknown\` and is not
+   cancellation after patch execution starts is `outcome_unknown` and is not
    automatically retried. A future remote test provider may replace only the
    test runner, not the governed build executor, queue, workflow, patch applier,
    Action Kernel callbacks, admission receipt verifier or lease supervisor.
+
 ### Remote test contract added
 
 `services/kdo_engineering_test_execution_provider.py` now defines
