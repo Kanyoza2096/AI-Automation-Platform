@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -120,6 +121,57 @@ async def test_platform_adapter_reads_only_canonical_platform_snapshot_and_maps_
     assert receipt is not None
     assert receipt.disposition is ReceiptDisposition.ACCEPTED
     assert receipt.producer_id == "platform-state-store"
+
+
+@pytest.mark.asyncio
+async def test_platform_adapter_keeps_owner_unknown_but_accepts_timestamped_gap_evidence():
+    base = _platform_snapshot()
+    gap_evidence = EvidenceRef(
+        source="health_monitor:owner_observation_gap",
+        observed_at=NOW,
+        source_version="platform-state-owner-gap-v1",
+        reference="platform-state-owner-gap:owner_observation_missing:optional",
+    )
+    snapshot = replace(
+        base,
+        observer_observations=base.observer_observations + (
+            ObserverObservation(
+                service_id="optional",
+                observer_id="health_monitor",
+                readiness=Readiness.UNKNOWN,
+                observed_at=NOW,
+                source_version="platform-state-owner-gap-v1",
+                evidence=(gap_evidence,),
+            ),
+        ),
+    )
+
+    batch = await PlatformStateObservationAdapter(_PlatformReader(snapshot)).read(
+        SupervisorScope(ScopeType.PLATFORM, "platform"),
+        now=NOW,
+    )
+
+    owner = next(
+        item for item in batch.observations
+        if item.source_type == "platform_state_snapshot"
+        and item.source_id == "optional"
+    )
+    gap = next(
+        item for item in batch.observations
+        if item.source_type == "platform_state_snapshot"
+        and item.source_id == "optional:health_monitor"
+    )
+    assert owner.status == "unknown"
+    assert owner.observed_at is None
+    assert owner.to_receipt(cycle_id="cycle-gap-1") is None
+    assert gap.status == "unknown"
+    assert gap.observed_at == NOW
+    receipt = gap.to_receipt(cycle_id="cycle-gap-1")
+    assert receipt is not None
+    assert receipt.disposition is ReceiptDisposition.ACCEPTED
+    assert receipt.evidence_ref == (
+        "platform-state-owner-gap:owner_observation_missing:optional"
+    )
 
 
 @pytest.mark.asyncio
