@@ -118,10 +118,23 @@ class PersistentSupervisionCoordinator:
             f"assessment:{cycle_id}", identity, cycle_id, status, digest,
             tuple(reason_codes), tuple(unknowns), tuple(disagreements), tuple(recommendation_refs),
         )
-        reservation = await self._store.reserve_cycle(SupervisoryCycle(
-            cycle_id, identity, idempotency_key, fingerprint, CycleStatus.RUNNING,
-            expected_version, now,
-        ))
+        try:
+            reservation = await self._store.reserve_cycle(SupervisoryCycle(
+                cycle_id, identity, idempotency_key, fingerprint, CycleStatus.RUNNING,
+                expected_version, now,
+            ))
+        except Exception:
+            # A timed-out/lost reservation response may still have committed.
+            # Fence the expected successor version as unknown; if reservation
+            # did not commit, this CAS fails harmlessly. Never retry reservation
+            # or continue into the checkpoint commit on an ambiguous response.
+            await self._mark_reserved_cycle_unknown(
+                identity=identity,
+                cycle_id=cycle_id,
+                reserved_version=expected_version + 1,
+                reason_code="reservation_outcome_unknown",
+            )
+            raise
         if not isinstance(reservation, Mapping):
             raise ValueError("coordinator_reservation_response_invalid")
         if reservation.get("status") != "running" or reservation.get("cycle_id") != cycle_id:
