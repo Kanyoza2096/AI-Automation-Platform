@@ -321,6 +321,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 - Focused regression: 96 passed across the lifecycle API, Director auth boundary, mission graph and mission runtime; the broader focused set was 125 passed with state machine and swarm planning/assessment included.
 - CI-shaped focused suites: 32 passed (swarm planning/assessment, job diagnostics, event consumer); mission state-machine agent/swarm/worker-wave selection 5 passed; mission-runtime agent/swarm/worker-wave selection 6 passed; worker-wave store/observability/reconciliation 21 passed.
 - Cross-subsystem event lifecycle suite: 299 passed.
+- GitHub CI on PR #516 head `af7d154`: all nine checks passed — `focused-tests`, `swarm-focused`, `cross-subsystem-event-lifecycle`, `supervision-contracts`, `supervision-postgres`, `worker-wave-postgres-concurrency`, `production-db-readonly-contract`, and both `github-connector-contract` runs.
 - Environment note: local pytest ran on Python 3.13 after installing `requirements.txt` without `pycairo`/`PyMuPDF`/`PyPDF2`/`Pillow` (native build failed locally); the affected imports are not exercised by these tests.
 
 ### Blockers and unproven items
