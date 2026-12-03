@@ -1614,7 +1614,8 @@ class Director:
             return False
         context = signal.get("context")
         return bool(
-            signal.get("id")
+            signal.get("record_scope") == "platform"
+            and signal.get("id")
             and signal.get("task_id")
             and signal.get("outcome") == "success"
             and isinstance(context, dict)
@@ -4544,7 +4545,15 @@ class Director:
     async def _learn(self, task: Task, signal: Optional[LearningSignal] = None) -> bool:
         # Learning is deliberately narrower than execution telemetry. Only
         # VERIFIED signals emitted by the outcome-verification path are eligible.
-        if signal is None or task.status != Status.VERIFIED:
+        task_scope = "workspace" if getattr(task, "workspace_id", None) else str(
+            getattr(task, "scope_type", "platform") or "legacy_unclassified"
+        )
+        if (
+            signal is None
+            or task.status != Status.VERIFIED
+            or task_scope != "platform"
+            or getattr(task, "workspace_id", None)
+        ):
             return False
         if task.id in self._learning_recorded_task_ids:
             return False
@@ -4555,6 +4564,7 @@ class Director:
         entry["id"] = f"learn_{task_digest}"
         entry["task_id"] = task.id
         entry["verification_status"] = "verified"
+        entry["record_scope"] = "platform"
         try:
             persisted = await self.store.save_learning(entry)
         except Exception:
@@ -4570,7 +4580,12 @@ class Director:
 
     async def _record_verified_learning(self, task: Task, duration_ms: float = 0.0) -> bool:
         """Record learning only after a task has authoritative VERIFIED status."""
-        if task.status != Status.VERIFIED or task.id in self._learning_recorded_task_ids:
+        if (
+            task.status != Status.VERIFIED
+            or task.id in self._learning_recorded_task_ids
+            or getattr(task, "workspace_id", None)
+            or str(getattr(task, "scope_type", "platform") or "legacy_unclassified") != "platform"
+        ):
             return False
         target = self._extract_target(task)
         signal = self.learning_loop.prepare_outcome(task, duration_ms, target=target)
