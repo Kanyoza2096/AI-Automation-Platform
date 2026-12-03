@@ -131,6 +131,14 @@ CREATE TABLE public.director_supervisor_observation_receipts (
         (source_scope_type = 'workspace' AND source_scope_id <> 'platform'
          AND source_workspace_id IS NOT NULL AND source_workspace_id = source_scope_id)
     ),
+    CONSTRAINT director_supervisor_receipts_source_access_scope CHECK (
+        (scope_type = 'platform' AND source_scope_type = 'platform')
+        OR
+        (scope_type = 'workspace' AND (
+            source_scope_type = 'platform'
+            OR (source_scope_type = 'workspace' AND source_scope_id = scope_id)
+        ))
+    ),
     CONSTRAINT director_supervisor_receipts_fields_length CHECK (
         char_length(receipt_id) BETWEEN 1 AND 240
         AND position(chr(10) IN receipt_id) = 0
