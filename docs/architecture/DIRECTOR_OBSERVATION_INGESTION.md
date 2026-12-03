@@ -202,7 +202,7 @@ The source review confirms the three canonical read boundaries exist. It does **
 - The Facebook provenance installer is opt-in and fail-closed; source code does not prove production signing configuration, public-key availability, schema readiness or active producer installation.
 - The active source branch and PR base must be rechecked before runtime implementation; no production database state or deployment is inferred from repository source.
 
-Therefore Session 4 may pass only as a reviewed read-only adapter contract and test design. Runtime wiring is explicitly deferred until P0/P1/P4/P6 are independently evidenced and the Facebook runtime configuration/receipt read path is verified.
+Therefore Session 4 may pass as a reviewed read-only adapter contract and test design. A bounded platform-scope hook has since been added to the existing Director loop behind a default-off flag; this does not activate continuous supervision, schedule workspace cycles, or satisfy P0/P1/P4/P6. Flag activation remains deferred until those gates and the Facebook runtime configuration/receipt read path are independently evidenced.
 
 ## 10. Session 4 exit criteria
 
@@ -282,7 +282,7 @@ tenant health records are present. A deployment must not enable the flag until
 migration ownership, service-role RPC grants, schema readiness, verifier
 configuration and runtime resource bounds are independently confirmed.
 
-This session advances the read-only foundation and callable cycle runner, but
-does not close the P0/P1/P4/P6 gates or the operational acceptance requirements
-for restart recovery, multi-instance fencing, resource budgets, UI history,
-and deployment-owner migration rehearsal.
+This session advances the read-only foundation and a platform-scoped, default-off
+existing-loop hook, but does not close the P0/P1/P4/P6 gates or the operational
+acceptance requirements for restart recovery, multi-instance fencing, resource
+budgets, the separate draft UI PR #175, and deployment-owner migration rehearsal.
