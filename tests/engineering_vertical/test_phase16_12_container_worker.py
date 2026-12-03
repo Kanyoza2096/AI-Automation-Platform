@@ -189,3 +189,204 @@ def test_docker_cli_environment_allows_only_explicit_runtime_configuration():
         "DOCKER_TLS_VERIFY": "1",
         "DOCKER_CERT_PATH": "/run/secrets/docker-client",
     }
+
+
+
+def _fake_inspect_removed(cmd, **kwargs):
+    return SimpleNamespace(returncode=1, stdout="", stderr="Error: No such object: " + cmd[-1])
+
+
+def test_isolated_patch_application_uses_only_restricted_container_and_readonly_patch_mount(tmp_path):
+    root = tmp_path / "managed"
+    root.mkdir()
+    task = root / "task-1"
+    task.mkdir()
+    patch = (
+        "diff --git a/calculator.py b/calculator.py\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/calculator.py\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+def add(a, b):\n"
+        "+    return a + b\n"
+    )
+    seen = {}
+
+    def fake(cmd, **kwargs):
+        if cmd[1] == "run":
+            seen["cmd"] = cmd
+            mounts = [cmd[index + 1] for index, value in enumerate(cmd[:-1]) if value == "--mount"]
+            patch_mount = next(value for value in mounts if "dst=/tmp/kdo-worker.patch" in value)
+            assert patch_mount.endswith(",readonly")
+            source = patch_mount.split("src=", 1)[1].split(",dst=", 1)[0]
+            seen["source"] = source
+            assert Path(source).read_text(encoding="utf-8") == patch
+            return SimpleNamespace(returncode=0, stdout="applied", stderr="")
+        if cmd[1] == "inspect":
+            return _fake_inspect_removed(cmd, **kwargs)
+        raise AssertionError(f"unexpected Docker command: {cmd}")
+
+    runner = DockerWorkspaceRunner(
+        workspace_root=root,
+        image="registry.example/engineering-worker@sha256:" + "a" * 64,
+        process_runner=fake,
+    )
+    result = runner.apply_patch(task, patch)
+    command = seen["cmd"]
+
+    assert result["status"] == "passed"
+    assert result["workspace_mutation"] == "applied"
+    assert result["container_cleanup"] == "confirmed"
+    assert result["authoritative"] is True
+    assert command[command.index("--network") + 1] == "none"
+    assert "--read-only" in command
+    assert command[command.index("--cap-drop") + 1] == "ALL"
+    assert command[command.index("--security-opt") + 1] == "no-new-privileges:true"
+    assert command[command.index("--workdir") + 1] == "/workspace"
+    assert "--memory" in command and "--cpus" in command and "--pids-limit" in command
+    assert command[-3:] == [
+        "-eu",
+        "-c",
+        "git apply --check --whitespace=error /tmp/kdo-worker.patch && git apply --whitespace=error /tmp/kdo-worker.patch",
+    ]
+    assert patch not in " ".join(command)
+    assert not Path(seen["source"]).exists()  # Host tempfile removed after container exits.
+
+
+def test_isolated_patch_application_rejects_workspace_escape_and_invalid_patch(tmp_path):
+    root = tmp_path / "managed"
+    root.mkdir()
+    task = root / "task-1"
+    task.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    runner = DockerWorkspaceRunner(
+        workspace_root=root,
+        image="registry.example/engineering-worker@sha256:" + "a" * 64,
+        process_runner=lambda *_a, **_k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    with pytest.raises(ContainerWorkerError, match="workspace_outside_managed_root"):
+        runner.apply_patch(outside, "diff --git a/a b/a\n")
+    with pytest.raises(ContainerWorkerError, match="patch_text_nul_byte_rejected"):
+        runner.apply_patch(task, "diff --git a/a b/a\n\x00")
+
+
+def test_isolated_patch_timeout_is_unknown_and_cleanup_is_verified(tmp_path):
+    root = tmp_path / "managed"
+    root.mkdir()
+    task = root / "task-1"
+    task.mkdir()
+    calls = []
+
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == "run":
+            raise subprocess.TimeoutExpired(cmd, timeout=1, output="partial", stderr="deadline")
+        if cmd[1] == "rm":
+            return SimpleNamespace(returncode=0, stdout="removed", stderr="")
+        if cmd[1] == "inspect":
+            return _fake_inspect_removed(cmd, **kwargs)
+        raise AssertionError(f"unexpected Docker command: {cmd}")
+
+    runner = DockerWorkspaceRunner(
+        workspace_root=root,
+        image="registry.example/engineering-worker@sha256:" + "a" * 64,
+        timeout_seconds=1,
+        process_runner=fake,
+    )
+    result = runner.apply_patch(task, "diff --git a/a b/a\n")
+    assert result["status"] == "outcome_unknown"
+    assert result["workspace_mutation"] == "unknown"
+    assert result["authoritative"] is False
+    assert result["container_cleanup"] == "confirmed"
+    assert calls[1][1:3] == ["rm", "--force"]
+    assert calls[2][1] == "inspect"
+
+
+def test_isolated_patch_timeout_fails_closed_when_cleanup_cannot_be_verified(tmp_path):
+    root = tmp_path / "managed"
+    root.mkdir()
+    task = root / "task-1"
+    task.mkdir()
+
+    def fake(cmd, **kwargs):
+        if cmd[1] == "run":
+            raise subprocess.TimeoutExpired(cmd, timeout=1)
+        if cmd[1] == "rm":
+            return SimpleNamespace(returncode=1, stdout="", stderr="Docker daemon unavailable")
+        raise AssertionError(f"unexpected Docker command: {cmd}")
+
+    runner = DockerWorkspaceRunner(
+        workspace_root=root,
+        image="registry.example/engineering-worker@sha256:" + "a" * 64,
+        timeout_seconds=1,
+        process_runner=fake,
+    )
+    with pytest.raises(ContainerWorkerError, match="container_timeout_cleanup_failed"):
+        runner.apply_patch(task, "diff --git a/a b/a\n")
+
+
+def test_isolated_patch_cancellation_after_start_is_reported_unknown(tmp_path):
+    import threading
+
+    root = tmp_path / "managed"
+    root.mkdir()
+    task = root / "task-1"
+    task.mkdir()
+    cancellation = threading.Event()
+    cleanup_started = threading.Event()
+    calls = []
+
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == "run":
+            assert cleanup_started.wait(2), "Docker container cleanup was not requested"
+            return SimpleNamespace(returncode=137, stdout="", stderr="container stopped")
+        if cmd[1] == "rm":
+            cleanup_started.set()
+            return SimpleNamespace(returncode=0, stdout="removed", stderr="")
+        if cmd[1] == "inspect":
+            return _fake_inspect_removed(cmd, **kwargs)
+        raise AssertionError(f"unexpected Docker command: {cmd}")
+
+    runner = DockerWorkspaceRunner(
+        workspace_root=root,
+        image="registry.example/engineering-worker@sha256:" + "a" * 64,
+        timeout_seconds=5,
+        process_runner=fake,
+    )
+    timer = threading.Timer(0.05, cancellation.set)
+    timer.start()
+    try:
+        result = runner.apply_patch(
+            task, "diff --git a/a b/a\n", cancellation_event=cancellation
+        )
+    finally:
+        timer.cancel()
+    assert result["status"] == "outcome_unknown"
+    assert result["workspace_mutation"] == "unknown"
+    assert result["container_cleanup"] == "confirmed"
+    assert [call[1] for call in calls] == ["run", "rm", "inspect"]
+
+
+def test_isolated_patch_cancelled_before_start_does_not_launch_container(tmp_path):
+    import threading
+
+    root = tmp_path / "managed"
+    root.mkdir()
+    task = root / "task-1"
+    task.mkdir()
+    cancellation = threading.Event()
+    cancellation.set()
+    calls = []
+    runner = DockerWorkspaceRunner(
+        workspace_root=root,
+        image="registry.example/engineering-worker@sha256:" + "a" * 64,
+        process_runner=lambda *a, **k: calls.append(a) or SimpleNamespace(returncode=0),
+    )
+    result = runner.apply_patch(
+        task, "diff --git a/a b/a\n", cancellation_event=cancellation
+    )
+    assert result["status"] == "cancelled"
+    assert result["execution_started"] is False
+    assert not calls
