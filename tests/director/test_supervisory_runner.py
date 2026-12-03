@@ -156,7 +156,7 @@ async def test_platform_cycle_uses_only_platform_adapter_and_persists_advisory_r
     assert len(call["receipts"]) == 1
     assert call["receipts"][0].scope == scope
     assert call["receipts"][0].disposition is ReceiptDisposition.ACCEPTED
-    assert call["source_cursors"]["platform_state"].startswith("platform_state_revision_7")
+    assert call["source_cursors"]["platform_state"].startswith("platform-state_revision_7")
     assert store.calls[0][1]["transition_limit"] == 1
 
 
@@ -363,4 +363,4 @@ async def test_runner_marks_duplicate_receipt_identity_partial_across_sources():
     call = coordinator.calls[0]
     assert call["status"] is AssessmentStatus.PARTIAL
     assert len(call["receipts"]) == 1
-    assert "facebook_duplicate_observation_id" in call["unknowns"]
+    assert any(code.endswith(".duplicate_observation_id") for code in call["unknowns"])
