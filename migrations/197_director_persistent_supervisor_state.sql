@@ -696,6 +696,10 @@ BEGIN
         'hex'
     );
 
+    -- Serialize retries sharing the same operator idempotency key before
+    -- inspecting the append-only journal, preventing a concurrent double insert.
+    PERFORM pg_advisory_xact_lock(hashtextextended(transition_key, 0));
+
     SELECT * INTO prior_transition
       FROM public.director_supervisor_cycle_transitions
      WHERE transition_id = transition_key;
