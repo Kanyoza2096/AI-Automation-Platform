@@ -730,6 +730,30 @@ class MissionStateMachine:
             event_task_id = question_task_id
             next_status, next_phase = "running", "collaboration"
 
+        elif event_type == "engine.answer.dispatching":
+            self._require_active(current.status)
+            if command.actor_type != "engine":
+                raise MissionTransitionRejected("engine_answer_dispatch_requires_engine_actor")
+            if not command.message_id or command.round_number < 1:
+                raise MissionTransitionRejected("engine_answer_dispatch_message_and_round_required")
+            in_reply_to = self._require_text(payload, "in_reply_to")
+            question = state["pending_questions"].get(in_reply_to)
+            if not question:
+                raise MissionTransitionRejected("question_not_pending")
+            if (
+                command.actor_id != question["to_engine"]
+                or command.recipient_type != "engine"
+                or command.recipient_id != question["from_engine"]
+            ):
+                raise MissionTransitionRejected("answer_sender_or_recipient_mismatch")
+            if (
+                command.round_number != int(question["round"])
+                or command.round_number != int(state["active_reasoning_round"])
+            ):
+                raise MissionTransitionRejected("answer_round_not_open")
+            event_task_id = question.get("task_id")
+            next_status, next_phase = "running", "collaboration"
+
         elif event_type == "engine.answer.received":
             self._require_active(current.status)
             if command.actor_type != "engine":
@@ -1024,6 +1048,15 @@ class MissionStateMachine:
         current: MissionRuntimeSnapshot,
         command: MissionEventCommand,
     ) -> MissionRuntimeSnapshot:
+        snapshot, _ = await self.commit_with_replay(store, current, command)
+        return snapshot
+
+    async def commit_with_replay(
+        self,
+        store: MissionRuntimeStore,
+        current: MissionRuntimeSnapshot,
+        command: MissionEventCommand,
+    ) -> tuple[MissionRuntimeSnapshot, bool]:
         transition = self.prepare(current, command)
         result = await store.append_event(transition.event)
         if not result:
@@ -1042,7 +1075,7 @@ class MissionStateMachine:
             )
             if not row:
                 raise MissionRuntimeConflict("mission_state_missing_after_event_replay")
-            return MissionRuntimeSnapshot.from_row(row)
+            return MissionRuntimeSnapshot.from_row(row), True
         if int(result.get("version", -1)) != transition.next_snapshot.version:
             raise MissionRuntimeConflict("mission_version_acknowledgement_mismatch")
-        return transition.next_snapshot
+        return transition.next_snapshot, False

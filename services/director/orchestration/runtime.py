@@ -97,6 +97,42 @@ class MissionOrchestrationRuntime:
         round_number: int = 0,
         evidence_refs: Sequence[Mapping[str, Any]] = (),
     ) -> MissionRuntimeSnapshot:
+        snapshot, _ = await self._commit_with_replay(
+            current,
+            event_type=event_type,
+            idempotency_key=idempotency_key,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+            payload=payload,
+            task_id=task_id,
+            recipient_type=recipient_type,
+            recipient_id=recipient_id,
+            message_id=message_id,
+            thread_id=thread_id,
+            round_number=round_number,
+            evidence_refs=evidence_refs,
+        )
+        return snapshot
+
+    async def _commit_with_replay(
+        self,
+        current: MissionRuntimeSnapshot,
+        *,
+        event_type: str,
+        idempotency_key: str,
+        actor_type: str,
+        actor_id: str,
+        correlation_id: str,
+        payload: Mapping[str, Any] | None = None,
+        task_id: str | None = None,
+        recipient_type: str | None = None,
+        recipient_id: str | None = None,
+        message_id: str | None = None,
+        thread_id: str | None = None,
+        round_number: int = 0,
+        evidence_refs: Sequence[Mapping[str, Any]] = (),
+    ) -> tuple[MissionRuntimeSnapshot, bool]:
         event_payload = dict(payload or {})
         sync_rules = {
             "task.started": ("executing", {"approved"}),
@@ -131,7 +167,7 @@ class MissionOrchestrationRuntime:
                 "result": callback_result,
                 "error": callback_error,
             }
-        snapshot = await self.state_machine.commit(
+        snapshot, replayed = await self.state_machine.commit_with_replay(
             self.store,
             current,
             MissionEventCommand(
@@ -163,7 +199,7 @@ class MissionOrchestrationRuntime:
                     "director_task_registry_sync_failed_after_durable_commit",
                     extra={"task_id": task_id, "target_status": task_sync["target_status"]},
                 )
-        return snapshot
+        return snapshot, replayed
 
     async def spawn_swarm(
         self,
@@ -1193,6 +1229,73 @@ class MissionOrchestrationRuntime:
             "provider_calls": max(1, min(provider_calls, 12)),
         }
 
+    @staticmethod
+    def _dispatch_message_id(answer_message_id: str) -> str:
+        suffix = ":dispatching"
+        if len(answer_message_id) + len(suffix) <= 128:
+            return f"{answer_message_id}{suffix}"
+        digest = hashlib.sha256(answer_message_id.encode("utf-8")).hexdigest()[:12]
+        return f"{answer_message_id[:100]}{suffix}:{digest}"
+
+    @staticmethod
+    def _replayed_answer_contribution(
+        event: Mapping[str, Any],
+        *,
+        mission_id: str,
+        workspace_id: str,
+        capability: str,
+    ) -> EngineContribution:
+        payload = dict(event.get("payload") or {})
+
+        def texts(value: Any) -> tuple[str, ...]:
+            if not isinstance(value, (list, tuple)):
+                return ()
+            return tuple(str(item)[:600] for item in value if str(item).strip())
+
+        evidence = []
+        for ref in payload.get("evidence_refs") or []:
+            if isinstance(ref, Mapping):
+                if ref:
+                    evidence.append(dict(ref))
+            elif str(ref).strip():
+                evidence.append({"ref": str(ref)[:200]})
+        status = str(payload.get("status") or "completed")
+        if status not in {"completed", "partial", "unavailable", "failed"}:
+            status = "completed"
+        confidence = payload.get("confidence")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0.0 <= float(confidence) <= 1.0
+        ):
+            confidence = None
+        return EngineContribution(
+            engine_id=str(event.get("actor_id") or ""),
+            capability=str(payload.get("capability") or capability or ""),
+            task_id=str(event.get("task_id") or ""),
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            status=status,
+            summary=str(payload.get("answer") or payload.get("summary") or "")[:4000],
+            findings=texts(payload.get("findings")),
+            recommendations=texts(payload.get("recommendations")),
+            evidence=tuple(evidence),
+            limitations=texts(payload.get("limitations")),
+            confidence=float(confidence) if confidence is not None else None,
+            source_metadata={
+                "replayed": True,
+                "usage_tokens": MissionOrchestrationRuntime._usage_int(payload.get("usage_tokens")),
+                "provider_calls": max(
+                    1,
+                    min(
+                        MissionOrchestrationRuntime._usage_int(payload.get("provider_calls")) or 1,
+                        12,
+                    ),
+                ),
+            },
+            correlation_id=str(event.get("correlation_id") or ""),
+        )
+
     async def verify_task(
         self,
         *,
@@ -1241,14 +1344,35 @@ class MissionOrchestrationRuntime:
     ) -> MissionRuntimeSnapshot:
         if actor_engine_id == recipient_engine_id:
             raise MissionTransitionRejected("engine_cannot_question_itself")
-        actor = self.adapters.get(actor_engine_id)
-        recipient = self.adapters.get(recipient_engine_id)
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         assignment = (current.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
         capability = str(assignment.get("capability") or "")
         if assignment.get("engine_id") != actor_engine_id:
             raise MissionTransitionRejected("question_actor_does_not_own_task")
         target_capability = str(recipient_capability or capability)
+        prior_question = await self.store.find_event_by_message_id(
+            mission_id=mission_id,
+            scope_type="workspace",
+            workspace_id=workspace_id,
+            event_type="engine.question.asked",
+            message_id=message_id,
+        )
+        if prior_question:
+            prior_payload = prior_question.get("payload") or {}
+            if (
+                prior_question.get("actor_id") != actor_engine_id
+                or prior_question.get("recipient_id") != recipient_engine_id
+                or str(prior_question.get("task_id") or "") != str(task_id)
+                or int(prior_question.get("round_number") or 0) != int(round_number)
+                or str(prior_payload.get("question") or "") != question[:2000]
+                or str(prior_payload.get("context") or "") != context[:4000]
+                or str(prior_payload.get("recipient_capability") or "") != target_capability
+                or prior_payload.get("recipient_inputs") != self._bounded_input_mapping(recipient_inputs)
+            ):
+                raise MissionRuntimeConflict("engine_question_message_id_already_used")
+            return current
+        actor = self.adapters.get(actor_engine_id)
+        recipient = self.adapters.get(recipient_engine_id)
         if capability not in actor.capabilities or target_capability not in recipient.capabilities:
             raise MissionTransitionRejected("question_recipient_capability_unavailable")
         return await self._commit(
@@ -1284,29 +1408,12 @@ class MissionOrchestrationRuntime:
     ) -> EngineContribution:
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         pending = (current.state_snapshot.get("pending_questions") or {}).get(question_message_id)
-        if not pending:
-            raise MissionTaskNotReady("engine_question_not_pending")
-        task_id = str(pending.get("task_id") or "")
-        if not task_id:
-            raise MissionTaskNotReady("engine_question_requires_task_scope")
-        asker_id = str(pending.get("from_engine") or "")
-        recipient_id = str(pending.get("to_engine") or "")
-        assignment = (current.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
-        assigned_capability = str(assignment.get("capability") or "")
-        recipient_capability = str(pending.get("recipient_capability") or assigned_capability)
-        recipient = self.adapters.get(recipient_id)
-        if recipient_capability not in recipient.capabilities:
-            raise MissionTransitionRejected("answer_engine_capability_unavailable")
-
-        events = await self.store.list_events(
+        question_event = await self.store.find_event_by_message_id(
             mission_id=mission_id,
             scope_type="workspace",
             workspace_id=workspace_id,
-            limit=500,
-        )
-        question_event = next(
-            (event for event in events if event.get("message_id") == question_message_id),
-            None,
+            event_type="engine.question.asked",
+            message_id=question_message_id,
         )
         if not question_event:
             raise MissionTaskNotReady("persisted_engine_question_event_missing")
@@ -1314,11 +1421,120 @@ class MissionOrchestrationRuntime:
         question_text = str(question_payload.get("question") or "").strip()
         if not question_text:
             raise MissionTaskNotReady("persisted_engine_question_text_missing")
+        if (
+            not answer_message_id
+            or len(answer_message_id) > 128
+            or answer_message_id == question_message_id
+        ):
+            raise MissionTransitionRejected("engine_answer_message_id_invalid")
+
+        task_id = str((pending or {}).get("task_id") or question_event.get("task_id") or "")
+        if not task_id:
+            raise MissionTaskNotReady("engine_question_requires_task_scope")
+        asker_id = str((pending or {}).get("from_engine") or question_event.get("actor_id") or "")
+        recipient_id = str((pending or {}).get("to_engine") or question_event.get("recipient_id") or "")
+        if not asker_id or not recipient_id:
+            raise MissionTaskNotReady("engine_question_participants_missing")
+        assignment = (current.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
+        assigned_capability = str(assignment.get("capability") or "")
+        recipient_capability = str(
+            (pending or {}).get("recipient_capability")
+            or question_payload.get("recipient_capability")
+            or assigned_capability
+        )
+
+        answer_key = f"{idempotency_prefix}:answer"
+        existing_answer = await self.store.find_event_by_message_id(
+            mission_id=mission_id,
+            scope_type="workspace",
+            workspace_id=workspace_id,
+            event_type="engine.answer.received",
+            message_id=answer_message_id,
+        )
+        if not existing_answer:
+            existing_answer = await self.store.find_event(
+                mission_id=mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+                idempotency_key=answer_key,
+                event_type="engine.answer.received",
+                task_id=task_id,
+            )
+        if existing_answer:
+            existing_payload = existing_answer.get("payload") or {}
+            if (
+                str(existing_answer.get("task_id") or "") != task_id
+                or str(existing_payload.get("in_reply_to") or "") != question_message_id
+            ):
+                raise MissionRuntimeConflict("engine_answer_message_id_already_used")
+            return self._replayed_answer_contribution(
+                existing_answer,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                capability=recipient_capability,
+            )
+
+        dispatch_key = f"{idempotency_prefix}:dispatching"
+        dispatch_message_id = self._dispatch_message_id(answer_message_id)
+        prior_dispatch = await self.store.find_event_by_message_id(
+            mission_id=mission_id,
+            scope_type="workspace",
+            workspace_id=workspace_id,
+            event_type="engine.answer.dispatching",
+            message_id=dispatch_message_id,
+        )
+        if not prior_dispatch:
+            prior_dispatch = await self.store.find_event(
+                mission_id=mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+                idempotency_key=dispatch_key,
+                event_type="engine.answer.dispatching",
+                task_id=task_id,
+            )
+        if not pending:
+            if prior_dispatch:
+                dispatch_payload = prior_dispatch.get("payload") or {}
+                if str(dispatch_payload.get("in_reply_to") or "") != question_message_id:
+                    raise MissionRuntimeConflict("engine_answer_message_id_already_used")
+                raise MissionTaskNotReady("engine_answer_outcome_unknown")
+            raise MissionTaskNotReady("engine_question_not_pending")
+        if prior_dispatch:
+            dispatch_payload = prior_dispatch.get("payload") or {}
+            if str(dispatch_payload.get("in_reply_to") or "") != question_message_id:
+                raise MissionRuntimeConflict("engine_answer_message_id_already_used")
+            raise MissionTaskNotReady("engine_answer_outcome_unknown")
+
+        recipient = self.adapters.get(recipient_id)
+        if recipient_capability not in recipient.capabilities:
+            raise MissionTransitionRejected("answer_engine_capability_unavailable")
         self.state_machine.ensure_budget_available(
             current,
             estimated_tokens=1800,
             estimated_provider_calls=1,
         )
+
+        current, replayed = await self._commit_with_replay(
+            current,
+            event_type="engine.answer.dispatching",
+            idempotency_key=dispatch_key,
+            actor_type="engine",
+            actor_id=recipient_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            recipient_type="engine",
+            recipient_id=asker_id,
+            message_id=dispatch_message_id,
+            thread_id=f"task:{task_id}",
+            round_number=int((pending or {}).get("round") or 0),
+            payload={
+                "answer_message_id": answer_message_id,
+                "in_reply_to": question_message_id,
+                "capability": recipient_capability,
+            },
+        )
+        if replayed:
+            raise MissionTaskNotReady("engine_answer_dispatch_already_committed")
 
         context = MissionTaskContext(
             task_id=task_id,
@@ -1357,7 +1573,7 @@ class MissionOrchestrationRuntime:
         await self._commit(
             current,
             event_type="engine.answer.received",
-            idempotency_key=f"{idempotency_prefix}:answer",
+            idempotency_key=answer_key,
             actor_type="engine",
             actor_id=recipient_id,
             correlation_id=correlation_id,
@@ -1366,13 +1582,16 @@ class MissionOrchestrationRuntime:
             recipient_id=asker_id,
             message_id=answer_message_id,
             thread_id=f"task:{task_id}",
-            round_number=int(pending.get("round") or 0),
+            round_number=int((pending or {}).get("round") or 0),
             payload={
                 "in_reply_to": question_message_id,
                 "answer": contribution.summary[:4000],
                 "status": contribution.status,
+                "capability": recipient_capability,
                 "findings": self._bounded_texts(contribution.findings),
                 "recommendations": self._bounded_texts(contribution.recommendations),
+                "limitations": self._bounded_texts(contribution.limitations),
+                "confidence": contribution.confidence,
                 "evidence_refs": [item["ref"] for item in refs],
                 **self._usage_metadata(contribution),
             },

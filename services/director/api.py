@@ -1406,10 +1406,16 @@ def create_app(director: Director):
                 recipient_capability=body.recipient_capability,
                 recipient_inputs=body.recipient_inputs,
             )
+            updated_state = getattr(updated, "state_snapshot", {}) or {}
             return {"accepted": True, "mission_id": mission_id, "task_id": body.task_id,
                     "message_id": body.message_id, "from_engine": actor_engine_id,
                     "to_engine": body.recipient_engine_id, "round_number": body.round_number,
-                    "mission_version": updated.version, "status": "pending_response"}
+                    "mission_version": updated.version,
+                    "status": (
+                        "pending_response"
+                        if body.message_id in (updated_state.get("pending_questions") or {})
+                        else "already_recorded"
+                    )}
         except HTTPException:
             raise
         except (ValueError, LookupError, PermissionError) as exc:
@@ -1434,9 +1440,18 @@ def create_app(director: Director):
                 mission_id=mission_id, workspace_id=workspace_id
             )
             pending = (snapshot.state_snapshot.get("pending_questions") or {}).get(message_id)
-            if not pending:
+            task_id = str((pending or {}).get("task_id") or "")
+            if not task_id:
+                question_event = await runtime.store.find_event_by_message_id(
+                    mission_id=mission_id,
+                    scope_type="workspace",
+                    workspace_id=workspace_id,
+                    event_type="engine.question.asked",
+                    message_id=message_id,
+                )
+                task_id = str((question_event or {}).get("task_id") or "")
+            if not task_id:
                 raise HTTPException(404, "Pending engine question not found")
-            task_id = str(pending.get("task_id") or "")
             task = await _load_visible_task(task_id, request, mission_id=mission_id)
             _require_workspace_task_operator(task, request)
             contribution = await runtime.answer_engine_question(
@@ -1451,7 +1466,8 @@ def create_app(director: Director):
                     "message_id": body.answer_message_id, "in_reply_to": message_id,
                     "engine_id": contribution.engine_id, "status": contribution.status,
                     "summary": contribution.summary, "confidence": contribution.confidence,
-                    "evidence": list(contribution.evidence), "limitations": list(contribution.limitations)}
+                    "evidence": list(contribution.evidence), "limitations": list(contribution.limitations),
+                    "replayed": bool(getattr(contribution, "source_metadata", {}).get("replayed"))}
         except HTTPException:
             raise
         except (ValueError, LookupError, PermissionError) as exc:

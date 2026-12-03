@@ -598,6 +598,42 @@ class MissionRuntimeStore:
         row["payload"] = payload
         return row
 
+    async def find_event_by_message_id(
+        self,
+        *,
+        mission_id: str,
+        scope_type: str,
+        workspace_id: str | None,
+        event_type: str,
+        message_id: str,
+    ) -> dict[str, Any] | None:
+        """Find the latest durable event for a message identity within one mission."""
+        if not all(str(value or "").strip() for value in (mission_id, event_type, message_id)):
+            raise ValueError("mission_message_event_lookup_identity_required")
+        query = self._store.supabase.table("director_mission_events").select("*")
+        query = (
+            query.eq("mission_id", mission_id)
+            .eq("scope_type", scope_type)
+            .eq("event_type", event_type)
+            .eq("message_id", message_id)
+        )
+        if scope_type == "workspace":
+            if not workspace_id:
+                raise ValueError("workspace_id_required_for_mission_event_lookup")
+            query = query.eq("workspace_id", workspace_id)
+        elif scope_type == "platform":
+            if workspace_id is not None:
+                raise ValueError("platform_mission_event_lookup_cannot_include_workspace_id")
+            query = query.is_("workspace_id", "null")
+        else:
+            raise ValueError("invalid_mission_scope_type")
+        response = await self._execute(
+            "find Director mission event by message identity",
+            lambda: query.order("sequence_number", desc=True).limit(1).execute(),
+        )
+        rows = getattr(response, "data", None) or []
+        return dict(rows[0]) if rows else None
+
     async def find_event(
         self,
         *,

@@ -830,7 +830,12 @@ def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assig
         async def ask_engine(self, **kwargs):
             assert kwargs["actor_engine_id"] == "content_intelligence"
             assert kwargs["recipient_engine_id"] == "meta_engine"
-            return SimpleNamespace(version=5)
+            return SimpleNamespace(
+                version=5,
+                state_snapshot={
+                    "pending_questions": {"question-123": {"task_id": "task-a"}}
+                },
+            )
 
         async def answer_engine_question(self, **kwargs):
             assert kwargs["question_message_id"] == "question-123"
@@ -869,6 +874,68 @@ def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assig
     assert answered.status_code == 200
     assert answered.json()["engine_id"] == "meta_engine"
     assert answered.json()["summary"] == "Independent review"
+
+
+def test_native_mission_answer_route_allows_durable_replay_after_pending_question_clears(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+    from services.director.models import Task, Sector, Authority, Risk, Status
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    d = Director(supabase_client=None)
+    d.tasks["task-replay"] = Task(
+        id="task-replay", sector=Sector.CONTENT, description="mission task",
+        capability="self_diagnostic", authority=Authority.AUTO, risk=Risk.LOW,
+        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
+    )
+    app = create_app(d)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class FakeStore:
+        async def find_event_by_message_id(self, **kwargs):
+            assert kwargs["event_type"] == "engine.question.asked"
+            assert kwargs["message_id"] == "question-replayed"
+            return {"task_id": "task-replay"}
+
+    class FakeRuntime:
+        def __init__(self):
+            self.store = FakeStore()
+            self.answer_calls = 0
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(version=9, state_snapshot={"pending_questions": {}})
+
+        async def answer_engine_question(self, **kwargs):
+            self.answer_calls += 1
+            assert kwargs["question_message_id"] == "question-replayed"
+            return SimpleNamespace(
+                engine_id="meta_engine", status="completed", summary="Stored replay",
+                confidence=0.8, evidence=({"ref": "review:stored"},), limitations=(),
+            )
+
+    runtime = FakeRuntime()
+    app.state.director_mission_runtime = runtime
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/messages/question-replayed/answer",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "answer_message_id": "answer-replayed",
+            "idempotency_prefix": "answer-replayed",
+            "correlation_id": "correlation-replayed",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["summary"] == "Stored replay"
+    assert runtime.answer_calls == 1
 
 
 def test_native_mission_task_rejection_is_journalled_through_runtime(monkeypatch):
