@@ -5,6 +5,7 @@ on:
     paths:
       - "services/kdo_engineering_*.py"
       - "services/kdo_engineering_remote_test_runner.py"
+      - "routes/kdo_engineering_console.py"
       - "services/director/plan_verifier.py"
       - "services/director/planning.py"
       - "services/director/core.py"
