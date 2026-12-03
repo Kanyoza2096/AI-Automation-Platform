@@ -91,7 +91,7 @@ class AuthorityGovernor:
         self.required_promotion_cycles = (
             max(1, int(required_promotion_cycles))
             if required_promotion_cycles is not None
-            else _env_int("KDO_DIRECTOR_ADAPTIVE_PROMOTION_CYCLES", 1, 1, 20)
+            else _env_int("KDO_DIRECTOR_ADAPTIVE_PROMOTION_CYCLES", 3, 1, 20)
         )
         self.min_decision_confidence = (
             max(0.0, min(1.0, float(min_decision_confidence)))
