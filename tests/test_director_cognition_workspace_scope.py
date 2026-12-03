@@ -215,6 +215,41 @@ def test_shared_engine_restores_only_explicit_platform_records():
     assert [record.record_id for record in engine.memory.records] == ["platform"]
 
 
+def test_shared_cognition_engine_rejects_workspace_inputs():
+    engine = DirectorCognitionEngine(mode="shadow")
+    workspace_task = Task(
+        id="workspace-a-task",
+        sector=Sector.CONTENT,
+        description="Workspace A task",
+        capability="publish_content",
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+        workspace_id="workspace-a",
+    )
+
+    with pytest.raises(ValueError, match="workspace cognition requires an isolated workspace engine"):
+        engine.build_cycle(tasks=[workspace_task], observations={}, health={})
+
+
+def test_shared_cognition_engine_rejects_workspace_observations():
+    from services.director.models import Health, Observation
+
+    engine = DirectorCognitionEngine(mode="shadow")
+    observation = Observation(
+        source="workspace-monitor",
+        sector=Sector.CONTENT,
+        status=Health.NOMINAL,
+        workspace_id="workspace-a",
+    )
+
+    with pytest.raises(ValueError, match="workspace cognition requires an isolated workspace engine"):
+        engine.build_cycle(
+            tasks=[],
+            observations={"workspace-monitor": observation},
+            health={},
+        )
+
+
 def test_workspace_outcome_is_recorded_but_does_not_update_shared_learning():
     engine = DirectorCognitionEngine(mode="shadow")
     task = Task(
@@ -233,6 +268,7 @@ def test_workspace_outcome_is_recorded_but_does_not_update_shared_learning():
 
     assert record.scope_type == "workspace"
     assert record.workspace_id == "workspace-a"
+    assert record.calibrated_confidence is None
     assert len(engine.memory) == 0
     assert engine.weight_learner.snapshot().sample_count == 0
     assert engine.scoped_calibrator.evaluate().sample_count == 0
