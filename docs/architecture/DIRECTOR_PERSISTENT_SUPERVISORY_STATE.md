@@ -495,6 +495,7 @@ The RPCs deliberately use `SECURITY DEFINER` because `service_role` receives rea
 4. A disposable CI database tests role grants and RPC behavior, but does not validate project-specific Supabase policies, migration ownership, schema drift, backup/rollback, or live service bindings.
 5. A bounded platform-scope call is wired into the existing `Director._main_loop()` behind a default-off runtime flag. The flag is not activated; migration 197 is not applied; no live KDO database mutation or worker activation has occurred.
 6. Workspace-scoped adapters and API projections exist, but workspace cycles are not scheduled by the current platform-only loop hook. Workspace orchestration requires its own reviewed, exact-scope admission and resource policy.
+7. The repository bootstrap helper `scripts/verify_migrations.py` is not a safe substitute for the managed KDO Supabase migration path: it iterates the entire root `migrations/*.sql` directory and tracks applied filenames in its own unqualified `schema_migrations` table. The active KDO project reports its own Supabase migration ledger, currently through migration 196. Do not run the generic bootstrap against the existing project without a full history reconciliation. The managed Supabase `apply_migration` API is available as the candidate deployment mechanism, but migration 197 has not been applied; its execution role/owner and transactional result still require review.
 
 ### Live KDO read-only preflight (2026-12-01)
 
