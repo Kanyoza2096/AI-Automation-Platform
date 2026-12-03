@@ -169,8 +169,8 @@ async def test_platform_adapter_keeps_owner_unknown_but_accepts_timestamped_gap_
     receipt = gap.to_receipt(cycle_id="cycle-gap-1")
     assert receipt is not None
     assert receipt.disposition is ReceiptDisposition.ACCEPTED
-    assert receipt.evidence_refs == (
-        "platform-state-owner-gap:owner_observation_missing:optional",
+    assert receipt.evidence_ref == (
+        "platform-state-owner-gap:owner_observation_missing:optional"
     )
 
 
