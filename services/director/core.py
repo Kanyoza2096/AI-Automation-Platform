@@ -1239,6 +1239,73 @@ class Director:
         log.info("Director decision restore: %s", summary)
         return summary
 
+    async def hydrate_task(
+        self,
+        task_id: str,
+        *,
+        workspace_id: str,
+        mission_id: Optional[str] = None,
+    ) -> Optional[Task]:
+        """Load one workspace task from durable storage into the request projection.
+
+        Startup restore intentionally loads only platform tasks. Workspace tasks
+        are hydrated on demand and only after exact workspace/mission validation.
+        """
+        existing = self.tasks.get(task_id)
+        if existing is not None:
+            if str(getattr(existing, "workspace_id", "") or "") != str(workspace_id):
+                return None
+            if mission_id is not None and str(getattr(existing, "mission_id", "") or "") != str(mission_id):
+                return None
+            return existing
+        if not workspace_id:
+            return None
+        try:
+            record = await self.store.get_task(task_id)
+        except Exception as exc:
+            log.warning("Director task hydration failed for %s: %s", task_id, sanitize_error_message(exc))
+            return None
+        if not isinstance(record, dict):
+            return None
+        raw = record.get("payload", record)
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(raw, dict):
+            return None
+        record_workspace = str(record.get("workspace_id") or raw.get("workspace_id") or "")
+        if record_workspace != str(workspace_id):
+            return None
+        record_mission = str(raw.get("mission_id") or "")
+        if mission_id is not None and record_mission != str(mission_id):
+            return None
+        if isinstance(record.get("scope_type"), str):
+            raw["scope_type"] = record["scope_type"]
+        if not raw.get("capability"):
+            return None
+        try:
+            fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
+            fields["sector"] = Sector(fields.get("sector", Sector.SELF.value))
+            fields["authority"] = Authority(fields.get("authority", Authority.SUGGEST.value))
+            fields["risk"] = Risk(fields.get("risk", Risk.MEDIUM.value))
+            fields["status"] = Status(fields.get("status", Status.PLANNED.value))
+            for key in ("created_at", "executed_at", "approved_at", "evidence_observed_at"):
+                value = fields.get(key)
+                if isinstance(value, str) and value:
+                    fields[key] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            task = Task(**fields)
+        except Exception as exc:
+            log.warning("Director task hydration rejected invalid record %s: %s", task_id, sanitize_error_message(exc))
+            return None
+        if str(task.workspace_id or "") != str(workspace_id):
+            return None
+        if mission_id is not None and str(task.mission_id or "") != str(mission_id):
+            return None
+        self.tasks[task.id] = task
+        return task
+
     async def _restore_tasks(self) -> dict:
         try:
             records = await self.store.list_tasks()
@@ -1995,13 +2062,54 @@ class Director:
             current_task = self.tasks.get(current)
             if current_task is not None:
                 stack.extend(getattr(current_task, "depends_on", []) or [])
+
+        previous_depends_on = list(getattr(task, "depends_on", []) or [])
+        previous_task_mission = task.mission_id
+        previous_dependency_mission = dependency.mission_id
         task.depends_on.append(dependency_id)
         if task.mission_id is None:
             task.mission_id = dependency.mission_id or f"mission_{uuid.uuid4().hex[:12]}"
         if dependency.mission_id is None:
             dependency.mission_id = task.mission_id
-        await self.store.save_task(task)
-        await self.store.save_task(dependency)
+
+        def _rollback_memory() -> None:
+            task.depends_on = previous_depends_on
+            task.mission_id = previous_task_mission
+            dependency.mission_id = previous_dependency_mission
+
+        async def _compensate(*records: Task) -> bool:
+            ok = True
+            for record in records:
+                try:
+                    ok = bool(await self.store.save_task(record)) and ok
+                except Exception:
+                    ok = False
+            return ok
+
+        try:
+            dependency_saved = await self.store.save_task(dependency)
+        except Exception as exc:
+            _rollback_memory()
+            if not await _compensate(dependency):
+                raise RuntimeError("task_dependency_persistence_uncertain") from exc
+            raise RuntimeError("task_dependency_persistence_failed") from exc
+        if not dependency_saved:
+            _rollback_memory()
+            raise RuntimeError("task_dependency_persistence_failed")
+
+        try:
+            task_saved = await self.store.save_task(task)
+        except Exception as exc:
+            _rollback_memory()
+            if not await _compensate(task, dependency):
+                raise RuntimeError("task_dependency_persistence_uncertain") from exc
+            raise RuntimeError("task_dependency_persistence_failed") from exc
+        if not task_saved:
+            _rollback_memory()
+            if not await _compensate(dependency):
+                raise RuntimeError("task_dependency_persistence_uncertain")
+            raise RuntimeError("task_dependency_persistence_failed")
+
         return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
 
     async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
@@ -2273,10 +2381,25 @@ class Director:
                 if dep_task is not None and dep_task.status in terminal_unsuccessful
             ]
             if missing or failed:
+                previous_state = (task.status, task.error, task.result)
                 task.status = Status.BLOCKED
                 task.error = "mission_dependency_unavailable:" + ",".join(missing + failed)
                 task.result = {"status": "blocked", "missing_dependencies": missing, "unsuccessful_dependencies": failed}
-                await self.store.save_task(task)
+                try:
+                    saved = await self.store.save_task(task)
+                except Exception as exc:
+                    saved = False
+                    log.warning(
+                        "Director dependency block persistence failed for %s: %s",
+                        tid, sanitize_error_message(exc),
+                    )
+                if not saved:
+                    task.status, task.error, task.result = previous_state
+                    log.error(
+                        "Director dependency block for %s was not durably acknowledged; deferring state change",
+                        tid,
+                    )
+                    continue
                 _publish_event("task_blocked", {"task_id": tid, "dependencies": missing + failed})
                 continue
             if all(dep_task.status in successful for dep_task in dependency_tasks):

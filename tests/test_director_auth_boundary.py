@@ -182,6 +182,43 @@ def test_director_proposal_approval_uses_trusted_actor_and_hides_foreign_workspa
     assert response.status_code == 404
     assert d.proposals["foreign"].approved_by is None
 
+def test_workspace_task_approval_hydrates_after_restart(monkeypatch):
+    import asyncio
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Risk, Sector, Status, Task
+
+    source = Director(supabase_client=None)
+    task = Task(
+        id="hydrated-task", sector=Sector.CONTENT, description="hydrated task",
+        capability="self_diagnostic", authority=Authority.SUGGEST, risk=Risk.LOW,
+        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
+    )
+    assert asyncio.run(source.store.save_task(task)) is True
+
+    restarted = Director(supabase_client=None)
+    restarted.store = source.store
+    assert restarted.tasks == {}
+    app = create_app(restarted)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        "/tasks/hydrated-task/approve",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={"actor": "attacker-supplied-name"},
+    )
+
+    assert response.status_code == 200
+    assert restarted.tasks["hydrated-task"].status == Status.APPROVED
+    assert restarted.tasks["hydrated-task"].approved_by == "trusted-user-123"
+
 
 def test_director_task_list_hides_unscoped_and_foreign_workspace_tasks(monkeypatch):
     from services.director import Director, create_app

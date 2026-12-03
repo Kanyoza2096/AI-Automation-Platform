@@ -336,6 +336,22 @@ def create_app(director: Director):
         ):
             raise HTTPException(403, "A signed human workspace operator is required for task decisions")
 
+    async def _load_visible_task(task_id: str, request, *, mission_id: Optional[str] = None):
+        """Return a task visible to this request, hydrating one workspace task if needed."""
+        task = director.tasks.get(task_id)
+        if task is None:
+            workspace_id = _workspace_id(request)
+            context = getattr(request.state, "request_context", None)
+            if workspace_id and not getattr(context, "species_privileges", False):
+                task = await director.hydrate_task(
+                    task_id, workspace_id=workspace_id, mission_id=mission_id,
+                )
+        if task is None or not _task_in_workspace(task, request):
+            raise HTTPException(404, "Task not found")
+        if mission_id is not None and str(getattr(task, "mission_id", "") or "") != str(mission_id):
+            raise HTTPException(404, "Mission task not found")
+        return task
+
     def _require_platform_scope(request) -> None:
         """Require a trusted platform identity for shared Director state.
 
@@ -1246,9 +1262,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
         try:
@@ -1287,9 +1301,7 @@ def create_app(director: Director):
         """Inspect and journal exact-attempt reconciliation; never replay execution."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
@@ -1332,9 +1344,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
+        await _load_visible_task(task_id, request, mission_id=mission_id)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
         try:
@@ -1370,9 +1380,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(body.task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
+        task = await _load_visible_task(body.task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
         try:
@@ -1429,9 +1437,7 @@ def create_app(director: Director):
             if not pending:
                 raise HTTPException(404, "Pending engine question not found")
             task_id = str(pending.get("task_id") or "")
-            task = director.tasks.get(task_id)
-            if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-                raise HTTPException(404, "Mission task not found")
+            task = await _load_visible_task(task_id, request, mission_id=mission_id)
             _require_workspace_task_operator(task, request)
             contribution = await runtime.answer_engine_question(
                 mission_id=mission_id,
@@ -1933,18 +1939,16 @@ def create_app(director: Director):
     ):
         """Add a prerequisite edge; both tasks must be visible in this workspace."""
         await _require_auth(request, credentials)
-        task = director.tasks.get(task_id)
-        dependency = director.tasks.get(dependency_id)
-        if task is None or dependency is None:
-            raise HTTPException(404, "task or dependency not found")
-        if not _task_in_workspace(task, request) or not _task_in_workspace(dependency, request):
-            raise HTTPException(404, "task or dependency not found")
+        await _load_visible_task(task_id, request)
+        await _load_visible_task(dependency_id, request)
         try:
             return await director.add_task_dependency(task_id, dependency_id)
         except KeyError:
             raise HTTPException(404, "task or dependency not found")
         except ValueError as exc:
             raise HTTPException(409, str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(503, "task dependency persistence unavailable") from exc
 
     @app.get("/briefing")
     async def get_briefing(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
@@ -1959,9 +1963,7 @@ def create_app(director: Director):
     ):
         """Return scoped recovery guidance; this endpoint never retries tasks."""
         await _require_auth(request, credentials)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request):
-            raise HTTPException(404, "task not found")
+        await _load_visible_task(task_id, request)
         assessment = director.assess_task_recovery(task_id)
         visible_dependencies = []
         for dependency in assessment["dependencies"]:
@@ -1983,9 +1985,7 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         if max_age_seconds < 1 or max_age_seconds > 86400:
             raise HTTPException(400, "max_age_seconds must be between 1 and 86400")
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request):
-            raise HTTPException(404, "task not found")
+        await _load_visible_task(task_id, request)
         try:
             return await director.evaluate_task_success_criteria(task_id, max_age_seconds=max_age_seconds)
         except KeyError:
@@ -2040,12 +2040,8 @@ def create_app(director: Director):
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
         await _require_auth(request, credentials, write=True)
-        task = director.tasks.get(task_id)
-        if task is not None and not _task_in_workspace(task, request):
-            raise HTTPException(404, "Task not found")
-        if task is not None:
-            _require_workspace_task_operator(task, request)
-        task = director.tasks.get(task_id)
+        task = await _load_visible_task(task_id, request)
+        _require_workspace_task_operator(task, request)
         try:
             trusted_actor = _trusted_actor(request, body.actor)
             if (
@@ -2145,15 +2141,11 @@ def create_app(director: Director):
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
         await _require_auth(request, credentials, write=True)
-        task = director.tasks.get(task_id)
-        if task is not None and not _task_in_workspace(task, request):
-            raise HTTPException(404, "Task not found")
-        if task is not None:
-            _require_workspace_task_operator(task, request)
-        task = director.tasks.get(task_id)
+        task = await _load_visible_task(task_id, request)
+        _require_workspace_task_operator(task, request)
         previous = (
-            task.status if task is not None else None,
-            task.error if task is not None else None,
+            task.status,
+            task.error,
         )
         try:
             trusted_actor = _trusted_actor(request, body.actor)

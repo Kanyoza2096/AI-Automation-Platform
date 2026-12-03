@@ -1,7 +1,35 @@
 import pytest
 
+from dataclasses import asdict
+
 from services.director import Director
 from services.director.models import Authority, Risk, Sector, Status, Task
+
+
+class _FailingTaskStore:
+    """In-memory store with explicit false-ack and exception injection."""
+
+    def __init__(self, *, false_ids=(), raise_ids=(), raise_once_ids=()):
+        self.false_ids = set(false_ids)
+        self.raise_ids = set(raise_ids)
+        self.raise_once_ids = set(raise_once_ids)
+        self.saved = {}
+        self.attempts = []
+
+    async def save_task(self, task):
+        self.attempts.append(task.id)
+        if task.id in self.raise_ids:
+            raise RuntimeError("database unavailable")
+        if task.id in self.raise_once_ids:
+            self.raise_once_ids.discard(task.id)
+            raise RuntimeError("transient database failure")
+        if task.id in self.false_ids:
+            return False
+        self.saved[task.id] = asdict(task)
+        return True
+
+    async def get_task(self, task_id):
+        return self.saved.get(task_id)
 
 
 def _task(task_id, status=Status.PLANNED):
@@ -130,6 +158,118 @@ async def test_mission_dependency_rejects_cross_mission_edge():
 
     with pytest.raises(ValueError, match="different missions"):
         await director.add_task_dependency("b", "a")
+
+
+@pytest.mark.asyncio
+async def test_dependency_false_ack_on_prerequisite_rolls_back_memory():
+    director = Director(supabase_client=None)
+    a, b = _task("a"), _task("b")
+    director.tasks = {"a": a, "b": b}
+    director.store = _FailingTaskStore(false_ids={"a"})
+
+    with pytest.raises(RuntimeError, match="persistence_failed"):
+        await director.add_task_dependency("b", "a")
+
+    assert b.depends_on == []
+    assert a.mission_id is None
+    assert b.mission_id is None
+    assert director.store.saved == {}
+
+
+@pytest.mark.asyncio
+async def test_dependency_false_ack_on_dependent_compensates_prerequisite():
+    director = Director(supabase_client=None)
+    a, b = _task("a"), _task("b")
+    director.tasks = {"a": a, "b": b}
+    director.store = _FailingTaskStore(false_ids={"b"})
+
+    with pytest.raises(RuntimeError, match="persistence_failed"):
+        await director.add_task_dependency("b", "a")
+
+    assert b.depends_on == []
+    assert a.mission_id is None
+    assert b.mission_id is None
+    assert director.store.saved["a"]["mission_id"] is None
+    assert director.store.saved["a"]["depends_on"] == []
+
+
+@pytest.mark.asyncio
+async def test_dependency_exception_compensates_and_rolls_back_memory():
+    director = Director(supabase_client=None)
+    a, b = _task("a"), _task("b")
+    director.tasks = {"a": a, "b": b}
+    director.store = _FailingTaskStore(raise_once_ids={"b"})
+
+    with pytest.raises(RuntimeError, match="persistence_failed"):
+        await director.add_task_dependency("b", "a")
+
+    assert b.depends_on == []
+    assert a.mission_id is None
+    assert b.mission_id is None
+    assert director.store.saved["a"]["mission_id"] is None
+    assert director.store.saved["b"]["mission_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_dependency_unrecoverable_write_reports_uncertain_state():
+    director = Director(supabase_client=None)
+    a, b = _task("a"), _task("b")
+    director.tasks = {"a": a, "b": b}
+    director.store = _FailingTaskStore(raise_ids={"a"})
+
+    with pytest.raises(RuntimeError, match="persistence_uncertain"):
+        await director.add_task_dependency("b", "a")
+
+    assert b.depends_on == []
+    assert a.mission_id is None
+    assert b.mission_id is None
+
+
+@pytest.mark.asyncio
+async def test_scheduler_does_not_publish_blocked_state_without_durable_ack(monkeypatch):
+    director = Director(supabase_client=None)
+    prerequisite = _task("a", Status.FAILED)
+    dependent = _task("b")
+    dependent.depends_on = ["a"]
+    director.tasks = {"a": prerequisite, "b": dependent}
+    director.store = _FailingTaskStore(false_ids={"b"})
+    executed = []
+
+    async def record(task_id):
+        executed.append(task_id)
+
+    monkeypatch.setattr(director, "_execute_with_semaphore", record)
+    await director._execute_due_async()
+
+    assert executed == []
+    assert dependent.status == Status.PLANNED
+    assert dependent.error is None
+    assert dependent.result is None
+
+
+@pytest.mark.asyncio
+async def test_hydrate_task_enforces_workspace_and_mission_scope():
+    source = Director(supabase_client=None)
+    task = _task("scoped-task")
+    task.workspace_id = "ws-a"
+    task.mission_id = "mission-a"
+    await source.store.save_task(task)
+
+    restarted = Director(supabase_client=None)
+    restarted.store = source.store
+
+    assert await restarted.hydrate_task("scoped-task", workspace_id="ws-b") is None
+    assert "scoped-task" not in restarted.tasks
+    assert await restarted.hydrate_task(
+        "scoped-task", workspace_id="ws-a", mission_id="mission-b"
+    ) is None
+    assert "scoped-task" not in restarted.tasks
+
+    hydrated = await restarted.hydrate_task(
+        "scoped-task", workspace_id="ws-a", mission_id="mission-a"
+    )
+    assert hydrated is not None
+    assert restarted.tasks["scoped-task"].workspace_id == "ws-a"
 
 
 @pytest.mark.asyncio
