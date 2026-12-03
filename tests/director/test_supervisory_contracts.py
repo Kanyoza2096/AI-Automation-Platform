@@ -164,3 +164,24 @@ def test_unknown_cycle_can_only_commit_with_reconciliation_evidence():
 def test_evidence_digest_rejects_ambiguous_line_break_ids():
     with pytest.raises(ValueError, match="line_break"):
         evidence_set_digest(("receipt-a\\nreceipt-b",))
+    with pytest.raises(ValueError, match="line_break"):
+        evidence_set_digest(("receipt-a\\rreceipt-b",))
+
+def test_supervisor_cannot_ingest_another_workspaces_source():
+    workspace_a = identity(ScopeType.WORKSPACE, "ws-a")
+    with pytest.raises(ValueError, match="supervisor_source_workspace_scope_mismatch"):
+        ObservationReceipt(
+            "obs-cross-workspace", "cycle-1", workspace_a.scope,
+            SupervisorScope(ScopeType.WORKSPACE, "ws-b"),
+            "workspace-reader", "workspace.snapshot/v1", "rev:1", NOW,
+            ReceiptDisposition.ACCEPTED,
+        )
+
+    platform_identity = identity(ScopeType.PLATFORM, "platform")
+    with pytest.raises(ValueError, match="platform_supervisor_cannot_ingest_workspace_source"):
+        ObservationReceipt(
+            "obs-platform-tenant", "cycle-1", platform_identity.scope,
+            SupervisorScope(ScopeType.WORKSPACE, "ws-a"),
+            "workspace-reader", "workspace.snapshot/v1", "rev:1", NOW,
+            ReceiptDisposition.ACCEPTED,
+        )
