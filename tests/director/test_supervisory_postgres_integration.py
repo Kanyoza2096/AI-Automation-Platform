@@ -140,7 +140,14 @@ def _commit(
     assessment_id: str,
     receipts: list[dict],
     receipt_ids: list[str],
+    assessment_status: str = "complete",
+    assessment_payload: dict | None = None,
+    source_cursors: dict | None = None,
 ):
+    if assessment_payload is None:
+        assessment_payload = {"reason_codes": [], "unknowns": [], "authority": "untrusted"}
+    if source_cursors is None:
+        source_cursors = {"platform_state": "revision:1"}
     return conn.execute(
         """
         SELECT public.commit_director_supervisor_cycle(
@@ -149,10 +156,9 @@ def _commit(
         """,
         (
             supervisor_id, scope_type, scope_id, cycle_id, expected_version,
-            checkpoint_id, assessment_id, "complete", _digest(receipt_ids),
-            Jsonb(receipts), Jsonb(receipt_ids),
-            Jsonb({"reason_codes": [], "unknowns": [], "authority": "untrusted"}),
-            Jsonb({"platform_state": "revision:1"}),
+            checkpoint_id, assessment_id, assessment_status, _digest(receipt_ids),
+            Jsonb(receipts), Jsonb(receipt_ids), Jsonb(assessment_payload),
+            Jsonb(source_cursors),
         ),
     ).fetchone()[0]
 
@@ -248,6 +254,46 @@ def test_commit_is_atomic_replayable_and_unknown_blocks_new_cycles(supervisor_pg
         )
         conn.commit()
         assert replay["replayed"] is True
+
+        # A replay must match the full immutable commit, not only the
+        # checkpoint/assessment IDs and receipt-ID digest.
+        with pytest.raises(psycopg.Error, match="director_supervisor_cycle_commit_idempotency_conflict"):
+            _commit(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", cycle_id=first_cycle, expected_version=1,
+                checkpoint_id=f"checkpoint:{first_cycle}",
+                assessment_id=f"assessment:{first_cycle}",
+                receipts=[first_receipt], receipt_ids=["receipt-one"],
+                assessment_status="partial",
+            )
+        conn.rollback()
+
+        changed_receipt = {**first_receipt, "source_version": "revision:tampered"}
+        with pytest.raises(psycopg.Error, match="director_supervisor_cycle_commit_idempotency_conflict"):
+            _commit(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", cycle_id=first_cycle, expected_version=1,
+                checkpoint_id=f"checkpoint:{first_cycle}",
+                assessment_id=f"assessment:{first_cycle}",
+                receipts=[changed_receipt], receipt_ids=["receipt-one"],
+            )
+        conn.rollback()
+
+        changed_assessment = {
+            "reason_codes": ["different"],
+            "unknowns": [],
+            "authority": "untrusted",
+        }
+        with pytest.raises(psycopg.Error, match="director_supervisor_cycle_commit_idempotency_conflict"):
+            _commit(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", cycle_id=first_cycle, expected_version=1,
+                checkpoint_id=f"checkpoint:{first_cycle}",
+                assessment_id=f"assessment:{first_cycle}",
+                receipts=[first_receipt], receipt_ids=["receipt-one"],
+                assessment_payload=changed_assessment,
+            )
+        conn.rollback()
 
         authority = conn.execute(
             """
