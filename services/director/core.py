@@ -3083,11 +3083,27 @@ class Director:
     def _condition_fingerprint(capability: str, params: dict, source: Optional[str] = None) -> str:
         return capability + "|" + json.dumps(params or {}, sort_keys=True, separators=(",", ":"), default=str) + "|" + str(source or "")
 
+    @staticmethod
+    def _is_platform_observation(observation: Observation) -> bool:
+        """Only explicitly platform-owned observations may feed global cognition."""
+        return bool(
+            str(getattr(observation, "scope_type", "") or "") == "platform"
+            and not getattr(observation, "workspace_id", None)
+        )
+
+    def _platform_observations(self) -> Dict[str, Observation]:
+        return {
+            name: observation
+            for name, observation in self.observations.items()
+            if self._is_platform_observation(observation)
+        }
+
     def decide(self) -> List[Task]:
         decisions = []
-        health = self.health()
+        platform_observations = self._platform_observations()
+        health = self.health(observations=platform_observations)
         health_score = health.get("score")
-        world_model = self.cognition.build_world_model(self.observations, health)
+        world_model = self.cognition.build_world_model(platform_observations, health)
         forecast = self.cognition.observe_forecast(world_model, health)
         goal_gaps = self.cognition.detect_goal_gaps(
             self.goals, world_model, forecast_model=self.cognition.forecaster,
@@ -3143,7 +3159,7 @@ class Director:
                 0.99,
             ))
         decision_now = datetime.now(timezone.utc)
-        for obs in self.observations.values():
+        for obs in platform_observations.values():
             stamp = getattr(obs, "timestamp", None)
             if not isinstance(stamp, datetime):
                 continue
@@ -3179,7 +3195,9 @@ class Director:
                         0.88, issue, obs.source, evidence_observed_at=obs.timestamp,
                         condition_fingerprint=self._condition_fingerprint("optimize_content_schedule", issue, obs.source),
                     ))
-        engine_signals = self._engine_decision_signals().get("accepted", [])
+        engine_signals = self._engine_decision_signals(
+            observations=platform_observations,
+        ).get("accepted", [])
         for signal in engine_signals:
             capability = self.capabilities.get(signal["capability"])
             if capability is None or not capability.enabled:
@@ -3195,7 +3213,7 @@ class Director:
                 success_criteria=signal["success_criteria"],
                 impact_score=signal["impact_score"],
                 mission_priority=signal["mission_priority"],
-                evidence_observed_at=getattr(self.observations.get(signal["observer"]), "timestamp", None),
+                evidence_observed_at=getattr(platform_observations.get(signal["observer"]), "timestamp", None),
                 condition_fingerprint=self._condition_fingerprint(capability.name, signal["params"], "engine_signal:" + str(signal["observer"])),
             )
             if capability.authority == Authority.AUTO and task.status not in (
@@ -3238,7 +3256,7 @@ class Director:
         ordered = sorted(unique, key=self._priority, reverse=True)
         cycle = self.cognition.build_cycle(
             tasks=ordered,
-            observations=self.observations,
+            observations=platform_observations,
             health=health,
             engine_signals=engine_signals,
             base_priority_fn=self._priority,
@@ -3416,15 +3434,22 @@ class Director:
             "observations": entries,
         }
 
-    def _engine_decision_signals(self, max_age_seconds: int = 300) -> dict:
+    def _engine_decision_signals(
+        self, max_age_seconds: int = 300,
+        observations: Optional[Mapping[str, Observation]] = None,
+    ) -> dict:
         now_utc = datetime.now(timezone.utc)
+        observation_set = (
+            dict(observations) if observations is not None
+            else self._platform_observations()
+        )
         max_age = max(1, int(max_age_seconds))
         accepted, rejected = [], []
         candidate_signals = defaultdict(lambda: {"observers": set(), "sectors": set(), "descriptions": set(), "observations": 0})
         coverage = []
         fresh_statuses_by_sector: Dict[str, set] = defaultdict(set)
         fresh_observations = {}
-        for candidate_name, candidate in self.observations.items():
+        for candidate_name, candidate in observation_set.items():
             candidate_stamp = getattr(candidate, "timestamp", None)
             if not isinstance(candidate_stamp, datetime):
                 continue
@@ -3439,7 +3464,7 @@ class Director:
         conflicted_sectors = {sector for sector, statuses in fresh_statuses_by_sector.items() if len(statuses) > 1}
         healthy_statuses = {"healthy", "nominal", "ok", "ready"}
 
-        for observer_name, obs in sorted(self.observations.items()):
+        for observer_name, obs in sorted(observation_set.items()):
             metrics_for_coverage = getattr(obs, "metrics", {}) or {}
             raw_for_coverage = metrics_for_coverage.get("director_signals") if isinstance(metrics_for_coverage, dict) else None
             declared_contract = metrics_for_coverage.get("director_signal_contract") if isinstance(metrics_for_coverage, dict) else None
@@ -3923,8 +3948,14 @@ class Director:
             ],
         }
 
-    def health(self) -> dict:
-        """Aggregate only fresh, explicit health evidence; unknown is not a score."""
+    def health(
+        self, *, observations: Optional[Mapping[str, Observation]] = None,
+    ) -> dict:
+        """Aggregate fresh platform health evidence; unknown is not a score."""
+        observation_set = (
+            dict(observations) if observations is not None
+            else self._platform_observations()
+        )
         weights = {
             Health.NOMINAL: 100, Health.DEGRADED: 70, Health.CRITICAL: 25,
             Health.OFFLINE: 0,
@@ -3932,7 +3963,7 @@ class Director:
         max_age_seconds = 300
         current = now()
         groups: Dict[str, List[Observation]] = {}
-        for obs in self.observations.values():
+        for obs in observation_set.values():
             groups.setdefault(obs.sector.value, []).append(obs)
         sectors = {}
         scores = []
@@ -3978,9 +4009,9 @@ class Director:
         overall = sum(scores) / len(scores) if scores else None
         status_counts = Counter(
             str(getattr(item.status, "value", item.status)).lower()
-            for item in self.observations.values()
+            for item in observation_set.values()
         )
-        issue_count = sum(len(item.issues) for item in self.observations.values())
+        issue_count = sum(len(item.issues) for item in observation_set.values())
         non_nominal_count = sum(
             count for status, count in status_counts.items()
             if status not in {"nominal", "healthy", "ok", "ready"}
@@ -4000,7 +4031,7 @@ class Director:
             "freshness_window_seconds": max_age_seconds,
             "known_observer_count": known_count,
             "observer_count": len(self.observers),
-            "observed_record_count": len(self.observations),
+            "observed_record_count": len(observation_set),
             "stale_observer_count": stale_count,
             "unknown_observer_count": unknown_evidence_count,
             "sectors": sectors,
