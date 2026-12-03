@@ -27,9 +27,79 @@ def _required(env: Mapping[str, str], name: str) -> str:
     return value
 
 
-def _project_ref_from_settings(settings: Any, config: ProductionWorkerConfig,
-                               env: Mapping[str, str], *,
-                               expected_environment: str = "staging") -> str:
+def _bounded_int_setting(
+    env: Mapping[str, str],
+    name: str,
+    *,
+    default: int,
+    minimum: int,
+    maximum: int,
+) -> int:
+    raw = str(env.get(name, str(default))).strip()
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise StagingWorkerHostConfigurationError("invalid_worker_setting:" + name) from exc
+    if not minimum <= value <= maximum:
+        raise StagingWorkerHostConfigurationError("worker_setting_out_of_range:" + name)
+    return value
+
+
+def _build_daytona_remote_test_provider(
+    *,
+    config: ProductionWorkerConfig,
+    environ: Mapping[str, str],
+):
+    """Construct Daytona only for an explicitly selected remote-test deployment."""
+    if config.test_execution_mode != "remote":
+        return None
+    if config.remote_tests_enabled is not True:
+        raise StagingWorkerHostConfigurationError("remote_test_execution_requires_explicit_opt_in")
+
+    try:
+        from services.kdo_engineering_daytona_test_provider import (
+            DaytonaRemoteTestProvider,
+            DaytonaRemoteTestProviderError,
+        )
+
+        return DaytonaRemoteTestProvider(
+            api_key=_required(environ, "KDO_ENGINEERING_DAYTONA_API_KEY"),
+            image_name=_required(environ, "KDO_ENGINEERING_DAYTONA_WORKER_IMAGE"),
+            expected_sdk_version=_required(environ, "KDO_ENGINEERING_DAYTONA_SDK_VERSION"),
+            cpu_cores=_bounded_int_setting(
+                environ, "KDO_ENGINEERING_DAYTONA_CPU_CORES",
+                default=1, minimum=1, maximum=4,
+            ),
+            memory_gib=_bounded_int_setting(
+                environ, "KDO_ENGINEERING_DAYTONA_MEMORY_GIB",
+                default=2, minimum=1, maximum=16,
+            ),
+            disk_gib=_bounded_int_setting(
+                environ, "KDO_ENGINEERING_DAYTONA_DISK_GIB",
+                default=5, minimum=2, maximum=50,
+            ),
+            target=environ.get("KDO_ENGINEERING_DAYTONA_TARGET"),
+            api_url=environ.get("KDO_ENGINEERING_DAYTONA_API_URL"),
+        )
+    except StagingWorkerHostConfigurationError:
+        raise
+    except DaytonaRemoteTestProviderError as exc:
+        raise StagingWorkerHostConfigurationError(
+            "daytona_remote_test_provider_configuration_invalid"
+        ) from exc
+    except Exception as exc:
+        raise StagingWorkerHostConfigurationError(
+            "daytona_remote_test_provider_unavailable"
+        ) from exc
+
+
+def _project_ref_from_settings(
+    settings: Any,
+    config: ProductionWorkerConfig,
+    env: Mapping[str, str],
+    *,
+    expected_environment: str = "staging",
+) -> str:
     expected = _required(env, "KDO_ENGINEERING_EXPECTED_SUPABASE_PROJECT_REF")
     actual_environment = (getattr(settings, "environment", "") or "").strip().lower()
     allowed_environments = {"staging", "test"} if expected_environment == "staging" else {"production"}
@@ -64,7 +134,10 @@ def _one_row(response: Any) -> dict[str, Any] | None:
 
 
 def _build_authenticated_workflow_authorizer(
-    *, db: Any, config: ProductionWorkerConfig, worker_token: str,
+    *,
+    db: Any,
+    config: ProductionWorkerConfig,
+    worker_token: str,
     connection_factory: Any,
 ):
     token_hash = hashlib.sha256(worker_token.encode("utf-8")).hexdigest()
@@ -145,7 +218,9 @@ def _build_authenticated_workflow_authorizer(
 
 
 def _build_host_arguments(
-    *, config: ProductionWorkerConfig, connection_factory: Any,
+    *,
+    config: ProductionWorkerConfig,
+    connection_factory: Any,
     environ: Mapping[str, str] | None = None,
     expected_environment: str = "staging",
     expected_project_ref: str | None = None,
@@ -237,15 +312,7 @@ def _build_host_arguments(
     if "@sha256:" not in image:
         raise StagingWorkerHostConfigurationError("digest_pinned_worker_image_required")
 
-    def positive_int(name: str, default: int, minimum: int, maximum: int) -> int:
-        raw = env.get(name, str(default)).strip()
-        try:
-            value = int(raw)
-        except (TypeError, ValueError) as exc:
-            raise StagingWorkerHostConfigurationError("invalid_worker_setting:" + name) from exc
-        if not minimum <= value <= maximum:
-            raise StagingWorkerHostConfigurationError("worker_setting_out_of_range:" + name)
-        return value
+    remote_test_provider = _build_daytona_remote_test_provider(config=config, environ=env)
 
     authorizer = _build_authenticated_workflow_authorizer(
         db=db, config=config, worker_token=worker_token,
@@ -260,19 +327,27 @@ def _build_host_arguments(
         "authenticated_workflow_authorizer": authorizer,
         "repair_capabilities_factory": repair_capabilities_factory,
         "event_store": event_store,
+        "remote_test_provider": remote_test_provider,
         "docker_binary": env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker").strip() or "docker",
         "test_profile": env.get("KDO_ENGINEERING_TEST_PROFILE", "pytest").strip() or "pytest",
-        "test_timeout_seconds": positive_int("KDO_ENGINEERING_TEST_TIMEOUT_SECONDS", 120, 10, 900),
-        "max_repair_attempts": positive_int("KDO_ENGINEERING_MAX_REPAIR_ATTEMPTS", 1, 0, 5),
+        "test_timeout_seconds": _bounded_int_setting(
+            env, "KDO_ENGINEERING_TEST_TIMEOUT_SECONDS", default=120, minimum=10, maximum=900,
+        ),
+        "max_repair_attempts": _bounded_int_setting(
+            env, "KDO_ENGINEERING_MAX_REPAIR_ATTEMPTS", default=1, minimum=0, maximum=5,
+        ),
         "memory_limit": env.get("KDO_ENGINEERING_DOCKER_MEMORY_LIMIT", "1g").strip() or "1g",
         "cpu_limit": env.get("KDO_ENGINEERING_DOCKER_CPU_LIMIT", "1.0").strip() or "1.0",
-        "pids_limit": positive_int("KDO_ENGINEERING_DOCKER_PIDS_LIMIT", 128, 16, 1024),
+        "pids_limit": _bounded_int_setting(
+            env, "KDO_ENGINEERING_DOCKER_PIDS_LIMIT", default=128, minimum=16, maximum=1024,
+        ),
     }
 
 
-
 def build_host_arguments(
-    *, config: ProductionWorkerConfig, connection_factory: Any,
+    *,
+    config: ProductionWorkerConfig,
+    connection_factory: Any,
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Staging-only public entrypoint; production has a separate guarded module."""
