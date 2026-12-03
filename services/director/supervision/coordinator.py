@@ -76,6 +76,8 @@ class PersistentSupervisionCoordinator:
         unknowns: Sequence[str] = (), disagreements: Sequence[str] = (),
         recommendation_refs: Sequence[str] = (), source_cursors: dict[str, str] | None = None,
     ) -> dict:
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 0:
+            raise ValueError("coordinator_expected_version_invalid")
         receipt_tuple = tuple(receipts)
         if any(r.scope != identity.scope for r in receipt_tuple):
             raise ValueError("coordinator_receipt_supervisor_scope_mismatch")
@@ -110,7 +112,7 @@ class PersistentSupervisionCoordinator:
         # Construct every immutable payload before reserving a durable cycle.
         # Invalid advisory output must never leave a phantom RUNNING reservation.
         checkpoint = SupervisoryCheckpoint(
-            f"checkpoint:{cycle_id}", identity, cycle_id, expected_version + 1, ids, digest, now,
+            f"checkpoint:{cycle_id}", identity, cycle_id, expected_version + 2, ids, digest, now,
         )
         assessment = SupervisoryAssessment(
             f"assessment:{cycle_id}", identity, cycle_id, status, digest,
@@ -120,11 +122,28 @@ class PersistentSupervisionCoordinator:
             cycle_id, identity, idempotency_key, fingerprint, CycleStatus.RUNNING,
             expected_version, now,
         ))
+        if not isinstance(reservation, Mapping):
+            raise ValueError("coordinator_reservation_response_invalid")
         if reservation.get("status") != "running" or reservation.get("cycle_id") != cycle_id:
             return {"status": reservation.get("status", "reservation_unconfirmed"),
-                    "cycle_id": reservation.get("cycle_id"), "reservation": reservation}
+                    "cycle_id": reservation.get("cycle_id"), "reservation": dict(reservation)}
+
+        # Reservation is a separate durable CAS transition: it increments the
+        # aggregate from expected_version to reserved_version. The commit RPC
+        # must compare against that reserved version, then advance once more
+        # for the immutable checkpoint/assessment write.
+        reserved_version = reservation.get("version")
+        if (
+            isinstance(reserved_version, bool)
+            or not isinstance(reserved_version, int)
+            or reserved_version != expected_version + 1
+        ):
+            raise ValueError("coordinator_reserved_version_invalid")
+        if checkpoint.aggregate_version != reserved_version + 1:
+            raise ValueError("coordinator_checkpoint_version_invalid")
+
         return await self._store.commit_cycle(
-            identity=identity, cycle_id=cycle_id, expected_version=expected_version,
+            identity=identity, cycle_id=cycle_id, expected_version=reserved_version,
             checkpoint=checkpoint, assessment=assessment, receipts=receipt_tuple,
             source_cursors=cursor_payload,
         )
