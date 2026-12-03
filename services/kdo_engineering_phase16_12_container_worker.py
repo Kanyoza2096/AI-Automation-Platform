@@ -344,8 +344,8 @@ class DockerWorkspaceRunner:
                 watchdog.join(timeout=11)
 
 
-    def _verify_container_removed(self, container_name: str) -> bool:
-        """Independently confirm the Docker daemon no longer knows this container."""
+    def _container_exists(self, container_name: str) -> bool:
+        """Return true only when inspect confirms the named container exists."""
         try:
             result = self.process_runner(
                 [self.docker_binary, "inspect", container_name],
@@ -363,9 +363,15 @@ class DockerWorkspaceRunner:
         except Exception as exc:
             raise ContainerWorkerError("container_cleanup_unverified") from exc
         if getattr(result, "returncode", 0) == 0:
-            return False
+            return True
         stderr = str(getattr(result, "stderr", "") or "").lower()
-        return any(token in stderr for token in ("no such object", "no such container", "not found"))
+        if any(token in stderr for token in ("no such object", "no such container", "not found")):
+            return False
+        raise ContainerWorkerError("container_cleanup_unverified")
+
+    def _verify_container_removed(self, container_name: str) -> bool:
+        """Independently confirm the Docker daemon no longer knows this container."""
+        return not self._container_exists(container_name)
 
     def _remove_and_verify_patch_container(self, container_name: str) -> None:
         self._remove_timed_out_container(container_name)
@@ -436,6 +442,8 @@ class DockerWorkspaceRunner:
                 cleanup_done.set()
 
         stop_watchdog = threading.Event()
+        launch_started = threading.Event()
+        run_finished = threading.Event()
         watchdog = None
         with tempfile.TemporaryDirectory(prefix="kdo-patch-") as temp_dir:
             patch_file = Path(temp_dir) / "patch.diff"
@@ -466,11 +474,20 @@ class DockerWorkspaceRunner:
             if cancellation_event is not None:
                 def watch_cancellation() -> None:
                     while not stop_watchdog.wait(0.05):
-                        if cancellation_event.is_set():
-                            try:
+                        if not cancellation_event.is_set() or not launch_started.is_set():
+                            continue
+                        try:
+                            # Do not issue rm before Docker has created the named
+                            # container: cancellation may race the run request.
+                            if self._container_exists(container_name):
                                 cleanup_once()
-                            except BaseException:
                                 return
+                            if run_finished.is_set():
+                                cleanup_done.set()
+                                return
+                        except BaseException as exc:
+                            cleanup_error.append(exc)
+                            cleanup_done.set()
                             return
                 watchdog = threading.Thread(
                     target=watch_cancellation,
@@ -491,13 +508,19 @@ class DockerWorkspaceRunner:
                     shell=False,
                     close_fds=True,
                 )
-                if self.process_runner is subprocess.run:
-                    proc = _bounded_subprocess_run(
-                        cmd, output_limit=self.max_output_chars, **run_kwargs
-                    )
-                else:
-                    proc = self.process_runner(cmd, **run_kwargs)
+                launch_started.set()
+                try:
+                    if self.process_runner is subprocess.run:
+                        proc = _bounded_subprocess_run(
+                            cmd, output_limit=self.max_output_chars, **run_kwargs
+                        )
+                    else:
+                        proc = self.process_runner(cmd, **run_kwargs)
+                finally:
+                    run_finished.set()
 
+                if cancellation_event is not None and cancellation_event.is_set() and not cleanup_done.is_set():
+                    cleanup_once()
                 stop_watchdog.set()
                 if watchdog is not None:
                     watchdog.join(timeout=11)
