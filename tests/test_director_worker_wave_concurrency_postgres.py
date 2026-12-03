@@ -241,7 +241,8 @@ def audited_reconcile(
     result = conn.execute(
         "SELECT public.reconcile_director_worker_wave_audited(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (
-            WS, mission, wave_id, expected_version, key, fingerprint,
+            WS, mission, wave_id, expected_version,
+            "worker-wave-reconciliation:" + key, fingerprint,
             actor, "corr-" + key, reason,
         ),
     ).fetchone()[0]
