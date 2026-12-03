@@ -338,6 +338,8 @@ class DaytonaRemoteTestProvider:
         return (
             getattr(sandbox, "public", None) is False
             and getattr(sandbox, "network_block_all", None) is True
+            and getattr(sandbox, "network_allow_list", None) is None
+            and getattr(sandbox, "domain_allow_list", None) is None
             and getattr(sandbox, "cpu", None) == self._cpu_cores
             and getattr(sandbox, "memory", None) == self._memory_gib
             and getattr(sandbox, "disk", None) == self._disk_gib
@@ -507,6 +509,10 @@ class DaytonaRemoteTestProvider:
                 raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_parameters_invalid")
             sandbox = client.create(params, timeout=self._create_timeout_seconds)
             execution_id = str(getattr(sandbox, "id", "") or "") or None
+            refresh = getattr(sandbox, "refresh_data", None)
+            if not callable(refresh):
+                raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_refresh_unavailable")
+            refresh()
             if not self._sandbox_matches_safety_contract(sandbox):
                 raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_not_confirmed")
             if request.cancellation_event.is_set():
