@@ -1819,7 +1819,7 @@ class Director:
                 "metrics": dict(obs.metrics or {}),
                 "issues": list(obs.issues or []),
             }
-            for name, obs in self.observations.items()
+            for name, obs in self._platform_observations().items()
         }
 
     def _trusted_diagnosis_observations(
@@ -2359,6 +2359,15 @@ class Director:
             if obs is None:
                 unknown = True
                 results.append({"index": index, "outcome": "unknown", "reason": "observer_missing", "observer": observer_name})
+                continue
+            if not self._task_observation_scope_matches(task, obs):
+                unknown = True
+                results.append({
+                    "index": index,
+                    "outcome": "unknown",
+                    "reason": "observer_scope_mismatch",
+                    "observer": observer_name,
+                })
                 continue
             stamp = getattr(obs, "timestamp", None)
             if not isinstance(stamp, datetime):
@@ -3008,8 +3017,18 @@ class Director:
                 Status.COMPLETED, Status.VERIFIED, Status.INEFFECTIVE,
                 Status.FAILED, Status.CANCELLED, Status.SKIPPED, Status.BLOCKED, Status.FLAGGED,
             }
+            requested_workspace_id = str(workspace_id or "").strip() or None
+            requested_scope_type = "workspace" if requested_workspace_id else "platform"
             for existing in self.tasks.values():
-                same_intent = existing.capability == cap_name and existing.params == normalized_params
+                same_scope = (
+                    getattr(existing, "scope_type", "legacy_unclassified") == requested_scope_type
+                    and getattr(existing, "workspace_id", None) == requested_workspace_id
+                )
+                same_intent = (
+                    existing.capability == cap_name
+                    and existing.params == normalized_params
+                    and same_scope
+                )
                 if not same_intent:
                     continue
                 if existing.status in active_statuses:
@@ -3097,6 +3116,23 @@ class Director:
             for name, observation in self.observations.items()
             if self._is_platform_observation(observation)
         }
+
+    @staticmethod
+    def _is_platform_task(task: Task) -> bool:
+        return bool(
+            str(getattr(task, "scope_type", "") or "") == "platform"
+            and not getattr(task, "workspace_id", None)
+        )
+
+    @classmethod
+    def _task_observation_scope_matches(cls, task: Task, observation: Observation) -> bool:
+        workspace_id = str(getattr(task, "workspace_id", "") or "").strip()
+        if workspace_id:
+            return bool(
+                getattr(observation, "scope_type", None) == "workspace"
+                and str(getattr(observation, "workspace_id", "") or "").strip() == workspace_id
+            )
+        return cls._is_platform_task(task) and cls._is_platform_observation(observation)
 
     def decide(self) -> List[Task]:
         decisions = []
@@ -3264,7 +3300,10 @@ class Director:
             goals=self.goals,
             world_model=world_model,
             goal_gaps=goal_gaps,
-            task_universe=self.tasks,
+            task_universe={
+                task_id: task for task_id, task in self.tasks.items()
+                if self._is_platform_task(task)
+            },
             forecast=forecast,
         )
         self.last_cognition_cycle = cycle
@@ -3357,7 +3396,7 @@ class Director:
         fresh_count = stale_count = unknown_count = invalid_count = 0
         observed_statuses = []
 
-        for name, obs in sorted(self.observations.items()):
+        for name, obs in sorted(self._platform_observations().items()):
             stamp = getattr(obs, "timestamp", None)
             age_seconds = None
             freshness = "invalid_timestamp"
@@ -4154,7 +4193,7 @@ class Director:
         }
 
     def generate_strategic_outlook(self, horizon_days: int = 7) -> Optional[StrategicOutlook]:
-        task_history = list(self.history)
+        task_history = [task for task in self.history if self._is_platform_task(task)]
         if len(task_history) < 10:
             return None
         daily_tasks = defaultdict(int)
@@ -4185,7 +4224,7 @@ class Director:
                 risks.append(f"Recurring failure in {cap}: {count} failures")
         opportunities = []
         sectors_with_issues = Counter(
-            obs.sector.value for obs in self.observations.values() if obs.issues
+            obs.sector.value for obs in self._platform_observations().values() if obs.issues
         )
         for sector, count in sectors_with_issues.most_common(2):
             opportunities.append(f"Address {count} issues in {sector}")
@@ -4327,7 +4366,7 @@ class Director:
     def correlate_observations(self) -> List[Dict[str, Any]]:
         correlations = []
         time_windows = defaultdict(list)
-        for name, obs in self.observations.items():
+        for name, obs in self._platform_observations().items():
             bucket = obs.timestamp.replace(second=0, microsecond=0)
             bucket = bucket - timedelta(minutes=bucket.minute % 5)
             time_windows[bucket].append((name, obs))
@@ -4358,7 +4397,10 @@ class Director:
                 "priority": "medium",
                 "suggested_capabilities": ["optimize_infrastructure"],
             })
-        used_capabilities = set(t.capability for t in self.history if t.status == Status.COMPLETED)
+        used_capabilities = set(
+            t.capability for t in self.history
+            if self._is_platform_task(t) and t.status == Status.COMPLETED
+        )
         unused = (
             set(self.capabilities.keys())
             - used_capabilities
@@ -4376,7 +4418,10 @@ class Director:
 
     def briefing(self, kind: Briefing = Briefing.CHECKPOINT) -> dict:
         health = self.health()
-        pending = [safe(asdict(t)) for t in self.tasks.values() if t.status == Status.APPROVAL]
+        pending = [
+            safe(asdict(t)) for t in self.tasks.values()
+            if self._is_platform_task(t) and t.status == Status.APPROVAL
+        ]
         pending_props = [safe(asdict(p)) for p in self.proposals.values() if p.status == ProposalStatus.PENDING]
         failures = [t for t in self.history if t.status == Status.FAILED]
         brief = {
@@ -4460,6 +4505,8 @@ class Director:
         evidence_sources = []
         direct_sources = set(getattr(task, "sources", []) or [])
         for observer_name, observation in self.observations.items():
+            if not self._task_observation_scope_matches(task, observation):
+                continue
             source = str(getattr(observation, "source", observer_name) or observer_name)
             direct_match = (
                 observer_name in direct_sources
