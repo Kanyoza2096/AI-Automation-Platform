@@ -580,6 +580,18 @@ class DaytonaRemoteTestProvider:
         )
         return "python -c " + shlex.quote(script), archive_path, workspace_path
 
+    def _test_runner_command(self, profile: str, timeout_seconds: int) -> str:
+        args = _ALLOWED_TEST_COMMANDS.get(profile)
+        if not isinstance(args, list) or not args:
+            raise DaytonaRemoteTestProviderError("host_selected_test_profile_not_allowlisted")
+        script = (
+            _TEST_RUNNER_SCRIPT
+            .replace("__COMMAND_JSON__", json.dumps(args))
+            .replace("__TIMEOUT_SECONDS__", str(timeout_seconds))
+            .replace("__OUTPUT_LIMIT__", str(self._output_limit))
+        )
+        return "python -c " + shlex.quote(script)
+
     def run_tests(self, request: EngineeringTestRequest) -> Mapping[str, Any]:
         """Upload one bounded workspace, run one allowlisted test profile, then delete the sandbox."""
         if not isinstance(request, EngineeringTestRequest):
@@ -691,9 +703,11 @@ class DaytonaRemoteTestProvider:
                         test_kind, test_result = self._execute_controlled(
                             client=client,
                             sandbox=sandbox,
-                            command=_ALLOWED_TEST_COMMANDS[request.test_profile],
+                            command=self._test_runner_command(
+                                request.test_profile, request.timeout_seconds,
+                            ),
                             cwd=workspace_path,
-                            timeout_seconds=request.timeout_seconds,
+                            timeout_seconds=request.timeout_seconds + 10,
                             cancellation_event=request.cancellation_event,
                         )
                         if test_kind == "cancelled":
@@ -703,14 +717,41 @@ class DaytonaRemoteTestProvider:
                         elif test_kind != "completed":
                             status = "unknown"
                         else:
-                            raw_exit = getattr(test_result, "exit_code", None)
-                            valid_exit = isinstance(raw_exit, int) and not isinstance(raw_exit, bool)
-                            exit_code = raw_exit if valid_exit else None
-                            if not valid_exit:
+                            wrapper_exit = getattr(test_result, "exit_code", None)
+                            raw_payload = getattr(test_result, "result", "")
+                            try:
+                                payload = json.loads(str(raw_payload or ""))
+                            except (TypeError, ValueError):
+                                payload = None
+                            if (
+                                wrapper_exit != 0
+                                or not isinstance(payload, Mapping)
+                                or payload.get("marker") != "KDO_DAYTONA_TEST_RUNNER_V1"
+                                or not isinstance(payload.get("stdout", ""), str)
+                                or not isinstance(payload.get("stderr", ""), str)
+                            ):
+                                self._stop_sandbox(client, sandbox)
                                 status = "unknown"
+                            elif payload.get("status") == "timed_out":
+                                self._stop_sandbox(client, sandbox)
+                                status = "timed_out"
+                                stdout = payload["stdout"]
+                                stderr = payload["stderr"]
+                            elif payload.get("status") != "completed":
+                                self._stop_sandbox(client, sandbox)
+                                status = "unknown"
+                                stderr = payload["stderr"]
                             else:
-                                status = "passed" if exit_code == 0 else "failed"
-                            stdout = str(getattr(test_result, "result", "") or "")
+                                raw_exit = payload.get("exit_code")
+                                valid_exit = isinstance(raw_exit, int) and not isinstance(raw_exit, bool)
+                                exit_code = raw_exit if valid_exit else None
+                                stdout = payload["stdout"]
+                                stderr = payload["stderr"]
+                                if not valid_exit:
+                                    self._stop_sandbox(client, sandbox)
+                                    status = "unknown"
+                                else:
+                                    status = "passed" if exit_code == 0 else "failed"
         except Exception as error:
             status = "cancelled" if request.cancellation_event.is_set() else "unknown"
             stderr = type(error).__name__
