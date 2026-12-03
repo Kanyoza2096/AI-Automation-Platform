@@ -413,3 +413,79 @@ async def test_strategic_mission_admission_can_use_v2_runtime_atomically(monkeyp
     assert runtime_instances[0].admission["tasks"][0]["payload"]["scope_type"] == "workspace"
     assert "collaboration_run:collab-run-123" in runtime_instances[0].admission["tasks"][0]["payload"]["sources"]
     assert result["source_collaboration_run_id"] == "collab-run-123"
+
+
+def _workspace_task(task_id, workspace_id="ws-a", mission_id="mission-a"):
+    task = _task(task_id)
+    task.workspace_id = workspace_id
+    task.mission_id = mission_id
+    return task
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_graph_reads_persisted_workspace_tasks_after_restart():
+    seed = Director(supabase_client=None)
+    prerequisite = _workspace_task("ws-a")
+    dependent = _workspace_task("ws-b")
+    dependent.depends_on = ["ws-a"]
+    await seed.store.save_task(prerequisite)
+    await seed.store.save_task(dependent)
+
+    restarted = Director(supabase_client=None)
+    restarted.store = seed.store
+
+    graph = await restarted.canonical_mission_graph(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+
+    assert graph["storage_scope"] == "canonical_workspace_tasks"
+    assert graph["workspace_id"] == "ws-a"
+    assert graph["mission_id"] == "mission-a"
+    assert graph["task_count"] == 2
+    assert {node["task_id"] for node in graph["nodes"]} == {"ws-a", "ws-b"}
+    assert graph["edges"] == [
+        {"prerequisite": "ws-a", "dependent": "ws-b", "resolved": True}
+    ]
+    # The legacy in-memory scheduling map must stay empty: projecting persisted
+    # workspace state must not make those tasks dispatchable by the legacy loop.
+    assert restarted.tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_graph_is_scoped_to_workspace_and_mission():
+    director = Director(supabase_client=None)
+    await director.store.save_task(_workspace_task("own-task", "ws-a", "mission-a"))
+    await director.store.save_task(_workspace_task("other-workspace", "ws-b", "mission-a"))
+    await director.store.save_task(_workspace_task("other-mission", "ws-a", "mission-b"))
+    await director.store.save_task(_task("platform-task"))
+
+    graph = await director.canonical_mission_graph(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+    assert [node["task_id"] for node in graph["nodes"]] == ["own-task"]
+
+    workspace_graph = await director.canonical_mission_graph(workspace_id="ws-a")
+    assert {node["task_id"] for node in workspace_graph["nodes"]} == {
+        "own-task",
+        "other-mission",
+    }
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_graph_fails_closed_when_store_is_unavailable():
+    class UnavailableStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            raise ConnectionError("supabase unavailable")
+
+    director = Director(supabase_client=None)
+    director.store = UnavailableStore()
+
+    with pytest.raises(RuntimeError, match="mission_graph_unavailable"):
+        await director.canonical_mission_graph(workspace_id="ws-a")
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_graph_requires_workspace_identity():
+    director = Director(supabase_client=None)
+    with pytest.raises(ValueError, match="workspace_id"):
+        await director.canonical_mission_graph(workspace_id="  ")

@@ -1163,3 +1163,84 @@ def test_legacy_non_mission_task_approval_keeps_existing_persistence_path(monkey
     assert task.status == Status.APPROVED
     assert task.approved_by == "trusted-legacy-operator"
     assert task.approved_at is not None
+
+
+def test_workspace_mission_graph_reads_canonical_rows_after_restart(monkeypatch):
+    import asyncio
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Risk, Sector, Task
+
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-user-123", role="viewer",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    def workspace_task(task_id, depends_on=None):
+        return Task(
+            id=task_id, sector=Sector.SELF, description=task_id,
+            capability="self_diagnostic", authority=Authority.SUGGEST,
+            risk=Risk.LOW, workspace_id="ws-a", mission_id="mission-a",
+            depends_on=list(depends_on or []),
+        )
+
+    asyncio.run(director.store.save_task(workspace_task("task-a")))
+    asyncio.run(director.store.save_task(workspace_task("task-b", ["task-a"])))
+    # Simulate a process restart: startup restore is platform-scoped, so the
+    # in-memory scheduling map holds no workspace task.
+    director.tasks = {}
+
+    response = TestClient(app).get(
+        "/missions/graph?mission_id=mission-a",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["storage_scope"] == "canonical_workspace_tasks"
+    assert {node["task_id"] for node in payload["nodes"]} == {"task-a", "task-b"}
+    assert payload["edges"] == [
+        {"prerequisite": "task-a", "dependent": "task-b", "resolved": True}
+    ]
+    assert director.tasks == {}
+
+
+def test_workspace_mission_graph_fails_closed_when_store_is_unavailable(monkeypatch):
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-user-123", role="viewer",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class UnavailableStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            raise ConnectionError("supabase unavailable")
+
+    director.store = UnavailableStore()
+
+    response = TestClient(app).get(
+        "/missions/graph",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Mission graph is temporarily unavailable"

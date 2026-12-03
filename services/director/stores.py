@@ -280,6 +280,37 @@ class AsyncSupabaseStore:
         )
         return [dict(row) for row in (result.data or [])] if result else []
 
+    async def list_workspace_tasks(self, *, workspace_id: str, limit: int = 2000) -> List[dict]:
+        """Read canonical task rows for one workspace only.
+
+        This is a request-scoped read used to project persisted mission state
+        after a process restart. It never widens to other tenants and never
+        mutates the Director's in-memory scheduling map.
+        """
+        if not (workspace_id and str(workspace_id).strip()):
+            raise ValueError("workspace_id is required for workspace task reads")
+        bounded_limit = max(1, min(int(limit), 2000))
+        page_size = min(500, bounded_limit)
+        scoped_workspace_id = str(workspace_id).strip()
+        rows: List[dict] = []
+        for offset in range(0, bounded_limit, page_size):
+            result = await self._execute_with_retry(
+                "list canonical Director workspace tasks",
+                lambda offset=offset: self.supabase.table("director_tasks").select("*")
+                .eq("scope_type", "workspace")
+                .eq("workspace_id", scoped_workspace_id)
+                .order("created_at", desc=True)
+                .range(offset, offset + page_size - 1)
+                .execute(),
+            )
+            if result is None:
+                raise RuntimeError("workspace_task_read_unavailable")
+            page = [dict(row) for row in (result.data or [])]
+            rows.extend(page)
+            if len(page) < page_size:
+                break
+        return rows
+
     async def list_approved_workspace_tasks(self, limit: int = 5000) -> List[dict]:
         """Internal recovery scan; never exposed to workspace-facing API callers."""
         bounded_limit = max(1, min(int(limit), 5000))
@@ -714,6 +745,26 @@ class InMemoryStore:
                 continue
             rows.append(row)
         return rows[-limit:]
+
+    async def list_workspace_tasks(self, *, workspace_id: str, limit: int = 2000) -> List[dict]:
+        """Read canonical task rows for one workspace only, in store row shape."""
+        if not (workspace_id and str(workspace_id).strip()):
+            raise ValueError("workspace_id is required for workspace task reads")
+        scoped_workspace_id = str(workspace_id).strip()
+        bounded_limit = max(1, min(int(limit), 2000))
+        rows = [
+            {
+                "id": row.get("id"),
+                "scope_type": row.get("scope_type", "platform"),
+                "workspace_id": row.get("workspace_id"),
+                "status": row.get("status"),
+                "payload": row,
+            }
+            for row in self.tasks.values()
+            if row.get("scope_type") == "workspace"
+            and str(row.get("workspace_id") or "").strip() == scoped_workspace_id
+        ]
+        return rows[-bounded_limit:]
 
     async def list_approved_workspace_tasks(self, limit: int = 5000) -> List[dict]:
         """Internal recovery scan; returns only approved tenant task rows."""
