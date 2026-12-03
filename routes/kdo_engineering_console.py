@@ -311,3 +311,48 @@ async def engineering_console_task_decision(
     if not isinstance(result, dict):
         raise HTTPException(status_code=502, detail="invalid_engineering_provider_response")
     return result
+
+
+@router.post("/api/v1/engineering/console/tasks/{task_id}/build/admit", status_code=202)
+async def engineering_console_admit_build(
+    task_id: str,
+    request: Request,
+    _auth: bool = Depends(require_workspace_operator),
+):
+    """Request separate Council-governed admission of an already approved plan.
+
+    This endpoint never executes the build. The provider must be explicitly
+    enabled by KDO_ENGINEERING_BUILD_ADMISSION_ENABLED, and the durable Action
+    Kernel contract must return a canonical receipt before the job becomes
+    claimable. The authenticated workspace is the only scope accepted here.
+    """
+    workspace_id = _workspace_id(request)
+    actor_id = _actor_id(request)
+    if not actor_id or actor_id == "authenticated_user":
+        raise HTTPException(status_code=403, detail="authenticated_operator_identity_required")
+    if not task_id.strip() or len(task_id) > 256:
+        raise HTTPException(status_code=422, detail="invalid_engineering_task_id")
+
+    provider = _provider(request)
+    try:
+        result = await _call(
+            _require_method(provider, "admit_build"),
+            task_id=task_id,
+            workspace_id=workspace_id,
+            user_id=actor_id,
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
+
+    if (
+        not isinstance(result, dict)
+        or result.get("status") != "admitted"
+        or result.get("task_id") != task_id
+        or result.get("workspace_id") != workspace_id
+        or result.get("admission_receipt_verified") is not True
+        or result.get("execution_started") is not False
+        or not isinstance(result.get("job_id"), str)
+        or not result["job_id"].strip()
+    ):
+        raise HTTPException(status_code=502, detail="invalid_governed_build_admission_response")
+    return result
