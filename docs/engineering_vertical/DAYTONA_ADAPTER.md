@@ -208,3 +208,27 @@ The focused engineering vertical suite now includes
 digest binding, timeout bounds, output truncation, advisory-only results and
 fail-closed handling of inconsistent status, execution identity or cleanup
 claims.
+
+## Live Render host observation — 2026-12-03
+
+The connected Render service `AI-Automation-Platform`
+(`srv-dc1vqrafngtc738qfh40`) was checked read-only on 2026-12-03. Render
+reported branch `staging`, a live deployment on commit
+`cea73967f09461e54d5229fd933b2b43551c63c8`, a Free web-service plan and one
+instance. The service has a public ingress allowlist (`0.0.0.0/0`); it is not
+an isolated private worker service.
+
+Application logs on that deployment show the Honcho `worker.1` process
+starting at 06:22:23 UTC, followed at 06:22:28 UTC by the explicit message:
+`Engineering worker is disabled; waiting without polling.` This is direct
+evidence that the Engineering Worker process is present but inactive. The
+message is not evidence of a queue poll, job claim, task execution or sandbox
+launch. Separate `RenderQueue: render worker started` application messages
+belong to the app's render queue and must not be confused with the Engineering
+Worker process.
+
+No Daytona API key was used, no sandbox was created, and no worker flag,
+environment variable, database record or deployment setting was changed during
+this read-only verification. The worker must remain disabled until a real
+provider is integrated and the complete isolation, cancellation, cleanup,
+restart-recovery and governed synthetic-task acceptance evidence is recorded.
