@@ -1151,7 +1151,7 @@ def create_app(director: Director):
                 derived_objectives[agent_id] = (
                     f"Mission task: {description}\n"
                     f"Required capability: {capability}\n"
-                    f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
+                    f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}\n"
                 )[:4000]
                 derived_inputs[agent_id] = {
                     "task_id": str(task_row.get("id") or task_id),
@@ -1217,7 +1217,7 @@ def create_app(director: Director):
             derived_objective = (
                 f"Mission task: {description}\n"
                 f"Required capability: {capability}\n"
-                f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
+                f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}\n"
             )[:4000]
             derived_inputs = {
                 "task_id": task_id,
