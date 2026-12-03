@@ -277,15 +277,19 @@ def test_isolated_patch_timeout_is_unknown_and_cleanup_is_verified(tmp_path):
     task = root / "task-1"
     task.mkdir()
     calls = []
+    container_exists = [True]
 
     def fake(cmd, **kwargs):
         calls.append(cmd)
         if cmd[1] == "run":
             raise subprocess.TimeoutExpired(cmd, timeout=1, output="partial", stderr="deadline")
-        if cmd[1] == "rm":
-            return SimpleNamespace(returncode=0, stdout="removed", stderr="")
         if cmd[1] == "inspect":
+            if container_exists[0]:
+                return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
             return _fake_inspect_removed(cmd, **kwargs)
+        if cmd[1] == "rm":
+            container_exists[0] = False
+            return SimpleNamespace(returncode=0, stdout="removed", stderr="")
         raise AssertionError(f"unexpected Docker command: {cmd}")
 
     runner = DockerWorkspaceRunner(
@@ -299,8 +303,7 @@ def test_isolated_patch_timeout_is_unknown_and_cleanup_is_verified(tmp_path):
     assert result["workspace_mutation"] == "unknown"
     assert result["authoritative"] is False
     assert result["container_cleanup"] == "confirmed"
-    assert calls[1][1:3] == ["rm", "--force"]
-    assert calls[2][1] == "inspect"
+    assert [call[1] for call in calls] == ["run", "inspect", "rm", "inspect"]
 
 
 def test_isolated_patch_timeout_fails_closed_when_cleanup_cannot_be_verified(tmp_path):
@@ -312,6 +315,8 @@ def test_isolated_patch_timeout_fails_closed_when_cleanup_cannot_be_verified(tmp
     def fake(cmd, **kwargs):
         if cmd[1] == "run":
             raise subprocess.TimeoutExpired(cmd, timeout=1)
+        if cmd[1] == "inspect":
+            return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
         if cmd[1] == "rm":
             return SimpleNamespace(returncode=1, stdout="", stderr="Docker daemon unavailable")
         raise AssertionError(f"unexpected Docker command: {cmd}")
