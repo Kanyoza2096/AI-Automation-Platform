@@ -390,7 +390,7 @@ def test_reconcile_unknown_cycle_uses_service_rpc_and_exact_scope():
         "p_reason_code": "confirmed_not_committed",
     }
     assert result["status"] == "failed"
-    assert backend.retry_limits == [("reconcile unknown Director supervisory cycle", 0)]
+    assert backend.retry_limits == [("reconcile unknown persistent Director cycle by operator", 0)]
 
 
 @pytest.mark.parametrize(
