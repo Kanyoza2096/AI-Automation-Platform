@@ -165,6 +165,7 @@ class PostgresEngineeringConsoleProvider:
             "plan_submission": True,
             "governed_plan_review": True,
             "governed_build_admission": self._build_admission is not None,
+            "build_admission_configuration_error": self._build_admission_error is not None,
             "build_admission_requires_council": True,
             "build_admission_requires_receipt_verification": True,
             "dynamic_agent_planning": self._plan_generator is not None,
@@ -178,6 +179,9 @@ class PostgresEngineeringConsoleProvider:
                 *([] if self._plan_generator is not None else ["Dynamic agent planning is not connected to this provider."]),
                 *([] if self._build_admission is not None else [
                     "Governed build admission is disabled or unavailable; no build job can be queued from this console."
+                ]),
+                *([] if self._build_admission_error is None else [
+                    "Build admission was requested by configuration but its dependencies did not initialize; admission remains fail-closed."
                 ]),
                 "Build/test execution and automatic repair remain disabled until a governed isolated worker is configured.",
             ],
