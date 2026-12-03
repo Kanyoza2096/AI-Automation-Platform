@@ -138,12 +138,65 @@ class PersistentSupervisionCoordinator:
             or not isinstance(reserved_version, int)
             or reserved_version != expected_version + 1
         ):
+            # The reservation response itself is uncertain or malformed. The
+            # database contract advances exactly one version per reservation;
+            # try to fence the known cycle as outcome_unknown. Never continue
+            # to a commit with an untrusted reservation response.
+            await self._mark_reserved_cycle_unknown(
+                identity=identity,
+                cycle_id=cycle_id,
+                reserved_version=expected_version + 1,
+                reason_code="reservation_response_unverified",
+            )
             raise ValueError("coordinator_reserved_version_invalid")
         if checkpoint.aggregate_version != reserved_version + 1:
+            await self._mark_reserved_cycle_unknown(
+                identity=identity,
+                cycle_id=cycle_id,
+                reserved_version=reserved_version,
+                reason_code="checkpoint_version_invalid",
+            )
             raise ValueError("coordinator_checkpoint_version_invalid")
 
-        return await self._store.commit_cycle(
-            identity=identity, cycle_id=cycle_id, expected_version=reserved_version,
-            checkpoint=checkpoint, assessment=assessment, receipts=receipt_tuple,
-            source_cursors=cursor_payload,
-        )
+        try:
+            return await self._store.commit_cycle(
+                identity=identity, cycle_id=cycle_id, expected_version=reserved_version,
+                checkpoint=checkpoint, assessment=assessment, receipts=receipt_tuple,
+                source_cursors=cursor_payload,
+            )
+        except Exception:
+            # A commit RPC error/timeout does not prove the transaction failed.
+            # CAS the still-running reservation to outcome_unknown if possible.
+            # If commit already succeeded, the changed version/status fences
+            # this operation and leaves the durable committed record untouched.
+            await self._mark_reserved_cycle_unknown(
+                identity=identity,
+                cycle_id=cycle_id,
+                reserved_version=reserved_version,
+                reason_code="commit_outcome_unknown",
+            )
+            raise
+
+    async def _mark_reserved_cycle_unknown(
+        self,
+        *,
+        identity: SupervisorIdentity,
+        cycle_id: str,
+        reserved_version: int,
+        reason_code: str,
+    ) -> None:
+        mark_unknown = getattr(self._store, "mark_cycle_unknown", None)
+        if not callable(mark_unknown):
+            return
+        try:
+            await mark_unknown(
+                identity=identity,
+                cycle_id=cycle_id,
+                expected_version=reserved_version,
+                reason_code=reason_code,
+            )
+        except Exception:
+            # The uncertainty is preserved by not retrying provider work. A
+            # failed uncertainty-write remains an operational incident for
+            # human reconciliation; never convert it to a successful commit.
+            return
