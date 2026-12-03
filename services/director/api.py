@@ -176,6 +176,10 @@ class MissionWorkerWaveReconciliationBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionWorkerWaveBatchReconciliationBody(MissionWorkerWaveReconciliationBody):
+    max_waves: int = Field(5, ge=1, le=25)
+
+
 class MissionTaskRecoveryReviewBody(BaseModel):
     decision: str = Field(..., pattern="^(hold|request_reconciliation)$")
     reason: str = Field(..., min_length=1, max_length=1000)
@@ -857,6 +861,56 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director worker-wave reconciliation failed: %s", type(exc).__name__)
             raise HTTPException(503, "Worker-wave reconciliation could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/worker-waves/reconcile-stale")
+    async def reconcile_stale_mission_worker_waves(
+        mission_id: str,
+        body: MissionWorkerWaveBatchReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Attempt audited reconciliation for expired waves in one operator request."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        if not _worker_wave_reconciliation_enabled():
+            raise HTTPException(404, "Director worker-wave reconciliation is disabled")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        try:
+            result = await runtime.reconcile_stale_worker_waves(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                operator_id=_trusted_actor(request),
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                max_waves=body.max_waves,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "scanned": result.get("scanned", 0),
+                "attempted": result.get("attempted", 0),
+                "closed": result.get("closed", 0),
+                "held": result.get("held", 0),
+                "skipped": result.get("skipped", 0),
+                "failed": result.get("failed", 0),
+                "waves": result.get("waves") or [],
+                "operator_review_required": bool(
+                    result.get("held", 0) or result.get("failed", 0)
+                ),
+                "automatic_retry_permitted": False,
+                "execution_authority_changed": False,
+                "external_action_authority_granted": False,
+            }
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except (MissionRuntimeConflict, MissionRuntimeNotFound, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director stale worker-wave reconciliation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Stale worker-wave reconciliation could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/assign")
     async def assign_mission_task(

@@ -1060,6 +1060,94 @@ class MissionOrchestrationRuntime:
             raise MissionRuntimeConflict(str(result["error"]))
         return result
 
+    async def reconcile_stale_worker_waves(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        operator_id: str,
+        reason: str,
+        idempotency_key: str,
+        correlation_id: str,
+        max_waves: int = 5,
+    ) -> dict[str, Any]:
+        """Attempt audited reconciliation for expired waves; never retry adapters."""
+        if isinstance(max_waves, bool) or not isinstance(max_waves, int) or not 1 <= max_waves <= 25:
+            raise ValueError("worker_wave_batch_limit_invalid")
+        if not all(str(value or "").strip() for value in (
+            mission_id, workspace_id, operator_id, reason, idempotency_key, correlation_id,
+        )):
+            raise ValueError("worker_wave_batch_identity_required")
+        stale = await self.store.assess_stale_worker_waves(
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            limit=max_waves,
+        )
+        results: list[dict[str, Any]] = []
+        for assessment in stale[:max_waves]:
+            wave_id = str((assessment or {}).get("wave_id") or "").strip()
+            if not wave_id:
+                results.append({
+                    "wave_id": "",
+                    "recovery": "not_reconciled",
+                    "error": "wave_identity_missing",
+                    "operator_review_required": True,
+                })
+                continue
+            derived_key = (
+                f"{str(idempotency_key)[:80]}:"
+                f"{hashlib.sha256(wave_id.encode('utf-8')).hexdigest()[:32]}"
+            )
+            try:
+                outcome = await self.reconcile_worker_wave(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    wave_id=wave_id,
+                    operator_id=operator_id,
+                    reason=reason,
+                    idempotency_key=derived_key,
+                    correlation_id=correlation_id,
+                )
+            except Exception as exc:
+                results.append({
+                    "wave_id": wave_id,
+                    "recovery": "not_reconciled",
+                    "error": type(exc).__name__,
+                    "operator_review_required": True,
+                })
+                continue
+            recovery = str(outcome.get("recovery") or "outcome_unknown")
+            results.append({
+                "wave_id": wave_id,
+                "status": outcome.get("status"),
+                "recovery": recovery,
+                "event_id": outcome.get("event_id"),
+                "mission_version": outcome.get("mission_version"),
+                "replayed": bool(outcome.get("replayed", False)),
+                "operator_review_required": recovery == "outcome_unknown",
+            })
+        held = sum(1 for item in results if item.get("recovery") == "outcome_unknown")
+        skipped = sum(1 for item in results if item.get("recovery") == "lease_not_expired")
+        closed = sum(
+            1 for item in results
+            if item.get("recovery") in {"not_dispatched_closed", "terminal_closed"}
+        )
+        failed = len(results) - held - skipped - closed
+        return {
+            "mission_id": mission_id,
+            "workspace_id": workspace_id,
+            "scanned": len(stale),
+            "attempted": len(results),
+            "closed": closed,
+            "held": held,
+            "skipped": skipped,
+            "failed": failed,
+            "waves": results,
+            "automatic_retry_permitted": False,
+            "execution_authority_changed": False,
+            "external_action_authority_granted": False,
+        }
+
     async def review_task_recovery(
         self,
         *,
