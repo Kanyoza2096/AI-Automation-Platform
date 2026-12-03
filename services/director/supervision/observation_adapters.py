@@ -226,6 +226,18 @@ def _safe_attributes(values: Mapping[str, Any], allow: Sequence[str]) -> tuple[t
     return tuple(result)
 
 
+def _readiness_outcome(value: Any) -> str:
+    """Map platform readiness to read outcome without erasing source vocabulary."""
+    normalized = str(getattr(value, "value", value) or "").strip().lower()
+    return {
+        "healthy": ObservationBatchStatus.AVAILABLE.value,
+        "degraded": ObservationBatchStatus.AVAILABLE.value,
+        "unavailable": ObservationBatchStatus.UNAVAILABLE.value,
+        "stale": ObservationBatchStatus.STALE.value,
+        "unknown": ObservationBatchStatus.UNKNOWN.value,
+    }.get(normalized, ObservationBatchStatus.UNKNOWN.value)
+
+
 def _failed_batch(
     status: ObservationBatchStatus,
     *,
@@ -320,7 +332,7 @@ class PlatformStateObservationAdapter:
                 source_version=f"{source_version}:service:{item.service_id}:{getattr(item, 'source_version', 'unknown')}",
                 observed_at=observed_at if isinstance(observed_at, datetime) and observed_at.tzinfo else None,
                 read_at=read_at,
-                status=readiness if readiness in {v.value for v in ObservationBatchStatus} else "unknown",
+                status=_readiness_outcome(item.readiness),
                 source_status=readiness,
                 producer_id="platform-state-store",
                 contract_name="platform_state_snapshot/v2",
@@ -348,7 +360,7 @@ class PlatformStateObservationAdapter:
                 source_version=f"{source_version}:capability:{item.capability_id}",
                 observed_at=observed_at if isinstance(observed_at, datetime) and observed_at.tzinfo else None,
                 read_at=read_at,
-                status=readiness if readiness in {v.value for v in ObservationBatchStatus} else "unknown",
+                status=_readiness_outcome(item.readiness),
                 source_status=readiness,
                 producer_id="platform-state-store",
                 contract_name="platform_state_snapshot/v2",
@@ -381,7 +393,7 @@ class PlatformStateObservationAdapter:
                 source_version=f"{source_version}:observer:{item.service_id}:{item.observer_id}:{getattr(item, 'source_version', 'unknown')}",
                 observed_at=observed_at if isinstance(observed_at, datetime) and observed_at.tzinfo else None,
                 read_at=read_at,
-                status=readiness if readiness in {v.value for v in ObservationBatchStatus} else "unknown",
+                status=_readiness_outcome(item.readiness),
                 source_status=readiness,
                 producer_id="platform-state-store",
                 contract_name="platform_state_snapshot/v2",
