@@ -153,6 +153,59 @@ class DockerWorkspaceRunner:
         if candidate == self.workspace_root: raise ContainerWorkerError("workspace_must_be_task_scoped_child")
         return candidate
 
+    def _validate_patch_targets(self, workspace: Path, patch_text: str) -> None:
+        """Apply the same protected-path policy to initial and QA repair diffs."""
+        blocked = (
+            re.compile(
+                r"(^|/)(\.git|\.github|\.gitlab|\.circleci|\.ssh|\.aws|\.azure|\.config|"
+                r"secrets|credentials|deployment|deploy|infra|terraform|k8s|kubernetes)(/|$)",
+                re.I,
+            ),
+            re.compile(
+                r"(^|/)(Procfile|Dockerfile|docker-compose[^/]*\.ya?ml|compose\.ya?ml|"
+                r"render\.ya?ml|\.env(?:\..*)?|.*\.pem|.*\.key|.*credentials.*)$",
+                re.I,
+            ),
+        )
+
+        def validate_target(raw_target: str) -> None:
+            target = raw_target.strip().split("\t", 1)[0]
+            if target == "/dev/null":
+                return
+            target = target[2:] if target.startswith(("a/", "b/")) else target
+            path_value = Path(target)
+            if (
+                not target
+                or "\\" in target
+                or ":" in target
+                or path_value.is_absolute()
+                or ".." in path_value.parts
+                or any(pattern.search(target) for pattern in blocked)
+            ):
+                raise ContainerWorkerError("patch_path_not_allowed")
+            probe = workspace
+            for part in path_value.parts:
+                probe = probe / part
+                if probe.is_symlink():
+                    raise ContainerWorkerError("patch_symlink_path_not_allowed")
+
+        for line in patch_text.splitlines():
+            if line.startswith(("GIT binary patch", "Binary files ")):
+                raise ContainerWorkerError("binary_patch_not_allowed")
+            if line.startswith("diff --git "):
+                parts = line[len("diff --git "):].split()
+                if len(parts) != 2:
+                    raise ContainerWorkerError("patch_path_not_allowed")
+                validate_target(parts[0])
+                validate_target(parts[1])
+            elif line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+                validate_target(line.split(" ", 2)[2])
+            elif line.startswith(("+++ ", "--- ")):
+                validate_target(line[4:])
+            elif line.startswith(("new file mode ", "old mode ", "new mode ")):
+                if line.rsplit(" ", 1)[-1] == "120000":
+                    raise ContainerWorkerError("patch_symlink_creation_not_allowed")
+
     def _remove_timed_out_container(self, container_name: str) -> None:
         """Stop and remove the daemon-side container after the client deadline.
 
@@ -343,6 +396,7 @@ class DockerWorkspaceRunner:
             raise ContainerWorkerError("cancellation_event_invalid")
 
         cwd = self._workspace(workspace)
+        self._validate_patch_targets(cwd, patch_text)
         if any(ch in str(cwd) for ch in (",", "\\")):
             raise ContainerWorkerError("workspace_path_not_mount_safe")
         if cancellation_event is not None and cancellation_event.is_set():
