@@ -5,6 +5,7 @@ import pytest
 
 from services.director.legacy_collaboration_reconciliation import (
     LegacyCollaborationReconciliationConflict,
+    load_legacy_collaboration_run_assessment,
     reconcile_legacy_collaboration_run,
 )
 
@@ -294,4 +295,88 @@ async def test_reconciler_holds_unknown_provider_attempt_without_mutation():
     )
     assert result["reconciled"] is False
     assert result["recovery_assessment"]["classification"] == "outcome_unknown"
+    assert db.update_count == 0
+
+
+@pytest.mark.asyncio
+async def test_assessment_uses_durable_receipts_to_expose_recoverable_run():
+    db = FakeDB(_recoverable_run())
+
+    assessment = await load_legacy_collaboration_run_assessment(
+        db, workspace_id="ws-a", run_id="run-1", db_call=_inline_db_call
+    )
+
+    assert assessment["classification"] == "recoverable_completed"
+    assert assessment["recovery_action"] == "finalize_persisted_result"
+    assert assessment["safe_to_replay"] is False
+    assert db.update_count == 0
+
+
+@pytest.mark.asyncio
+async def test_assessment_without_durable_receipts_remains_unknown():
+    db = FakeDB(_recoverable_run())
+    db.attempt_receipts = []
+
+    assessment = await load_legacy_collaboration_run_assessment(
+        db, workspace_id="ws-a", run_id="run-1", db_call=_inline_db_call
+    )
+
+    assert assessment["classification"] == "outcome_unknown"
+    assert assessment["recovery_action"] == "hold_for_authoritative_reconciliation"
+    assert db.update_count == 0
+
+
+@pytest.mark.asyncio
+async def test_assessment_never_reads_another_workspace():
+    db = FakeDB(_recoverable_run())
+
+    with pytest.raises(LookupError):
+        await load_legacy_collaboration_run_assessment(
+            db, workspace_id="ws-b", run_id="run-1", db_call=_inline_db_call
+        )
+
+    assert db.update_count == 0
+
+
+@pytest.mark.asyncio
+async def test_collaboration_assess_route_considers_durable_attempt_receipts(monkeypatch):
+    import json
+
+    from api.routers import ai_chat
+    from api.v1_models import AIChatRequest
+
+    db = FakeDB(_recoverable_run())
+
+    async def inline_db_call(operation):
+        return operation()
+
+    async def workspace_id(_request):
+        return "ws-a"
+
+    monkeypatch.setattr(ai_chat, "_conversation_db", lambda: db)
+    monkeypatch.setattr(ai_chat, "_db_call", inline_db_call)
+    monkeypatch.setattr(ai_chat, "require_workspace", workspace_id)
+
+    body = AIChatRequest(
+        message="Assess this collaboration run.",
+        context={
+            "operation": "collaboration_assess",
+            "engine": "director",
+            "collaboration_id": "run-1",
+        },
+    )
+    response = await ai_chat.ai_chat(
+        body,
+        SimpleNamespace(state=SimpleNamespace()),
+        audit_log=None,
+        _auth=True,
+        _rate=None,
+    )
+    payload = json.loads(response.body)
+
+    assert response.status_code == 200
+    assert payload["durable_attempt_receipts_considered"] is True
+    assert payload["recovery_assessment"]["classification"] == "recoverable_completed"
+    assert payload["read_only"] is True
+    assert payload["execution_authority"] == "none"
     assert db.update_count == 0

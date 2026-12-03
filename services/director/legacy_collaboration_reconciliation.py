@@ -17,6 +17,45 @@ class LegacyCollaborationReconciliationConflict(RuntimeError):
     """The run changed concurrently or no longer matches the safe-finalize gate."""
 
 
+async def load_legacy_collaboration_run_assessment(
+    db: Any,
+    *,
+    workspace_id: str,
+    run_id: str,
+    db_call: Callable[[Callable[[], Any]], Awaitable[Any]],
+) -> dict[str, Any]:
+    """Assess one workspace-scoped run with its durable attempt receipts."""
+    if not str(workspace_id or "").strip() or not str(run_id or "").strip():
+        raise ValueError("collaboration_run_scope_required")
+
+    def _read():
+        return db.table("director_collaboration_runs").select(
+            "id,workspace_id,requested_engines,status,consultations,synthesis,"
+            "synthesis_provider,synthesis_model,evidence_summary,started_at,completed_at"
+        ).eq("id", run_id).eq("workspace_id", workspace_id).limit(1).execute()
+
+    result = await db_call(_read)
+    rows = list(getattr(result, "data", None) or [])
+    if not rows:
+        raise LookupError("Director collaboration run not found in this workspace")
+
+    def _read_attempt_receipts():
+        return (
+            db.table("director_collaboration_attempt_receipts")
+            .select("attempt_id,workspace_id,run_id,state,result_payload,result_fingerprint,provider_request_id")
+            .eq("run_id", run_id)
+            .eq("workspace_id", workspace_id)
+            .order("started_at")
+            .execute()
+        )
+
+    attempts_result = await db_call(_read_attempt_receipts)
+    attempt_receipts = list(getattr(attempts_result, "data", None) or [])
+    return assess_legacy_collaboration_run(
+        rows[0], workspace_id=workspace_id, attempt_receipts=attempt_receipts
+    )
+
+
 async def reconcile_legacy_collaboration_run(
     db: Any,
     *,
