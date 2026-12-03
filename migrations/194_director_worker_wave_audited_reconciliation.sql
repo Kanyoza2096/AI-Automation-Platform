@@ -83,6 +83,7 @@ BEGIN
             RAISE EXCEPTION 'director_worker_wave_reconciliation_idempotency_conflict';
         END IF;
         RETURN COALESCE(v_existing.payload, '{}'::jsonb) || jsonb_build_object(
+            'event_id', v_existing.event_id,
             'wave_id', p_wave_id,
             'status', v_wave.status,
             'mission_version', v_mission.version,
