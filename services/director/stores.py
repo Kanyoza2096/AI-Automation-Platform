@@ -913,11 +913,30 @@ class InMemoryStore:
     async def save_decision_trace(self, trace: dict) -> bool:
         if not isinstance(trace, dict) or not trace.get("trace_id"):
             return False
-        self.decision_traces.append(safe(trace))
+        scope = _cognition_scope_fields(trace)
+        if scope is None:
+            return False
+        scope_type, workspace_id = scope
+        payload = safe(trace)
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
+        self.decision_traces.append(payload)
         return True
 
-    async def list_decision_traces(self, limit: int = 200) -> List[dict]:
-        return list(self.decision_traces)[-limit:][::-1]
+    async def list_decision_traces(
+        self, limit: int = 200, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director trace scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace trace reads")
+        rows = [
+            row for row in self.decision_traces
+            if row.get("scope_type") == scope_type
+            and (scope_type != "workspace" or row.get("workspace_id") == workspace_id.strip())
+        ]
+        return rows[-limit:][::-1]
 
     async def save_runtime_state(
         self, key: str, value: dict, *, updated_by: str = "",
@@ -937,13 +956,32 @@ class InMemoryStore:
     async def save_memory_record(self, record: dict) -> bool:
         if not isinstance(record, dict) or not record.get("record_id"):
             return False
-        self.memory_records[record["record_id"]] = safe(record)
+        scope = _cognition_scope_fields(record)
+        if scope is None:
+            return False
+        scope_type, workspace_id = scope
+        payload = safe(record)
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
+        self.memory_records[record["record_id"]] = payload
         while len(self.memory_records) > self.MAX_MEMORY_RECORDS:
             self.memory_records.pop(next(iter(self.memory_records)))
         return True
 
-    async def list_memory_records(self, limit: int = 2000) -> List[dict]:
-        return [safe(record) for record in list(self.memory_records.values())[-limit:][::-1]]
+    async def list_memory_records(
+        self, limit: int = 2000, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director memory scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace memory reads")
+        rows = [
+            record for record in self.memory_records.values()
+            if record.get("scope_type") == scope_type
+            and (scope_type != "workspace" or record.get("workspace_id") == workspace_id.strip())
+        ]
+        return [safe(record) for record in rows[-limit:][::-1]]
 
     MAX_STRATEGIC_PLANS = 100
 
