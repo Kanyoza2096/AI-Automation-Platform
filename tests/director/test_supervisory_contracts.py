@@ -166,6 +166,10 @@ def test_evidence_digest_rejects_ambiguous_line_break_ids():
         evidence_set_digest(("receipt-a\\nreceipt-b",))
     with pytest.raises(ValueError, match="line_break"):
         evidence_set_digest(("receipt-a\\rreceipt-b",))
+    with pytest.raises(ValueError, match="line_break"):
+        evidence_set_digest(("receipt-a\nreceipt-b",))
+    with pytest.raises(ValueError, match="line_break"):
+        evidence_set_digest(("receipt-a\rreceipt-b",))
 
 def test_supervisor_cannot_ingest_another_workspaces_source():
     workspace_a = identity(ScopeType.WORKSPACE, "ws-a")
