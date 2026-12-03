@@ -2,9 +2,9 @@
 
 **Programme:** KDO-DS-001 — Persistent Director & Ambient Supervision  
 **Session:** 4 of 20 — Observation ingestion adapters  
-**Status:** Architecture-owner review candidate; read-only contract only  
-**Baseline:** `staging` at `8683306938422380397e9d3f7bb0209e7b2474ce`  
-**Working branch:** `feat/persistent-director-supervision-current-staging`
+**Status:** Read-only adapters and an explicitly invoked bounded cycle runner implemented; lifecycle wiring remains deferred  
+**Baseline:** `staging` at `48ae784990b219107e570db745b576c1a1e7a356`  
+**Working branch:** `feat/persistent-director-supervision-refresh-staging`
 
 ## 1. Purpose and hard boundary
 
@@ -212,6 +212,64 @@ Therefore Session 4 may pass only as a reviewed read-only adapter contract and t
 - [x] Define normalized observation envelope, status mapping, completeness and provenance semantics.
 - [x] Define bounded read-only adapter boundaries and a 20-case test matrix.
 - [x] Reconcile current P0/P1/P4/P6 gate state; keep runtime integration blocked.
-- [ ] Architecture-owner final review of this contract and explicit session sign-off.
+- [ ] Architecture-owner final review of the current implementation and explicit session sign-off.
 
-**No runtime code or tests were added/executed. No database, schema, permission, secret, environment flag, provider, mission, worker-wave, publishing or deployment operation was performed.**
+Read-only adapter and bounded runner code plus automated tests are present in the refreshed PR branch. No live observation cycle, live database mutation, schema change, permission change, secret or environment flag update, provider call, mission, worker-wave, publishing, or deployment operation was performed.**
+
+
+## 11. Implementation checkpoint — 2026-12-03
+
+The following read-only adapters now exist in
+\`services/director/supervision/observation_adapters.py\`:
+
+- \`PlatformStateObservationAdapter\` reads only the canonical platform/platform
+  snapshot via \`PlatformStateReader\`. It preserves revision/schema identity,
+  per-service and capability readiness, observer observations, evidence refs,
+  and distinguishes successful missing snapshots from failed reads.
+- \`WorkspaceMissionObservationAdapter\` reads bounded mission pages and
+  per-mission event pages through the canonical workspace-filtered
+  \`MissionRuntimeStore\`. It rejects scope mismatches and marks capped or
+  incomplete histories partial.
+- \`TenantFacebookHealthObservationAdapter\` reads only persisted signed
+  \`connector.health.observed\` events and their bound health-observation and
+  integration-evidence rows. It requires the public-key provenance verifier,
+  rechecks producer/workspace/brand/connection/page bindings, recomputes the
+  current evidence hash and validates its immediate hash-chain predecessor.
+  It does not probe Facebook or refresh credentials.
+
+\`services/director/supervision/runner.py\` adds an explicit, bounded
+\`run_cycle(identity)\` call. It loads the exact supervisor aggregate/version,
+invokes only adapters valid for the requested platform or workspace scope,
+bounds reads and committed receipts, preserves source status/diagnostics and
+creates an advisory assessment committed through the existing CAS coordinator.
+
+The runner is **not** scheduled, subscribed, started by application lifespan,
+or wired to \`Director._main_loop\`. It creates no timer/background task and
+does not admit or dispatch any mission, worker, swarm task, or Action Kernel
+operation. The existing Director/OODA lifecycle remains the only loop to reuse
+when a separately approved integration is designed.
+
+A coordinator/store CAS hand-off defect was fixed: the reservation RPC advances
+the supervisor version before commit, so commit now compares against the
+returned reserved version and writes the checkpoint at the following version.
+Missing, boolean, stale or unexpected reservation versions fail closed before
+the commit RPC.
+
+New focused tests cover the observation adapters, runner and CAS version
+hand-off. CI must be checked against PR #500's latest head commit; success on an
+earlier commit in the same PR is not acceptance of later changes.
+
+### Verification and deployment boundary
+
+This implementation is repository code only. Migration 197 has not been applied
+to the live KDO database; there is no supervisor-loop feature flag enabled,
+no \`run_cycle()\` call in the existing Director loop, no Command Center
+supervisor-history UI, and no live observation cycle has been run. The adapter
+tests use controlled test doubles and do not prove that the live KDO schema
+contains the Facebook provenance column, that public verification keys are
+configured, or that any tenant health records are present.
+
+This session advances the read-only foundation and callable cycle runner, but
+does not close the P0/P1/P4/P6 gates or the operational acceptance requirements
+for restart recovery, multi-instance fencing, resource budgets, UI history,
+and deployment-owner migration rehearsal.
