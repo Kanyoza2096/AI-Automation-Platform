@@ -86,10 +86,12 @@ def test_supervisor_state_requires_auth_and_bounded_pages(monkeypatch):
     unauthenticated = TestClient(_app(monkeypatch, fake, auth_valid=False))
     assert unauthenticated.get("/supervision/state").status_code == 401
 
-    client = TestClient(_app(monkeypatch, fake))
+    # Exercise pagination validation through the token-auth fallback path;
+    # this request intentionally has no workspace context.
+    client = TestClient(_app(monkeypatch, fake, workspace_id=None))
     bad_page = client.get(
         "/supervision/state?receipt_limit=1000",
-        headers={"Authorization": "Bearer valid-session"},
+        headers={"Authorization": "Bearer supervision-master-token"},
     )
     assert bad_page.status_code == 400
     assert fake.loaded == []
