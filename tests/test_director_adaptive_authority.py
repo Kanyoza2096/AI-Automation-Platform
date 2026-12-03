@@ -53,16 +53,50 @@ def _ready_engine(*, promotion_cycles: int = 1) -> DirectorCognitionEngine:
     return engine
 
 
-def test_adaptive_authority_promotes_after_ready_cycle():
+def test_adaptive_authority_default_requires_three_ready_cycles():
     governor = AuthorityGovernor()
-    decision = governor.decide("adaptive", _ready_calibration())
+    calibration = _ready_calibration()
 
-    assert decision.version == AUTHORITY_VERSION
-    assert decision.authoritative is True
-    assert decision.effective_mode == "enforce"
-    assert decision.promotion_streak == 1
-    assert decision.demotion_reason is None
-    assert decision.operator_override is False
+    first = governor.decide("adaptive", calibration)
+    second = governor.decide("adaptive", calibration)
+    third = governor.decide("adaptive", calibration)
+
+    assert governor.required_promotion_cycles == 3
+    assert first.version == AUTHORITY_VERSION
+    assert first.authoritative is False
+    assert first.effective_mode == "advise"
+    assert first.promotion_streak == 1
+    assert first.demotion_reason == "promotion_hysteresis"
+    assert second.authoritative is False
+    assert second.promotion_streak == 2
+    assert second.demotion_reason == "promotion_hysteresis"
+    assert third.authoritative is True
+    assert third.effective_mode == "enforce"
+    assert third.promotion_streak == 3
+    assert third.demotion_reason is None
+    assert third.operator_override is False
+
+
+def test_adaptive_authority_resets_default_streak_after_failed_readiness():
+    governor = AuthorityGovernor()
+    ready = _ready_calibration()
+    not_ready = CalibrationReport(
+        sample_count=20,
+        brier_score=None,
+        expected_calibration_error=None,
+        readiness="insufficient_data",
+    )
+
+    assert governor.decide("adaptive", ready).promotion_streak == 1
+    failed = governor.decide("adaptive", not_ready)
+    assert failed.authoritative is False
+    assert failed.promotion_streak == 0
+    assert failed.demotion_reason == "calibration_insufficient_data"
+
+    restarted = governor.decide("adaptive", ready)
+    assert restarted.authoritative is False
+    assert restarted.promotion_streak == 1
+    assert restarted.demotion_reason == "promotion_hysteresis"
 
 
 def test_adaptive_authority_requires_consecutive_ready_cycles():
