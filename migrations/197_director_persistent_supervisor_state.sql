@@ -624,13 +624,195 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.reconcile_director_supervisor_unknown_cycle(
+    p_supervisor_id TEXT,
+    p_scope_type TEXT,
+    p_scope_id TEXT,
+    p_cycle_id TEXT,
+    p_expected_version BIGINT,
+    p_idempotency_key TEXT,
+    p_actor_id TEXT,
+    p_evidence_refs JSONB,
+    p_reason_code TEXT
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $function$
+DECLARE
+    supervisor_row public.director_supervisors%ROWTYPE;
+    cycle_row public.director_supervisor_cycles%ROWTYPE;
+    prior_transition public.director_supervisor_cycle_transitions%ROWTYPE;
+    transition_key TEXT;
+    evidence_count INTEGER;
+    evidence_distinct_count INTEGER;
+    next_version BIGINT;
+BEGIN
+    IF NULLIF(btrim(p_supervisor_id), '') IS NULL
+       OR p_scope_type IS NULL OR p_scope_type NOT IN ('platform', 'workspace')
+       OR NULLIF(btrim(p_scope_id), '') IS NULL
+       OR NULLIF(btrim(p_cycle_id), '') IS NULL
+       OR p_expected_version IS NULL OR p_expected_version < 0
+       OR NULLIF(btrim(p_idempotency_key), '') IS NULL
+       OR char_length(p_idempotency_key) > 128
+       OR position(chr(10) IN p_idempotency_key) > 0
+       OR position(chr(13) IN p_idempotency_key) > 0
+       OR NULLIF(btrim(p_actor_id), '') IS NULL OR char_length(p_actor_id) > 160
+       OR NULLIF(btrim(p_reason_code), '') IS NULL OR char_length(p_reason_code) > 120
+       OR p_evidence_refs IS NULL
+       OR jsonb_typeof(p_evidence_refs) IS DISTINCT FROM 'array' THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_request_invalid';
+    END IF;
+    IF jsonb_array_length(p_evidence_refs) < 1
+       OR jsonb_array_length(p_evidence_refs) > 20 THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_evidence_count_invalid';
+    END IF;
+    IF EXISTS (
+        SELECT 1
+          FROM jsonb_array_elements(p_evidence_refs) AS item(value)
+         WHERE jsonb_typeof(item.value) IS DISTINCT FROM 'string'
+            OR NULLIF(btrim(item.value #>> '{}'), '') IS NULL
+            OR char_length(item.value #>> '{}') > 512
+            OR (item.value #>> '{}') IS DISTINCT FROM btrim(item.value #>> '{}')
+    ) THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_evidence_invalid';
+    END IF;
+    SELECT count(*), count(DISTINCT item.value)
+      INTO evidence_count, evidence_distinct_count
+      FROM jsonb_array_elements_text(p_evidence_refs) AS item(value);
+    IF evidence_count <> evidence_distinct_count THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_evidence_duplicate';
+    END IF;
+
+    transition_key := encode(
+        extensions.digest(
+            convert_to(
+                p_supervisor_id || E'\n' || p_scope_type || E'\n' || p_scope_id
+                || E'\n' || p_cycle_id || E'\n' || p_idempotency_key,
+                'UTF8'
+            ),
+            'sha256'
+        ),
+        'hex'
+    );
+
+    SELECT * INTO prior_transition
+      FROM public.director_supervisor_cycle_transitions
+     WHERE transition_id = transition_key;
+    IF FOUND THEN
+        IF prior_transition.cycle_id = p_cycle_id
+           AND prior_transition.supervisor_id = p_supervisor_id
+           AND prior_transition.scope_type = p_scope_type
+           AND prior_transition.scope_id = p_scope_id
+           AND prior_transition.from_status = 'outcome_unknown'
+           AND prior_transition.to_status = 'failed'
+           AND prior_transition.actor_type = 'operator'
+           AND prior_transition.actor_id = p_actor_id
+           AND prior_transition.reason_code = p_reason_code
+           AND prior_transition.reconciliation_evidence_refs = p_evidence_refs THEN
+            SELECT version INTO next_version
+              FROM public.director_supervisors
+             WHERE supervisor_id = p_supervisor_id
+               AND scope_type = p_scope_type
+               AND scope_id = p_scope_id;
+            RETURN jsonb_build_object(
+                'cycle_id', p_cycle_id, 'status', 'failed',
+                'version', next_version, 'replayed', TRUE
+            );
+        END IF;
+        RAISE EXCEPTION 'director_supervisor_reconciliation_idempotency_conflict';
+    END IF;
+
+    SELECT * INTO supervisor_row
+      FROM public.director_supervisors
+     WHERE supervisor_id = p_supervisor_id
+       AND scope_type = p_scope_type
+       AND scope_id = p_scope_id
+     FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_scope_not_found';
+    END IF;
+    IF supervisor_row.version <> p_expected_version THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_version_conflict';
+    END IF;
+    IF supervisor_row.status <> 'outcome_unknown'
+       OR supervisor_row.last_cycle_id IS DISTINCT FROM p_cycle_id THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_not_current_unknown';
+    END IF;
+
+    SELECT * INTO cycle_row
+      FROM public.director_supervisor_cycles
+     WHERE cycle_id = p_cycle_id
+       AND supervisor_id = p_supervisor_id
+       AND scope_type = p_scope_type
+       AND scope_id = p_scope_id
+     FOR UPDATE;
+    IF NOT FOUND OR cycle_row.status <> 'outcome_unknown' THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_cycle_not_unknown';
+    END IF;
+
+    -- A supervisor commit is one database transaction. If any receipt,
+    -- checkpoint or assessment exists for an unknown cycle, refuse to guess
+    -- or overwrite inconsistent/partially migrated state.
+    IF EXISTS (
+        SELECT 1 FROM public.director_supervisor_observation_receipts
+         WHERE cycle_id = p_cycle_id
+           AND supervisor_id = p_supervisor_id
+           AND scope_type = p_scope_type AND scope_id = p_scope_id
+    ) OR EXISTS (
+        SELECT 1 FROM public.director_supervisor_checkpoints
+         WHERE cycle_id = p_cycle_id
+           AND supervisor_id = p_supervisor_id
+           AND scope_type = p_scope_type AND scope_id = p_scope_id
+    ) OR EXISTS (
+        SELECT 1 FROM public.director_supervisor_assessments
+         WHERE cycle_id = p_cycle_id
+           AND supervisor_id = p_supervisor_id
+           AND scope_type = p_scope_type AND scope_id = p_scope_id
+    ) THEN
+        RAISE EXCEPTION 'director_supervisor_reconciliation_partial_commit_artifacts';
+    END IF;
+
+    next_version := supervisor_row.version + 1;
+    UPDATE public.director_supervisor_cycles
+       SET status = 'failed', reason_code = p_reason_code
+     WHERE cycle_id = p_cycle_id
+       AND supervisor_id = p_supervisor_id
+       AND scope_type = p_scope_type
+       AND scope_id = p_scope_id;
+
+    INSERT INTO public.director_supervisor_cycle_transitions (
+        transition_id, cycle_id, supervisor_id, scope_type, scope_id,
+        sequence_number, from_status, to_status, actor_type, actor_id,
+        reason_code, reconciliation_evidence_refs
+    ) VALUES (
+        transition_key, p_cycle_id, p_supervisor_id, p_scope_type, p_scope_id,
+        4, 'outcome_unknown', 'failed', 'operator', p_actor_id,
+        p_reason_code, p_evidence_refs
+    );
+
+    UPDATE public.director_supervisors
+       SET version = next_version, status = 'failed', updated_at = NOW()
+     WHERE supervisor_id = p_supervisor_id
+       AND scope_type = p_scope_type
+       AND scope_id = p_scope_id;
+
+    RETURN jsonb_build_object(
+        'cycle_id', p_cycle_id, 'status', 'failed',
+        'version', next_version, 'replayed', FALSE
+    );
+END;
+$function$;
+
 REVOKE ALL ON FUNCTION public.reserve_director_supervisor_cycle(TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.commit_director_supervisor_cycle(TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.mark_director_supervisor_cycle_unknown(TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.reconcile_director_supervisor_unknown_cycle(TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, JSONB, TEXT) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.reserve_director_supervisor_cycle(TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.commit_director_supervisor_cycle(TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION public.mark_director_supervisor_cycle_unknown(TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.reconcile_director_supervisor_unknown_cycle(TEXT, TEXT, TEXT, TEXT, BIGINT, TEXT, TEXT, JSONB, TEXT) TO service_role;
 
 COMMENT ON TABLE public.director_supervisors IS
     'Persistent Director supervisory aggregate. Separate from mission state and provider collaboration attempts.';
