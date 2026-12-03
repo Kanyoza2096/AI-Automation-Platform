@@ -148,6 +148,12 @@ class MissionWorkerWaveBody(BaseModel):
     timeout_seconds: float = Field(default=120.0, gt=0, le=120)
 
 
+class MissionWorkerWaveReconciliationBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class MissionTaskRecoveryReviewBody(BaseModel):
     decision: str = Field(..., pattern="^(hold|request_reconciliation)$")
     reason: str = Field(..., min_length=1, max_length=1000)
@@ -375,6 +381,9 @@ def create_app(director: Director):
 
     def _worker_wave_observability_enabled() -> bool:
         return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def _worker_wave_reconciliation_enabled() -> bool:
+        return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
 
     def _safe_evidence_refs(value):
         if not isinstance(value, list):
@@ -694,6 +703,58 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director worker-wave detail read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Worker-wave detail is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/worker-waves/{wave_id}/reconcile")
+    async def reconcile_mission_worker_wave(
+        mission_id: str,
+        wave_id: str,
+        body: MissionWorkerWaveReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record an operator request and safely close only provably undispatched agents."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        if not _worker_wave_reconciliation_enabled():
+            raise HTTPException(404, "Director worker-wave reconciliation is disabled")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        try:
+            result = await runtime.reconcile_worker_wave(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                wave_id=wave_id,
+                operator_id=_trusted_actor(request),
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            if result.get("recovery") == "lease_not_expired":
+                raise HTTPException(409, "Worker-wave lease has not expired")
+            recovery = str(result.get("recovery") or "outcome_unknown")
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "wave_id": wave_id,
+                "event_id": result.get("event_id"),
+                "status": result.get("status"),
+                "recovery": recovery,
+                "counts": result.get("counts") or {},
+                "mission_version": result.get("mission_version"),
+                "replayed": bool(result.get("replayed", False)),
+                "operator_review_required": recovery == "outcome_unknown",
+                "automatic_retry_permitted": False,
+                "execution_authority_changed": False,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except (MissionRuntimeConflict, MissionRuntimeNotFound, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director worker-wave reconciliation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Worker-wave reconciliation could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/assign")
     async def assign_mission_task(

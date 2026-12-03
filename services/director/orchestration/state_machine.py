@@ -456,6 +456,34 @@ class MissionStateMachine:
             event_task_id = task_id
             next_phase = "recovery"
 
+        elif event_type == "worker_wave.reconciliation.requested":
+            if command.actor_type != "operator":
+                raise MissionTransitionRejected("worker_wave_reconciliation_requires_operator")
+            self._require_text(payload, "wave_id")
+            self._require_text(payload, "reason")
+            if payload.get("status") not in {"completed", "partial", "failed", "needs_reconciliation"}:
+                raise MissionTransitionRejected("worker_wave_reconciliation_status_invalid")
+            if payload.get("recovery") not in {
+                "outcome_unknown", "not_dispatched_closed", "terminal_closed"
+            }:
+                raise MissionTransitionRejected("worker_wave_reconciliation_classification_invalid")
+            if payload.get("automatic_retry_permitted") is not False:
+                raise MissionTransitionRejected("worker_wave_reconciliation_must_forbid_retry")
+            counts = payload.get("counts")
+            if not isinstance(counts, Mapping):
+                raise MissionTransitionRejected("worker_wave_reconciliation_counts_required")
+            for key in (
+                "total", "completed", "failed", "reserved", "dispatching", "running", "outcome_unknown"
+            ):
+                value = counts.get(key)
+                if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 4:
+                    raise MissionTransitionRejected("worker_wave_reconciliation_counts_invalid")
+            if sum(int(counts[key]) for key in (
+                "completed", "failed", "reserved", "dispatching", "running", "outcome_unknown"
+            )) != int(counts["total"]):
+                raise MissionTransitionRejected("worker_wave_reconciliation_count_mismatch")
+            next_phase = "recovery"
+
         elif event_type == "task.reassigned":
             self._require_active(current.status)
             if command.actor_type not in {"director", "system"}:

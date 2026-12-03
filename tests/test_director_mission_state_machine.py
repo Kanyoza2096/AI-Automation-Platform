@@ -469,3 +469,56 @@ def test_mission_cannot_complete_with_live_agents_and_cancellation_closes_them()
     assert cancelled.status == "cancelled"
     assert cancelled.state_snapshot["agents"]["agent-live"]["status"] == "terminated"
     assert "Mission cancelled" in cancelled.state_snapshot["agents"]["agent-live"]["reason"]
+
+
+
+def test_worker_wave_reconciliation_event_is_operator_only_and_retry_forbidden():
+    machine = MissionStateMachine()
+    current = _snapshot()
+    payload = {
+        "wave_id": "wave-a",
+        "status": "failed",
+        "recovery": "not_dispatched_closed",
+        "reason": "Lease expired before an agent was claimed.",
+        "automatic_retry_permitted": False,
+        "counts": {
+            "total": 1, "completed": 0, "failed": 0, "reserved": 1,
+            "dispatching": 0, "running": 0, "outcome_unknown": 0,
+        },
+    }
+
+    with pytest.raises(MissionTransitionRejected, match="worker_wave_reconciliation_requires_operator"):
+        machine.prepare(current, _command(
+            "worker_wave.reconciliation.requested",
+            actor_type="director",
+            actor_id="director-1",
+            payload=payload,
+        ))
+
+    with pytest.raises(MissionTransitionRejected, match="worker_wave_reconciliation_must_forbid_retry"):
+        machine.prepare(current, _command(
+            "worker_wave.reconciliation.requested",
+            actor_type="operator",
+            actor_id="operator-1",
+            payload={**payload, "automatic_retry_permitted": True},
+        ))
+
+    with pytest.raises(MissionTransitionRejected, match="worker_wave_reconciliation_count_mismatch"):
+        machine.prepare(current, _command(
+            "worker_wave.reconciliation.requested",
+            actor_type="operator",
+            actor_id="operator-1",
+            payload={**payload, "counts": {**payload["counts"], "reserved": 0}},
+        ))
+
+    transition = machine.prepare(current, _command(
+        "worker_wave.reconciliation.requested",
+        actor_type="operator",
+        actor_id="operator-1",
+        payload=payload,
+    ))
+    assert transition.next_snapshot.phase == "recovery"
+    assert transition.next_snapshot.status == current.status
+    assert transition.next_snapshot.state_snapshot == current.state_snapshot
+    assert transition.event.actor_type == "operator"
+    assert transition.event.payload["automatic_retry_permitted"] is False
