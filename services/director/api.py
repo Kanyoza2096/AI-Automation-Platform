@@ -877,27 +877,55 @@ def create_app(director: Director):
             derived_inputs: dict[str, dict] = {}
             for agent_id in body.agent_ids:
                 agent = agents.get(agent_id) or {}
-                task = director.tasks.get(str(agent.get("task_id") or ""))
-                if task is None or task.mission_id != mission_id or not _task_in_workspace(task, request):
+                task_id = str(agent.get("task_id") or "").strip()
+                if not task_id:
                     raise HTTPException(404, "Mission agent not found")
-                _require_workspace_task_operator(task, request)
+                # Hydrate from the canonical workspace/mission-scoped store. The
+                # process-local Director registry is intentionally not authoritative
+                # and may be empty after a restart.
+                task_row = await runtime.store.get_workspace_task(
+                    task_id=task_id,
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                )
+                if task_row is None:
+                    raise HTTPException(404, "Mission agent not found")
+                task_payload = task_row.get("payload") or {}
+                if not isinstance(task_payload, Mapping):
+                    raise HTTPException(409, "Persisted mission task context is invalid")
+                context = getattr(request.state, "request_context", None)
+                if (
+                    context is None
+                    or getattr(context, "species_privileges", False)
+                    or str(getattr(context, "workspace_id", "") or "") != workspace_id
+                ):
+                    raise HTTPException(403, "A signed human workspace operator is required for task decisions")
                 # Bind each specialist to its canonical persisted task. Client-
                 # supplied objective/input text is intentionally ignored.
-                description = str(getattr(task, "description", "") or "").strip()
+                description = str(
+                    task_payload.get("description") or task_payload.get("title") or ""
+                ).strip()
                 if not description:
                     raise HTTPException(409, "Persisted mission task has no executable objective")
-                criteria = list(getattr(task, "success_criteria", None) or [])
-                capability = str(getattr(task, "capability", "") or "")
+                criteria_value = task_payload.get("success_criteria") or []
+                depends_value = task_payload.get("depends_on") or []
+                criteria = list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else []
+                depends_on = list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else []
+                capability = str(
+                    task_payload.get("capability") or agent.get("capability") or ""
+                ).strip()
+                if capability != str(agent.get("capability") or "").strip():
+                    raise HTTPException(409, "Persisted mission task capability does not match its agent assignment")
                 derived_objectives[agent_id] = (
-                    f"Mission task: {description}\n"
-                    f"Required capability: {capability}\n"
+                    f"Mission task: {description}\\n"
+                    f"Required capability: {capability}\\n"
                     f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
                 )[:4000]
                 derived_inputs[agent_id] = {
-                    "task_id": str(task.id),
+                    "task_id": str(task_row.get("id") or task_id),
                     "capability": capability,
-                    "success_criteria": criteria[:20],
-                    "depends_on": list(getattr(task, "depends_on", None) or [])[:20],
+                    "success_criteria": criteria,
+                    "depends_on": depends_on,
                 }
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
