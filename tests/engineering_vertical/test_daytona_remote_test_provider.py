@@ -1,4 +1,7 @@
 import hashlib
+import shlex
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -283,3 +286,78 @@ def test_provider_requires_exact_expected_sdk_version(monkeypatch):
     with pytest.raises(DaytonaRemoteTestProviderError, match="sdk_version_mismatch"):
         provider._client()
     assert client.created_with is None
+
+
+def test_remote_extractor_script_runs_and_restores_manifest_verified_workspace(tmp_path):
+    sandbox_home = tmp_path / "sandbox-home"
+    sandbox_home.mkdir()
+    request = _request(tmp_path / "workspace-source")
+    provider = _provider(_FakeDaytona(_FakeSandbox()))
+
+    command, archive_path, workspace_path = provider._extractor_command(str(sandbox_home))
+    archive_file = tmp_path / archive_path.lstrip("/")
+    archive_file.parent.mkdir(parents=True, exist_ok=True)
+    archive_file.write_bytes(request.workspace_archive)
+
+    argv = shlex.split(command)
+    assert argv[:2] == ["python", "-c"]
+    result = subprocess.run(
+        [sys.executable, "-c", argv[2]],
+        cwd=sandbox_home,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    restored_file = sandbox_home / "kdo-workspace" / "test_sample.py"
+    assert restored_file.is_file()
+    assert "KDO_WORKSPACE_ARCHIVE_VERIFIED" in result.stdout
+
+
+def test_remote_extractor_rejects_credential_paths_before_writing_workspace(tmp_path):
+    import io
+    import json
+    import tarfile
+
+    sandbox_home = tmp_path / "sandbox-home"
+    sandbox_home.mkdir()
+    provider = _provider(_FakeDaytona(_FakeSandbox()))
+    script_command, archive_path, _workspace_path = provider._extractor_command(str(sandbox_home))
+
+    secret = b"DO_NOT_UPLOAD=secret"
+    manifest = {
+        "version": 1,
+        "files": [{
+            "path": ".env",
+            "size": len(secret),
+            "sha256": hashlib.sha256(secret).hexdigest(),
+        }],
+    }
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        secret_info = tarfile.TarInfo(".env")
+        secret_info.size = len(secret)
+        archive.addfile(secret_info, io.BytesIO(secret))
+        manifest_bytes = json.dumps(manifest).encode("utf-8")
+        manifest_info = tarfile.TarInfo("KDO_WORKSPACE_MANIFEST.json")
+        manifest_info.size = len(manifest_bytes)
+        archive.addfile(manifest_info, io.BytesIO(manifest_bytes))
+
+    archive_file = tmp_path / archive_path.lstrip("/")
+    archive_file.parent.mkdir(parents=True, exist_ok=True)
+    archive_file.write_bytes(buffer.getvalue())
+    argv = shlex.split(script_command)
+    result = subprocess.run(
+        [sys.executable, "-c", argv[2]],
+        cwd=sandbox_home,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert "workspace_archive_credential_path_forbidden" in result.stderr
+    assert not (sandbox_home / "kdo-workspace").exists()
