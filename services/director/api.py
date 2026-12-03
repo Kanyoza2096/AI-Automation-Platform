@@ -917,8 +917,8 @@ def create_app(director: Director):
                 if capability != str(agent.get("capability") or "").strip():
                     raise HTTPException(409, "Persisted mission task capability does not match its agent assignment")
                 derived_objectives[agent_id] = (
-                    f"Mission task: {description}\\n"
-                    f"Required capability: {capability}\\n"
+                    f"Mission task: {description}\n"
+                    f"Required capability: {capability}\n"
                     f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
                 )[:4000]
                 derived_inputs[agent_id] = {
