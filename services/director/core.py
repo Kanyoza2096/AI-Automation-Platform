@@ -444,6 +444,7 @@ class Director:
     MAX_TASKS = 1000
     MAX_CONCURRENT_EXECUTIONS = 5
     DETECTOR_INTERVAL_SECONDS = 6 * 3600
+    PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS = 60
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
@@ -498,6 +499,14 @@ class Director:
         self.strategic_planner = strategic_planner
         self.strategic_plans: Dict[str, dict] = {}
         self._platform_state_reader = platform_state_reader
+        # Persistent supervision reuses the existing Director loop and is
+        # disabled unless a trusted deployment explicitly opts in.
+        self._persistent_supervision_runner = None
+        self._persistent_supervision_identity = None
+        self._persistent_supervision_initialization_failed = False
+        self._persistent_supervision_circuit_open = False
+        self._persistent_supervision_failures = 0
+        self._persistent_supervision_last_attempt_monotonic: Optional[float] = None
         if self._platform_state_reader is None and supabase_client is not None:
             try:
                 from core.platform_state_reader import PlatformStateReader
@@ -728,6 +737,104 @@ class Director:
         }
         return dict(self._platform_state_context)
 
+    async def _run_persistent_supervision_if_enabled(self) -> Optional[dict]:
+        """Run one platform-scoped read-only supervision cycle inside the main loop.
+
+        This is an opt-in hook, not a separate scheduler. It never enumerates
+        workspaces, admits missions, dispatches workers, calls providers or
+        invokes Action Kernel. Persistent writes are only supervisor checkpoints
+        and evidence receipts through migration 197's narrow RPCs.
+        """
+        enabled = os.environ.get("KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED", "")
+        if str(enabled).strip().lower() not in {"1", "true", "yes", "on"}:
+            return None
+        if self._persistent_supervision_initialization_failed or self._persistent_supervision_circuit_open:
+            return None
+
+        try:
+            if (
+                not hasattr(self.store, "supabase")
+                or not callable(getattr(self.store, "_execute_with_retry", None))
+            ):
+                raise RuntimeError("canonical_supabase_director_store_required")
+            if self._platform_state_reader is None or not callable(
+                getattr(self._platform_state_reader, "get_snapshot", None)
+            ):
+                raise RuntimeError("canonical_platform_state_reader_required")
+
+            if self._persistent_supervision_runner is None:
+                from services.director.supervision.contracts import (
+                    ScopeType,
+                    SupervisorIdentity,
+                    SupervisorScope,
+                )
+                from services.director.supervision.observation_adapters import (
+                    PlatformStateObservationAdapter,
+                )
+                from services.director.supervision.runner import PersistentSupervisionCycleRunner
+                from services.director.supervision.store import PersistentSupervisorStore
+
+                policy_version = str(
+                    os.environ.get("KDO_DIRECTOR_SUPERVISION_POLICY_VERSION", "supervision/v1")
+                ).strip()
+                if not policy_version or len(policy_version) > 80:
+                    raise RuntimeError("persistent_supervision_policy_version_invalid")
+                identity = SupervisorIdentity(
+                    scope=SupervisorScope(ScopeType.PLATFORM, "platform"),
+                    supervisor_id="director-platform-supervisor",
+                    policy_version=policy_version,
+                )
+                supervisor_store = PersistentSupervisorStore(self.store)
+                runner = PersistentSupervisionCycleRunner(
+                    store=supervisor_store,
+                    platform_state=PlatformStateObservationAdapter(self._platform_state_reader),
+                    read_timeout_seconds=8.0,
+                    cycle_window_seconds=self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS,
+                    max_receipts=100,
+                )
+                self._persistent_supervision_identity = identity
+                self._persistent_supervision_runner = runner
+
+            attempted_at = time.monotonic()
+            last_attempt = self._persistent_supervision_last_attempt_monotonic
+            if (
+                last_attempt is not None
+                and attempted_at - last_attempt < self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS
+            ):
+                return None
+            # Bound observation reads to the same cadence as the durable cycle
+            # identity. The hook is called by every Director loop iteration,
+            # but must not reread sources repeatedly inside a single cycle window.
+            self._persistent_supervision_last_attempt_monotonic = attempted_at
+            result = await self._persistent_supervision_runner.run_cycle(
+                self._persistent_supervision_identity,
+            )
+            self._persistent_supervision_failures = 0
+            status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+            log.info("Director persistent platform supervision cycle: %s", status)
+            return result if isinstance(result, dict) else None
+        except Exception as exc:
+            self._persistent_supervision_failures += 1
+            if self._persistent_supervision_failures >= 3:
+                self._persistent_supervision_circuit_open = True
+                log.error(
+                    "Director persistent supervision circuit opened after repeated failures: %s",
+                    sanitize_error_message(exc),
+                )
+            else:
+                log.warning(
+                    "Director persistent supervision cycle failed closed (%d/3): %s",
+                    self._persistent_supervision_failures,
+                    sanitize_error_message(exc),
+                )
+            if self._persistent_supervision_runner is None:
+                # A missing schema or unavailable canonical dependency requires
+                # a controlled process restart after remediation, not hot-loop
+                # retries on every Director iteration.
+                if self._persistent_supervision_failures >= 1:
+                    self._persistent_supervision_initialization_failed = True
+            return None
+
     async def start(self) -> None:
         if self.running:
             return
@@ -789,6 +896,9 @@ class Director:
                     continue
             try:
                 await self._observe_async()
+                # Reuse this loop; persistent supervision has no independent
+                # task, timer, event subscription or workspace-enumeration path.
+                await self._run_persistent_supervision_if_enabled()
                 self._consecutive_failures = 0
                 if self.last_plan is None or (now() - self.last_plan).total_seconds() >= 1800:
                     await self._build_plan_async()

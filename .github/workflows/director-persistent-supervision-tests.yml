@@ -1,0 +1,105 @@
+name: Persistent Director Supervision Focused Tests
+
+on:
+  pull_request:
+    paths:
+      - "services/director/supervision/**"
+      - "services/director/api.py"
+      - "services/director/core.py"
+      - "tests/test_director_persistent_supervision_lifecycle.py"
+      - "migrations/197_director_persistent_supervisor_state.sql"
+      - "tests/director/test_supervisory_*.py"
+      - "tests/director/test_supervisor_state_migration_contract.py"
+      - "docs/architecture/DIRECTOR_OBSERVATION_INGESTION.md"
+      - ".github/workflows/director-persistent-supervision-tests.yml"
+  push:
+    branches:
+      - staging
+      - feat/persistent-director-supervision-refresh-staging
+    paths:
+      - "services/director/supervision/**"
+      - "services/director/api.py"
+      - "services/director/core.py"
+      - "tests/test_director_persistent_supervision_lifecycle.py"
+      - "migrations/197_director_persistent_supervisor_state.sql"
+      - "tests/director/test_supervisory_*.py"
+      - "tests/director/test_supervisor_state_migration_contract.py"
+      - "docs/architecture/DIRECTOR_OBSERVATION_INGESTION.md"
+      - ".github/workflows/director-persistent-supervision-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: director-persistent-supervision-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  supervision-contracts:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+      - name: Run Persistent Director contracts, adapters, runner and API tests
+        run: |
+          python -m pytest -q \
+            tests/director/test_supervisory_contracts.py \
+            tests/director/test_supervisory_coordinator.py \
+            tests/director/test_supervisory_store.py \
+            tests/director/test_supervisory_reconciliation.py \
+            tests/director/test_supervisory_api.py \
+            tests/director/test_supervisory_observation_adapters.py \
+            tests/director/test_supervisory_runner.py \
+            tests/director/test_supervisor_state_migration_contract.py \
+            tests/test_director_persistent_supervision_lifecycle.py
+
+  supervision-postgres:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: supervisor-test-password
+          POSTGRES_DB: supervisor-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d supervisor-tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install isolated PostgreSQL test dependencies
+        run: python -m pip install --upgrade pip "psycopg[binary]" pytest
+      - name: Apply migration 197 and run transactional/CAS privilege tests
+        env:
+          DIRECTOR_SUPERVISOR_TEST_DATABASE_URL: postgresql://postgres:supervisor-test-password@localhost:5432/supervisor-tests
+        run: python -m pytest -q tests/director/test_supervisory_postgres_integration.py

@@ -39,6 +39,16 @@ on:
       - "services/director/analysis.py"
       - "tests/test_director_strategic_context.py"
       - "services/director/orchestration/**"
+      - "services/director/supervision/**"
+      - "tests/director/test_supervisory_contracts.py"
+      - "migrations/197_director_persistent_supervisor_state.sql"
+      - "tests/director/test_supervisor_state_migration_contract.py"
+      - "tests/director/test_supervisory_store.py"
+      - "tests/director/test_supervisory_api.py"
+      - "tests/director/test_supervisory_coordinator.py"
+      - "services/director/supervision/reconciliation.py"
+      - "tests/director/test_supervisory_reconciliation.py"
+      - "tests/director/test_supervisory_postgres_integration.py"
       - "core/event_consumer.py"
       - "lifecycle.py"
       - "tests/test_event_consumer_lifecycle_boot.py"
@@ -68,6 +78,8 @@ on:
       - "tests/test_director_learning_evidence.py"
       - "tests/test_director_capability_audit.py"
       - "services/director/orchestration/**"
+      - "services/director/supervision/**"
+      - "tests/director/test_supervisory_contracts.py"
       - "tests/test_director_native_engine_adapters.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
@@ -110,6 +122,12 @@ on:
       - "api/routers/ai_chat.py"
       - "tests/test_engine_handoff_evidence.py"
       - "services/director/orchestration/**"
+      - "services/director/supervision/**"
+      - "services/director/api.py"
+      - "tests/director/test_supervisory_api.py"
+      - "tests/director/test_supervisory_store.py"
+      - "migrations/197_director_persistent_supervisor_state.sql"
+      - "tests/director/test_supervisory_postgres_integration.py"
       - "tests/test_director_native_engine_adapters.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
@@ -128,6 +146,22 @@ jobs:
   cross-subsystem-event-lifecycle:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: director_supervisor_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d director_supervisor_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DIRECTOR_SUPERVISOR_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/director_supervisor_test
     steps:
       - name: Check out source under test
         uses: actions/checkout@v4
@@ -162,6 +196,13 @@ jobs:
             tests/test_ai_engine_collaboration.py \
             tests/director/test_collaboration_attempt_receipts.py \
             tests/director/test_collaboration_attempt_receipt_migration_contract.py \
+            tests/director/test_supervisory_contracts.py \
+            tests/director/test_supervisor_state_migration_contract.py \
+            tests/director/test_supervisory_store.py \
+            tests/director/test_supervisory_api.py \
+            tests/director/test_supervisory_coordinator.py \
+            tests/director/test_supervisory_reconciliation.py \
+            tests/director/test_supervisory_postgres_integration.py \
             tests/director/test_legacy_collaboration_recovery.py \
             tests/director/test_legacy_collaboration_reconciliation.py \
             tests/test_director_strategic_plan_persistence.py \
