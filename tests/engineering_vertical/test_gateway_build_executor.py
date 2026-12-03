@@ -122,6 +122,7 @@ def test_gateway_builder_denied_authorization_does_not_mutate_workspace(tmp_path
     with pytest.raises(GatewayAgentError, match="not_authorized"):
         builder(str(workspace), _task(), ("Implement calculator",))
     assert not (workspace / "calculator.py").exists()
+    assert patch_calls == []
 
 
 def test_gateway_builder_rejects_traversal_patch_before_authorization(tmp_path):
@@ -138,6 +139,7 @@ def test_gateway_builder_rejects_traversal_patch_before_authorization(tmp_path):
     with pytest.raises(GatewayAgentError, match="patch_path_not_allowed"):
         builder(str(workspace), _task(), ("Implement calculator",))
     assert called == []
+    assert patch_calls == []
     assert not (tmp_path / "outside.py").exists()
 
 
