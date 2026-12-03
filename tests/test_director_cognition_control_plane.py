@@ -395,6 +395,24 @@ def test_engine_shadow_mode_preserves_legacy_selection():
     assert cycle.trace.memory_version == MEMORY_VERSION
 
 
+def test_authoritative_cognition_does_not_admit_or_suppress_pending_approval():
+    engine = DirectorCognitionEngine(mode="enforce")
+    pending = _task("pending-approval", status=Status.APPROVAL)
+
+    cycle = engine.build_cycle(
+        tasks=[pending],
+        observations={"content-engine": _observation()},
+        health={"score": 100.0, "status": "nominal"},
+    )
+
+    candidate = next(item for item in cycle.trace.candidates if item.task_id == pending.id)
+    assert cycle.authoritative is True
+    assert candidate.eligible is False
+    assert candidate.rejection_reason == "awaiting_explicit_approval"
+    assert cycle.admitted_task_ids == ()
+    assert cycle.suppressed_task_ids == ()
+
+
 def test_engine_enforce_mode_suppresses_low_utility_and_orders_by_utility():
     engine = DirectorCognitionEngine(mode="enforce")
     high = _task("high", impact=95.0, mission=95.0, confidence=0.95)
