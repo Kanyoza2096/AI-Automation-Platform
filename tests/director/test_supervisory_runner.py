@@ -364,3 +364,67 @@ async def test_runner_marks_duplicate_receipt_identity_partial_across_sources():
     assert call["status"] is AssessmentStatus.PARTIAL
     assert len(call["receipts"]) == 1
     assert any(code.endswith(".duplicate_observation_id") for code in call["unknowns"])
+
+
+@pytest.mark.asyncio
+async def test_runner_distinguishes_successful_empty_sources_from_failed_sources_without_claiming_complete():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(
+        identity.scope,
+        source="workspace-missions",
+        status=ObservationBatchStatus.EMPTY,
+        completeness=ObservationCompleteness.COMPLETE,
+    ))
+    facebook = _FakeAdapter(_batch(
+        identity.scope,
+        source="facebook-health",
+        status=ObservationBatchStatus.EMPTY,
+        completeness=ObservationCompleteness.COMPLETE,
+    ))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=_FakeStore(),
+        workspace_missions=mission,
+        facebook_health=facebook,
+        coordinator=coordinator,
+    )
+
+    await runner.run_cycle(identity, now=NOW)
+
+    call = coordinator.calls[0]
+    assert call["status"] is AssessmentStatus.UNKNOWN
+    assert call["receipts"] == ()
+    assert any("workspace_missions.no_records_returned" == item for item in call["unknowns"])
+    assert any("facebook_health.no_records_returned" == item for item in call["unknowns"])
+    assert "workspace_missions.empty" in call["reason_codes"]
+    assert "facebook_health.empty" in call["reason_codes"]
+
+
+@pytest.mark.asyncio
+async def test_runner_marks_assessment_partial_when_one_source_is_empty_and_another_has_evidence():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(
+        identity.scope,
+        source="workspace-missions",
+        status=ObservationBatchStatus.EMPTY,
+        completeness=ObservationCompleteness.COMPLETE,
+    ))
+    facebook = _FakeAdapter(_batch(
+        identity.scope,
+        source="facebook-health",
+        observations=(_observation(scope=identity.scope, source="facebook-health"),),
+    ))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=_FakeStore(),
+        workspace_missions=mission,
+        facebook_health=facebook,
+        coordinator=coordinator,
+    )
+
+    await runner.run_cycle(identity, now=NOW)
+
+    call = coordinator.calls[0]
+    assert call["status"] is AssessmentStatus.PARTIAL
+    assert len(call["receipts"]) == 1
+    assert "workspace_missions.no_records_returned" in call["unknowns"]
