@@ -158,11 +158,14 @@ class PersistentSupervisionCycleRunner:
             return AssessmentStatus.FAILED
         if all(status is ObservationBatchStatus.UNAVAILABLE for status in statuses):
             return AssessmentStatus.UNAVAILABLE
-        if all(status is ObservationBatchStatus.UNKNOWN for status in statuses):
+        if all(status in {ObservationBatchStatus.UNKNOWN, ObservationBatchStatus.EMPTY} for status in statuses):
             return AssessmentStatus.UNKNOWN
 
+        # A successful empty read is distinct from a failed/unavailable read,
+        # but it is not evidence that the source is fully observed. Any empty
+        # source therefore prevents a COMPLETE multi-source assessment.
         complete = all(
-            batch.status in {ObservationBatchStatus.AVAILABLE, ObservationBatchStatus.EMPTY}
+            batch.status is ObservationBatchStatus.AVAILABLE
             and batch.completeness is ObservationCompleteness.COMPLETE
             and batch.quarantined_count == 0
             and all(
@@ -199,6 +202,8 @@ class PersistentSupervisionCycleRunner:
             source_cursors[source] = self._safe_code(batch.source_version, limit=512)
             if batch.completeness is not ObservationCompleteness.COMPLETE:
                 unknowns.append(self._safe_code(f"{source}.history_{batch.completeness.value}"))
+            if batch.status is ObservationBatchStatus.EMPTY:
+                unknowns.append(self._safe_code(f"{source}.no_records_returned"))
             if batch.quarantined_count:
                 unknowns.append(self._safe_code(f"{source}.quarantined_{batch.quarantined_count}"))
             for diagnostic in batch.diagnostics:
