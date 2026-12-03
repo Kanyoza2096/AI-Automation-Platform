@@ -7,7 +7,7 @@ import pytest
 
 from services.director.cognition.engine import DirectorCognitionEngine
 from services.director.cognition.memory import DecisionMemory, OutcomeRecord
-from services.director.models import Authority, Risk, Sector, Status, Task
+from services.director.models import Authority, Decision, Risk, Sector, Status, Task
 from services.director.stores import InMemoryStore
 
 
@@ -347,6 +347,96 @@ async def test_in_memory_store_filters_cognition_records_by_scope():
     assert [row["record_id"] for row in workspace_a] == ["workspace-a"]
     assert [row["record_id"] for row in workspace_b] == ["workspace-b"]
     assert [row["record_id"] for row in unclassified] == ["legacy"]
+
+
+def _decision(
+    decision_id: str,
+    *,
+    record_scope: str = "platform",
+    workspace_id: str | None = None,
+) -> Decision:
+    return Decision(
+        id=decision_id,
+        timestamp=datetime.now(timezone.utc),
+        decision="test decision",
+        reason="scope fixture",
+        confidence=None,
+        sector=Sector.CONTENT,
+        authority=Authority.SUGGEST,
+        risk=Risk.LOW,
+        record_scope=record_scope,
+        workspace_id=workspace_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_inmemory_decision_retention_is_bounded_per_workspace():
+    store = InMemoryStore()
+    store.MAX_DECISIONS = 1
+
+    await store.save_decision(_decision("platform-1"))
+    await store.save_decision(_decision(
+        "workspace-a-1", record_scope="workspace", workspace_id="workspace-a",
+    ))
+    await store.save_decision(_decision(
+        "workspace-b-1", record_scope="workspace", workspace_id="workspace-b",
+    ))
+    await store.save_decision(_decision("platform-2"))
+
+    platform = await store.list_decisions(scope_type="platform")
+    workspace_a = await store.list_decisions(
+        scope_type="workspace", workspace_id="workspace-a",
+    )
+    workspace_b = await store.list_decisions(
+        scope_type="workspace", workspace_id="workspace-b",
+    )
+
+    assert [row["id"] for row in platform] == ["platform-2"]
+    assert [row["id"] for row in workspace_a] == ["workspace-a-1"]
+    assert [row["id"] for row in workspace_b] == ["workspace-b-1"]
+
+
+@pytest.mark.asyncio
+async def test_inmemory_trace_and_memory_retention_is_bounded_per_scope():
+    store = InMemoryStore()
+    store.MAX_DECISION_TRACES = 1
+    store.MAX_MEMORY_RECORDS = 1
+
+    await store.save_decision_trace({
+        "trace_id": "platform-trace-1", "scope_type": "platform", "workspace_id": None,
+    })
+    await store.save_decision_trace({
+        "trace_id": "workspace-a-trace-1", "scope_type": "workspace", "workspace_id": "workspace-a",
+    })
+    await store.save_decision_trace({
+        "trace_id": "platform-trace-2", "scope_type": "platform", "workspace_id": None,
+    })
+    await store.save_decision_trace({
+        "trace_id": "workspace-a-trace-2", "scope_type": "workspace", "workspace_id": "workspace-a",
+    })
+
+    await store.save_memory_record(_record("platform-memory-1"))
+    await store.save_memory_record(_record(
+        "workspace-a-memory-1", scope_type="workspace", workspace_id="workspace-a",
+    ))
+    await store.save_memory_record(_record("platform-memory-2"))
+    await store.save_memory_record(_record(
+        "workspace-a-memory-2", scope_type="workspace", workspace_id="workspace-a",
+    ))
+
+    platform_traces = await store.list_decision_traces(scope_type="platform")
+    workspace_traces = await store.list_decision_traces(
+        scope_type="workspace", workspace_id="workspace-a",
+    )
+    platform_memory = await store.list_memory_records(scope_type="platform")
+    workspace_memory = await store.list_memory_records(
+        scope_type="workspace", workspace_id="workspace-a",
+    )
+
+    assert [row["trace_id"] for row in platform_traces] == ["platform-trace-2"]
+    assert [row["trace_id"] for row in workspace_traces] == ["workspace-a-trace-2"]
+    assert [row["record_id"] for row in platform_memory] == ["platform-memory-2"]
+    assert [row["record_id"] for row in workspace_memory] == ["workspace-a-memory-2"]
 
 
 @pytest.mark.asyncio
