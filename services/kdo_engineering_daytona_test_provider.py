@@ -28,12 +28,103 @@ class DaytonaRemoteTestProviderError(RuntimeError):
 
 
 _ALLOWED_TEST_COMMANDS = {
-    "pytest": "python -m pytest -q",
-    "unittest": "python -m unittest discover -v",
-    "compileall": "python -m compileall -q .",
+    "pytest": ["python", "-m", "pytest", "-q"],
+    "unittest": ["python", "-m", "unittest", "discover", "-v"],
+    "compileall": ["python", "-m", "compileall", "-q", "."],
 }
 _ARCHIVE_NAME = ".kdo-worker-workspace.tar.gz"
 _OUTPUT_LIMIT = 20_000
+
+# The fixed in-sandbox wrapper drains both output streams while retaining only
+# their bounded tails. Task-controlled output cannot grow the SDK response
+# without limit. The actual command vector comes only from the host allow-list.
+_TEST_RUNNER_SCRIPT = r'''
+import json
+import os
+import signal
+import subprocess
+import threading
+
+print_marker = "KDO_DAYTONA_TEST_RUNNER_V1"
+COMMAND = __COMMAND_JSON__
+TIMEOUT_SECONDS = __TIMEOUT_SECONDS__
+OUTPUT_LIMIT = __OUTPUT_LIMIT__
+
+buffers = {"stdout": bytearray(), "stderr": bytearray()}
+lock = threading.Lock()
+
+
+def drain(name, stream):
+    while True:
+        chunk = stream.read(8192)
+        if not chunk:
+            return
+        with lock:
+            buffers[name].extend(chunk)
+            if len(buffers[name]) > OUTPUT_LIMIT:
+                del buffers[name][:-OUTPUT_LIMIT]
+
+
+status = "unknown"
+exit_code = None
+try:
+    process = subprocess.Popen(
+        COMMAND,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=os.environ.copy(),
+        start_new_session=(os.name == "posix"),
+        shell=False,
+    )
+    readers = [
+        threading.Thread(target=drain, args=("stdout", process.stdout), daemon=True),
+        threading.Thread(target=drain, args=("stderr", process.stderr), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        exit_code = process.wait(timeout=TIMEOUT_SECONDS)
+        status = "completed"
+    except subprocess.TimeoutExpired:
+        status = "timed_out"
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except ProcessLookupError:
+            pass
+        except Exception:
+            try:
+                process.kill()
+            except Exception:
+                status = "unknown"
+        try:
+            process.wait(timeout=5)
+        except Exception:
+            status = "unknown"
+    for reader in readers:
+        reader.join(timeout=5)
+        if reader.is_alive():
+            status = "unknown"
+except Exception as error:
+    status = "unknown"
+    with lock:
+        buffers["stderr"].extend(type(error).__name__.encode("utf-8"))
+
+with lock:
+    stdout = bytes(buffers["stdout"]).decode("utf-8", errors="replace")
+    stderr = bytes(buffers["stderr"]).decode("utf-8", errors="replace")
+if status != "completed":
+    exit_code = None
+print(json.dumps({
+    "marker": print_marker,
+    "status": status,
+    "exit_code": exit_code,
+    "stdout": stdout,
+    "stderr": stderr,
+}, ensure_ascii=False))
+'''
 
 # This script is constant host code. No task/model value is interpolated into a
 # shell command. The archive is checked again in the sandbox before extraction.
