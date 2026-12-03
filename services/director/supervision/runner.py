@@ -417,6 +417,30 @@ class PersistentSupervisionCycleRunner:
             if fenced is not None:
                 return fenced
 
+            # A second Director instance or a restarted process may encounter
+            # a cycle already committed in this deterministic window. Do not
+            # recollect the same source evidence; return the durable terminal
+            # result instead. A mismatched/running record is not silently retried.
+            if aggregate.get("last_cycle_id") == cycle_id:
+                existing_cycle = current.get("cycle")
+                if not isinstance(existing_cycle, Mapping):
+                    raise PersistentSupervisionRunnerError(
+                        "same_window_supervisor_cycle_record_unavailable"
+                    )
+                existing_status = str(existing_cycle.get("status") or "").strip().lower()
+                if existing_status in {"committed", "failed", "outcome_unknown"}:
+                    return {
+                        "status": existing_status,
+                        "cycle_id": cycle_id,
+                        "reason_code": "cycle_window_already_recorded",
+                        "side_effects": False,
+                        "provider_replay_performed": False,
+                        "observation_reads_performed": False,
+                    }
+                raise PersistentSupervisionRunnerError(
+                    "same_window_supervisor_cycle_state_inconsistent"
+                )
+
         if identity.scope.scope_type is ScopeType.PLATFORM:
             source_specs = {
                 "platform_state": self._platform_state,
