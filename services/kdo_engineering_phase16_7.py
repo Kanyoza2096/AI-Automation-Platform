@@ -21,12 +21,11 @@ from services.kdo_engineering_repository import apply_patch as apply_repository_
 
 
 class DynamicQualityLoopError(RuntimeError):
+    """Invalid task, missing runtime capability, or unsafe orchestration request."""
+
+
 class DynamicQualityExecutionUnknown(DynamicQualityLoopError):
     """An isolated mutation may have started but its terminal outcome is unconfirmed."""
-
-
-
-    """Invalid task, missing runtime capability, or unsafe orchestration request."""
 
 
 @dataclass(frozen=True)
