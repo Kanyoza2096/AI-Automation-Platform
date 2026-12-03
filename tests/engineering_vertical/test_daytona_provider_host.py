@@ -52,7 +52,7 @@ def test_remote_worker_mode_requires_explicit_remote_test_opt_in():
 def test_remote_worker_mode_requires_host_only_daytona_settings():
     with pytest.raises(
         StagingWorkerHostConfigurationError,
-        match="daytona_remote_test_provider_configuration_invalid",
+        match="required_worker_setting_missing:KDO_ENGINEERING_DAYTONA_API_KEY",
     ):
         _build_daytona_remote_test_provider(
             config=_config(test_execution_mode="remote", remote_tests_enabled=True),
