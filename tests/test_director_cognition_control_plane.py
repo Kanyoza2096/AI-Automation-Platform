@@ -511,6 +511,7 @@ def test_director_adaptive_mode_becomes_authoritative_when_calibration_is_ready(
 def test_director_persists_trace_and_outcome_memory_in_running_loop():
     async def scenario():
         director = Director(supabase_client=None)
+        director.running = True
         director.cognition.set_mode("enforce")
         director.observations["content-engine"] = _observation(
             metrics={"director_signals": [{
@@ -531,7 +532,7 @@ def test_director_persists_trace_and_outcome_memory_in_running_loop():
             outcome="completed",
             stage="execution",
         )
-        await asyncio.sleep(0.05)
+        await director.stop()
 
         assert tasks
         assert len(director.store.decision_traces) == 1
