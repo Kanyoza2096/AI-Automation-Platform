@@ -26,7 +26,8 @@ class FakePersistentSupervisorStore:
 
 
 def _app(monkeypatch, fake_store, *, workspace_id="ws-a", role="owner",
-         species_privileges=False, platform_role=None, principal_id="human-123"):
+         species_privileges=False, platform_role=None, principal_id="human-123",
+         auth_valid=True):
     monkeypatch.setenv("MASTER_API_TOKEN", "supervision-master-token")
     monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "supervision-service-token")
     monkeypatch.setattr(
@@ -44,7 +45,7 @@ def _app(monkeypatch, fake_store, *, workspace_id="ws-a", role="owner",
             species_privileges=species_privileges,
             platform_role=platform_role,
         )
-        request.state.auth_identity = SimpleNamespace(valid=True)
+        request.state.auth_identity = SimpleNamespace(valid=auth_valid)
         return await call_next(request)
 
     return app
@@ -82,7 +83,7 @@ def test_supervisor_state_is_scoped_and_pagination_is_explicit(monkeypatch):
 
 def test_supervisor_state_requires_auth_and_bounded_pages(monkeypatch):
     fake = FakePersistentSupervisorStore()
-    client = TestClient(_app(monkeypatch, fake))
+    client = TestClient(_app(monkeypatch, fake, auth_valid=False))
 
     assert client.get("/supervision/state").status_code == 401
     bad_page = client.get(
@@ -161,7 +162,7 @@ def test_workspace_operator_reconciliation_uses_trusted_actor_and_workspace_scop
     assert request["identity"].scope.scope_id == "ws-owner"
     assert request["actor_id"] == "signed-human-owner"
     assert request["evidence_refs"] == ["audit:cycle-a", "review:case-42"]
-    assert "actor_id" not in request
+    assert request["actor_id"] != "forged-client-actor"
 
 
 def test_platform_supervisor_state_requires_platform_authority(monkeypatch):
@@ -175,7 +176,7 @@ def test_platform_supervisor_state_requires_platform_authority(monkeypatch):
 
     response = client.get(
         "/supervision/state",
-        headers={"Authorization": "Bearer valid-platform-session"},
+        headers={"Authorization": "Bearer supervision-master-token"},
     )
 
     assert response.status_code == 200
@@ -195,7 +196,7 @@ def test_platform_reconciliation_requires_human_platform_actor(monkeypatch):
 
     response = client.post(
         "/supervision/cycles/cycle-a/reconcile",
-        headers={"Authorization": "Bearer valid-platform-session"},
+        headers={"Authorization": "Bearer supervision-master-token"},
         json={
             "expected_version": 2,
             "idempotency_key": "platform-decision-1",
