@@ -3,6 +3,7 @@ import shlex
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -295,7 +296,7 @@ def test_remote_extractor_script_runs_and_restores_manifest_verified_workspace(t
     provider = _provider(_FakeDaytona(_FakeSandbox()))
 
     command, archive_path, workspace_path = provider._extractor_command(str(sandbox_home))
-    archive_file = tmp_path / archive_path.lstrip("/")
+    archive_file = Path(archive_path)
     archive_file.parent.mkdir(parents=True, exist_ok=True)
     archive_file.write_bytes(request.workspace_archive)
 
