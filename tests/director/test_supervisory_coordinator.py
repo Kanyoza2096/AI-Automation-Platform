@@ -15,7 +15,7 @@ NOW = datetime(2026, 12, 1, 13, 0, tzinfo=timezone.utc)
 
 class FakeStore:
     def __init__(self, reservation=None):
-        self.reservation = reservation or {"status": "running", "cycle_id": "cycle-1"}
+        self.reservation = reservation or {"status": "running", "cycle_id": "cycle-1", "version": 1}
         self.reserved = []
         self.committed = []
 
@@ -56,7 +56,8 @@ async def test_coordinator_reserves_and_commits_advisory_batch():
     assert result["status"] == "committed"
     assert len(backend.reserved) == 1 and len(backend.committed) == 1
     kwargs = backend.committed[0]
-    assert kwargs["checkpoint"].aggregate_version == 1
+    assert kwargs["expected_version"] == 1
+    assert kwargs["checkpoint"].aggregate_version == 2
     assert kwargs["assessment"].authority == "advisory"
     assert kwargs["assessment"].grants_execution_authority is False
     assert kwargs["assessment"].recommendation_refs == ("recommendation:director/1",)
@@ -148,3 +149,44 @@ async def test_invalid_advisory_payload_does_not_leave_a_reserved_cycle():
             status=AssessmentStatus.PARTIAL, source_cursors={"platform_state": " "},
         )
     assert backend.reserved == [] and backend.committed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reservation",
+    [
+        {"status": "running", "cycle_id": "cycle-1"},
+        {"status": "running", "cycle_id": "cycle-1", "version": True},
+        {"status": "running", "cycle_id": "cycle-1", "version": 0},
+        {"status": "running", "cycle_id": "cycle-1", "version": 2},
+    ],
+)
+async def test_coordinator_rejects_invalid_reserved_version_before_commit(reservation):
+    backend = FakeStore(reservation)
+    with pytest.raises(ValueError, match="reserved_version_invalid"):
+        await PersistentSupervisionCoordinator(backend).commit_observation_batch(
+            identity=identity(),
+            expected_version=0,
+            cycle_id="cycle-1",
+            idempotency_key="idempotency-1",
+            receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL,
+        )
+    assert len(backend.reserved) == 1
+    assert backend.committed == []
+
+
+@pytest.mark.asyncio
+async def test_coordinator_rejects_ambiguous_expected_version_before_reserving():
+    backend = FakeStore()
+    with pytest.raises(ValueError, match="expected_version_invalid"):
+        await PersistentSupervisionCoordinator(backend).commit_observation_batch(
+            identity=identity(),
+            expected_version=True,
+            cycle_id="cycle-1",
+            idempotency_key="idempotency-1",
+            receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL,
+        )
+    assert backend.reserved == []
+    assert backend.committed == []
