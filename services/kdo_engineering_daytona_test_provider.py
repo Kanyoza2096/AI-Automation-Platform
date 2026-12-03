@@ -361,6 +361,33 @@ class DaytonaRemoteTestProvider:
                 return False
         return _state_value(getattr(sandbox, "state", None)) in {"stopped", "destroyed"}
 
+    def _confirm_sandbox_absent(self, client: Any, sandbox_id: str) -> bool:
+        """Bound the SDK get call because this SDK surface has no timeout parameter."""
+        outcome: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+
+        def lookup() -> None:
+            try:
+                outcome.put(("ok", client.get(sandbox_id)))
+            except Exception as error:
+                outcome.put(("error", error))
+
+        thread = threading.Thread(
+            target=lookup,
+            name="kdo-daytona-cleanup-verification",
+            daemon=True,
+        )
+        thread.start()
+        thread.join(self._delete_timeout_seconds)
+        if thread.is_alive():
+            return False
+        try:
+            kind, value = outcome.get_nowait()
+        except queue.Empty:
+            return False
+        if kind == "error":
+            return _not_found_error(value)
+        return value is None
+
     def _cleanup_sandbox(self, client: Any, sandbox: Any) -> bool:
         sandbox_id = str(getattr(sandbox, "id", "") or "").strip()
         try:
@@ -376,11 +403,7 @@ class DaytonaRemoteTestProvider:
             pass
         if not sandbox_id:
             return False
-        try:
-            remaining = client.get(sandbox_id)
-        except Exception as error:
-            return _not_found_error(error)
-        return remaining is None
+        return self._confirm_sandbox_absent(client, sandbox_id)
 
     def _execute_controlled(
         self,
