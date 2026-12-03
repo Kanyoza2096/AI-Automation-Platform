@@ -15,6 +15,7 @@ from services.kdo_engineering_phase16_13_pipeline import (
     EngineeringPipelineCompositionError,
     make_containerized_dynamic_quality_executor,
 )
+from services.kdo_engineering_phase16_12_container_worker import DockerWorkspaceRunner
 from services.kdo_engineering_worker_bootstrap import (
     ProductionWorkerConfig,
     validate_production_worker_config,
@@ -187,9 +188,20 @@ def build_gateway_worker_dependencies(
     if not callable(pipeline_authorize):
         raise EngineeringWorkerCompositionError("pipeline_authorizer_required")
     workspace_id = config.workspace_id
+    patch_runner = DockerWorkspaceRunner(
+        workspace_root=managed_workspace_root,
+        image=pinned_worker_image,
+        docker_binary=docker_binary,
+        timeout_seconds=min(300, test_timeout_seconds),
+        memory_limit=memory_limit,
+        cpu_limit=cpu_limit,
+        pids_limit=pids_limit,
+    )
     build_executor = make_gateway_build_executor(
-        gateway=gateway, workspace_root=str(managed_workspace_root),
+        gateway=gateway,
+        workspace_root=str(managed_workspace_root),
         authorize=pipeline_authorize,
+        patch_applier=patch_runner.apply_patch,
     )
     registry_factory = make_gateway_quality_registry_factory(
         gateway=gateway, workspace_id=workspace_id,

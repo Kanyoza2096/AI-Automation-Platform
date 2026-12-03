@@ -38,13 +38,19 @@ model-provider integration.
 The gateway-backed builder receives the approved task contract, approved plan,
 and a bounded text-only snapshot of the task worktree. It can propose one
 unified diff. The host rejects unsafe paths and symlink targets, checks the
-task-scoped workspace, and calls the injected host policy callback
-for `build_patch` before applying the patch through the checked Git patch
-primitive. Important: this callback is currently an interface seam, not a
-verified Action Kernel integration. KDO still needs an engineering-specific
-canonical decision/Action Kernel adapter; do not wire a permissive lambda or
-claim this authority path is complete. This is a host filesystem mutation, not a sandbox; it is only valid
-inside the disposable task worktree.
+task-scoped workspace, and obtains the scoped Council/Action Kernel authorization
+for `build_patch` before asking the digest-pinned Docker runner to apply the diff.
+`git apply --check` and `git apply` execute inside the container, not in the
+worker host process. The task worktree is the only writable bind mount; the
+patch input is a short-lived read-only mount; networking is disabled; the root
+filesystem is read-only; capabilities are dropped; and CPU, memory, PID and
+wall-clock limits are bounded. The Docker daemon is queried after exit to
+confirm the container was removed.
+
+The same container patch boundary is used for autonomous QA repair diffs. A
+timeout, cancellation, or transport failure after patch execution starts is
+reported as `outcome_unknown` and bubbles to the claimed-job supervisor, which marks
+the job uncertain without retry. The host does not fall back to local patching.
 
 The dynamic QA registry installs task-aware debugging, backend repair, and
 independent-review adapters from the existing role catalogue. The backend

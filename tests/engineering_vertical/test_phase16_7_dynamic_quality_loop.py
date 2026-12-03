@@ -2,7 +2,7 @@ import pytest
 
 from services.kdo_engineering_agent_registry import AgentRegistry
 from services.kdo_engineering_phase16_7 import (
-    DynamicQualityLoopError, run_dynamic_quality_loop,
+    DynamicQualityExecutionUnknown, DynamicQualityLoopError, run_dynamic_quality_loop,
 )
 
 
@@ -196,3 +196,29 @@ def test_dynamic_quality_loop_does_not_apply_patch_if_cancelled_during_repair():
     )
     assert result.status == "cancelled"
     assert patches == []
+
+
+
+def test_quality_loop_propagates_uncertain_patch_outcome_without_retry_or_retest():
+    test_calls = []
+    patch_calls = []
+
+    with pytest.raises(DynamicQualityExecutionUnknown, match="outcome_unknown"):
+        run_dynamic_quality_loop(
+            task=_task(),
+            registry=_registry(),
+            test_runner=lambda iteration: test_calls.append(iteration) or {
+                "status": "failed", "exit_code": 1, "authoritative": True,
+            },
+            apply_patch=lambda patch: patch_calls.append(patch) or {
+                "status": "outcome_unknown",
+                "authoritative": False,
+                "workspace_mutation": "unknown",
+            },
+            authorize=_auth,
+            repair_capabilities={"backend"},
+            max_repair_attempts=3,
+        )
+
+    assert test_calls == [0]
+    assert len(patch_calls) == 1
