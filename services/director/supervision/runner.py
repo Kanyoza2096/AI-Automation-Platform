@@ -1,9 +1,10 @@
-"""Explicitly invoked, bounded Persistent Director observation-cycle runner.
+"""Bounded, advisory-only Persistent Director observation-cycle runner.
 
-This module is a callable orchestration seam only. It creates no task, worker,
-scheduler, event subscription, mission admission or execution path. A future
-caller may invoke it from the existing Director/OODA lifecycle behind an
-independent feature gate once its acceptance requirements are met.
+The platform-scoped runner is invoked once from the existing Director main
+loop behind a default-off feature flag. It creates no task, worker, scheduler,
+event subscription, workspace enumeration, mission admission or execution
+path. Workspace-scoped adapters remain callable but are not scheduled by the
+current platform-only loop integration.
 """
 from __future__ import annotations
 
