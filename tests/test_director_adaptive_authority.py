@@ -1,0 +1,172 @@
+"""Adaptive authority promotion, demotion and trace evidence."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from services.director.cognition import (
+    AUTHORITY_VERSION,
+    AuthorityGovernor,
+    CalibrationReport,
+    DecisionTrace,
+    DirectorCognitionEngine,
+)
+from services.director.models import Authority, Risk, Sector, Status, Task
+
+
+def _ready_calibration(samples: int = 60) -> CalibrationReport:
+    return CalibrationReport(
+        sample_count=samples,
+        brier_score=0.08,
+        expected_calibration_error=0.05,
+        readiness="ready",
+    )
+
+
+def _task(task_id: str) -> Task:
+    return Task(
+        id=task_id,
+        sector=Sector.CONTENT,
+        description=f"Task {task_id}",
+        capability="review_content_quality",
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+        status=Status.PLANNED,
+        confidence=0.9,
+        impact_score=95.0,
+        mission_priority=95.0,
+        sources=["content-engine"],
+    )
+
+
+def _ready_engine(*, promotion_cycles: int = 1) -> DirectorCognitionEngine:
+    engine = DirectorCognitionEngine(mode="adaptive")
+    engine.authority_governor = AuthorityGovernor(
+        required_promotion_cycles=promotion_cycles,
+    )
+    for index in range(60):
+        engine.calibrator.record(0.8, success=index % 5 != 0)
+    return engine
+
+
+def test_adaptive_authority_promotes_after_ready_cycle():
+    governor = AuthorityGovernor()
+    decision = governor.decide("adaptive", _ready_calibration())
+
+    assert decision.version == AUTHORITY_VERSION
+    assert decision.authoritative is True
+    assert decision.effective_mode == "enforce"
+    assert decision.promotion_streak == 1
+    assert decision.demotion_reason is None
+    assert decision.operator_override is False
+
+
+def test_adaptive_authority_requires_consecutive_ready_cycles():
+    governor = AuthorityGovernor(required_promotion_cycles=2)
+    calibration = _ready_calibration()
+
+    first = governor.decide("adaptive", calibration)
+    second = governor.decide("adaptive", calibration)
+
+    assert first.authoritative is False
+    assert first.demotion_reason == "promotion_hysteresis"
+    assert first.promotion_streak == 1
+    assert second.authoritative is True
+    assert second.promotion_streak == 2
+
+
+def test_adaptive_authority_demotes_on_low_prior_decision_confidence():
+    governor = AuthorityGovernor(min_decision_confidence=0.50)
+    decision = governor.decide(
+        "adaptive",
+        _ready_calibration(),
+        prior_meta=SimpleNamespace(decision_confidence=0.20),
+    )
+
+    assert decision.authoritative is False
+    assert decision.effective_mode == "advise"
+    assert decision.demotion_reason == "prior_decision_confidence_below_floor"
+    assert decision.promotion_streak == 0
+
+
+def test_adaptive_authority_demotes_on_high_forecast_risk():
+    governor = AuthorityGovernor(max_forecast_risk=0.80)
+    decision = governor.decide(
+        "adaptive",
+        _ready_calibration(),
+        forecast=SimpleNamespace(health_risk=0.95),
+    )
+
+    assert decision.authoritative is False
+    assert decision.demotion_reason == "forecast_risk_above_ceiling"
+
+
+def test_enforce_mode_is_an_unconditional_operator_ceiling():
+    governor = AuthorityGovernor()
+    decision = governor.decide(
+        "enforce",
+        CalibrationReport(
+            sample_count=0,
+            brier_score=None,
+            expected_calibration_error=None,
+            readiness="insufficient_data",
+        ),
+        prior_meta=SimpleNamespace(decision_confidence=0.0),
+        forecast=SimpleNamespace(health_risk=1.0),
+    )
+
+    assert decision.authoritative is True
+    assert decision.effective_mode == "enforce"
+    assert decision.operator_override is True
+    assert decision.demotion_reason is None
+
+
+def test_shadow_and_off_modes_remain_non_authoritative():
+    governor = AuthorityGovernor()
+
+    shadow = governor.decide("shadow", _ready_calibration())
+    off = governor.decide("off", _ready_calibration())
+
+    assert shadow.authoritative is False
+    assert shadow.effective_mode == "advise"
+    assert shadow.demotion_reason == "operator_shadow"
+    assert off.authoritative is False
+    assert off.effective_mode == "observe"
+    assert off.demotion_reason == "control_plane_off"
+
+
+def test_adaptive_authority_demotes_after_low_quality_prior_cycle():
+    engine = _ready_engine()
+    first = engine.build_cycle(
+        tasks=[_task("first")],
+        observations={},
+        health={"score": 100.0, "status": "nominal"},
+    )
+    assert first.authoritative is True
+
+    engine.last_meta = SimpleNamespace(decision_confidence=0.10)
+    second = engine.build_cycle(
+        tasks=[_task("second")],
+        observations={},
+        health={"score": 100.0, "status": "nominal"},
+    )
+
+    assert second.authoritative is False
+    assert second.authority.demotion_reason == "prior_decision_confidence_below_floor"
+    assert second.trace.authority["demotion_reason"] == "prior_decision_confidence_below_floor"
+
+
+def test_authority_decision_is_persisted_and_exposed_in_summary():
+    engine = _ready_engine()
+    cycle = engine.build_cycle(
+        tasks=[_task("persisted-authority")],
+        observations={},
+        health={"score": 100.0, "status": "nominal"},
+    )
+
+    assert cycle.authority is not None
+    assert cycle.authority.authoritative is True
+    restored = DecisionTrace.from_dict(cycle.trace.to_dict())
+    assert restored.authority == cycle.trace.authority
+    assert restored.authority["version"] == AUTHORITY_VERSION
+    assert engine.summary()["authority"]["effective_mode"] == "enforce"

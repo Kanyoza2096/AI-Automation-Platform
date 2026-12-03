@@ -3041,6 +3041,7 @@ class Director:
         _publish_event("director_cognition_cycle", {
             "mode": cycle.mode,
             "authoritative": cycle.authoritative,
+            "authority": cycle.authority.to_dict() if cycle.authority else {},
             "world_model": cycle.world_model.to_dict(),
             "calibration": cycle.calibration.to_dict(),
             "goal_gap_count": len(cycle.goal_gaps),

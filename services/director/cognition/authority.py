@@ -1,0 +1,248 @@
+"""Bounded adaptive authority for the Director cognition control plane.
+
+The governor converts calibration and recent decision-quality evidence into an
+explicit authority decision. It never executes capabilities. Operator modes
+remain the ceiling: ``enforce`` is unconditional, while ``adaptive`` can only
+promote when calibration is ready and prior decision quality is acceptable.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Any, Dict, Optional
+
+from .calibration import CalibrationReport
+from .forecast import ForecastReport
+from .meta import DecisionQualityReport
+
+AUTHORITY_VERSION = "director-authority-v1.0"
+AUTHORITY_MODES = {"off", "shadow", "enforce", "adaptive"}
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(low, min(high, value))
+
+
+def _env_float(name: str, default: float, low: float, high: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(low, min(high, value))
+
+
+@dataclass(frozen=True)
+class AuthorityDecision:
+    configured_mode: str
+    effective_mode: str
+    authoritative: bool
+    calibration_readiness: str
+    calibration_samples: int
+    expected_calibration_error: Optional[float]
+    prior_decision_confidence: Optional[float]
+    forecast_risk: float
+    promotion_streak: int
+    required_promotion_cycles: int
+    demotion_reason: Optional[str]
+    operator_override: bool
+    rationale: str
+    version: str = AUTHORITY_VERSION
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "version": self.version,
+            "configured_mode": self.configured_mode,
+            "effective_mode": self.effective_mode,
+            "authoritative": bool(self.authoritative),
+            "calibration_readiness": self.calibration_readiness,
+            "calibration_samples": int(self.calibration_samples),
+            "expected_calibration_error": (
+                round(float(self.expected_calibration_error), 6)
+                if self.expected_calibration_error is not None else None
+            ),
+            "prior_decision_confidence": (
+                round(float(self.prior_decision_confidence), 6)
+                if self.prior_decision_confidence is not None else None
+            ),
+            "forecast_risk": round(float(self.forecast_risk), 6),
+            "promotion_streak": int(self.promotion_streak),
+            "required_promotion_cycles": int(self.required_promotion_cycles),
+            "demotion_reason": self.demotion_reason,
+            "operator_override": bool(self.operator_override),
+            "rationale": self.rationale,
+        }
+
+
+class AuthorityGovernor:
+    """Promote or demote utility authority from bounded, inspectable evidence."""
+
+    def __init__(
+        self,
+        *,
+        required_promotion_cycles: Optional[int] = None,
+        min_decision_confidence: Optional[float] = None,
+        max_forecast_risk: Optional[float] = None,
+    ) -> None:
+        self.required_promotion_cycles = (
+            max(1, int(required_promotion_cycles))
+            if required_promotion_cycles is not None
+            else _env_int("KDO_DIRECTOR_ADAPTIVE_PROMOTION_CYCLES", 1, 1, 20)
+        )
+        self.min_decision_confidence = (
+            max(0.0, min(1.0, float(min_decision_confidence)))
+            if min_decision_confidence is not None
+            else _env_float("KDO_DIRECTOR_ADAPTIVE_MIN_DECISION_CONFIDENCE", 0.35, 0.0, 1.0)
+        )
+        self.max_forecast_risk = (
+            max(0.0, min(1.0, float(max_forecast_risk)))
+            if max_forecast_risk is not None
+            else _env_float("KDO_DIRECTOR_ADAPTIVE_MAX_FORECAST_RISK", 0.80, 0.0, 1.0)
+        )
+        self._ready_streak = 0
+
+    def reset(self) -> None:
+        self._ready_streak = 0
+
+    @staticmethod
+    def _normalize_mode(mode: str) -> str:
+        normalized = str(mode or "shadow").strip().lower()
+        return normalized if normalized in AUTHORITY_MODES else "shadow"
+
+    def decide(
+        self,
+        configured_mode: str,
+        calibration: CalibrationReport,
+        *,
+        prior_meta: Optional[DecisionQualityReport] = None,
+        forecast: Optional[ForecastReport] = None,
+    ) -> AuthorityDecision:
+        mode = self._normalize_mode(configured_mode)
+        readiness = str(calibration.readiness)
+        samples = int(calibration.sample_count)
+        ece = calibration.expected_calibration_error
+        prior_confidence = (
+            float(prior_meta.decision_confidence) if prior_meta is not None else None
+        )
+        forecast_risk = float(forecast.health_risk) if forecast is not None else 0.0
+
+        def decision(
+            *,
+            effective_mode: str,
+            authoritative: bool,
+            reason: Optional[str],
+            rationale: str,
+            operator_override: bool = False,
+        ) -> AuthorityDecision:
+            return AuthorityDecision(
+                configured_mode=mode,
+                effective_mode=effective_mode,
+                authoritative=authoritative,
+                calibration_readiness=readiness,
+                calibration_samples=samples,
+                expected_calibration_error=ece,
+                prior_decision_confidence=prior_confidence,
+                forecast_risk=forecast_risk,
+                promotion_streak=self._ready_streak,
+                required_promotion_cycles=self.required_promotion_cycles,
+                demotion_reason=reason,
+                operator_override=operator_override,
+                rationale=rationale,
+            )
+
+        if mode == "off":
+            self._ready_streak = 0
+            return decision(
+                effective_mode="observe",
+                authoritative=False,
+                reason="control_plane_off",
+                rationale="Cognition is observing only; utility ranking is not applied.",
+            )
+        if mode == "shadow":
+            self._ready_streak = 0
+            return decision(
+                effective_mode="advise",
+                authoritative=False,
+                reason="operator_shadow",
+                rationale="Operator selected shadow mode; utility ranking remains advisory.",
+            )
+        if mode == "enforce":
+            self._ready_streak = 0
+            return decision(
+                effective_mode="enforce",
+                authoritative=True,
+                reason=None,
+                rationale="Operator explicitly enforced utility authority.",
+                operator_override=True,
+            )
+
+        if readiness != "ready":
+            self._ready_streak = 0
+            return decision(
+                effective_mode="advise",
+                authoritative=False,
+                reason=f"calibration_{readiness}",
+                rationale=(
+                    f"Calibration is {readiness} with {samples} verified samples; "
+                    "adaptive authority remains advisory."
+                ),
+            )
+        if (
+            prior_confidence is not None
+            and prior_confidence < self.min_decision_confidence
+        ):
+            self._ready_streak = 0
+            return decision(
+                effective_mode="advise",
+                authoritative=False,
+                reason="prior_decision_confidence_below_floor",
+                rationale=(
+                    f"Prior decision confidence {prior_confidence:.3f} is below the "
+                    f"adaptive floor {self.min_decision_confidence:.3f}; demoting to advisory."
+                ),
+            )
+        if forecast_risk > self.max_forecast_risk:
+            self._ready_streak = 0
+            return decision(
+                effective_mode="advise",
+                authoritative=False,
+                reason="forecast_risk_above_ceiling",
+                rationale=(
+                    f"Forecast health risk {forecast_risk:.3f} exceeds the adaptive "
+                    f"ceiling {self.max_forecast_risk:.3f}; demoting to advisory."
+                ),
+            )
+
+        self._ready_streak += 1
+        if self._ready_streak < self.required_promotion_cycles:
+            return decision(
+                effective_mode="advise",
+                authoritative=False,
+                reason="promotion_hysteresis",
+                rationale=(
+                    f"Calibration is ready, but promotion requires "
+                    f"{self.required_promotion_cycles} consecutive ready cycles "
+                    f"({self._ready_streak} observed)."
+                ),
+            )
+        return decision(
+            effective_mode="enforce",
+            authoritative=True,
+            reason=None,
+            rationale=(
+                f"Adaptive authority promoted after {self._ready_streak} ready "
+                f"cycle(s) with {samples} verified calibration samples."
+            ),
+        )
+
+
+__all__ = [
+    "AUTHORITY_VERSION",
+    "AUTHORITY_MODES",
+    "AuthorityDecision",
+    "AuthorityGovernor",
+]

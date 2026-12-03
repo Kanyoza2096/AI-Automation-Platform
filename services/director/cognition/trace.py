@@ -207,6 +207,7 @@ class DecisionTrace:
     authoritative: bool = False
     admitted_task_ids: Tuple[str, ...] = ()
     suppressed_task_ids: Tuple[str, ...] = ()
+    authority: Dict[str, Any] = field(default_factory=dict)
     world_model: Dict[str, Any] = field(default_factory=dict)
     calibration: Dict[str, Any] = field(default_factory=dict)
     goal_gaps: Tuple[Dict[str, Any], ...] = ()
@@ -247,6 +248,7 @@ class DecisionTrace:
             "chosen_candidate_ids": list(self.chosen_candidate_ids),
             "admitted_task_ids": list(self.admitted_task_ids),
             "suppressed_task_ids": list(self.suppressed_task_ids),
+            "authority": dict(self.authority),
             "no_op_recommended": bool(self.no_op_recommended),
             "human_review_required": bool(self.human_review_required),
             "advisory_order_changed": bool(self.advisory_order_changed),
@@ -295,6 +297,7 @@ class DecisionTrace:
             authoritative=bool(raw.get("authoritative")),
             admitted_task_ids=tuple(str(item) for item in (raw.get("admitted_task_ids") or [])),
             suppressed_task_ids=tuple(str(item) for item in (raw.get("suppressed_task_ids") or [])),
+            authority=dict(raw.get("authority") or {}),
             world_model=dict(raw.get("world_model") or {}),
             calibration=dict(raw.get("calibration") or {}),
             goal_gaps=tuple(
@@ -336,6 +339,7 @@ class DecisionTrace:
             "policy_version": self.policy_version,
             "mode": self.mode,
             "authoritative": bool(self.authoritative),
+            "authority": dict(self.authority),
             "candidate_count": self.candidate_count,
             "chosen_count": self.chosen_count,
             "returned_task_count": len(self.returned_task_ids),

@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Sequence, Tuple
 
 from ..models import Authority, Observation, Risk, Status, Task
+from .authority import AUTHORITY_VERSION, AuthorityDecision, AuthorityGovernor
 from .calibration import (
     CALIBRATION_VERSION,
     CalibrationReport,
@@ -82,6 +83,7 @@ class CognitionCycle:
     authoritative: bool
     admitted_task_ids: Tuple[str, ...]
     suppressed_task_ids: Tuple[str, ...]
+    authority: Optional[AuthorityDecision] = None
     forecast: Optional[ForecastReport] = None
     attribution: Optional[AttributionReport] = None
     plan: Optional[PlanReport] = None
@@ -101,6 +103,7 @@ class CognitionCycle:
             "authoritative": bool(self.authoritative),
             "admitted_task_ids": list(self.admitted_task_ids),
             "suppressed_task_ids": list(self.suppressed_task_ids),
+            "authority": self.authority.to_dict() if self.authority else {},
             "forecast": self.forecast.to_dict() if self.forecast else {},
             "attribution": self.attribution.to_dict() if self.attribution else {},
             "plan": self.plan.to_dict() if self.plan else {},
@@ -122,6 +125,7 @@ class CognitionCycle:
             "authoritative": bool(self.authoritative),
             "admitted_task_ids": list(self.admitted_task_ids),
             "suppressed_task_ids": list(self.suppressed_task_ids),
+            "authority": self.authority.to_dict() if self.authority else {},
             "forecast": self.forecast.to_dict() if self.forecast else {},
             "attribution": self.attribution.to_dict() if self.attribution else {},
             "plan": self.plan.to_dict() if self.plan else {},
@@ -150,6 +154,7 @@ class DirectorCognitionEngine:
         self.scoped_calibrator = ScopedConfidenceCalibrator(self.calibrator)
         self.utility_model = utility_model or UtilityModel()
         self.weight_learner = UtilityWeightLearner(self.utility_model.weights)
+        self.authority_governor = AuthorityGovernor()
         self.goal_detector = goal_detector or GoalGapDetector()
         self.attributor = OutcomeAttributor()
         self.forecaster = ForecastModel()
@@ -173,6 +178,7 @@ class DirectorCognitionEngine:
 
     def set_mode(self, mode: str) -> str:
         self.mode = self._normalize_mode(mode)
+        self.authority_governor.reset()
         return self.mode
 
     def build_world_model(
@@ -208,13 +214,6 @@ class DirectorCognitionEngine:
             forecast_model=forecast_model or self.forecaster,
             forecast_horizon=forecast_horizon,
         )
-
-    def _is_authoritative(self, calibration: CalibrationReport) -> bool:
-        if self.mode in {"off", "shadow"}:
-            return False
-        if self.mode == "enforce":
-            return True
-        return calibration.readiness == "ready"
 
     def build_trace(
         self,
@@ -278,7 +277,13 @@ class DirectorCognitionEngine:
         self.last_attribution = attribution
         learned_weights = self.weight_learner.snapshot()
         cycle_utility_model = UtilityModel(self.weight_learner.weights())
-        authoritative = self._is_authoritative(calibration)
+        authority = self.authority_governor.decide(
+            self.mode,
+            calibration,
+            prior_meta=self.last_meta,
+            forecast=forecast,
+        )
+        authoritative = authority.authoritative
         priority_fn = base_priority_fn or self._default_priority
         gap_map = {gap.goal_id: gap for gap in gaps}
         task_map = dict(task_universe or {})
@@ -450,6 +455,7 @@ class DirectorCognitionEngine:
                 candidate.task_id for candidate in actionable if candidate.task_id is not None
             ),
             suppressed_task_ids=tuple(suppressed_ids),
+            authority=authority.to_dict(),
             world_model=world.to_dict(),
             calibration=calibration.to_dict(),
             goal_gaps=tuple(gap.to_dict() for gap in gaps),
@@ -477,6 +483,7 @@ class DirectorCognitionEngine:
             authoritative=authoritative,
             admitted_task_ids=trace.admitted_task_ids,
             suppressed_task_ids=trace.suppressed_task_ids,
+            authority=authority,
             forecast=forecast,
             attribution=attribution,
             plan=plan_report,
@@ -974,6 +981,7 @@ class DirectorCognitionEngine:
         self.scoped_calibrator.reset()
         self.weight_learner.reset()
         self.forecaster.reset()
+        self.authority_governor.reset()
         self._calibrated_task_ids.clear()
         loaded = self.memory.load_records(records)
         calibrated = self.scoped_calibrator.rebuild_from_records(records)
@@ -990,6 +998,7 @@ class DirectorCognitionEngine:
             return {
                 "mode": self.mode,
                 "authoritative": False,
+                "authority": {},
                 "world_model": None,
                 "calibration": self.calibrator.evaluate().to_dict(),
                 "scoped_calibration": self.scoped_calibrator.summary(),
@@ -1018,6 +1027,9 @@ def _signal_counts(engine_signals: Any) -> Tuple[int, int]:
 
 __all__ = [
     "COGNITION_POLICY_VERSION",
+    "AUTHORITY_VERSION",
+    "AuthorityDecision",
+    "AuthorityGovernor",
     "CognitionCycle",
     "DirectorCognitionEngine",
 ]
