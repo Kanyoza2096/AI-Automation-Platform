@@ -1,0 +1,371 @@
+"""Disposable-PostgreSQL acceptance tests for migration 197.
+
+These tests are intentionally skipped unless DIRECTOR_SUPERVISOR_TEST_DATABASE_URL
+points to an isolated test database. CI supplies an ephemeral PostgreSQL service;
+they must never point at the live KDO Supabase project.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import uuid
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+
+ROOT = Path(__file__).resolve().parents[2]
+MIGRATION = ROOT / "migrations" / "197_director_persistent_supervisor_state.sql"
+
+
+@pytest.fixture(scope="session")
+def supervisor_pg_dsn():
+    dsn = os.getenv("DIRECTOR_SUPERVISOR_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("isolated_supervisor_postgres_not_configured")
+
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        for role in ("anon", "authenticated"):
+            exists = conn.execute(
+                "SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)
+            ).fetchone()
+            if not exists:
+                conn.execute(f"CREATE ROLE {role} NOLOGIN")
+        exists = conn.execute(
+            "SELECT 1 FROM pg_roles WHERE rolname = 'service_role'"
+        ).fetchone()
+        if not exists:
+            conn.execute("CREATE ROLE service_role NOLOGIN BYPASSRLS")
+        else:
+            conn.execute("ALTER ROLE service_role BYPASSRLS")
+
+        # The database is an ephemeral PostgreSQL service owned by the CI job.
+        # Applying the migration here tests real DDL/RPC behavior, not SQL text.
+        conn.execute(MIGRATION.read_text(encoding="utf-8"))
+
+    return dsn
+
+
+def _reserve(
+    conn,
+    *,
+    supervisor_id: str,
+    scope_type: str,
+    scope_id: str,
+    workspace_id: str | None,
+    expected_version: int,
+    cycle_id: str,
+    idempotency_key: str,
+    fingerprint: str,
+):
+    return conn.execute(
+        """
+        SELECT public.reserve_director_supervisor_cycle(
+            %s, %s, %s, %s, %s, %s, %s, %s, %s
+        )
+        """,
+        (
+            supervisor_id, scope_type, scope_id, workspace_id, "test-policy/v1",
+            expected_version, cycle_id, idempotency_key, fingerprint,
+        ),
+    ).fetchone()[0]
+
+
+def _digest(receipt_ids: list[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(receipt_ids)).encode("utf-8")).hexdigest()
+
+
+def _receipt(
+    receipt_id: str,
+    *,
+    source_scope_type: str = "platform",
+    source_scope_id: str = "platform",
+    source_workspace_id: str | None = None,
+) -> dict:
+    return {
+        "receipt_id": receipt_id,
+        "source_scope_type": source_scope_type,
+        "source_scope_id": source_scope_id,
+        "source_workspace_id": source_workspace_id,
+        "producer_id": "test-platform-reader",
+        "contract_name": "platform.snapshot/v1",
+        "source_version": "revision:1",
+        "observed_at": "2026-12-03T00:00:00+00:00",
+        "disposition": "accepted",
+        "evidence_ref": f"test-evidence:{receipt_id}",
+        "correlation_id": f"test-correlation:{receipt_id}",
+        "metadata": {},
+    }
+
+
+def _commit(
+    conn,
+    *,
+    supervisor_id: str,
+    scope_type: str,
+    scope_id: str,
+    cycle_id: str,
+    expected_version: int,
+    checkpoint_id: str,
+    assessment_id: str,
+    receipts: list[dict],
+    receipt_ids: list[str],
+):
+    return conn.execute(
+        """
+        SELECT public.commit_director_supervisor_cycle(
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+        )
+        """,
+        (
+            supervisor_id, scope_type, scope_id, cycle_id, expected_version,
+            checkpoint_id, assessment_id, "complete", _digest(receipt_ids),
+            Jsonb(receipts), Jsonb(receipt_ids),
+            Jsonb({"reason_codes": [], "unknowns": [], "authority": "untrusted"}),
+            Jsonb({"platform_state": "revision:1"}),
+        ),
+    ).fetchone()[0]
+
+
+def test_reservation_idempotency_cas_and_running_fence(supervisor_pg_dsn):
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    cycle_id = f"cycle-{uuid.uuid4().hex}"
+    fingerprint = "a" * 64
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        first = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=0,
+            cycle_id=cycle_id, idempotency_key="same-key", fingerprint=fingerprint,
+        )
+        conn.commit()
+        assert first == {
+            "replayed": False, "cycle_id": cycle_id, "status": "running", "version": 1
+        }
+
+        replay = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=0,
+            cycle_id=f"{cycle_id}-replay", idempotency_key="same-key",
+            fingerprint=fingerprint,
+        )
+        conn.commit()
+        assert replay["replayed"] is True
+        assert replay["cycle_id"] == cycle_id
+
+        with pytest.raises(psycopg.Error, match="director_supervisor_cycle_idempotency_conflict"):
+            _reserve(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", workspace_id="ws-a", expected_version=0,
+                cycle_id=f"{cycle_id}-conflict", idempotency_key="same-key",
+                fingerprint="b" * 64,
+            )
+        conn.rollback()
+
+        stale = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=0,
+            cycle_id=f"{cycle_id}-stale", idempotency_key="new-key",
+            fingerprint="c" * 64,
+        )
+        conn.commit()
+        assert stale["conflict"] is True
+        assert stale["actual_version"] == 1
+
+        concurrent = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=1,
+            cycle_id=f"{cycle_id}-second", idempotency_key="second-key",
+            fingerprint="d" * 64,
+        )
+        conn.commit()
+        assert concurrent == {
+            "conflict": True, "reason": "supervisor_cycle_already_running"
+        }
+
+
+def test_commit_is_atomic_replayable_and_unknown_blocks_new_cycles(supervisor_pg_dsn):
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    first_cycle = f"cycle-{uuid.uuid4().hex}"
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        reserved = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=0,
+            cycle_id=first_cycle, idempotency_key="cycle-one", fingerprint="a" * 64,
+        )
+        conn.commit()
+        assert reserved["version"] == 1
+
+        first_receipt = _receipt("receipt-one")
+        committed = _commit(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", cycle_id=first_cycle, expected_version=1,
+            checkpoint_id=f"checkpoint:{first_cycle}",
+            assessment_id=f"assessment:{first_cycle}",
+            receipts=[first_receipt], receipt_ids=["receipt-one"],
+        )
+        conn.commit()
+        assert committed["committed"] is True
+        assert committed["version"] == 2
+
+        replay = _commit(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", cycle_id=first_cycle, expected_version=1,
+            checkpoint_id=f"checkpoint:{first_cycle}",
+            assessment_id=f"assessment:{first_cycle}",
+            receipts=[first_receipt], receipt_ids=["receipt-one"],
+        )
+        conn.commit()
+        assert replay["replayed"] is True
+
+        authority = conn.execute(
+            """
+            SELECT assessment_payload->>'authority',
+                   assessment_payload->>'grants_execution_authority'
+              FROM public.director_supervisor_assessments
+             WHERE cycle_id = %s
+            """,
+            (first_cycle,),
+        ).fetchone()
+        assert authority == ("advisory", "false")
+
+        second_cycle = f"cycle-{uuid.uuid4().hex}"
+        second_reservation = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=2,
+            cycle_id=second_cycle, idempotency_key="cycle-two", fingerprint="e" * 64,
+        )
+        conn.commit()
+        assert second_reservation["version"] == 3
+
+        bad_receipt = _receipt("receipt-rolled-back")
+        with pytest.raises(psycopg.Error, match="director_supervisor_checkpoint_receipt_set_mismatch"):
+            _commit(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", cycle_id=second_cycle, expected_version=3,
+                checkpoint_id=f"checkpoint:{second_cycle}",
+                assessment_id=f"assessment:{second_cycle}",
+                receipts=[bad_receipt], receipt_ids=["receipt-not-present"],
+            )
+        conn.rollback()
+
+        persisted = conn.execute(
+            """
+            SELECT s.version, s.status, c.status,
+                   (SELECT count(*) FROM public.director_supervisor_observation_receipts r
+                     WHERE r.cycle_id = c.cycle_id),
+                   (SELECT count(*) FROM public.director_supervisor_checkpoints p
+                     WHERE p.cycle_id = c.cycle_id),
+                   (SELECT count(*) FROM public.director_supervisor_assessments a
+                     WHERE a.cycle_id = c.cycle_id)
+              FROM public.director_supervisors s
+              JOIN public.director_supervisor_cycles c
+                ON c.cycle_id = s.last_cycle_id
+             WHERE s.supervisor_id = %s AND s.scope_type = 'workspace' AND s.scope_id = 'ws-a'
+            """,
+            (supervisor_id,),
+        ).fetchone()
+        assert persisted == (3, "running", "running", 0, 0, 0)
+
+        unknown = conn.execute(
+            """
+            SELECT public.mark_director_supervisor_cycle_unknown(
+                %s, 'workspace', 'ws-a', %s, 3, 'test_interruption'
+            )
+            """,
+            (supervisor_id, second_cycle),
+        ).fetchone()[0]
+        conn.commit()
+        assert unknown["status"] == "outcome_unknown"
+        assert unknown["version"] == 4
+
+        unknown_replay = conn.execute(
+            """
+            SELECT public.mark_director_supervisor_cycle_unknown(
+                %s, 'workspace', 'ws-a', %s, 3, 'test_interruption'
+            )
+            """,
+            (supervisor_id, second_cycle),
+        ).fetchone()[0]
+        conn.commit()
+        assert unknown_replay["replayed"] is True
+
+        blocked = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=4,
+            cycle_id=f"{second_cycle}-blocked", idempotency_key="cycle-three",
+            fingerprint="f" * 64,
+        )
+        conn.commit()
+        assert blocked["conflict"] is True
+        assert blocked["reason"] == "supervisor_outcome_unknown_requires_reconciliation"
+
+
+def test_cross_workspace_source_receipt_is_rejected_by_database(supervisor_pg_dsn):
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    cycle_id = f"cycle-{uuid.uuid4().hex}"
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-a", workspace_id="ws-a", expected_version=0,
+            cycle_id=cycle_id, idempotency_key="cycle-one", fingerprint="a" * 64,
+        )
+        conn.commit()
+
+        foreign_receipt = _receipt(
+            "receipt-from-ws-b", source_scope_type="workspace",
+            source_scope_id="ws-b", source_workspace_id="ws-b",
+        )
+        with pytest.raises(psycopg.errors.CheckViolation, match="director_supervisor_receipts_source_access_scope"):
+            _commit(
+                conn, supervisor_id=supervisor_id, scope_type="workspace",
+                scope_id="ws-a", cycle_id=cycle_id, expected_version=1,
+                checkpoint_id=f"checkpoint:{cycle_id}",
+                assessment_id=f"assessment:{cycle_id}",
+                receipts=[foreign_receipt], receipt_ids=["receipt-from-ws-b"],
+            )
+        conn.rollback()
+
+        counts = conn.execute(
+            """
+            SELECT
+              (SELECT count(*) FROM public.director_supervisor_observation_receipts WHERE cycle_id = %s),
+              (SELECT count(*) FROM public.director_supervisor_checkpoints WHERE cycle_id = %s),
+              (SELECT count(*) FROM public.director_supervisor_assessments WHERE cycle_id = %s)
+            """,
+            (cycle_id, cycle_id, cycle_id),
+        ).fetchone()
+        assert counts == (0, 0, 0)
+
+
+def test_table_and_rpc_privileges_are_least_privilege(supervisor_pg_dsn):
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        functions = (
+            "public.reserve_director_supervisor_cycle(text,text,text,text,text,bigint,text,text,text)",
+            "public.commit_director_supervisor_cycle(text,text,text,text,bigint,text,text,text,text,jsonb,jsonb,jsonb,jsonb)",
+            "public.mark_director_supervisor_cycle_unknown(text,text,text,text,bigint,text)",
+        )
+        for signature in functions:
+            assert conn.execute(
+                "SELECT has_function_privilege('service_role', %s, 'EXECUTE')",
+                (signature,),
+            ).fetchone()[0] is True
+            for role in ("anon", "authenticated"):
+                assert conn.execute(
+                    "SELECT has_function_privilege(%s, %s, 'EXECUTE')",
+                    (role, signature),
+                ).fetchone()[0] is False
+
+        assert conn.execute(
+            "SELECT has_table_privilege('service_role', 'public.director_supervisors', 'SELECT')"
+        ).fetchone()[0] is True
+        assert conn.execute(
+            "SELECT has_table_privilege('service_role', 'public.director_supervisors', 'INSERT')"
+        ).fetchone()[0] is False
+        assert conn.execute(
+            "SELECT has_table_privilege('anon', 'public.director_supervisors', 'SELECT')"
+        ).fetchone()[0] is False
