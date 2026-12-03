@@ -460,33 +460,34 @@ Shutdown must stop accepting new cycles, allow the current database transaction 
 
 Add read-only endpoints to the existing authenticated Director API only after persistence contracts and scope checks are implemented. Workspace requests derive scope from trusted request context; platform reads require existing platform-operator authorization. Return aggregate version, checkpoint reference, last cycle status, source freshness/completeness, unknowns/disagreements and recommendation references. An unavailable or failed read must return an explicit unavailable/error response, never an empty healthy state.
 
+
 ### 16.6 Current implementation increment
 
-The current PR adds only immutable typed contracts and pure tests. It does not attach a coordinator to `Director._main_loop()`, register a service, add API routes, or enable a runtime flag. Those are deliberately deferred until the schema/RPC migration, adversarial scope/CAS tests, P0/P1/P4/P6 gates and specialist review are accepted.
+The implementation branch now contains the immutable contracts, transactional persistence boundary, evidence pagination, read-only API projection and an explicitly operator-attested unknown-cycle close path. It still does not attach a coordinator to `Director._main_loop()`, register a background service, or enable a runtime flag. These remain deferred until the P0/P1/P4/P6 gates, target-database migration review, restart/multi-instance tests and architecture review are accepted.
 
 
 ## 17. Transactional persistence implementation increment (migration 197 draft)
 
-The branch now contains a first persistence implementation, still unmerged and unapplied:
+The branch contains a durable implementation foundation, still unmerged and unapplied:
 
 - `migrations/197_director_persistent_supervisor_state.sql` defines six private relations: supervisor aggregate, cycles, append-only transition facts, source-scoped observation receipts, checkpoints and advisory assessments.
 - `reserve_director_supervisor_cycle` serializes reservation with a row lock, checks aggregate version (CAS), enforces idempotency fingerprint consistency, and records initial lifecycle facts in the same transaction.
 - `commit_director_supervisor_cycle` inserts the bounded receipt set, rejects duplicate receipt IDs, verifies the exact receipt ID set, recomputes SHA-256 in PostgreSQL using pgcrypto over C-collated sorted IDs, creates checkpoint and assessment, commits cycle transition, and advances aggregate version atomically.
-- `mark_director_supervisor_cycle_unknown` records interruption as unknown and advances the aggregate; a later reservation is held until an explicit reconciliation path exists.
-- Aggregate last-cycle and latest-checkpoint pointers use composite foreign keys that bind each reference to the same supervisor/scope partition. All six tables have RLS enabled, no browser-role access, and no direct service-role table mutation grants. Three fixed-search-path SECURITY DEFINER RPCs are executable only by service_role. Their privilege and ownership behavior still requires database-level verification before applying.
-- `services/director/supervision/store.py` invokes only those RPCs for writes and offers exact-scope reads. A failed read raises; an uninitialized aggregate returns `None`, not a fabricated healthy state.
+- `mark_director_supervisor_cycle_unknown` records interruption as unknown and advances the aggregate; a later reservation is held until an operator reconciliation decision is recorded.
+- `reconcile_director_supervisor_unknown_cycle` closes only a current `outcome_unknown` cycle as `failed`, records a trusted operator actor, reason and 1–20 unique evidence references, enforces aggregate-version CAS and same-key idempotency, and refuses partial commit artifacts. It does not replay providers or mark a cycle committed.
+- Aggregate last-cycle and latest-checkpoint pointers use composite foreign keys that bind each reference to the same supervisor/scope partition. All six tables have RLS enabled, no browser-role access, and no direct service-role table mutation grants. Four fixed-search-path SECURITY DEFINER RPCs are executable only by `service_role`.
+- `services/director/supervision/store.py` invokes only those RPCs for writes and offers exact-scope reads with explicit bounded transition/receipt pagination. Failed reads raise; an uninitialized aggregate returns `None`, not a fabricated healthy state.
+- The coordinator fingerprints full immutable receipt provenance, recommendation references and source cursors, and validates every immutable assessment/cursor payload before reservation so rejected input cannot leave a phantom running cycle.
+- The authenticated Director API exposes `GET /supervision/state` with caller-derived platform/workspace scope and bounded pagination, plus `POST /supervision/cycles/{cycle_id}/reconcile` for a signed human operator. The API derives actor identity from trusted request context, never from the submitted body.
 - The store verifies receipt-set equality, supervisor/cycle identity and source scope before calling the commit RPC.
 
 ### Known limitations before merge/application
 
-1. The SQL migration has only static contract tests at this point; it has not been executed against PostgreSQL or the KDO Supabase project.
-2. PostgreSQL-side SHA-256 recomputation is now implemented in the migration candidate using the repository's existing pgcrypto/`extensions.digest` convention. It still needs execution against the target PostgreSQL project to validate extension schema and actual RPC behavior.
-3. Unknown-cycle operator reconciliation is deliberately not implemented. Unknown cycles cannot be silently resumed or re-dispatched.
-4. The read method currently loads the aggregate and latest cycle/checkpoint/assessment; a paginated receipt/transition timeline and authenticated Director API read model are subsequent increments.
-5. No runtime loop wiring, feature flag, production migration, DB mutation or deployment has occurred.
-
-The current SQL is a review candidate, not permission to apply it to the live KDO database. The Python store additionally enforces checkpoint version = expected CAS version + 1 and treats missing referenced cycle/checkpoint/assessment rows as persistence-integrity errors.
-
+1. Migration 197 and all four RPCs have been executed in the PR's disposable PostgreSQL 16 CI service, including CAS, idempotency, atomic commit/rollback, source-scope isolation, service-role execution and direct `anon`/`authenticated` denial. This is not a substitute for migration review and verification under the actual KDO Supabase migration executor/owner roles.
+2. The operator reconciliation evidence references are recorded as operator attestations. The RPC does not fetch or independently verify the external evidence they name; that review remains a human responsibility. Its only resolution is `outcome_unknown` → `failed`. It cannot reconstruct a checkpoint, mark work committed, or replay a provider.
+3. The read API returns bounded pages of current aggregate/cycle/checkpoint/assessment plus receipt and transition rows. A polished Command Center UI, cursor navigation and a complete operational history view remain future work.
+4. A disposable CI database tests role grants and RPC behavior, but does not validate project-specific Supabase policies, migration ownership, schema drift, backup/rollback, or live service bindings.
+5. No `Director._main_loop()` wiring, runtime feature flag, production migration, live KDO database mutation, or worker activation has occurred.
 
 ### Live KDO read-only preflight (2026-12-01)
 
