@@ -70,6 +70,7 @@ class _FakeSandbox:
         test_exit_code=0,
         cancel_on_test=False,
         slow_test=False,
+        cancellation_event=None,
     ):
         self.id = "sandbox-synthetic-1"
         self.state = "started"
@@ -79,7 +80,7 @@ class _FakeSandbox:
         self.memory = memory
         self.disk = disk
         self.fs = _FakeFileSystem()
-        self.cancel_event = threading.Event()
+        self.cancel_event = cancellation_event or threading.Event()
         self.stop_event = threading.Event()
         self.process = _FakeProcess(
             self,
@@ -215,9 +216,10 @@ def test_provider_preserves_failed_test_exit_and_still_cleans_up(tmp_path):
 
 
 def test_provider_preserves_cancellation_and_cleans_up(tmp_path):
-    sandbox = _FakeSandbox(cancel_on_test=True)
+    cancellation_event = threading.Event()
+    sandbox = _FakeSandbox(cancel_on_test=True, cancellation_event=cancellation_event)
     client = _FakeDaytona(sandbox)
-    result = _provider(client).run_tests(_request(tmp_path))
+    result = _provider(client).run_tests(_request(tmp_path, cancel_event=cancellation_event))
 
     assert result["status"] == "cancelled"
     assert result["exit_code"] is None
