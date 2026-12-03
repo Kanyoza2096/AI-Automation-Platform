@@ -444,6 +444,7 @@ class Director:
     MAX_TASKS = 1000
     MAX_CONCURRENT_EXECUTIONS = 5
     DETECTOR_INTERVAL_SECONDS = 6 * 3600
+    PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS = 60
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
@@ -505,6 +506,7 @@ class Director:
         self._persistent_supervision_initialization_failed = False
         self._persistent_supervision_circuit_open = False
         self._persistent_supervision_failures = 0
+        self._persistent_supervision_last_attempt_monotonic: Optional[float] = None
         if self._platform_state_reader is None and supabase_client is not None:
             try:
                 from core.platform_state_reader import PlatformStateReader
@@ -787,12 +789,23 @@ class Director:
                     store=supervisor_store,
                     platform_state=PlatformStateObservationAdapter(self._platform_state_reader),
                     read_timeout_seconds=8.0,
-                    cycle_window_seconds=60,
+                    cycle_window_seconds=self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS,
                     max_receipts=100,
                 )
                 self._persistent_supervision_identity = identity
                 self._persistent_supervision_runner = runner
 
+            attempted_at = time.monotonic()
+            last_attempt = self._persistent_supervision_last_attempt_monotonic
+            if (
+                last_attempt is not None
+                and attempted_at - last_attempt < self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS
+            ):
+                return None
+            # Bound observation reads to the same cadence as the durable cycle
+            # identity. The hook is called by every Director loop iteration,
+            # but must not reread sources repeatedly inside a single cycle window.
+            self._persistent_supervision_last_attempt_monotonic = attempted_at
             result = await self._persistent_supervision_runner.run_cycle(
                 self._persistent_supervision_identity,
             )
