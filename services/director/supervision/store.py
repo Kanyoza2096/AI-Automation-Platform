@@ -40,6 +40,20 @@ class PersistentSupervisorStore:
         return payload if isinstance(payload, dict) else None
 
     @staticmethod
+    def _page_data(response: Any, operation: str) -> list[dict[str, Any]]:
+        data = getattr(response, "data", None)
+        if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+            raise PersistentSupervisorStoreError(f"{operation}_read_unacknowledged")
+        return data
+
+    @staticmethod
+    def _validate_page(name: str, offset: int, limit: int) -> None:
+        if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= 1_000_000:
+            raise ValueError(f"{name}_offset_invalid")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ValueError(f"{name}_limit_invalid")
+
+    @staticmethod
     def _scope(identity: SupervisorIdentity) -> dict[str, Any]:
         scope = identity.scope
         return {
@@ -49,12 +63,19 @@ class PersistentSupervisorStore:
             "p_workspace_id": scope.workspace_id,
         }
 
-    async def load_state(self, identity: SupervisorIdentity) -> dict[str, Any] | None:
-        """Load the exact supervisor partition and its latest durable evidence.
+    async def load_state(
+        self, identity: SupervisorIdentity, *,
+        transition_offset: int = 0, transition_limit: int = 50,
+        receipt_offset: int = 0, receipt_limit: int = 100,
+    ) -> dict[str, Any] | None:
+        """Load one explicitly bounded page of the exact supervisor partition.
 
-        None means no aggregate has been initialized. A failed database read
-        raises PersistentSupervisorStoreError and is never represented as empty.
+        Empty pages are successful observations. Failed or malformed page reads
+        raise; every bounded collection includes a has_more/next_offset marker so
+        callers cannot mistake a truncated journal for a complete one.
         """
+        self._validate_page("transition", transition_offset, transition_limit)
+        self._validate_page("receipt", receipt_offset, receipt_limit)
         params = self._scope(identity)
         query = (
             self._store.supabase.table("director_supervisors")
@@ -104,13 +125,23 @@ class PersistentSupervisorStore:
                 .eq("scope_type", identity.scope.scope_type.value)
                 .eq("scope_id", identity.scope.scope_id)
                 .order("sequence_number")
-                .limit(50)
+                .range(transition_offset, transition_offset + transition_limit)
             )
             transition_response = await self._execute(
                 "load persistent Director supervisor transition journal",
                 lambda: transition_query.execute(),
             )
-            result["transitions"] = getattr(transition_response, "data", None) or []
+            transition_rows = self._page_data(
+                transition_response, "supervisor_transition_page",
+            )
+            result["transitions"] = transition_rows[:transition_limit]
+            transition_has_more = len(transition_rows) > transition_limit
+            result["transitions_page"] = {
+                "offset": transition_offset,
+                "limit": transition_limit,
+                "has_more": transition_has_more,
+                "next_offset": transition_offset + transition_limit if transition_has_more else None,
+            }
 
             receipt_query = (
                 self._store.supabase.table("director_supervisor_observation_receipts")
@@ -120,13 +151,24 @@ class PersistentSupervisorStore:
                 .eq("scope_type", identity.scope.scope_type.value)
                 .eq("scope_id", identity.scope.scope_id)
                 .order("observed_at", desc=True)
-                .limit(100)
+                .order("receipt_id", desc=True)
+                .range(receipt_offset, receipt_offset + receipt_limit)
             )
             receipt_response = await self._execute(
                 "load persistent Director supervisor observation receipts",
                 lambda: receipt_query.execute(),
             )
-            result["receipts"] = getattr(receipt_response, "data", None) or []
+            receipt_rows = self._page_data(
+                receipt_response, "supervisor_receipt_page",
+            )
+            result["receipts"] = receipt_rows[:receipt_limit]
+            receipt_has_more = len(receipt_rows) > receipt_limit
+            result["receipts_page"] = {
+                "offset": receipt_offset,
+                "limit": receipt_limit,
+                "has_more": receipt_has_more,
+                "next_offset": receipt_offset + receipt_limit if receipt_has_more else None,
+            }
 
         checkpoint_id = aggregate.get("latest_checkpoint_id")
         if checkpoint_id:
