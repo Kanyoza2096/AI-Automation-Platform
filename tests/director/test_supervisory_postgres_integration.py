@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import psycopg
 import pytest
@@ -633,3 +635,101 @@ def test_operator_reconciliation_rpc_requires_service_role(supervisor_pg_dsn):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 conn.execute(statement, params)
             conn.rollback()
+
+
+def test_concurrent_supervisor_instances_share_one_idempotent_reservation(supervisor_pg_dsn):
+    """Two Director instances racing the same cycle key create one durable cycle."""
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    fingerprint = "a" * 64
+    barrier = Barrier(2)
+
+    def reserve(instance: int):
+        with psycopg.connect(supervisor_pg_dsn) as conn:
+            barrier.wait(timeout=5)
+            result = _reserve(
+                conn,
+                supervisor_id=supervisor_id,
+                scope_type="workspace",
+                scope_id="ws-concurrent",
+                workspace_id="ws-concurrent",
+                expected_version=0,
+                cycle_id=f"cycle-{instance}-{uuid.uuid4().hex}",
+                idempotency_key="same-time-window-cycle-key",
+                fingerprint=fingerprint,
+            )
+            conn.commit()
+            return result
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, (1, 2)))
+
+    assert len(results) == 2
+    assert all(result["status"] == "running" for result in results)
+    assert all(result["version"] == 1 for result in results)
+    assert len({result["cycle_id"] for result in results}) == 1
+    assert sorted(result["replayed"] for result in results) == [False, True]
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        persisted = conn.execute(
+            """
+            SELECT version, status, last_cycle_id,
+                   (SELECT count(*) FROM public.director_supervisor_cycles c
+                     WHERE c.supervisor_id = s.supervisor_id
+                       AND c.scope_type = s.scope_type AND c.scope_id = s.scope_id)
+              FROM public.director_supervisors s
+             WHERE supervisor_id = %s AND scope_type = 'workspace'
+               AND scope_id = 'ws-concurrent'
+            """,
+            (supervisor_id,),
+        ).fetchone()
+    assert persisted[0:2] == (1, "running")
+    assert persisted[2] == results[0]["cycle_id"]
+    assert persisted[3] == 1
+
+
+def test_concurrent_supervisor_instances_cannot_reserve_distinct_cycles_at_same_version(supervisor_pg_dsn):
+    """CAS fencing serializes independent cycles even when their requests race."""
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    barrier = Barrier(2)
+
+    def reserve(instance: int):
+        with psycopg.connect(supervisor_pg_dsn) as conn:
+            barrier.wait(timeout=5)
+            result = _reserve(
+                conn,
+                supervisor_id=supervisor_id,
+                scope_type="workspace",
+                scope_id="ws-concurrent-cas",
+                workspace_id="ws-concurrent-cas",
+                expected_version=0,
+                cycle_id=f"cycle-cas-{instance}-{uuid.uuid4().hex}",
+                idempotency_key=f"independent-cycle-key-{instance}",
+                fingerprint=(str(instance) * 64),
+            )
+            conn.commit()
+            return result
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(reserve, (1, 2)))
+
+    created = [result for result in results if result.get("status") == "running"]
+    conflicts = [result for result in results if result.get("conflict") is True]
+    assert len(created) == 1
+    assert len(conflicts) == 1
+    assert conflicts[0]["expected_version"] == 0
+    assert conflicts[0]["actual_version"] == 1
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        persisted = conn.execute(
+            """
+            SELECT version, status,
+                   (SELECT count(*) FROM public.director_supervisor_cycles c
+                     WHERE c.supervisor_id = s.supervisor_id
+                       AND c.scope_type = s.scope_type AND c.scope_id = s.scope_id)
+              FROM public.director_supervisors s
+             WHERE supervisor_id = %s AND scope_type = 'workspace'
+               AND scope_id = 'ws-concurrent-cas'
+            """,
+            (supervisor_id,),
+        ).fetchone()
+    assert persisted == (1, "running", 1)
