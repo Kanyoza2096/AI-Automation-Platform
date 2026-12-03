@@ -25,6 +25,7 @@ MIGRATIONS = [
     ROOT / "migrations/191_director_durable_worker_wave_admission.sql",
     ROOT / "migrations/192_director_worker_wave_reconciliation.sql",
     ROOT / "migrations/193_director_worker_wave_finish_state_guard.sql",
+    ROOT / "migrations/194_director_worker_wave_audited_reconciliation.sql",
 ]
 WS = "concurrency-test-workspace"
 
@@ -173,3 +174,170 @@ def test_reconciliation_holds_uncertain_dispatch_without_retry():
             (wave_id,),
         ).fetchone()[0]
     assert status == "dispatching"
+
+
+
+def audited_reconcile(
+    conn, mission, wave_id, *, actor="operator-1",
+    reason="Operator reviewed stale wave", key=None,
+    fingerprint=None, expected_version=0,
+):
+    key = key or ("wave-reconcile-" + uuid.uuid4().hex)
+    fingerprint = fingerprint or hashlib.sha256(
+        (mission + str(wave_id) + actor + reason + key).encode()
+    ).hexdigest()
+    result = conn.execute(
+        "SELECT public.reconcile_director_worker_wave_audited(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            WS, mission, wave_id, expected_version, key, fingerprint,
+            actor, "corr-" + key, reason,
+        ),
+    ).fetchone()[0]
+    return result, key, fingerprint
+
+
+def test_audited_reconciliation_closes_undispatched_agents_and_journals_operator():
+    mission = create_mission(("agent-a",))
+    with psycopg.connect(DSN) as conn:
+        wave_id = admit(conn, mission, [agent_payload("agent-a")])["wave_id"]
+        conn.execute(
+            "UPDATE director_worker_waves SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE wave_id=%s",
+            (wave_id,),
+        )
+        result, key, _ = audited_reconcile(conn, mission, wave_id)
+
+    assert result["status"] == "failed"
+    assert result["recovery"] == "not_dispatched_closed"
+    assert result["automatic_retry_permitted"] is False
+    assert result["replayed"] is False
+    with psycopg.connect(DSN) as conn:
+        mission_row = conn.execute(
+            "SELECT version, phase FROM director_missions WHERE mission_id=%s",
+            (mission,),
+        ).fetchone()
+        wave_status = conn.execute(
+            "SELECT status FROM director_worker_waves WHERE wave_id=%s",
+            (wave_id,),
+        ).fetchone()[0]
+        agent_status = conn.execute(
+            "SELECT status FROM director_worker_wave_agents WHERE wave_id=%s AND agent_id='agent-a'",
+            (wave_id,),
+        ).fetchone()[0]
+        event = conn.execute(
+            "SELECT event_type, actor_type, actor_id, idempotency_key, payload FROM director_mission_events WHERE mission_id=%s",
+            (mission,),
+        ).fetchone()
+    assert mission_row == (1, "recovery")
+    assert wave_status == "failed"
+    assert agent_status == "not_started"
+    assert event[0] == "worker_wave.reconciliation.requested"
+    assert event[1:4] == ("operator", "operator-1", "worker-wave-reconciliation:" + key)
+    assert event[4]["reason"] == "Operator reviewed stale wave"
+    assert event[4]["automatic_retry_permitted"] is False
+
+
+def test_audited_reconciliation_holds_possible_invocation_without_releasing_wave():
+    mission = create_mission(("agent-a",))
+    with psycopg.connect(DSN) as conn:
+        wave_id = admit(conn, mission, [agent_payload("agent-a")])["wave_id"]
+        claim = conn.execute(
+            "SELECT public.claim_director_worker_wave_agent(%s,%s,%s,%s)",
+            (WS, mission, wave_id, "agent-a"),
+        ).fetchone()[0]
+        assert claim["claimed"] is True
+        conn.execute(
+            "UPDATE director_worker_waves SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE wave_id=%s",
+            (wave_id,),
+        )
+        result, _, _ = audited_reconcile(conn, mission, wave_id)
+
+    assert result["status"] == "needs_reconciliation"
+    assert result["recovery"] == "outcome_unknown"
+    assert result["automatic_retry_permitted"] is False
+    with psycopg.connect(DSN) as conn:
+        wave_status = conn.execute(
+            "SELECT status FROM director_worker_waves WHERE wave_id=%s",
+            (wave_id,),
+        ).fetchone()[0]
+        agent_status = conn.execute(
+            "SELECT status FROM director_worker_wave_agents WHERE wave_id=%s AND agent_id='agent-a'",
+            (wave_id,),
+        ).fetchone()[0]
+        event_count = conn.execute(
+            "SELECT count(*) FROM director_mission_events WHERE mission_id=%s",
+            (mission,),
+        ).fetchone()[0]
+    assert wave_status == "needs_reconciliation"
+    assert agent_status == "dispatching"
+    assert event_count == 1
+
+
+def test_audited_reconciliation_replay_is_idempotent_after_mission_version_advances():
+    mission = create_mission(("agent-a",))
+    with psycopg.connect(DSN) as conn:
+        wave_id = admit(conn, mission, [agent_payload("agent-a")])["wave_id"]
+        conn.execute(
+            "UPDATE director_worker_waves SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE wave_id=%s",
+            (wave_id,),
+        )
+        first, key, fingerprint = audited_reconcile(conn, mission, wave_id)
+
+    with psycopg.connect(DSN) as conn:
+        replay, _, _ = audited_reconcile(
+            conn, mission, wave_id, key=key, fingerprint=fingerprint, expected_version=0
+        )
+        version = conn.execute(
+            "SELECT version FROM director_missions WHERE mission_id=%s",
+            (mission,),
+        ).fetchone()[0]
+        count = conn.execute(
+            "SELECT count(*) FROM director_mission_events WHERE mission_id=%s",
+            (mission,),
+        ).fetchone()[0]
+    assert first["replayed"] is False
+    assert replay["replayed"] is True
+    assert version == 1
+    assert count == 1
+
+
+def test_audited_reconciliation_refuses_live_lease_without_journal_write():
+    mission = create_mission(("agent-a",))
+    with psycopg.connect(DSN) as conn:
+        wave_id = admit(conn, mission, [agent_payload("agent-a")])["wave_id"]
+        result, _, _ = audited_reconcile(conn, mission, wave_id)
+        version = conn.execute(
+            "SELECT version FROM director_missions WHERE mission_id=%s",
+            (mission,),
+        ).fetchone()[0]
+        event_count = conn.execute(
+            "SELECT count(*) FROM director_mission_events WHERE mission_id=%s",
+            (mission,),
+        ).fetchone()[0]
+    assert result["recovery"] == "lease_not_expired"
+    assert result["automatic_retry_permitted"] is False
+    assert version == 0
+    assert event_count == 0
+
+
+def test_audited_reconciliation_rejects_stale_mission_version_without_wave_mutation():
+    mission = create_mission(("agent-a",))
+    with psycopg.connect(DSN) as conn:
+        wave_id = admit(conn, mission, [agent_payload("agent-a")])["wave_id"]
+        conn.execute(
+            "UPDATE director_worker_waves SET lease_expires_at=NOW()-INTERVAL '1 second' WHERE wave_id=%s",
+            (wave_id,),
+        )
+        result, _, _ = audited_reconcile(
+            conn, mission, wave_id, expected_version=9
+        )
+        wave_status = conn.execute(
+            "SELECT status FROM director_worker_waves WHERE wave_id=%s",
+            (wave_id,),
+        ).fetchone()[0]
+        event_count = conn.execute(
+            "SELECT count(*) FROM director_mission_events WHERE mission_id=%s",
+            (mission,),
+        ).fetchone()[0]
+    assert result["error"] == "director_worker_wave_mission_version_conflict"
+    assert wave_status == "admitted"
+    assert event_count == 0
