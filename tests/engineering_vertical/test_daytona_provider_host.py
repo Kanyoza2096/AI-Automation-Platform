@@ -60,7 +60,11 @@ def test_remote_worker_mode_requires_host_only_daytona_settings():
         )
 
 
-def test_remote_worker_mode_constructs_lazy_provider_without_network_call():
+def test_remote_worker_mode_constructs_lazy_provider_without_network_call(monkeypatch):
+    monkeypatch.setattr(
+        "services.kdo_engineering_daytona_test_provider.DaytonaRemoteTestProvider.validate_runtime_dependency",
+        lambda _self: None,
+    )
     provider = _build_daytona_remote_test_provider(
         config=_config(test_execution_mode="remote", remote_tests_enabled=True),
         environ=_daytona_environment(),
@@ -82,4 +86,24 @@ def test_remote_worker_mode_rejects_non_digest_pinned_runtime_image():
         _build_daytona_remote_test_provider(
             config=_config(test_execution_mode="remote", remote_tests_enabled=True),
             environ=env,
+        )
+
+
+def test_remote_worker_mode_fails_composition_when_sdk_distribution_is_missing(monkeypatch):
+    from importlib.metadata import PackageNotFoundError
+
+    def missing_distribution(_name):
+        raise PackageNotFoundError("daytona")
+
+    monkeypatch.setattr(
+        "services.kdo_engineering_daytona_test_provider.importlib.metadata.version",
+        missing_distribution,
+    )
+    with pytest.raises(
+        StagingWorkerHostConfigurationError,
+        match="daytona_remote_test_provider_configuration_invalid",
+    ):
+        _build_daytona_remote_test_provider(
+            config=_config(test_execution_mode="remote", remote_tests_enabled=True),
+            environ=_daytona_environment(),
         )
