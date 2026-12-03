@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -77,10 +78,15 @@ class FakeSupabase:
 
 
 class FakeDirectorStore:
-    def __init__(self, response):
+    def __init__(self, response, *, delay_seconds=0):
         self.supabase = FakeSupabase(response)
+        self.delay_seconds = delay_seconds
+        self.retry_limits = []
 
-    async def _execute_with_retry(self, operation, fn):
+    async def _execute_with_retry(self, operation, fn, max_retries=2):
+        self.retry_limits.append((operation, max_retries))
+        if self.delay_seconds:
+            await asyncio.sleep(self.delay_seconds)
         return fn()
 
 
@@ -110,6 +116,21 @@ def test_reserve_cycle_uses_exact_scope_and_rpc_only():
     assert params["p_workspace_id"] == "ws-a"
     assert params["p_scope_type"] == "workspace"
     assert result["version"] == 1
+    assert backend.retry_limits == [("reserve persistent Director supervisory cycle", 0)]
+
+
+def test_supervisor_write_rpc_times_out_without_retrying():
+    backend = FakeDirectorStore(
+        SimpleNamespace(data={"replayed": False}),
+        delay_seconds=0.05,
+    )
+    store = PersistentSupervisorStore(backend, rpc_timeout_seconds=0.005)
+
+    with pytest.raises(PersistentSupervisorStoreError, match="supervisor_store_timeout"):
+        asyncio.run(store.reserve_cycle(cycle()))
+
+    assert backend.retry_limits == [("reserve persistent Director supervisory cycle", 0)]
+    assert backend.supabase.calls == []
 
 
 def test_commit_rejects_receipt_set_mismatch_before_database_call():
@@ -167,6 +188,7 @@ def test_commit_persists_both_supervisor_and_source_scope_separately():
     assert params["p_receipts"][0]["source_workspace_id"] is None
     assert params["p_assessment_payload"]["authority"] == "advisory"
     assert result["committed"] is True
+    assert backend.retry_limits == [("commit persistent Director supervisory checkpoint", 0)]
 
 
 def test_unavailable_store_fails_closed():
