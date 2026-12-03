@@ -132,3 +132,43 @@ async def test_director_supervision_hook_opens_local_circuit_after_three_failure
     assert await director._run_persistent_supervision_if_enabled() is None
     assert len(runner.calls) == 3
     assert director._loop_task is None
+
+
+@pytest.mark.asyncio
+async def test_director_main_loop_calls_supervision_hook_in_existing_iteration(monkeypatch):
+    from services.director.utils import now
+
+    director = Director()
+    director.running = True
+    director.last_plan = now()
+    director._last_detector_run = now()
+    calls = []
+
+    async def observe():
+        calls.append("observe")
+
+    async def supervise():
+        calls.append("supervise")
+        director.running = False
+
+    async def execute_due():
+        calls.append("execute_due")
+
+    async def check_briefings():
+        calls.append("briefings")
+
+    async def stop_after_iteration(_interval):
+        director.running = False
+
+    monkeypatch.setattr(director, "_observe_async", observe)
+    monkeypatch.setattr(director, "_run_persistent_supervision_if_enabled", supervise)
+    monkeypatch.setattr(director, "_execute_due_async", execute_due)
+    monkeypatch.setattr(director, "_check_briefings", check_briefings)
+    monkeypatch.setattr("services.director.core.asyncio.sleep", stop_after_iteration)
+
+    await director._main_loop()
+
+    assert calls[:3] == ["observe", "supervise", "execute_due"]
+    assert calls.count("supervise") == 1
+    assert director._loop_task is None
+    assert director._event_task is None
