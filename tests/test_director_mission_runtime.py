@@ -56,6 +56,7 @@ class MemoryMissionStore:
         }
         self.events = []
         self.idempotency = {}
+        self.extra_tasks: dict[str, dict] = {}
         self.fail_atomic_approval = False
         # Model the database row-lock boundary for concurrent approval tests.
         self._approval_lock = asyncio.Lock()
@@ -70,13 +71,12 @@ class MemoryMissionStore:
         return copy.deepcopy(self.row)
 
     async def get_workspace_task(self, *, task_id, workspace_id, mission_id):
-        if (
-            task_id != self.task_id
-            or workspace_id != self.workspace_id
-            or mission_id != self.mission_id
-        ):
+        if workspace_id != self.workspace_id or mission_id != self.mission_id:
             return None
-        return copy.deepcopy(self.task)
+        if task_id == self.task_id:
+            return copy.deepcopy(self.task)
+        extra = self.extra_tasks.get(task_id)
+        return copy.deepcopy(extra) if extra else None
 
     async def find_event(self, *, mission_id, scope_type, workspace_id, idempotency_key, event_type, task_id):
         if mission_id != self.mission_id or scope_type != "workspace" or workspace_id != self.workspace_id:
@@ -2310,6 +2310,147 @@ async def test_registered_swarm_agent_replays_persisted_contribution_without_dis
             correlation_id="corr-swarm-replay",
         )
     assert len(researcher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_registered_swarm_agent_holds_dispatch_until_dependencies_complete():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter(
+        "content_intelligence",
+        "Three evidence-backed findings were collected.",
+    )
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-dependent",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-dependent",
+        correlation_id="corr-swarm-dependent",
+    )
+    store.task["payload"]["depends_on"] = ["task-prerequisite"]
+    store.extra_tasks["task-prerequisite"] = {
+        "id": "task-prerequisite",
+        "scope_type": "workspace",
+        "workspace_id": store.workspace_id,
+        "status": "executing",
+        "payload": {"id": "task-prerequisite"},
+    }
+
+    with pytest.raises(MissionTaskNotReady, match="mission_dependency_not_completed"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-dependent",
+            objective="Research the admitted mission topic.",
+            inputs={"topic": "Malawi SME digital adoption"},
+            idempotency_prefix="swarm-agent-run-dependent",
+            correlation_id="corr-swarm-dependent",
+        )
+    assert len(researcher.calls) == 0
+    assert store.row["state_snapshot"]["agents"]["swarm-researcher-dependent"]["status"] == "spawned"
+
+    store.extra_tasks["task-prerequisite"]["status"] = "completed"
+    contribution = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-dependent",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-dependent",
+        correlation_id="corr-swarm-dependent",
+    )
+    assert len(researcher.calls) == 1
+    assert contribution.status == "completed"
+
+    store.extra_tasks["task-prerequisite"]["status"] = "executing"
+    replayed = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-dependent",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-dependent",
+        correlation_id="corr-swarm-dependent",
+    )
+    assert replayed.source_metadata["replayed"] is True
+    assert len(researcher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_registered_swarm_agent_fails_closed_on_missing_or_malformed_dependencies():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter("content_intelligence", "Research contribution.")
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-invalid-deps",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-invalid-deps",
+        correlation_id="corr-swarm-invalid-deps",
+    )
+
+    store.task["payload"]["depends_on"] = ["task-missing"]
+    with pytest.raises(MissionTaskNotReady, match="mission_dependency_missing_or_out_of_scope"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-invalid-deps",
+            objective="Research the admitted mission topic.",
+            inputs={},
+            idempotency_prefix="swarm-agent-run-invalid-deps",
+            correlation_id="corr-swarm-invalid-deps",
+        )
+
+    store.task["payload"]["depends_on"] = "task-not-a-list"
+    with pytest.raises(MissionTaskNotReady, match="mission_task_dependencies_invalid"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-invalid-deps",
+            objective="Research the admitted mission topic.",
+            inputs={},
+            idempotency_prefix="swarm-agent-run-invalid-deps",
+            correlation_id="corr-swarm-invalid-deps",
+        )
+
+    store.task["payload"]["depends_on"] = [f"task-dependency-{index}" for index in range(51)]
+    with pytest.raises(MissionTaskNotReady, match="mission_task_dependencies_limit_exceeded"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-invalid-deps",
+            objective="Research the admitted mission topic.",
+            inputs={},
+            idempotency_prefix="swarm-agent-run-invalid-deps",
+            correlation_id="corr-swarm-invalid-deps",
+        )
+
+    store.task["payload"]["depends_on"] = [store.task_id]
+    with pytest.raises(MissionTaskNotReady, match="mission_task_dependency_self_reference"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-invalid-deps",
+            objective="Research the admitted mission topic.",
+            inputs={},
+            idempotency_prefix="swarm-agent-run-invalid-deps",
+            correlation_id="corr-swarm-invalid-deps",
+        )
+    assert len(researcher.calls) == 0
 
 
 class PlatformAdvisoryMissionStore:

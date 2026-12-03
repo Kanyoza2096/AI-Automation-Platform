@@ -11,7 +11,7 @@ import json
 import math
 from typing import Any, Mapping, Sequence
 
-from .runtime import MissionOrchestrationRuntime
+from .runtime import MissionOrchestrationRuntime, MissionTaskNotReady
 from .state_machine import MissionTransitionRejected
 
 
@@ -136,6 +136,24 @@ async def _run_wave_locked(
         "timeout_seconds": timeout,
     }
     request_fingerprint = _sha256_json(fingerprint_payload)
+    existing_wave = await runtime.store.find_worker_wave_by_idempotency_key(
+        workspace_id=workspace_id,
+        mission_id=mission_id,
+        idempotency_key=idempotency_prefix,
+    )
+    if existing_wave is None:
+        # Replay must return the stored receipt even if a dependency later regresses.
+        for reservation in reservations:
+            try:
+                await runtime.ensure_task_dependencies_ready(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    task_id=reservation["task_id"],
+                )
+            except MissionTaskNotReady as exc:
+                raise MissionTransitionRejected(
+                    f"worker_wave_dependency_not_ready:{exc}"
+                ) from exc
     admission = await runtime.store.admit_worker_wave(
         workspace_id=workspace_id,
         mission_id=mission_id,

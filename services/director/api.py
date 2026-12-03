@@ -1125,6 +1125,8 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionTaskNotReady
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
@@ -1265,7 +1267,7 @@ def create_app(director: Director):
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionTaskNotReady, MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director advisory agent execution failed: %s", type(exc).__name__)

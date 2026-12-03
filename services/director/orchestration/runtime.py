@@ -386,6 +386,56 @@ class MissionOrchestrationRuntime:
             payload=payload,
         )
 
+    async def ensure_task_dependencies_ready(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str | None,
+        task_id: str,
+    ) -> None:
+        """Hold advisory execution until canonical task prerequisites are complete.
+
+        Agent spawning remains available for planning and capacity reservation.
+        This gate applies when an adapter would actually be invoked.
+        """
+        if not workspace_id:
+            # Platform missions have no canonical workspace-task dependency graph.
+            return
+        task_row = await self.store.get_workspace_task(
+            task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+        )
+        if not task_row:
+            raise MissionTaskNotReady("mission_task_not_found")
+        task_payload = task_row.get("payload")
+        if task_payload is None:
+            task_payload = {}
+        if not isinstance(task_payload, Mapping):
+            raise MissionTaskNotReady("mission_task_payload_invalid")
+        raw_dependencies = task_payload.get("depends_on") or []
+        if not isinstance(raw_dependencies, (list, tuple)):
+            raise MissionTaskNotReady("mission_task_dependencies_invalid")
+        if len(raw_dependencies) > 50:
+            raise MissionTaskNotReady("mission_task_dependencies_limit_exceeded")
+        dependency_ids: list[str] = []
+        for value in raw_dependencies:
+            dependency_id = str(value).strip()
+            if not dependency_id:
+                continue
+            if dependency_id == task_id:
+                raise MissionTaskNotReady("mission_task_dependency_self_reference")
+            if dependency_id not in dependency_ids:
+                dependency_ids.append(dependency_id)
+        for dependency_id in dependency_ids:
+            dependency_row = await self.store.get_workspace_task(
+                task_id=dependency_id,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+            )
+            if not dependency_row:
+                raise MissionTaskNotReady("mission_dependency_missing_or_out_of_scope")
+            if dependency_row.get("status") not in {"completed", "verified"}:
+                raise MissionTaskNotReady("mission_dependency_not_completed")
+
     async def execute_agent(
         self,
         *,
@@ -487,6 +537,9 @@ class MissionOrchestrationRuntime:
 
         if agent.get("status") != "spawned":
             raise MissionTaskNotReady("mission_agent_not_ready")
+        await self.ensure_task_dependencies_ready(
+            mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
+        )
         adapter = self.adapters.get(engine_id)
         if capability not in adapter.capabilities:
             raise MissionTransitionRejected("agent_engine_capability_unavailable")
@@ -1126,21 +1179,9 @@ class MissionOrchestrationRuntime:
         ):
             raise MissionTaskNotReady("canonical_director_approval_not_persisted")
         task_payload = task_row.get("payload") if isinstance(task_row.get("payload"), Mapping) else {}
-        dependency_ids = [
-            str(value).strip()
-            for value in (task_payload.get("depends_on") or [])
-            if str(value).strip()
-        ]
-        for dependency_id in dependency_ids:
-            dependency_row = await self.store.get_workspace_task(
-                task_id=dependency_id,
-                workspace_id=workspace_id,
-                mission_id=mission_id,
-            )
-            if not dependency_row:
-                raise MissionTaskNotReady("mission_dependency_missing_or_out_of_scope")
-            if dependency_row.get("status") not in {"completed", "verified"}:
-                raise MissionTaskNotReady("mission_dependency_not_completed")
+        await self.ensure_task_dependencies_ready(
+            mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
+        )
         state = dict(current.state_snapshot or {})
         assignments = dict(state.get("task_assignments") or {})
         assignment = assignments.get(task_id)
