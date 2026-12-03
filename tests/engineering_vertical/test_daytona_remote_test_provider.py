@@ -1,4 +1,5 @@
 import hashlib
+import json
 import shlex
 import subprocess
 import sys
@@ -45,16 +46,17 @@ class _FakeProcess:
         assert timeout > 0
         if "KDO_WORKSPACE_ARCHIVE_VERIFIED" in command:
             return SimpleNamespace(exit_code=0, result="KDO_WORKSPACE_ARCHIVE_VERIFIED 1")
-        if command == "python -m pytest -q":
+        if "KDO_DAYTONA_TEST_RUNNER_V1" in command:
             if self.cancel_on_test:
                 self.sandbox.cancel_event.set()
-            if self.slow_test:
-                self.sandbox.stop_event.wait(timeout=3)
-            return SimpleNamespace(exit_code=self.test_exit_code, result="synthetic pytest output")
-        if command == "python -m unittest discover -v":
-            return SimpleNamespace(exit_code=self.test_exit_code, result="synthetic unittest output")
-        if command == "python -m compileall -q .":
-            return SimpleNamespace(exit_code=self.test_exit_code, result="synthetic compileall output")
+            payload = {
+                "marker": "KDO_DAYTONA_TEST_RUNNER_V1",
+                "status": "timed_out" if self.slow_test else "completed",
+                "exit_code": None if self.slow_test else self.test_exit_code,
+                "stdout": "synthetic bounded pytest output",
+                "stderr": "",
+            }
+            return SimpleNamespace(exit_code=0, result=json.dumps(payload))
         raise AssertionError("provider dispatched a non-allowlisted command")
 
 
@@ -186,7 +188,8 @@ def test_provider_uploads_task_archive_runs_only_allowlisted_profile_and_verifie
     assert result["authoritative"] is False
     assert sandbox.refresh_calls == 1
     assert sandbox.fs.uploaded[0] == request.workspace_archive
-    assert sandbox.process.commands[1][0] == "python -m pytest -q"
+    assert "KDO_DAYTONA_TEST_RUNNER_V1" in sandbox.process.commands[1][0]
+    assert '"pytest"' in sandbox.process.commands[1][0]
     assert "synthetic-placeholder" not in str(sandbox.process.commands)
     params, create_timeout = client.created_with
     assert params.network_block_all is True
@@ -383,3 +386,55 @@ def test_sdk_reads_without_timeout_parameters_are_bounded():
         provider._call_bounded("synthetic-read", release.wait, 1)
 
     release.set()
+
+
+def test_remote_test_wrapper_caps_stdout_and_stderr(monkeypatch):
+    import services.kdo_engineering_daytona_test_provider as provider_module
+
+    monkeypatch.setitem(
+        provider_module._ALLOWED_TEST_COMMANDS,
+        "pytest",
+        [sys.executable, "-c", "import sys; print('x' * 100000); print('y' * 100000, file=sys.stderr)"],
+    )
+    provider = _provider(_FakeDaytona(_FakeSandbox()))
+    provider._output_limit = 512
+    command = provider._test_runner_command("pytest", 5)
+    argv = shlex.split(command)
+    result = subprocess.run(
+        [sys.executable, "-c", argv[2]],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "completed"
+    assert len(payload["stdout"]) <= 512
+    assert len(payload["stderr"]) <= 512
+
+
+def test_remote_test_wrapper_kills_timed_out_process_group(monkeypatch):
+    import services.kdo_engineering_daytona_test_provider as provider_module
+
+    monkeypatch.setitem(
+        provider_module._ALLOWED_TEST_COMMANDS,
+        "pytest",
+        [sys.executable, "-c", "import time; time.sleep(10)"],
+    )
+    provider = _provider(_FakeDaytona(_FakeSandbox()))
+    command = provider._test_runner_command("pytest", 1)
+    argv = shlex.split(command)
+    result = subprocess.run(
+        [sys.executable, "-c", argv[2]],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert payload["status"] == "timed_out"
+    assert payload["exit_code"] is None
