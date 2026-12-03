@@ -297,6 +297,45 @@ class MissionRuntimeStore:
             raise MissionRuntimeStoreError("worker_wave_reconciliation_unacknowledged")
         return payload
 
+    async def reconcile_worker_wave_audited(
+        self, *, workspace_id: str, mission_id: str, wave_id: str,
+        expected_version: int, idempotency_key: str, request_fingerprint: str,
+        actor_id: str, correlation_id: str, reason: str,
+    ) -> dict[str, Any]:
+        """Atomically journal an operator reconciliation request with wave recovery."""
+        if not all(str(value or "").strip() for value in (
+            workspace_id, mission_id, wave_id, idempotency_key, actor_id,
+            correlation_id, reason,
+        )):
+            raise ValueError("worker_wave_audited_reconciliation_identity_required")
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 0:
+            raise ValueError("worker_wave_audited_reconciliation_version_invalid")
+        if len(idempotency_key) > 160 or len(actor_id) > 128 or len(correlation_id) > 128 or len(reason) > 1000:
+            raise ValueError("worker_wave_audited_reconciliation_field_too_long")
+        if len(request_fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in request_fingerprint):
+            raise ValueError("worker_wave_audited_reconciliation_fingerprint_invalid")
+        params = {
+            "p_workspace_id": workspace_id,
+            "p_mission_id": mission_id,
+            "p_wave_id": wave_id,
+            "p_expected_version": expected_version,
+            "p_idempotency_key": idempotency_key,
+            "p_request_fingerprint": request_fingerprint,
+            "p_actor_id": actor_id,
+            "p_correlation_id": correlation_id,
+            "p_reason": reason[:1000],
+        }
+        response = await self._execute(
+            "audit and reconcile expired Director worker wave",
+            lambda: self._store.supabase.rpc(
+                "reconcile_director_worker_wave_audited", params
+            ).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("worker_wave_audited_reconciliation_unacknowledged")
+        return payload
+
     async def assess_stale_worker_waves(
         self, *, workspace_id: str, mission_id: str | None = None, limit: int = 20,
     ) -> list[dict[str, Any]]:
