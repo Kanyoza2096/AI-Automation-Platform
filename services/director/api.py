@@ -209,6 +209,14 @@ class MissionEngineAnswerBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionEngineQuestionReconciliationBody(BaseModel):
+    resolution: str = Field(..., pattern=r"^(answered|abandoned)$")
+    answer: str = Field(default="", max_length=4000)
+    reason: str = Field(..., min_length=8, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class ApprovalBody(BaseModel):
     actor: str = Field(
         default="admin", min_length=1, max_length=100,
@@ -696,6 +704,7 @@ def create_app(director: Director):
                 "engine_progress": state.get("engine_progress", {}),
                 "task_reconciliations": state.get("task_reconciliations", {}),
                 "pending_questions": state.get("pending_questions", {}),
+                "reconciled_questions": state.get("reconciled_questions", []),
                 "agents": state.get("agents", {}),
                 "evidence_refs": state.get("evidence_refs", []),
                 "unresolved_disagreements": state.get("unresolved_disagreements", []),
@@ -1475,6 +1484,68 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director engine answer failed: %s", type(exc).__name__)
             raise HTTPException(503, "Engine response could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/messages/{message_id}/reconcile")
+    async def reconcile_mission_engine_question(
+        mission_id: str,
+        message_id: str,
+        body: MissionEngineQuestionReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Resolve one uncertain engine question without dispatching any engine."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionTaskNotReady
+        from .orchestration.state_machine import MissionRuntimeConflict
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            pending = (snapshot.state_snapshot.get("pending_questions") or {}).get(message_id)
+            task_id = str((pending or {}).get("task_id") or "")
+            if not task_id:
+                question_event = await runtime.store.find_event_by_message_id(
+                    mission_id=mission_id,
+                    scope_type="workspace",
+                    workspace_id=workspace_id,
+                    event_type="engine.question.asked",
+                    message_id=message_id,
+                )
+                task_id = str((question_event or {}).get("task_id") or "")
+            if not task_id:
+                raise HTTPException(404, "Engine question not found")
+            task = await _load_visible_task(task_id, request, mission_id=mission_id)
+            _require_workspace_task_operator(task, request)
+            updated = await runtime.reconcile_engine_question(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                question_message_id=message_id,
+                resolution=body.resolution,
+                operator_id=_trusted_actor(request),
+                reason=body.reason,
+                answer=body.answer,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "question_message_id": message_id,
+                "resolution": body.resolution,
+                "mission_version": updated.version,
+                "execution_authority_changed": False,
+                "engine_dispatched": False,
+            }
+        except HTTPException:
+            raise
+        except (MissionTaskNotReady, MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director engine question reconciliation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Engine question reconciliation could not be confirmed") from exc
 
     # ── Core ─────────────────────────────────────────────────────────
 

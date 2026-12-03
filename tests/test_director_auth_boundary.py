@@ -938,6 +938,85 @@ def test_native_mission_answer_route_allows_durable_replay_after_pending_questio
     assert runtime.answer_calls == 1
 
 
+def test_native_mission_question_reconciliation_is_operator_only_and_never_dispatches(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+    from services.director.models import Task, Sector, Authority, Risk, Status
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    d = Director(supabase_client=None)
+    d.tasks["task-reconcile"] = Task(
+        id="task-reconcile", sector=Sector.CONTENT, description="mission task",
+        capability="self_diagnostic", authority=Authority.AUTO, risk=Risk.LOW,
+        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
+    )
+    app = create_app(d)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class FakeStore:
+        async def find_event_by_message_id(self, **kwargs):
+            assert kwargs["event_type"] == "engine.question.asked"
+            assert kwargs["message_id"] == "question-reconcile"
+            return {"task_id": "task-reconcile"}
+
+    class FakeRuntime:
+        def __init__(self):
+            self.store = FakeStore()
+            self.pending = {"question-reconcile": {"task_id": "task-reconcile"}}
+            self.calls = []
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(
+                version=len(self.calls) + 4,
+                state_snapshot={"pending_questions": dict(self.pending)},
+            )
+
+        async def reconcile_engine_question(self, **kwargs):
+            self.calls.append(kwargs)
+            self.pending.clear()
+            return SimpleNamespace(version=len(self.calls) + 4)
+
+    runtime = FakeRuntime()
+    app.state.director_mission_runtime = runtime
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer valid-user-session"}
+    body = {
+        "resolution": "answered",
+        "answer": "The operator verified the source externally.",
+        "reason": "External verification completed.",
+        "idempotency_key": "reconcile-question-idempotency",
+        "correlation_id": "reconcile-correlation-id",
+    }
+
+    first = client.post(
+        "/missions/mission-a/orchestration/messages/question-reconcile/reconcile",
+        headers=headers,
+        json=body,
+    )
+    assert first.status_code == 200
+    assert first.json()["engine_dispatched"] is False
+    assert first.json()["execution_authority_changed"] is False
+    assert first.json()["mission_version"] == 5
+    assert runtime.calls[0]["operator_id"] == "trusted-operator"
+
+    replayed = client.post(
+        "/missions/mission-a/orchestration/messages/question-reconcile/reconcile",
+        headers=headers,
+        json=body,
+    )
+    assert replayed.status_code == 200
+    assert replayed.json()["mission_version"] == 6
+    assert len(runtime.calls) == 2
+
+
 def test_native_mission_task_rejection_is_journalled_through_runtime(monkeypatch):
     from types import SimpleNamespace
     from services.director import Director, create_app

@@ -107,6 +107,7 @@ class MissionStateMachine:
             "unresolved_disagreements": [],
             "pending_handoffs": {},
             "pending_questions": {},
+            "reconciled_questions": [],
             "agents": {},
             "active_reasoning_round": 0,
             "budget": {
@@ -195,6 +196,9 @@ class MissionStateMachine:
         state.setdefault("unresolved_disagreements", [])
         state.setdefault("pending_handoffs", {})
         state.setdefault("pending_questions", {})
+        state.setdefault("reconciled_questions", [])
+        if not isinstance(state["reconciled_questions"], list):
+            state["reconciled_questions"] = []
         state.setdefault("agents", {})
         state.setdefault("active_reasoning_round", 0)
         budget = state.setdefault("budget", {})
@@ -222,6 +226,12 @@ class MissionStateMachine:
             key: value for key, value in dict(state["task_reconciliations"]).items() if key in task_ids
         }
         state["task_reconciliations"] = task_reconciliations
+        state["reconciled_questions"] = [
+            item
+            for item in state["reconciled_questions"]
+            if isinstance(item, Mapping)
+            and (item.get("task_id") is None or item.get("task_id") in task_ids)
+        ][-20:]
         unresolved = state["unresolved_disagreements"]
         pending_handoffs = {key: value for key, value in dict(state["pending_handoffs"]).items() if key in task_ids}
         state["pending_handoffs"] = pending_handoffs
@@ -769,6 +779,42 @@ class MissionStateMachine:
             if command.round_number != int(question["round"]) or command.round_number != int(state["active_reasoning_round"]):
                 raise MissionTransitionRejected("answer_round_not_open")
             state["pending_questions"].pop(in_reply_to, None)
+            event_task_id = question.get("task_id")
+            next_status, next_phase = "running", "collaboration"
+
+        elif event_type == "engine.question.reconciled":
+            self._require_active(current.status)
+            if command.actor_type != "operator" or not str(command.actor_id or "").strip():
+                raise MissionTransitionRejected("question_reconciliation_requires_operator")
+            question_message_id = self._require_text(payload, "question_message_id")
+            question = state["pending_questions"].get(question_message_id)
+            if not question:
+                raise MissionTransitionRejected("question_not_pending")
+            if command.task_id is not None and command.task_id != question.get("task_id"):
+                raise MissionTransitionRejected("question_reconciliation_task_mismatch")
+            resolution = self._require_text(payload, "resolution")
+            if resolution not in {"answered", "abandoned"}:
+                raise MissionTransitionRejected("question_reconciliation_resolution_invalid")
+            reason = self._require_text(payload, "reason")
+            answer = str(payload.get("answer") or "").strip()
+            if resolution == "answered" and not answer:
+                raise MissionTransitionRejected("question_reconciliation_answer_required")
+            if resolution == "abandoned":
+                answer = ""
+            state["pending_questions"].pop(question_message_id, None)
+            reconciled = state["reconciled_questions"]
+            reconciled.append({
+                "question_message_id": question_message_id,
+                "task_id": question.get("task_id"),
+                "from_engine": question.get("from_engine"),
+                "to_engine": question.get("to_engine"),
+                "round": int(question.get("round") or 0),
+                "resolution": resolution,
+                "answer": answer[:4000],
+                "reason": reason[:1000],
+                "operator_id": str(command.actor_id)[:128],
+            })
+            del reconciled[:-20]
             event_task_id = question.get("task_id")
             next_status, next_phase = "running", "collaboration"
 

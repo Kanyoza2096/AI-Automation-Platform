@@ -478,6 +478,128 @@ async def test_engine_answer_timeout_persists_dispatch_marker_and_holds_retry():
     assert len(reviewer.calls) == 1
     assert "question-1" in store.row["state_snapshot"]["pending_questions"]
 
+    reconciled = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="answered",
+        operator_id="operator-1",
+        reason="Operator resolved the timed-out answer from external evidence.",
+        answer="The timeout was resolved externally without re-dispatching.",
+        idempotency_key="reconcile-timeout-answer",
+        correlation_id="corr-replay-test",
+    )
+    assert "question-1" not in reconciled.state_snapshot["pending_questions"]
+    assert len(reviewer.calls) == 1
+
+    with pytest.raises(MissionTaskNotReady, match="engine_answer_outcome_unknown"):
+        await runtime.answer_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            answer_message_id="answer-timeout",
+            correlation_id="corr-replay-test",
+            idempotency_prefix="answer-timeout",
+        )
+    assert len(reviewer.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_engine_question_reconciliation_records_operator_answer_without_dispatch():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "This adapter must not be called.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    updated = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="answered",
+        operator_id="operator-1",
+        reason="External verification completed and evidence checked by the operator.",
+        answer="The source quality was verified externally.",
+        idempotency_key="reconcile-question-1",
+        correlation_id="corr-reconcile-test",
+    )
+
+    assert "question-1" not in updated.state_snapshot["pending_questions"]
+    assert len(reviewer.calls) == 0
+    event = next(event for event in store.events if event["event_type"] == "engine.question.reconciled")
+    assert event["actor_type"] == "operator"
+    assert event["actor_id"] == "operator-1"
+    assert event["payload"]["resolution"] == "answered"
+    assert event["payload"]["answer"] == "The source quality was verified externally."
+    assert updated.state_snapshot["reconciled_questions"][-1]["operator_id"] == "operator-1"
+
+    replayed = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="answered",
+        operator_id="operator-1",
+        reason="External verification completed and evidence checked by the operator.",
+        answer="The source quality was verified externally.",
+        idempotency_key="reconcile-question-1",
+        correlation_id="corr-reconcile-test",
+    )
+    assert replayed.version == store.row["version"]
+    assert sum(event["event_type"] == "engine.question.reconciled" for event in store.events) == 1
+    assert len(reviewer.calls) == 0
+
+    with pytest.raises(MissionRuntimeConflict, match="engine_question_reconciliation_conflict"):
+        await runtime.reconcile_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            resolution="abandoned",
+            operator_id="operator-1",
+            reason="A different outcome under the same question identity.",
+            idempotency_key="reconcile-question-1",
+            correlation_id="corr-reconcile-test",
+        )
+    assert len(reviewer.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_engine_question_reconciliation_can_abandon_without_answer():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "This adapter must not be called.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    updated = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="abandoned",
+        operator_id="operator-1",
+        reason="The external provider is permanently unavailable for this question.",
+        idempotency_key="abandon-question-1",
+        correlation_id="corr-reconcile-test",
+    )
+
+    assert "question-1" not in updated.state_snapshot["pending_questions"]
+    assert len(reviewer.calls) == 0
+    event = next(event for event in store.events if event["event_type"] == "engine.question.reconciled")
+    assert event["payload"]["resolution"] == "abandoned"
+    assert event["payload"]["answer"] == ""
+    assert updated.state_snapshot["reconciled_questions"][-1]["resolution"] == "abandoned"
+
+    with pytest.raises(MissionTransitionRejected, match="question_reconciliation_answer_required"):
+        await runtime.reconcile_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            resolution="answered",
+            operator_id="operator-1",
+            reason="Answered without providing an answer.",
+            idempotency_key="bad-answer-question-1",
+            correlation_id="corr-reconcile-test",
+        )
+
 
 @pytest.mark.asyncio
 async def test_meta_engine_adapter_uses_fresh_read_only_snapshot_and_marks_stale_data_partial():

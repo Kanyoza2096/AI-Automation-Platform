@@ -1238,6 +1238,14 @@ class MissionOrchestrationRuntime:
         return f"{answer_message_id[:100]}{suffix}:{digest}"
 
     @staticmethod
+    def _reconciliation_message_id(question_message_id: str) -> str:
+        suffix = ":reconciled"
+        if len(question_message_id) + len(suffix) <= 128:
+            return f"{question_message_id}{suffix}"
+        digest = hashlib.sha256(question_message_id.encode("utf-8")).hexdigest()[:12]
+        return f"{question_message_id[:100]}{suffix}:{digest}"
+
+    @staticmethod
     def _replayed_answer_contribution(
         event: Mapping[str, Any],
         *,
@@ -1597,6 +1605,96 @@ class MissionOrchestrationRuntime:
             },
         )
         return contribution
+
+    async def reconcile_engine_question(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        question_message_id: str,
+        resolution: str,
+        operator_id: str,
+        reason: str,
+        correlation_id: str,
+        idempotency_key: str,
+        answer: str = "",
+    ) -> MissionRuntimeSnapshot:
+        if resolution not in {"answered", "abandoned"}:
+            raise MissionTransitionRejected("question_reconciliation_resolution_invalid")
+        if not str(operator_id or "").strip() or len(str(operator_id)) > 128:
+            raise MissionTransitionRejected("question_reconciliation_requires_operator")
+        reason = str(reason or "").strip()
+        if not reason:
+            raise MissionTransitionRejected("question_reconciliation_reason_required")
+        answer = str(answer or "").strip()
+        if resolution == "answered" and not answer:
+            raise MissionTransitionRejected("question_reconciliation_answer_required")
+        if resolution == "abandoned":
+            answer = ""
+
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        pending = (current.state_snapshot.get("pending_questions") or {}).get(question_message_id)
+        question_event = await self.store.find_event_by_message_id(
+            mission_id=mission_id,
+            scope_type="workspace",
+            workspace_id=workspace_id,
+            event_type="engine.question.asked",
+            message_id=question_message_id,
+        )
+        if not question_event:
+            raise MissionTaskNotReady("persisted_engine_question_event_missing")
+        task_id = str((pending or {}).get("task_id") or question_event.get("task_id") or "")
+        if not task_id:
+            raise MissionTaskNotReady("engine_question_requires_task_scope")
+
+        reconciliation_message_id = self._reconciliation_message_id(question_message_id)
+        prior = await self.store.find_event_by_message_id(
+            mission_id=mission_id,
+            scope_type="workspace",
+            workspace_id=workspace_id,
+            event_type="engine.question.reconciled",
+            message_id=reconciliation_message_id,
+        )
+        if not prior:
+            prior = await self.store.find_event(
+                mission_id=mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+                idempotency_key=idempotency_key,
+                event_type="engine.question.reconciled",
+                task_id=task_id,
+            )
+        if prior:
+            prior_payload = prior.get("payload") or {}
+            if (
+                str(prior_payload.get("question_message_id") or "") != question_message_id
+                or str(prior_payload.get("resolution") or "") != resolution
+                or str(prior_payload.get("answer") or "") != answer[:4000]
+                or str(prior_payload.get("reason") or "") != reason[:1000]
+            ):
+                raise MissionRuntimeConflict("engine_question_reconciliation_conflict")
+            if pending:
+                raise MissionRuntimeConflict("engine_question_reconciliation_state_inconsistent")
+            return current
+        if not pending:
+            raise MissionTaskNotReady("engine_question_not_pending")
+
+        return await self._commit(
+            current,
+            event_type="engine.question.reconciled",
+            idempotency_key=idempotency_key,
+            actor_type="operator",
+            actor_id=str(operator_id),
+            correlation_id=correlation_id,
+            task_id=task_id,
+            message_id=reconciliation_message_id,
+            payload={
+                "question_message_id": question_message_id,
+                "resolution": resolution,
+                "answer": answer[:4000],
+                "reason": reason[:1000],
+            },
+        )
 
     async def resolve_disagreement(
         self,

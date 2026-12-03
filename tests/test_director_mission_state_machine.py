@@ -147,6 +147,57 @@ def test_engine_question_requires_correlated_answer_and_bounded_rounds():
         ))
 
 
+def test_engine_question_reconciliation_is_operator_only_and_clears_pending():
+    machine = MissionStateMachine()
+    current = _snapshot()
+    current = _advance(machine, current, _command(
+        "engine.question.asked",
+        actor_type="engine", actor_id="content_intelligence",
+        recipient_type="engine", recipient_id="meta_engine",
+        message_id="question-1", round_number=1,
+        payload={"question": "Challenge the source quality.", "recipient_capability": "review.analyze"},
+    ))
+
+    with pytest.raises(MissionTransitionRejected, match="question_reconciliation_requires_operator"):
+        machine.prepare(current, _command(
+            "engine.question.reconciled",
+            actor_type="engine", actor_id="meta_engine",
+            payload={
+                "question_message_id": "question-1",
+                "resolution": "answered",
+                "answer": "Engine cannot reconcile its own uncertainty.",
+                "reason": "Invalid actor.",
+            },
+        ))
+
+    with pytest.raises(MissionTransitionRejected, match="question_reconciliation_answer_required"):
+        machine.prepare(current, _command(
+            "engine.question.reconciled",
+            actor_type="operator", actor_id="operator-1",
+            payload={
+                "question_message_id": "question-1",
+                "resolution": "answered",
+                "reason": "Answered without an answer.",
+            },
+        ))
+
+    current = _advance(machine, current, _command(
+        "engine.question.reconciled",
+        actor_type="operator", actor_id="operator-1",
+        payload={
+            "question_message_id": "question-1",
+            "resolution": "answered",
+            "answer": "The operator verified the source externally.",
+            "reason": "External verification completed.",
+        },
+    ))
+    assert "question-1" not in current.state_snapshot["pending_questions"]
+    reconciled = current.state_snapshot["reconciled_questions"][-1]
+    assert reconciled["resolution"] == "answered"
+    assert reconciled["operator_id"] == "operator-1"
+    assert reconciled["answer"] == "The operator verified the source externally."
+
+
 def test_mission_budget_preflight_and_usage_pause_are_enforced():
     machine = MissionStateMachine()
     current = _snapshot()
