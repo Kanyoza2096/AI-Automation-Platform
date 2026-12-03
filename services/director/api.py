@@ -737,6 +737,7 @@ def create_app(director: Director):
                 "mission_id": mission_id,
                 "workspace_id": workspace_id,
                 "wave_id": wave_id,
+                "event_id": result.get("event_id"),
                 "status": result.get("status"),
                 "recovery": recovery,
                 "counts": result.get("counts") or {},
