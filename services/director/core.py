@@ -1403,7 +1403,10 @@ class Director:
         Legacy website-event decisions predate the explicit record_scope marker;
         identify those by their observation source as well.
         """
-        if raw.get("record_scope") == "workspace":
+        if (
+            str(raw.get("record_scope") or "legacy_unclassified") != "platform"
+            or raw.get("workspace_id")
+        ):
             return False
         if raw.get("director_global_restore") is False:
             return False
@@ -4597,6 +4600,11 @@ class Director:
                 "fresh_evidence_source_count": fresh_evidence_count,
                 "fresh_known_evidence_source_count": fresh_evidence_count,
             },
+            record_scope=(
+                "workspace" if getattr(task, "workspace_id", None)
+                else str(getattr(task, "scope_type", "legacy_unclassified") or "legacy_unclassified")
+            ),
+            workspace_id=(str(task.workspace_id).strip() if getattr(task, "workspace_id", None) else None),
         )
         self.decisions.append(d)
         if outcome in {"verified", "ineffective", "completed", "failed", "unknown", "skipped"}:
