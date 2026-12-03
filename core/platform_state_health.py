@@ -249,6 +249,10 @@ def build_platform_state_from_health_reports(
     # readiness therefore remains UNKNOWN and cannot be promoted by this gap
     # detector or by Meta Engine's independent observer results.
     for service_id, gap_reason in sorted(owner_observation_gaps.items()):
+        # Do not let HealthMonitor certify the absence of its own owner report;
+        # that would make the source-gap detector its own supporting evidence.
+        if service_id == "health_monitor":
+            continue
         source = (
             "health_monitor:owner_mapping_gap"
             if gap_reason == "owner_unassigned"
