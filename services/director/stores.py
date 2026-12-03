@@ -351,6 +351,7 @@ class AsyncSupabaseStore:
     async def _prune_recent_records(
         self, table_name: str, max_rows: int, *,
         scope_type: Optional[str] = None, workspace_id: Optional[str] = None,
+        workspace_id_is_null: bool = False,
     ) -> None:
         """Retain bounded history without pruning another workspace's observations."""
         def excess_query():
@@ -359,6 +360,8 @@ class AsyncSupabaseStore:
                 query = query.eq("scope_type", scope_type)
             if workspace_id is not None:
                 query = query.eq("workspace_id", workspace_id)
+            elif workspace_id_is_null:
+                query = query.is_("workspace_id", "null")
             return query.order("timestamp", desc=True).range(max_rows, max_rows + 999).execute()
 
         rows = await self._execute_with_retry(
@@ -373,24 +376,63 @@ class AsyncSupabaseStore:
             )
 
     async def save_decision(self, decision: Decision) -> None:
+        payload = safe(asdict(decision))
+        record_scope = str(payload.get("record_scope") or "legacy_unclassified")
+        workspace_id = str(payload.get("workspace_id") or "").strip() or None
+        if record_scope not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director decision scope")
+        if (record_scope == "workspace") != bool(workspace_id):
+            raise ValueError("Director decision workspace ownership is inconsistent")
+        payload["record_scope"] = record_scope
+        payload["workspace_id"] = workspace_id
         result = await self._execute_with_retry(
             "insert into director_decisions",
             lambda: self.supabase.table("director_decisions").upsert({
                 "id": decision.id,
-                "payload": safe(asdict(decision)),
+                "workspace_id": workspace_id,
+                "payload": payload,
                 "timestamp": iso(decision.timestamp),
             }).execute(),
         )
         if result is not None:
-            await self._prune_recent_records("director_decisions", self.MAX_PERSISTED_DECISIONS)
+            await self._prune_recent_records(
+                "director_decisions", self.MAX_PERSISTED_DECISIONS,
+                workspace_id=workspace_id,
+                workspace_id_is_null=workspace_id is None,
+            )
 
-    async def list_decisions(self, limit: int = 100) -> List[dict]:
+    async def list_decisions(
+        self, limit: int = 100, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director decision scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace decision reads")
+        query = self.supabase.table("director_decisions").select("*")
+        if scope_type == "workspace":
+            query = query.eq("workspace_id", workspace_id.strip())
+        else:
+            query = query.is_("workspace_id", "null")
         result = await self._execute_with_retry(
             "list from director_decisions",
-            lambda: self.supabase.table("director_decisions")
-            .select("*").order("timestamp", desc=True).limit(limit).execute(),
+            lambda: query.order("timestamp", desc=True).limit(max(limit, 2000)).execute(),
         )
-        return [dict(row) for row in (result.data or [])] if result else []
+        rows = [dict(row) for row in (result.data or [])] if result else []
+        filtered = []
+        for row in rows:
+            payload = row.get("payload")
+            raw = payload if isinstance(payload, dict) else {}
+            row_scope = str(raw.get("record_scope") or "legacy_unclassified")
+            row_workspace = str(row.get("workspace_id") or raw.get("workspace_id") or "").strip() or None
+            if row_scope != scope_type:
+                continue
+            if scope_type == "workspace" and row_workspace != workspace_id.strip():
+                continue
+            if scope_type != "workspace" and row_workspace is not None:
+                continue
+            filtered.append(row)
+        return filtered[-limit:]
 
     async def save_decision_trace(self, trace: dict) -> bool:
         if not isinstance(trace, dict) or not trace.get("trace_id"):
@@ -882,11 +924,11 @@ class InMemoryStore:
 
     def __init__(self):
         self.tasks: Dict[str, dict] = {}
-        self.decisions: deque = deque(maxlen=self.MAX_DECISIONS)
+        self.decisions: deque = deque()
         self.observations: deque = deque(maxlen=self.MAX_OBSERVATIONS)
         self.approvals: Dict[str, dict] = {}
         self.learnings: deque = deque(maxlen=self.MAX_LEARNINGS)
-        self.decision_traces: deque = deque(maxlen=self.MAX_DECISION_TRACES)
+        self.decision_traces: deque = deque()
         self.memory_records: Dict[str, dict] = {}
         self.strategic_plans: Dict[str, dict] = {}
         self.runtime_state: Dict[str, dict] = {}
@@ -937,11 +979,51 @@ class InMemoryStore:
         ]
         return rows[-max(1, min(int(limit), 5000)):]
 
-    async def save_decision(self, decision: Decision) -> None:
-        self.decisions.append(safe(asdict(decision)))
+    @staticmethod
+    def _prune_scoped_deque(
+        rows: deque, *, max_rows: int, scope_field: str,
+        scope_type: str, workspace_id: Optional[str],
+    ) -> None:
+        matching = [
+            row for row in rows
+            if str(row.get(scope_field) or "legacy_unclassified") == scope_type
+            and (str(row.get("workspace_id") or "").strip() or None) == workspace_id
+        ]
+        while len(matching) > max_rows:
+            oldest = matching.pop(0)
+            rows.remove(oldest)
 
-    async def list_decisions(self, limit: int = 100) -> List[dict]:
-        return list(self.decisions)[-limit:]
+    async def save_decision(self, decision: Decision) -> None:
+        payload = safe(asdict(decision))
+        record_scope = str(payload.get("record_scope") or "legacy_unclassified")
+        workspace_id = str(payload.get("workspace_id") or "").strip() or None
+        if record_scope not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director decision scope")
+        if (record_scope == "workspace") != bool(workspace_id):
+            raise ValueError("Director decision workspace ownership is inconsistent")
+        payload["record_scope"] = record_scope
+        payload["workspace_id"] = workspace_id
+        self.decisions.append(payload)
+        self._prune_scoped_deque(
+            self.decisions, max_rows=self.MAX_DECISIONS,
+            scope_field="record_scope", scope_type=record_scope,
+            workspace_id=workspace_id,
+        )
+
+    async def list_decisions(
+        self, limit: int = 100, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director decision scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace decision reads")
+        rows = [
+            row for row in self.decisions
+            if row.get("record_scope") == scope_type
+            and (scope_type != "workspace" or row.get("workspace_id") == workspace_id.strip())
+        ]
+        return rows[-limit:]
 
     async def save_decision_trace(self, trace: dict) -> bool:
         if not isinstance(trace, dict) or not trace.get("trace_id"):
@@ -954,6 +1036,11 @@ class InMemoryStore:
         payload["scope_type"] = scope_type
         payload["workspace_id"] = workspace_id
         self.decision_traces.append(payload)
+        self._prune_scoped_deque(
+            self.decision_traces, max_rows=self.MAX_DECISION_TRACES,
+            scope_field="scope_type", scope_type=scope_type,
+            workspace_id=workspace_id,
+        )
         return True
 
     async def list_decision_traces(
@@ -997,8 +1084,14 @@ class InMemoryStore:
         payload["scope_type"] = scope_type
         payload["workspace_id"] = workspace_id
         self.memory_records[record["record_id"]] = payload
-        while len(self.memory_records) > self.MAX_MEMORY_RECORDS:
-            self.memory_records.pop(next(iter(self.memory_records)))
+        matching_ids = [
+            record_id for record_id, item in self.memory_records.items()
+            if item.get("scope_type") == scope_type
+            and (str(item.get("workspace_id") or "").strip() or None) == workspace_id
+        ]
+        while len(matching_ids) > self.MAX_MEMORY_RECORDS:
+            oldest_id = matching_ids.pop(0)
+            self.memory_records.pop(oldest_id, None)
         return True
 
     async def list_memory_records(
