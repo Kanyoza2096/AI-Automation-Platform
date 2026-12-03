@@ -328,8 +328,13 @@ class DaytonaRemoteTestProvider:
         )
 
     def _stop_sandbox(self, client: Any, sandbox: Any) -> bool:
+        # The pinned-source SDK exposes force=True on Sandbox.stop. Do not
+        # silently downgrade to SIGTERM if that API is unavailable.
+        stop = getattr(sandbox, "stop", None)
+        if not callable(stop):
+            return False
         try:
-            client.stop(sandbox, timeout=self._stop_timeout_seconds)
+            stop(timeout=self._stop_timeout_seconds, force=True)
         except Exception:
             try:
                 sandbox.refresh_data()
