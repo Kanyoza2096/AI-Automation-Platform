@@ -83,9 +83,17 @@ class _FakeSandbox:
             cancel_on_test=cancel_on_test,
             slow_test=slow_test,
         )
+        self.stop_calls = 0
+        self.stop_force_values = []
 
     def get_work_dir(self):
         return "/home/daytona"
+
+    def stop(self, *, timeout, force=False):
+        self.stop_calls += 1
+        self.stop_force_values.append(force)
+        self.state = "stopped"
+        self.stop_event.set()
 
 
 class _FakeDaytona:
@@ -101,11 +109,6 @@ class _FakeDaytona:
     def create(self, params, *, timeout):
         self.created_with = (params, timeout)
         return self.sandbox
-
-    def stop(self, sandbox, *, timeout):
-        self.stop_calls += 1
-        sandbox.state = "stopped"
-        sandbox.stop_event.set()
 
     def delete(self, sandbox, *, timeout):
         self.delete_calls += 1
@@ -215,7 +218,8 @@ def test_provider_preserves_cancellation_and_cleans_up(tmp_path):
     assert result["status"] == "cancelled"
     assert result["exit_code"] is None
     assert result["cleanup_confirmed"] is True
-    assert client.stop_calls == 1
+    assert sandbox.stop_calls == 1
+    assert sandbox.stop_force_values == [True]
     assert client.delete_calls == 1
 
 
