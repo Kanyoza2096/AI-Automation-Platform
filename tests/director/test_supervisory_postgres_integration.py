@@ -369,3 +369,76 @@ def test_table_and_rpc_privileges_are_least_privilege(supervisor_pg_dsn):
         assert conn.execute(
             "SELECT has_table_privilege('anon', 'public.director_supervisors', 'SELECT')"
         ).fetchone()[0] is False
+
+def test_service_role_can_execute_all_supervisor_rpcs(supervisor_pg_dsn):
+    supervisor_id = f"supervisor-{uuid.uuid4().hex}"
+    first_cycle = f"cycle-{uuid.uuid4().hex}"
+    second_cycle = f"cycle-{uuid.uuid4().hex}"
+
+    with psycopg.connect(supervisor_pg_dsn) as conn:
+        conn.execute("SET ROLE service_role")
+        reserved = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-service", workspace_id="ws-service", expected_version=0,
+            cycle_id=first_cycle, idempotency_key="service-role-one",
+            fingerprint="a" * 64,
+        )
+        assert reserved["status"] == "running"
+        conn.commit()
+
+        receipt = _receipt("service-role-receipt")
+        committed = _commit(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-service", cycle_id=first_cycle, expected_version=1,
+            checkpoint_id=f"checkpoint:{first_cycle}",
+            assessment_id=f"assessment:{first_cycle}",
+            receipts=[receipt], receipt_ids=["service-role-receipt"],
+        )
+        assert committed["committed"] is True
+        conn.commit()
+
+        reserved_again = _reserve(
+            conn, supervisor_id=supervisor_id, scope_type="workspace",
+            scope_id="ws-service", workspace_id="ws-service", expected_version=2,
+            cycle_id=second_cycle, idempotency_key="service-role-two",
+            fingerprint="b" * 64,
+        )
+        assert reserved_again["status"] == "running"
+        conn.commit()
+
+        unknown = conn.execute(
+            """
+            SELECT public.mark_director_supervisor_cycle_unknown(
+                %s, 'workspace', 'ws-service', %s, 3, 'service_role_test'
+            )
+            """,
+            (supervisor_id, second_cycle),
+        ).fetchone()[0]
+        assert unknown["status"] == "outcome_unknown"
+        conn.commit()
+
+
+def test_anon_and_authenticated_cannot_invoke_supervisor_rpcs(supervisor_pg_dsn):
+    calls = (
+        (
+            "SELECT public.reserve_director_supervisor_cycle(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            ("forbidden", "workspace", "ws-forbidden", "ws-forbidden", "v1", 0, "cycle-forbidden", "idem", "a" * 64),
+        ),
+        (
+            "SELECT public.commit_director_supervisor_cycle(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            ("forbidden", "workspace", "ws-forbidden", "cycle-forbidden", 0,
+             "checkpoint-forbidden", "assessment-forbidden", "complete", "a" * 64,
+             Jsonb([]), Jsonb([]), Jsonb({}), Jsonb({})),
+        ),
+        (
+            "SELECT public.mark_director_supervisor_cycle_unknown(%s,%s,%s,%s,%s,%s)",
+            ("forbidden", "workspace", "ws-forbidden", "cycle-forbidden", 0, "forbidden"),
+        ),
+    )
+    for role in ("anon", "authenticated"):
+        for statement, params in calls:
+            with psycopg.connect(supervisor_pg_dsn) as conn:
+                conn.execute(f"SET ROLE {role}")
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute(statement, params)
+                conn.rollback()
