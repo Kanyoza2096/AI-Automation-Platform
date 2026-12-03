@@ -44,8 +44,58 @@ def schema():
             CREATE TABLE public.director_missions (
                 mission_id text PRIMARY KEY, scope_type text NOT NULL,
                 workspace_id text, status text NOT NULL,
-                task_ids jsonb NOT NULL, state_snapshot jsonb NOT NULL
+                task_ids jsonb NOT NULL, state_snapshot jsonb NOT NULL,
+                version bigint NOT NULL DEFAULT 0, phase text NOT NULL DEFAULT 'admission',
+                updated_at timestamptz NOT NULL DEFAULT NOW()
             );
+            CREATE TABLE public.director_mission_events (
+                event_id text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+                mission_id text NOT NULL REFERENCES public.director_missions(mission_id),
+                scope_type text NOT NULL, workspace_id text,
+                sequence_number bigint NOT NULL, event_type text NOT NULL,
+                actor_type text NOT NULL, actor_id text NOT NULL,
+                recipient_type text, recipient_id text, task_id text,
+                message_id text, thread_id text, round_number integer NOT NULL DEFAULT 0,
+                correlation_id text NOT NULL, idempotency_key text NOT NULL,
+                request_fingerprint text NOT NULL, payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+                evidence_refs jsonb NOT NULL DEFAULT '[]'::jsonb,
+                created_at timestamptz NOT NULL DEFAULT NOW(),
+                UNIQUE (mission_id, sequence_number),
+                UNIQUE (mission_id, idempotency_key)
+            );
+            CREATE FUNCTION public.test_guard_mission_event_insert()
+            RETURNS trigger LANGUAGE plpgsql AS $
+            DECLARE mission_row public.director_missions%ROWTYPE;
+            BEGIN
+                SELECT * INTO mission_row FROM public.director_missions
+                 WHERE mission_id = NEW.mission_id;
+                IF NOT FOUND OR mission_row.scope_type <> NEW.scope_type
+                   OR mission_row.workspace_id IS DISTINCT FROM NEW.workspace_id THEN
+                    RAISE EXCEPTION 'director_mission_event_scope_mismatch';
+                END IF;
+                IF NEW.sequence_number <> mission_row.version + 1 THEN
+                    RAISE EXCEPTION 'director_mission_event_sequence_mismatch';
+                END IF;
+                RETURN NEW;
+            END $;
+            CREATE TRIGGER test_mission_event_scope_guard
+                BEFORE INSERT ON public.director_mission_events
+                FOR EACH ROW EXECUTE FUNCTION public.test_guard_mission_event_insert();
+            CREATE FUNCTION public.test_guard_mission_state_update()
+            RETURNS trigger LANGUAGE plpgsql AS $
+            BEGIN
+                IF NEW.version <> OLD.version + 1 OR NOT EXISTS (
+                    SELECT 1 FROM public.director_mission_events
+                     WHERE mission_id = NEW.mission_id
+                       AND sequence_number = NEW.version
+                ) THEN
+                    RAISE EXCEPTION 'director_mission_state_requires_matching_event';
+                END IF;
+                RETURN NEW;
+            END $;
+            CREATE TRIGGER test_mission_state_event_guard
+                BEFORE UPDATE ON public.director_missions
+                FOR EACH ROW EXECUTE FUNCTION public.test_guard_mission_state_update();
         """)
         for path in MIGRATIONS:
             conn.execute(path.read_text())
