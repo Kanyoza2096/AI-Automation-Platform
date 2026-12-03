@@ -5,6 +5,7 @@ on:
     paths:
       - "services/kdo_engineering_*.py"
       - "services/kdo_engineering_remote_test_runner.py"
+      - "routes/kdo_engineering_console.py"
       - "services/director/plan_verifier.py"
       - "services/director/planning.py"
       - "services/director/core.py"
@@ -527,6 +528,7 @@ jobs:
             tests/engineering_vertical/test_phase16_12_container_worker.py \
             tests/engineering_vertical/test_phase16_13_pipeline_composition.py \
             tests/engineering_vertical/test_phase16_8_console.py \
+            tests/engineering_vertical/test_phase16_12_console_admission.py \
             tests/test_ai_provider_fabric.py \
             tests/test_cloudflare_structured_json_mode.py \
             tests/test_article_workflow.py \
