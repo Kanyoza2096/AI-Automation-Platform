@@ -50,6 +50,28 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
             for node in ast.walk(route)
         ))
 
+    def test_worker_wave_objective_uses_real_line_breaks(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "run_mission_worker_wave"
+        )
+        objective_strings = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.JoinedStr)
+            and any(
+                isinstance(part, ast.Constant)
+                and isinstance(part.value, str)
+                and part.value.startswith("Mission task: ")
+                for part in node.values
+            )
+        ]
+        self.assertEqual(len(objective_strings), 1)
+        self.assertTrue(any(
+            isinstance(part, ast.Constant) and part.value == "\n"
+            for part in objective_strings[0].values
+        ))
+
     def test_worker_wave_receives_only_task_derived_mappings(self):
         route = next(
             node for node in ast.walk(self.tree)
