@@ -126,25 +126,26 @@ def build_gateway_agents(*, gateway: Any, workspace_id: str,
 # mutate a task worktree, and only after its host-supplied policy callback approves.
 def make_gateway_build_executor(*, gateway: Any, workspace_root: str,
                                 authorize: Callable[[str, Mapping[str, Any]], bool],
+                                patch_applier: Callable[..., Mapping[str, Any]],
                                 max_tokens: int = 6000):
-    """Generate a bounded unified diff and apply it to the approved task worktree.
+    """Generate a bounded unified diff and apply it inside the isolated patch container.
 
-    Model output is treated as a proposal. The host validates task scope, patch
-    paths, and Action Kernel authorization before the existing checked Git patch
-    primitive performs the only filesystem mutation. Tests remain a separate
-    containerized pipeline stage.
+    Model output is treated as a proposal. The host validates task scope and patch
+    paths, obtains the Action Kernel authorization, then invokes the injected
+    digest-pinned Docker patch applier. No host-side Git mutation is performed.
     """
     import hashlib
     import os
     import re
     from pathlib import Path
-    from services.kdo_engineering_repository import apply_patch as apply_repository_patch
     from services.kdo_engineering_prompt_assembler import EngineeringTaskAssignment
 
     if gateway is None or not callable(getattr(gateway, "complete_structured", None)):
         raise GatewayAgentError("configured_gateway_required")
     if not callable(authorize):
         raise GatewayAgentError("action_kernel_authorizer_required")
+    if not callable(patch_applier):
+        raise GatewayAgentError("isolated_patch_applier_required")
     if not isinstance(max_tokens, int) or not 512 <= max_tokens <= 12000:
         raise GatewayAgentError("max_tokens_out_of_range")
     managed_root = Path(workspace_root).resolve()
@@ -286,16 +287,32 @@ def make_gateway_build_executor(*, gateway: Any, workspace_root: str,
             raise GatewayAgentError("build_authorization_unavailable") from exc
         if not allowed:
             raise GatewayAgentError("build_patch_not_authorized")
-        applied = apply_repository_patch(workspace_path, patch)
-        if applied.status != "passed":
-            raise GatewayAgentError("generated_patch_application_failed")
+        try:
+            applied = patch_applier(
+                workspace_path,
+                patch,
+                cancellation_event=cancellation_event,
+            )
+        except Exception as exc:
+            # The container may have started a mutation before transport failed.
+            # Let the worker supervisor mark the admitted job uncertain.
+            raise GatewayAgentError(
+                "generated_patch_application_outcome_unknown"
+            ) from exc
+        if not isinstance(applied, Mapping):
+            raise GatewayAgentError("generated_patch_application_result_invalid")
+        if applied.get("status") == "outcome_unknown" or applied.get("authoritative") is False:
+            raise GatewayAgentError("generated_patch_application_outcome_unknown")
+        if applied.get("status") != "passed" or applied.get("container_cleanup") != "confirmed":
+            raise GatewayAgentError("generated_patch_application_failed_or_cleanup_unconfirmed")
         return {
             "status": "build_patch_applied",
             "summary": str(data.get("summary", "")).strip()[:2000],
             "patch_sha256": hashlib.sha256(patch.encode("utf-8")).hexdigest(),
             "prompt_manifest": manifest,
             "gateway_request_id": str(getattr(result, "request_id", "") or ""),
-            "evidence_authority": "patch_applied_by_host_unverified",
+            "patch_application": dict(applied),
+            "evidence_authority": "isolated_docker_patch_application",
             "tests_run": False,
             "release_authorized": False,
         }
