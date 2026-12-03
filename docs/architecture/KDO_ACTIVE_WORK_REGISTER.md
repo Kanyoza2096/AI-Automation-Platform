@@ -305,3 +305,15 @@ Copy this section for each new task:
 6. On handoff, record partial changes, branch/commit, test state and remaining checklist.
 7. Close only with evidence; retain links to PRs and commits.
 8. Keep this register and `KDO_ENGINEERING_STATE.md` synchronized.
+
+
+## 6. Agent A — 2026-12-03 live evidence checkpoint
+
+This checkpoint records independently re-queried evidence; it does not change the P0/P1 gate decision or claim work by other agents.
+
+- **Live KDO P0 snapshot:** read-only query against the active project `kfgutijhrywnxpsjjacd` found 10 collaboration runs (4 completed, 6 partial), 0 durable attempt receipts, latest run creation `2026-11-27 13:29:23.512585+00:00`, and 0 runs created since receipt migrations 194–196. Migration 197 is not in the live migration ledger and `public.director_supervisors` is absent. No mutation or provider replay was performed.
+- **P0 decision:** remains IN PROGRESS / NOT PASSED. There is still no post-ledger run with durable attempt receipts eligible for the operator-gated recovery/finalization path. Do not create a synthetic success or treat an empty result as recovered evidence. A real authorized workspace consultation followed by exact receipt-backed assessment is still required.
+- **Persistent Director:** PR #500 is based on current staging, 0 commits behind, and its five backend workflow groups passed on head `f22fdeaac177f55d1b08cd47b05c068523f635c2`. Migration 197 and six supervisor tables remain absent from the live KDO project. The runtime flag stays default-off; the PR remains draft pending migration-owner review, rehearsal through the intended deployment mechanism, and final architecture acceptance. Frontend history view remains draft PR #175.
+- **Engineering Worker:** PRs #487, #493, #499, #505 and #506 are merged to staging; the integrated Engineering Vertical Focused Tests passed. No worker polling, job claim, Docker container, Daytona sandbox, API-key use, environment update or deployment was performed. Real container/image and vendor-backed Daytona smoke tests remain required.
+- **Frontend evidence:** PR #175 passes the 9-check Phase 155 Persistent Director UI certification and Gateway-owned authentication certification. Full frontend CI remains blocked by unrelated TypeScript errors outside this PR's changed files and a Phase 132 API-key telemetry assertion.
+- **Execution boundary:** keep worker/runtime flags disabled, do not apply migration 197 to live KDO as part of this code PR, and do not mark P0 or Phase 1 passed until the required live evidence and review are complete.
