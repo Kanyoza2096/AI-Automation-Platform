@@ -189,3 +189,23 @@ def test_console_admission_rejects_missing_scope_without_side_effects(monkeypatc
         )
 
     assert "admission_kwargs" not in captured
+
+def test_provider_capabilities_report_admission_default_off_and_config_failure_without_leaking_details():
+    from services.kdo_engineering_console_provider import PostgresEngineeringConsoleProvider
+
+    disabled = PostgresEngineeringConsoleProvider(lambda: (_ for _ in ()).throw(RuntimeError("db down")))
+    disabled_state = disabled.capabilities(workspace_id="workspace-abc")
+    assert disabled_state["governed_build_admission"] is False
+    assert disabled_state["build_admission_configuration_error"] is False
+    assert any("no build job can be queued" in item for item in disabled_state["limitations"])
+
+    broken = PostgresEngineeringConsoleProvider(
+        lambda: (_ for _ in ()).throw(RuntimeError("db down")),
+        build_admission=None,
+        build_admission_error="RuntimeError",
+    )
+    broken_state = broken.capabilities(workspace_id="workspace-abc")
+    assert broken_state["governed_build_admission"] is False
+    assert broken_state["build_admission_configuration_error"] is True
+    assert any("admission remains fail-closed" in item for item in broken_state["limitations"])
+    assert not any("RuntimeError" in item for item in broken_state["limitations"])
