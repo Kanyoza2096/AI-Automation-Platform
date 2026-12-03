@@ -53,17 +53,24 @@ class PersistentSupervisionCycleRunner:
     ) -> None:
         if not callable(getattr(store, "load_state", None)):
             raise ValueError("persistent_supervisor_store_required")
-        for name, value, minimum, maximum in (
-            ("read_timeout_seconds", read_timeout_seconds, 0.1, 60.0),
-            ("cycle_window_seconds", cycle_window_seconds, 10, 3600),
-            ("max_receipts", max_receipts, 1, 100),
+        if (
+            isinstance(read_timeout_seconds, bool)
+            or not isinstance(read_timeout_seconds, (int, float))
+            or not 0.1 <= read_timeout_seconds <= 60.0
         ):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not minimum <= value <= maximum
-            ):
-                raise ValueError(f"{name}_out_of_range")
+            raise ValueError("read_timeout_seconds_out_of_range")
+        if (
+            isinstance(cycle_window_seconds, bool)
+            or not isinstance(cycle_window_seconds, int)
+            or not 10 <= cycle_window_seconds <= 3600
+        ):
+            raise ValueError("cycle_window_seconds_out_of_range")
+        if (
+            isinstance(max_receipts, bool)
+            or not isinstance(max_receipts, int)
+            or not 1 <= max_receipts <= 100
+        ):
+            raise ValueError("max_receipts_out_of_range")
         self._store = store
         self._platform_state = platform_state
         self._workspace_missions = workspace_missions
