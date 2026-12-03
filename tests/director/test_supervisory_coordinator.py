@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from dataclasses import replace
 
 import pytest
 
@@ -81,3 +82,36 @@ async def test_coordinator_rejects_receipts_from_another_supervisor_scope():
             status=AssessmentStatus.UNKNOWN,
         )
     assert backend.reserved == []
+
+def test_idempotency_fingerprint_covers_receipt_provenance_recommendations_and_cursors():
+    ident = identity()
+    item = receipt()
+    fingerprint = PersistentSupervisionCoordinator._fingerprint(
+        ident, (item,), AssessmentStatus.PARTIAL, ("source_partial",),
+        ("facebook_unknown",), ("engine_disagreement",), ("recommendation-a",),
+        {"platform_state": "rev-1", "workspace_tasks": "rev-7"},
+    )
+
+    changed_recommendation = PersistentSupervisionCoordinator._fingerprint(
+        ident, (item,), AssessmentStatus.PARTIAL, ("source_partial",),
+        ("facebook_unknown",), ("engine_disagreement",), ("recommendation-b",),
+        {"platform_state": "rev-1", "workspace_tasks": "rev-7"},
+    )
+    changed_cursor = PersistentSupervisionCoordinator._fingerprint(
+        ident, (item,), AssessmentStatus.PARTIAL, ("source_partial",),
+        ("facebook_unknown",), ("engine_disagreement",), ("recommendation-a",),
+        {"platform_state": "rev-2", "workspace_tasks": "rev-7"},
+    )
+    changed_receipt = PersistentSupervisionCoordinator._fingerprint(
+        ident, (replace(item, source_version="rev-2"),), AssessmentStatus.PARTIAL,
+        ("source_partial",), ("facebook_unknown",), ("engine_disagreement",),
+        ("recommendation-a",), {"platform_state": "rev-1", "workspace_tasks": "rev-7"},
+    )
+    reordered_cursors = PersistentSupervisionCoordinator._fingerprint(
+        ident, (item,), AssessmentStatus.PARTIAL, ("source_partial",),
+        ("facebook_unknown",), ("engine_disagreement",), ("recommendation-a",),
+        {"workspace_tasks": "rev-7", "platform_state": "rev-1"},
+    )
+
+    assert len({fingerprint, changed_recommendation, changed_cursor, changed_receipt}) == 4
+    assert fingerprint == reordered_cursors
