@@ -335,6 +335,32 @@ def test_load_state_rejects_invalid_page_bounds_and_unavailable_page_data():
         __import__("asyncio").run(PersistentSupervisorStore(unavailable).load_state(identity()))
 
 
+
+def test_mark_cycle_unknown_uses_single_attempt_rpc_and_exact_scope():
+    backend = FakeDirectorStore(SimpleNamespace(data={
+        "cycle_id": "cycle-a", "status": "outcome_unknown", "version": 3,
+    }))
+    store = PersistentSupervisorStore(backend)
+
+    result = asyncio.run(store.mark_cycle_unknown(
+        identity=identity(),
+        cycle_id="cycle-a",
+        expected_version=2,
+        reason_code="supervisor_cycle_runtime_budget_expired",
+    ))
+
+    name, params = backend.supabase.calls[0]
+    assert name == "mark_director_supervisor_cycle_unknown"
+    assert params["p_scope_type"] == "workspace"
+    assert params["p_scope_id"] == "ws-a"
+    assert "p_workspace_id" not in params
+    assert result["status"] == "outcome_unknown"
+    assert backend.retry_limits == [(
+        "mark interrupted Director supervisory cycle outcome unknown",
+        0,
+    )]
+
+
 def test_reconcile_unknown_cycle_uses_service_rpc_and_exact_scope():
     backend = FakeDirectorStore(SimpleNamespace(data={
         "cycle_id": "cycle-a", "status": "failed", "version": 3, "replayed": False,
@@ -364,6 +390,7 @@ def test_reconcile_unknown_cycle_uses_service_rpc_and_exact_scope():
         "p_reason_code": "confirmed_not_committed",
     }
     assert result["status"] == "failed"
+    assert backend.retry_limits == [("reconcile unknown Director supervisory cycle", 0)]
 
 
 @pytest.mark.parametrize(
