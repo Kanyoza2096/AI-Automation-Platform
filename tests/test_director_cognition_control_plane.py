@@ -88,6 +88,9 @@ def test_cognition_migration_defines_durable_tables_and_indexes():
     assert "director_decision_memory" in migration
     assert "idx_director_decision_traces_timestamp" in migration
     assert "idx_director_decision_memory_capability" in migration
+    assert migration.count("ENABLE ROW LEVEL SECURITY") == 2
+    assert migration.count("TO service_role") == 2
+    assert "FROM PUBLIC, anon, authenticated" in migration
 
 
 def test_world_model_beliefs_conflicts_staleness_and_metrics():
@@ -461,6 +464,23 @@ def test_director_enforce_mode_marks_low_utility_task_skipped():
     skipped = [task for task in director.tasks.values() if task.status == Status.SKIPPED]
     assert len(skipped) == 1
     assert skipped[0].error.startswith("cognition_admission_rejected:")
+
+
+def test_cognition_defaults_to_shadow_even_when_calibration_is_ready(monkeypatch):
+    monkeypatch.delenv("KDO_DIRECTOR_CONTROL_PLANE_MODE", raising=False)
+    engine = DirectorCognitionEngine()
+    for index in range(60):
+        engine.calibrator.record(0.8, success=index % 5 != 0)
+
+    cycle = engine.build_cycle(
+        tasks=[_task("default-shadow")],
+        observations={},
+        health={},
+    )
+
+    assert engine.mode == "shadow"
+    assert cycle.authoritative is False
+    assert cycle.suppressed_task_ids == ()
 
 
 def test_director_adaptive_mode_becomes_authoritative_when_calibration_is_ready():
