@@ -185,7 +185,9 @@ def test_platform_supervisor_state_requires_platform_authority(monkeypatch):
     assert response.status_code == 200
     assert response.json()["scope_type"] == "platform"
     assert response.json()["scope_id"] == "platform"
+    assert response.json()["supervisor_id"] == "director-platform-supervisor"
     assert fake.loaded[0][0].scope.scope_id == "platform"
+    assert fake.loaded[0][0].supervisor_id == "director-platform-supervisor"
 
 
 def test_platform_reconciliation_requires_human_platform_actor(monkeypatch):
