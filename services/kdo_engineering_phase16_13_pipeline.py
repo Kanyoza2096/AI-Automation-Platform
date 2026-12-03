@@ -2,8 +2,10 @@
 
 This module is a composition seam, not a worker daemon. The existing approved-plan
 workflow/queue remains responsible for admission, lease fencing and workspace creation.
-Generated code is never run in the application process by this adapter. Patches are
-still applied only through the existing checked Git patch primitive in the task worktree.
+Generated code is never run in the application process by this adapter. Initial
+builder diffs and later repair diffs are applied by the digest-pinned Docker runner:
+the task worktree is the only writable bind mount, the patch file is read-only,
+network access is disabled, and container removal is independently checked.
 """
 from __future__ import annotations
 from pathlib import Path
