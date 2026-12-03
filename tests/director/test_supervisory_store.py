@@ -42,6 +42,14 @@ class FakeQuery:
         self.filters.append(("limit", count))
         return self
 
+    def order(self, key, desc=False):
+        self.filters.append(("order", key, desc))
+        return self
+
+    def range(self, start, end):
+        self.filters.append(("range", start, end))
+        return self
+
     def execute(self):
         return self.response
 
@@ -51,6 +59,7 @@ class FakeSupabase:
         self.response = response
         self.calls = []
         self.table_calls = []
+        self.queries = []
 
     def rpc(self, name, params):
         self.calls.append((name, params))
@@ -62,7 +71,9 @@ class FakeSupabase:
             response = self.response.pop(0)
         else:
             response = self.response
-        return FakeQuery(response)
+        query = FakeQuery(response)
+        self.queries.append((name, query))
+        return query
 
 
 class FakeDirectorStore:
@@ -238,3 +249,65 @@ def test_commit_rejects_checkpoint_version_not_matching_cas_successor():
             checkpoint=checkpoint, assessment=assessment, receipts=(receipt,),
         ))
     assert backend.supabase.calls == []
+
+def test_load_state_pages_transitions_and_receipts_with_explicit_completeness():
+    aggregate = {
+        "supervisor_id": "director-ambient", "scope_type": "workspace",
+        "scope_id": "ws-a", "last_cycle_id": "cycle-a",
+        "latest_checkpoint_id": "checkpoint-a", "version": 8,
+    }
+    cycle_row = {"cycle_id": "cycle-a", "status": "committed"}
+    transitions = [{"sequence_number": n} for n in range(3)]
+    receipts = [{"receipt_id": f"receipt-{n}"} for n in range(4)]
+    checkpoint = {"checkpoint_id": "checkpoint-a", "cycle_id": "cycle-a"}
+    assessment = {"assessment_id": "assessment-a", "cycle_id": "cycle-a"}
+    backend = FakeDirectorStore([
+        SimpleNamespace(data=[aggregate]),
+        SimpleNamespace(data=[cycle_row]),
+        SimpleNamespace(data=transitions),
+        SimpleNamespace(data=receipts),
+        SimpleNamespace(data=[checkpoint]),
+        SimpleNamespace(data=[assessment]),
+    ])
+
+    result = __import__("asyncio").run(
+        PersistentSupervisorStore(backend).load_state(
+            identity(), transition_offset=10, transition_limit=2,
+            receipt_offset=20, receipt_limit=3,
+        )
+    )
+
+    assert result["transitions"] == transitions[:2]
+    assert result["transitions_page"] == {
+        "offset": 10, "limit": 2, "has_more": True, "next_offset": 12,
+    }
+    assert result["receipts"] == receipts[:3]
+    assert result["receipts_page"] == {
+        "offset": 20, "limit": 3, "has_more": True, "next_offset": 23,
+    }
+    transition_query = backend.supabase.queries[2][1]
+    receipt_query = backend.supabase.queries[3][1]
+    assert ("range", 10, 12) in transition_query.filters
+    assert ("range", 20, 23) in receipt_query.filters
+    assert ("order", "receipt_id", True) in receipt_query.filters
+
+
+def test_load_state_rejects_invalid_page_bounds_and_unavailable_page_data():
+    backend = FakeDirectorStore([SimpleNamespace(data=[])])
+    store = PersistentSupervisorStore(backend)
+    with pytest.raises(ValueError, match="transition_limit_invalid"):
+        __import__("asyncio").run(store.load_state(identity(), transition_limit=0))
+
+    aggregate = {
+        "supervisor_id": "director-ambient", "scope_type": "workspace",
+        "scope_id": "ws-a", "last_cycle_id": "cycle-a",
+        "latest_checkpoint_id": None, "version": 1,
+    }
+    cycle_row = {"cycle_id": "cycle-a", "status": "running"}
+    unavailable = FakeDirectorStore([
+        SimpleNamespace(data=[aggregate]),
+        SimpleNamespace(data=[cycle_row]),
+        SimpleNamespace(data=None),
+    ])
+    with pytest.raises(PersistentSupervisorStoreError, match="transition_page_read_unacknowledged"):
+        __import__("asyncio").run(PersistentSupervisorStore(unavailable).load_state(identity()))
