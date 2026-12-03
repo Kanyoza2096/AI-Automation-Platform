@@ -264,7 +264,8 @@ remote test mode is explicitly selected:
 - `KDO_ENGINEERING_DAYTONA_WORKER_IMAGE`: immutable OCI image reference with
   a SHA-256 digest.
 - `KDO_ENGINEERING_DAYTONA_SDK_VERSION`: exact installed Python distribution
-  version that the lazy SDK loader must match.
+  version. Trusted host composition checks both the installed version and the
+  required SDK imports before the worker can poll or claim a job.
 - Optional `KDO_ENGINEERING_DAYTONA_CPU_CORES`,
   `KDO_ENGINEERING_DAYTONA_MEMORY_GIB`,
   `KDO_ENGINEERING_DAYTONA_DISK_GIB`,
@@ -273,8 +274,15 @@ remote test mode is explicitly selected:
 
 No defaults turn remote mode on. Docker remains the default unless a trusted
 deployment explicitly sets both remote execution gates and supplies a provider.
-The host factory constructs the Daytona adapter lazily; construction does not
-create a client session or sandbox.
+The host factory constructs the Daytona adapter lazily, then preflights the
+installed SDK version and required imports before worker polling; this does not
+create a client session or sandbox. The Daytona SDK has not yet been added to
+the backend's base dependency set because the currently supported hosted SDK
+version still needs vendor confirmation. Remote-mode composition therefore
+fails closed until an operator packages a supported SDK version and pins the
+matching environment value. The digest-pinned sandbox image must also contain
+the Python runtime and any test-profile dependencies in advance; the runtime
+sandbox has no outbound network for downloading packages.
 
 ### SDK provenance and acceptance limits
 
