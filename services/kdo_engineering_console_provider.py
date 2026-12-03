@@ -78,12 +78,21 @@ def _task_payload(task: EngineeringTaskContract, *, build_job: dict[str, Any] | 
 class PostgresEngineeringConsoleProvider:
     """Workspace-scoped console provider using the Phase 16.5 PostgreSQL task store."""
 
-    def __init__(self, connection_factory: Callable[[], Any], *, plan_generator: Callable[..., dict[str, Any]] | None = None):
+    def __init__(
+        self,
+        connection_factory: Callable[[], Any],
+        *,
+        plan_generator: Callable[..., dict[str, Any]] | None = None,
+        build_admission: Any = None,
+        build_admission_error: str | None = None,
+    ):
         if not callable(connection_factory):
             raise ValueError("postgres_connection_factory_required")
         self._connect = connection_factory
         self.tasks = PostgresEngineeringTaskRepository(connection_factory)
         self._plan_generator = plan_generator if callable(plan_generator) else None
+        self._build_admission = build_admission
+        self._build_admission_error = build_admission_error
 
     def _append_event(self, *, task_id: str, workspace_id: str, event_type: str,
                       actor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -155,6 +164,10 @@ class PostgresEngineeringConsoleProvider:
             "lease_aware_worker_presence": True,
             "plan_submission": True,
             "governed_plan_review": True,
+            "governed_build_admission": self._build_admission is not None,
+            "build_admission_configuration_error": self._build_admission_error is not None,
+            "build_admission_requires_council": True,
+            "build_admission_requires_receipt_verification": True,
             "dynamic_agent_planning": self._plan_generator is not None,
             "sandbox_execution": False,
             "automatic_repair": False,
@@ -164,6 +177,12 @@ class PostgresEngineeringConsoleProvider:
             "workspace_id": workspace_id,
             "limitations": [
                 *([] if self._plan_generator is not None else ["Dynamic agent planning is not connected to this provider."]),
+                *([] if self._build_admission is not None else [
+                    "Governed build admission is disabled or unavailable; no build job can be queued from this console."
+                ]),
+                *([] if self._build_admission_error is None else [
+                    "Build admission was requested by configuration but its dependencies did not initialize; admission remains fail-closed."
+                ]),
                 "Build/test execution and automatic repair remain disabled until a governed isolated worker is configured.",
             ],
         }
@@ -271,6 +290,42 @@ class PostgresEngineeringConsoleProvider:
                 try: conn.close()
                 except Exception: pass
 
+    async def admit_build(self, *, task_id: str, workspace_id: str, user_id: str) -> dict[str, Any]:
+        """Request one Council + Action Kernel admission; never execute the queued job."""
+        if self._build_admission is None:
+            raise EngineeringConsoleProviderError(
+                "governed_build_admission_disabled_or_unavailable"
+            )
+        if (
+            not isinstance(user_id, str)
+            or not user_id.strip()
+            or user_id.strip() == "authenticated_user"
+        ):
+            raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        try:
+            return await self._build_admission.admit(
+                task_id=task_id,
+                workspace_id=workspace_id,
+                actor_id=user_id,
+            )
+        except Exception as exc:
+            from services.kdo_engineering_phase16_2 import Phase162Error
+            from services.kdo_engineering_phase16_3 import Phase163Error
+            from services.kdo_engineering_governed_actions import GovernedEngineeringActionError
+            from services.kdo_engineering_console_admission import (
+                EngineeringBuildAdmissionConfigurationError,
+            )
+            if isinstance(exc, (
+                ValueError,
+                EngineeringConsoleProviderError,
+                Phase162Error,
+                Phase163Error,
+                GovernedEngineeringActionError,
+                EngineeringBuildAdmissionConfigurationError,
+            )):
+                raise
+            raise EngineeringConsoleProviderError("governed_build_admission_failed") from exc
+
     def generate_plan(self, *, task_id: str, workspace_id: str) -> dict[str, Any]:
         if self._plan_generator is None:
             raise EngineeringConsoleProviderError("dynamic_planner_not_configured")
@@ -359,4 +414,37 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
     except Exception:
         # Optional planning remains truthfully unavailable; do not break app boot.
         plan_generator = None
-    return PostgresEngineeringConsoleProvider(lambda: psycopg.connect(dsn, connect_timeout=5), plan_generator=plan_generator)
+    connection_factory = lambda: psycopg.connect(dsn, connect_timeout=5)
+    build_admission = None
+    build_admission_error = None
+    admission_flag = os.getenv("KDO_ENGINEERING_BUILD_ADMISSION_ENABLED", "").strip().lower()
+    if admission_flag == "true":
+        try:
+            from services.supabase import get_service_client_from_settings
+            from services.action_kernel import build_default_action_kernel
+            from services.kdo_engineering_console_admission import (
+                PostgresEngineeringBuildAdmission,
+            )
+
+            db = get_service_client_from_settings()
+            if db is None or not callable(getattr(db, "table", None)):
+                raise RuntimeError("canonical_supabase_service_client_required")
+            action_kernel = build_default_action_kernel(db=db, allow_in_memory=False)
+            build_admission = PostgresEngineeringBuildAdmission(
+                connection_factory=connection_factory,
+                action_kernel=action_kernel,
+                agent_id=os.getenv(
+                    "KDO_ENGINEERING_BUILD_ADMISSION_AGENT_ID",
+                    "kdo-engineering-console",
+                ).strip(),
+            )
+        except Exception as exc:
+            # Keep read-only task/plan visibility available, but fail closed for
+            # admission. Do not silently substitute an in-memory Action Kernel.
+            build_admission_error = type(exc).__name__
+    return PostgresEngineeringConsoleProvider(
+        connection_factory,
+        plan_generator=plan_generator,
+        build_admission=build_admission,
+        build_admission_error=build_admission_error,
+    )
