@@ -287,6 +287,26 @@ class DirectorCognitionEngine:
         forecast: Optional[ForecastReport] = None,
         now: Optional[datetime] = None,
     ) -> CognitionCycle:
+        non_platform_tasks = [
+            task for task in tasks
+            if str(getattr(task, "scope_type", "") or "") != "platform"
+            or getattr(task, "workspace_id", None)
+        ]
+        non_platform_observations = [
+            observation for observation in (observations or {}).values()
+            if str(getattr(observation, "scope_type", "") or "") != "platform"
+            or getattr(observation, "workspace_id", None)
+        ]
+        non_platform_universe = [
+            task for task in (task_universe or {}).values()
+            if str(getattr(task, "scope_type", "") or "") != "platform"
+            or getattr(task, "workspace_id", None)
+        ]
+        if non_platform_tasks or non_platform_observations or non_platform_universe:
+            raise ValueError(
+                "The shared Director cognition engine accepts platform-scoped inputs only; "
+                "workspace cognition requires an isolated workspace engine."
+            )
         current = now or datetime.now(timezone.utc)
         world = world_model or self.build_world_model(observations, health, now=current)
         if forecast is None:
@@ -942,11 +962,27 @@ class DirectorCognitionEngine:
         error_class: Optional[str] = None,
         target: Optional[str] = None,
     ) -> OutcomeRecord:
+        workspace_id = (
+            str(getattr(task, "workspace_id", "") or "").strip() or None
+        )
+        scope_type = "workspace" if workspace_id else str(
+            getattr(task, "scope_type", "platform") or "legacy_unclassified"
+        )
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            scope_type = "legacy_unclassified"
+        if scope_type == "workspace" and not workspace_id:
+            scope_type = "legacy_unclassified"
+
         trace = self.last_cycle.trace if self.last_cycle is not None else None
         candidate = None
         if trace is not None:
             candidate = next(
-                (item for item in trace.candidates if item.task_id == task.id),
+                (
+                    item for item in trace.candidates
+                    if item.task_id == task.id
+                    and str(getattr(item, "scope_type", "legacy_unclassified")) == scope_type
+                    and getattr(item, "workspace_id", None) == workspace_id
+                ),
                 None,
             )
         verified = task.status == Status.VERIFIED or outcome == "verified"
@@ -954,17 +990,15 @@ class DirectorCognitionEngine:
         sector = _enum_value(getattr(task, "sector", "unknown"))
         risk_value = _enum_value(getattr(task, "risk", "medium"))
         raw_confidence = float(getattr(task, "confidence", 0.0) or 0.0)
-        calibrated = self.scoped_calibrator.calibrate(
-            raw_confidence,
-            capability=capability,
-            sector=sector,
-            risk=risk_value,
-        )
-        workspace_id = (
-            str(getattr(task, "workspace_id", "") or "").strip() or None
-        )
-        scope_type = "workspace" if workspace_id else str(
-            getattr(task, "scope_type", "platform") or "legacy_unclassified"
+        calibrated = (
+            self.scoped_calibrator.calibrate(
+                raw_confidence,
+                capability=capability,
+                sector=sector,
+                risk=risk_value,
+            )
+            if scope_type == "platform" and workspace_id is None
+            else None
         )
         if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
             scope_type = "legacy_unclassified"
@@ -984,7 +1018,7 @@ class DirectorCognitionEngine:
             outcome=str(outcome or "unknown"),
             verified=verified,
             raw_confidence=raw_confidence,
-            calibrated_confidence=calibrated.value,
+            calibrated_confidence=calibrated.value if calibrated is not None else None,
             utility_score=getattr(candidate, "utility_score", None) if candidate else None,
             evidence_state=str(evidence_state or "unknown"),
             risk=risk_value,
