@@ -123,8 +123,17 @@ def _raise_provider_error(exc: Exception) -> None:
     from services.kdo_engineering_task_repository import EngineeringTaskConflict, EngineeringTaskNotFound, EngineeringTaskScopeError
     from services.kdo_engineering_phase16_5 import Phase165Error
     from services.kdo_engineering_phase16_2 import Phase162Error
+    from services.kdo_engineering_phase16_3 import Phase163Error
+    from services.kdo_engineering_governed_actions import GovernedEngineeringActionError
+    from services.kdo_engineering_console_admission import EngineeringBuildAdmissionConfigurationError
     from services.kdo_engineering_console_provider import EngineeringConsoleProviderError
-    if isinstance(exc, (EngineeringTaskConflict, Phase162Error)):
+    if isinstance(exc, (Phase162Error, Phase163Error)) and str(exc).startswith("unauthorized_"):
+        raise HTTPException(status_code=403, detail="engineering_build_admission_scope_rejected") from exc
+    if isinstance(exc, GovernedEngineeringActionError):
+        raise HTTPException(status_code=503, detail="governed_build_admission_outcome_unconfirmed") from exc
+    if isinstance(exc, EngineeringBuildAdmissionConfigurationError):
+        raise HTTPException(status_code=503, detail="governed_build_admission_unavailable") from exc
+    if isinstance(exc, (EngineeringTaskConflict, Phase162Error, Phase163Error)):
         raise HTTPException(status_code=409, detail="engineering_task_revision_or_workflow_conflict") from exc
     if isinstance(exc, EngineeringTaskNotFound):
         raise HTTPException(status_code=404, detail="engineering_task_not_found") from exc
