@@ -390,3 +390,49 @@ def test_isolated_patch_cancelled_before_start_does_not_launch_container(tmp_pat
     assert result["status"] == "cancelled"
     assert result["execution_started"] is False
     assert not calls
+
+
+
+@pytest.mark.parametrize("patch_text,error_code", [
+    ("diff --git a/../escape.py b/../escape.py\n", "patch_path_not_allowed"),
+    ("diff --git a/.github/workflows/ship.yml b/.github/workflows/ship.yml\n", "patch_path_not_allowed"),
+    ("diff --git a/secrets/token.txt b/secrets/token.txt\n", "patch_path_not_allowed"),
+    ("diff --git a/Procfile b/Procfile\n", "patch_path_not_allowed"),
+    ("diff --git a/link b/link\nnew file mode 120000\n", "patch_symlink_creation_not_allowed"),
+    ("diff --git a/file.bin b/file.bin\nGIT binary patch\n", "binary_patch_not_allowed"),
+])
+def test_patch_runner_rejects_protected_paths_binary_and_symlink_patches_before_docker(
+    tmp_path, patch_text, error_code
+):
+    root = tmp_path / "managed"
+    root.mkdir()
+    task = root / "task-1"
+    task.mkdir()
+    calls = []
+    runner = DockerWorkspaceRunner(
+        workspace_root=root,
+        image="registry.example/engineering-worker@sha256:" + "a" * 64,
+        process_runner=lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0),
+    )
+    with pytest.raises(ContainerWorkerError, match=error_code):
+        runner.apply_patch(task, patch_text)
+    assert calls == []
+
+
+def test_patch_runner_rejects_symlink_target_traversal_before_docker(tmp_path):
+    root = tmp_path / "managed"
+    root.mkdir()
+    task = root / "task-1"
+    task.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (task / "link").symlink_to(outside, target_is_directory=True)
+    calls = []
+    runner = DockerWorkspaceRunner(
+        workspace_root=root,
+        image="registry.example/engineering-worker@sha256:" + "a" * 64,
+        process_runner=lambda *args, **kwargs: calls.append(args) or SimpleNamespace(returncode=0),
+    )
+    with pytest.raises(ContainerWorkerError, match="patch_symlink_path_not_allowed"):
+        runner.apply_patch(task, "diff --git a/link/escaped.py b/link/escaped.py\n")
+    assert calls == []
