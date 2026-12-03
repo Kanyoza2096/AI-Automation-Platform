@@ -172,7 +172,7 @@ def test_provider_uploads_task_archive_runs_only_allowlisted_profile_and_verifie
     assert result["authoritative"] is False
     assert sandbox.fs.uploaded[0] == request.workspace_archive
     assert sandbox.process.commands[1][0] == "python -m pytest -q"
-    assert all("secret" not in str(command).lower() for command, *_ in sandbox.process.commands)
+    assert "synthetic-placeholder" not in str(sandbox.process.commands)
     params, create_timeout = client.created_with
     assert params.network_block_all is True
     assert params.public is False
