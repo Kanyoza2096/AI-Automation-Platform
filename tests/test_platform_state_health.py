@@ -283,7 +283,10 @@ def test_infrastructure_probe_is_attributed_to_health_monitor_owner():
     assert services["supabase"].readiness is Readiness.UNAVAILABLE
     assert services["gemini"].readiness is Readiness.UNKNOWN
     assert services["redis"].evidence[0].source == "health_monitor_probe:redis"
-
+    assert not any(
+        item.service_id == "health_monitor" and item.observer_id == "health_monitor"
+        for item in snapshot.observer_observations
+    )
 
 
 def test_canonical_capabilities_are_projected_and_inherit_owner_readiness():
