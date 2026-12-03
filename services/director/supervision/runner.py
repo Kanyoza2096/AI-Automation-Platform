@@ -12,7 +12,6 @@ import hashlib
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
-from uuid import uuid4
 
 from .contracts import AssessmentStatus, ScopeType, SupervisorIdentity
 from .coordinator import PersistentSupervisionCoordinator
@@ -221,6 +220,8 @@ class PersistentSupervisionCycleRunner:
                 receipts.append(receipt)
 
         status = self._assessment_status(batches, tuple(receipts))
+        if unknowns and status is AssessmentStatus.COMPLETE:
+            status = AssessmentStatus.PARTIAL
         if len(receipts) > self._max_receipts:
             receipts = receipts[:self._max_receipts]
             status = AssessmentStatus.PARTIAL
