@@ -23,21 +23,51 @@ class PersistentSupervisionCoordinator:
         self._store = store
 
     @staticmethod
-    def _fingerprint(identity: SupervisorIdentity, receipts: Sequence[ObservationReceipt],
-                     status: AssessmentStatus, reason_codes: Sequence[str],
-                     unknowns: Sequence[str], disagreements: Sequence[str]) -> str:
+    def _fingerprint(
+        identity: SupervisorIdentity,
+        receipts: Sequence[ObservationReceipt],
+        status: AssessmentStatus,
+        reason_codes: Sequence[str],
+        unknowns: Sequence[str],
+        disagreements: Sequence[str],
+        recommendation_refs: Sequence[str],
+        source_cursors: dict[str, str] | None,
+    ) -> str:
+        receipt_facts = [
+            {
+                "observation_id": receipt.observation_id,
+                "cycle_id": receipt.cycle_id,
+                "scope_type": receipt.scope.scope_type.value,
+                "scope_id": receipt.scope.scope_id,
+                "source_scope_type": receipt.source_scope.scope_type.value,
+                "source_scope_id": receipt.source_scope.scope_id,
+                "producer_id": receipt.producer_id,
+                "contract_name": receipt.contract_name,
+                "source_version": receipt.source_version,
+                "observed_at": receipt.observed_at.isoformat(),
+                "disposition": receipt.disposition.value,
+                "evidence_ref": receipt.evidence_ref,
+                "correlation_id": receipt.correlation_id,
+                "reason_code": receipt.reason_code,
+            }
+            for receipt in receipts
+        ]
         material = {
             "supervisor": identity.supervisor_id,
             "scope_type": identity.scope.scope_type.value,
             "scope_id": identity.scope.scope_id,
             "policy": identity.policy_version,
-            "receipt_ids": sorted(r.observation_id for r in receipts),
+            "receipts": sorted(receipt_facts, key=lambda item: item["observation_id"]),
             "status": status.value,
-            "reason_codes": sorted(reason_codes),
-            "unknowns": sorted(unknowns),
-            "disagreements": sorted(disagreements),
+            "reason_codes": list(reason_codes),
+            "unknowns": list(unknowns),
+            "disagreements": list(disagreements),
+            "recommendation_refs": list(recommendation_refs),
+            "source_cursors": dict(sorted((source_cursors or {}).items())),
         }
-        return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        return hashlib.sha256(
+            json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
 
     async def commit_observation_batch(
         self, *, identity: SupervisorIdentity, expected_version: int,
@@ -53,7 +83,10 @@ class PersistentSupervisionCoordinator:
             raise ValueError("coordinator_receipt_cycle_mismatch")
         ids = tuple(sorted(r.observation_id for r in receipt_tuple))
         digest = evidence_set_digest(ids)
-        fingerprint = self._fingerprint(identity, receipt_tuple, status, reason_codes, unknowns, disagreements)
+        fingerprint = self._fingerprint(
+            identity, receipt_tuple, status, reason_codes, unknowns, disagreements,
+            recommendation_refs, source_cursors,
+        )
         now = datetime.now(timezone.utc)
         reservation = await self._store.reserve_cycle(SupervisoryCycle(
             cycle_id, identity, idempotency_key, fingerprint, CycleStatus.RUNNING,
