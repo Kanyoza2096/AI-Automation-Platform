@@ -154,7 +154,7 @@ class DirectorCognitionEngine:
         self.plan_evaluator = PlanEvaluator()
         self.meta_cognition = MetaCognition()
         self.max_actions_per_cycle = max(1, int(max_actions_per_cycle))
-        self.mode = self._normalize_mode(mode or os.getenv("KDO_DIRECTOR_CONTROL_PLANE_MODE", "adaptive"))
+        self.mode = self._normalize_mode(mode or os.getenv("KDO_DIRECTOR_CONTROL_PLANE_MODE", "shadow"))
         self.last_cycle: Optional[CognitionCycle] = None
         self.last_pending_records: Tuple[OutcomeRecord, ...] = ()
         self.last_forecast: Optional[ForecastReport] = None
@@ -165,8 +165,8 @@ class DirectorCognitionEngine:
 
     @staticmethod
     def _normalize_mode(mode: str) -> str:
-        normalized = str(mode or "adaptive").strip().lower()
-        return normalized if normalized in _COGNITION_MODES else "adaptive"
+        normalized = str(mode or "shadow").strip().lower()
+        return normalized if normalized in _COGNITION_MODES else "shadow"
 
     def set_mode(self, mode: str) -> str:
         self.mode = self._normalize_mode(mode)
