@@ -511,6 +511,20 @@ def create_app(director: Director):
             log.exception("Director native mission runtime initialization failed")
             raise HTTPException(503, "Director native mission runtime is not ready") from exc
 
+    async def _get_workspace_mission_task(runtime, *, task_id: str, workspace_id: str, mission_id: str):
+        """Load one canonical task through its exact workspace and mission scope."""
+        task_row = await runtime.store.get_workspace_task(
+            task_id=task_id,
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+        )
+        if task_row is None:
+            raise HTTPException(404, "Mission task not found")
+        task_payload = task_row.get("payload")
+        if not isinstance(task_payload, Mapping):
+            raise HTTPException(409, "Persisted mission task context is invalid")
+        return task_row, task_payload
+
     async def _require_workspace_mission(request):
         workspace_id = _workspace_id(request)
         context = getattr(request.state, "request_context", None)
@@ -691,9 +705,6 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
         runtime = _get_mission_runtime()
         try:
             snapshot = await runtime.assign_task(
@@ -724,13 +735,13 @@ def create_app(director: Director):
         """Operator-authorized submission of a candidate roster for Director validation/registration."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        for task_id in body.task_ids:
-            task = director.tasks.get(task_id)
-            if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-                raise HTTPException(404, "Mission task not found")
         from .orchestration.swarm_planning import SwarmCandidate
         runtime = _get_mission_runtime()
         try:
+            for task_id in body.task_ids:
+                await _get_workspace_mission_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
             plan, snapshot = await runtime.spawn_swarm(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -765,6 +776,8 @@ def create_app(director: Director):
                 "execution_started": False,
                 "external_action_authority_granted": False,
             }
+        except HTTPException:
+            raise
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -783,24 +796,31 @@ def create_app(director: Director):
         workspace_id = await _require_workspace_mission(request)
         if len(set(body.task_ids)) != len(body.task_ids):
             raise HTTPException(422, "Duplicate mission task IDs are not allowed")
-        selected_tasks = []
-        for task_id in body.task_ids:
-            task = director.tasks.get(task_id)
-            if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-                raise HTTPException(404, "Mission task not found")
-            selected_tasks.append({
-                "task_id": task.id,
-                "description": task.description,
-                "capability": task.capability,
-                "sector": getattr(task.sector, "value", str(task.sector)),
-                "status": getattr(task.status, "value", str(task.status)),
-                "depends_on": list(task.depends_on or []),
-                "success_criteria": list(task.success_criteria or []),
-                "impact_score": task.impact_score,
-                "mission_priority": task.mission_priority,
-            })
         runtime = _get_mission_runtime()
         try:
+            selected_tasks = []
+            for task_id in body.task_ids:
+                task_row, task_payload = await _get_workspace_mission_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
+                description = str(task_payload.get("description") or task_payload.get("title") or "").strip()
+                capability = str(task_payload.get("capability") or "").strip()
+                if not description or not capability:
+                    raise HTTPException(409, "Persisted mission task metadata is incomplete")
+                sector = task_payload.get("sector") or ""
+                criteria_value = task_payload.get("success_criteria") or []
+                depends_value = task_payload.get("depends_on") or []
+                selected_tasks.append({
+                    "task_id": str(task_row.get("id") or task_id),
+                    "description": description,
+                    "capability": capability,
+                    "sector": str(getattr(sector, "value", sector)),
+                    "status": str(task_row.get("status") or ""),
+                    "depends_on": list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else [],
+                    "success_criteria": list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else [],
+                    "impact_score": task_payload.get("impact_score"),
+                    "mission_priority": task_payload.get("mission_priority"),
+                })
             from ai.gateway import get_llm_gateway
             current = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
@@ -853,6 +873,8 @@ def create_app(director: Director):
             raise HTTPException(503, "Director swarm assessment is temporarily unavailable") from exc
         except SwarmAssessmentError as exc:
             raise HTTPException(422, str(exc)[:200]) from exc
+        except HTTPException:
+            raise
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -883,16 +905,9 @@ def create_app(director: Director):
                 # Hydrate from the canonical workspace/mission-scoped store. The
                 # process-local Director registry is intentionally not authoritative
                 # and may be empty after a restart.
-                task_row = await runtime.store.get_workspace_task(
-                    task_id=task_id,
-                    workspace_id=workspace_id,
-                    mission_id=mission_id,
+                task_row, task_payload = await _get_workspace_mission_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
                 )
-                if task_row is None:
-                    raise HTTPException(404, "Mission agent not found")
-                task_payload = task_row.get("payload") or {}
-                if not isinstance(task_payload, Mapping):
-                    raise HTTPException(409, "Persisted mission task context is invalid")
                 context = getattr(request.state, "request_context", None)
                 if (
                     context is None
@@ -917,8 +932,8 @@ def create_app(director: Director):
                 if capability != str(agent.get("capability") or "").strip():
                     raise HTTPException(409, "Persisted mission task capability does not match its agent assignment")
                 derived_objectives[agent_id] = (
-                    f"Mission task: {description}\\n"
-                    f"Required capability: {capability}\\n"
+                    f"Mission task: {description}\n"
+                    f"Required capability: {capability}\n"
                     f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
                 )[:4000]
                 derived_inputs[agent_id] = {
