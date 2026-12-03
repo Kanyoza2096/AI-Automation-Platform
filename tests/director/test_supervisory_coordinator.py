@@ -14,10 +14,13 @@ NOW = datetime(2026, 12, 1, 13, 0, tzinfo=timezone.utc)
 
 
 class FakeStore:
-    def __init__(self, reservation=None):
+    def __init__(self, reservation=None, *, commit_error=None, unknown_error=None):
         self.reservation = reservation or {"status": "running", "cycle_id": "cycle-1", "version": 1}
+        self.commit_error = commit_error
+        self.unknown_error = unknown_error
         self.reserved = []
         self.committed = []
+        self.unknown = []
 
     async def reserve_cycle(self, cycle):
         self.reserved.append(cycle)
@@ -25,7 +28,15 @@ class FakeStore:
 
     async def commit_cycle(self, **kwargs):
         self.committed.append(kwargs)
+        if self.commit_error:
+            raise self.commit_error
         return {"status": "committed", "cycle_id": kwargs["cycle_id"]}
+
+    async def mark_cycle_unknown(self, **kwargs):
+        self.unknown.append(kwargs)
+        if self.unknown_error:
+            raise self.unknown_error
+        return {"status": "outcome_unknown", "cycle_id": kwargs["cycle_id"]}
 
 
 def identity():
@@ -174,6 +185,9 @@ async def test_coordinator_rejects_invalid_reserved_version_before_commit(reserv
         )
     assert len(backend.reserved) == 1
     assert backend.committed == []
+    assert len(backend.unknown) == 1
+    assert backend.unknown[0]["expected_version"] == 1
+    assert backend.unknown[0]["reason_code"] == "reservation_response_unverified"
 
 
 @pytest.mark.asyncio
@@ -190,3 +204,45 @@ async def test_coordinator_rejects_ambiguous_expected_version_before_reserving()
         )
     assert backend.reserved == []
     assert backend.committed == []
+
+
+@pytest.mark.asyncio
+async def test_coordinator_marks_reserved_cycle_unknown_when_commit_result_is_ambiguous():
+    backend = FakeStore(commit_error=TimeoutError("commit response lost"))
+    with pytest.raises(TimeoutError, match="response lost"):
+        await PersistentSupervisionCoordinator(backend).commit_observation_batch(
+            identity=identity(),
+            expected_version=4,
+            cycle_id="cycle-1",
+            idempotency_key="idempotency-ambiguous-commit",
+            receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL,
+        )
+
+    assert len(backend.reserved) == 1
+    assert len(backend.committed) == 1
+    assert len(backend.unknown) == 1
+    assert backend.unknown[0]["identity"] == identity()
+    assert backend.unknown[0]["cycle_id"] == "cycle-1"
+    assert backend.unknown[0]["expected_version"] == 5
+    assert backend.unknown[0]["reason_code"] == "commit_outcome_unknown"
+
+
+@pytest.mark.asyncio
+async def test_coordinator_does_not_retry_commit_or_overwrite_if_unknown_mark_fails():
+    backend = FakeStore(
+        commit_error=TimeoutError("commit response lost"),
+        unknown_error=RuntimeError("mark-unknown write unavailable"),
+    )
+    with pytest.raises(TimeoutError):
+        await PersistentSupervisionCoordinator(backend).commit_observation_batch(
+            identity=identity(),
+            expected_version=0,
+            cycle_id="cycle-1",
+            idempotency_key="idempotency-mark-fails",
+            receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL,
+        )
+
+    assert len(backend.committed) == 1
+    assert len(backend.unknown) == 1
