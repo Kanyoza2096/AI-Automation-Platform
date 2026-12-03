@@ -214,4 +214,4 @@ async def test_save_observation_updates_existing_numeric_database_id():
     update_calls = [values for operation, values in client.calls if operation == "update"]
     assert len(update_calls) == 1
     assert update_calls[0]["id"] == 42
-    assert "id" not in update_calls[0]
+    assert "id" not in update_calls[0]["payload"]
