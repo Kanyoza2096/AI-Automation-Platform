@@ -1,4 +1,4 @@
-"""Disposable-PostgreSQL acceptance tests for migration 197.
+"""Disposable-PostgreSQL acceptance tests for migrations 197 and 198.
 
 These tests are intentionally skipped unless DIRECTOR_SUPERVISOR_TEST_DATABASE_URL
 points to an isolated test database. CI supplies an ephemeral PostgreSQL service;
@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "migrations" / "197_director_persistent_supervisor_state.sql"
-MIGRATION_FIX = ROOT / "migrations" / "198_director_supervisor_digest_delimiter.sql"
+MIGRATION_198 = ROOT / "migrations" / "198_director_supervisor_digest_delimiter.sql"
 
 
 @pytest.fixture(scope="session")
@@ -45,9 +45,11 @@ def supervisor_pg_dsn():
             conn.execute("ALTER ROLE service_role BYPASSRLS")
 
         # The database is an ephemeral PostgreSQL service owned by the CI job.
-        # Applying the migration here tests real DDL/RPC behavior, not SQL text.
+        # Apply the schema foundation followed by the digest-correction migration.
+        # The multi-receipt commit/replay test below exercises the resulting RPC
+        # against PostgreSQL; it is not merely a source-text assertion.
         conn.execute(MIGRATION.read_text(encoding="utf-8"))
-        conn.execute(MIGRATION_FIX.read_text(encoding="utf-8"))
+        conn.execute(MIGRATION_198.read_text(encoding="utf-8"))
 
     return dsn
 
