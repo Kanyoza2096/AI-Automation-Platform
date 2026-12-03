@@ -100,8 +100,7 @@ def test_gateway_builder_applies_patch_only_after_host_authorization(tmp_path):
     assert result["release_authorized"] is False
     assert result["evidence_authority"] == "isolated_docker_patch_application"
     assert result["patch_application"]["sandbox"] == "docker_network_none_readonly_rootfs"
-    assert not (workspace / "calculator.py").exists()
-    assert patch_calls == []  # No host-side mutation.
+    assert not (workspace / "calculator.py").exists()  # No host-side mutation.
     assert events[0][0:2] == ("authorize", "build_patch")
     assert events[1][0] == "apply"
     assert patch_calls == [_patch()]
