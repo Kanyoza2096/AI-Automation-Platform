@@ -134,7 +134,7 @@ def test_remote_pipeline_mode_fails_closed_without_trusted_provider(tmp_path):
     root = tmp_path / "managed"; root.mkdir()
     with pytest.raises(EngineeringPipelineCompositionError, match="trusted_remote_test_provider_required"):
         make_containerized_dynamic_quality_executor(
-            workspace_root=root, pinned_worker_image=None,
+            workspace_root=root, pinned_worker_image="registry.example/worker@sha256:" + "a"*64,
             build_executor=lambda *a, **kw: {}, registry_factory=lambda *args: _registry(),
             repair_capabilities_factory=lambda *args: {"backend"}, authorize=lambda *args: True,
             test_execution_mode="remote",
