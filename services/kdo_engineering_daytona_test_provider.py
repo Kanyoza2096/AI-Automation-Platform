@@ -9,14 +9,12 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
-import os
 import posixpath
 import queue
 import re
 import shlex
 import threading
 import time
-import uuid
 from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any, Callable
@@ -52,6 +50,21 @@ MANIFEST_NAME = "KDO_WORKSPACE_MANIFEST.json"
 MAX_FILES = 2000
 MAX_FILE_BYTES = 2_000_000
 MAX_TOTAL_BYTES = 10_000_000
+EXCLUDED_DIRS = {
+    ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".idea", ".vscode",
+    ".aws", ".ssh", ".kube", ".docker", ".azure", ".gcloud", ".terraform",
+    ".pulumi", ".vault", ".secrets",
+}
+EXCLUDED_NAMES = {
+    ".env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+    ".dockercfg", "credentials", "credentials.json", "secrets.json",
+    "service-account.json", "azureauth.json", "gcloud.json",
+    "terraform.tfstate", "terraform.tfstate.backup", "id_rsa", "id_ed25519",
+}
+EXCLUDED_SUFFIXES = (
+    ".pem", ".key", ".p12", ".pfx", ".keystore", ".tfstate", ".tfstate.backup",
+)
 
 
 def safe_path(value):
@@ -63,6 +76,13 @@ def safe_path(value):
     if (path.is_absolute() or str(path) != value
             or any(part in {"", ".", ".."} or len(part) > 255 for part in path.parts)):
         raise RuntimeError("workspace_archive_path_invalid")
+    lowered = tuple(part.lower() for part in path.parts)
+    name = lowered[-1]
+    if (any(part in EXCLUDED_DIRS for part in lowered)
+            or name in EXCLUDED_NAMES
+            or name.startswith(".env.")
+            or name.endswith(EXCLUDED_SUFFIXES)):
+        raise RuntimeError("workspace_archive_credential_path_forbidden")
     return path.as_posix()
 
 
