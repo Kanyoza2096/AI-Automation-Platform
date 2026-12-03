@@ -44,6 +44,7 @@ on:
       - "migrations/197_director_persistent_supervisor_state.sql"
       - "tests/director/test_supervisor_state_migration_contract.py"
       - "tests/director/test_supervisory_store.py"
+      - "tests/director/test_supervisory_api.py"
       - "tests/director/test_supervisory_coordinator.py"
       - "services/director/supervision/reconciliation.py"
       - "tests/director/test_supervisory_reconciliation.py"
@@ -122,6 +123,9 @@ on:
       - "tests/test_engine_handoff_evidence.py"
       - "services/director/orchestration/**"
       - "services/director/supervision/**"
+      - "services/director/api.py"
+      - "tests/director/test_supervisory_api.py"
+      - "tests/director/test_supervisory_store.py"
       - "migrations/197_director_persistent_supervisor_state.sql"
       - "tests/director/test_supervisory_postgres_integration.py"
       - "tests/test_director_native_engine_adapters.py"
@@ -195,6 +199,7 @@ jobs:
             tests/director/test_supervisory_contracts.py \
             tests/director/test_supervisor_state_migration_contract.py \
             tests/director/test_supervisory_store.py \
+            tests/director/test_supervisory_api.py \
             tests/director/test_supervisory_coordinator.py \
             tests/director/test_supervisory_reconciliation.py \
             tests/director/test_supervisory_postgres_integration.py \
