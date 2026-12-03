@@ -118,23 +118,17 @@ class PersistentSupervisionCoordinator:
             f"assessment:{cycle_id}", identity, cycle_id, status, digest,
             tuple(reason_codes), tuple(unknowns), tuple(disagreements), tuple(recommendation_refs),
         )
-        try:
-            reservation = await self._store.reserve_cycle(SupervisoryCycle(
-                cycle_id, identity, idempotency_key, fingerprint, CycleStatus.RUNNING,
-                expected_version, now,
-            ))
-        except Exception:
-            # A timed-out/lost reservation response may still have committed.
-            # Fence the expected successor version as unknown; if reservation
-            # did not commit, this CAS fails harmlessly. Never retry reservation
-            # or continue into the checkpoint commit on an ambiguous response.
-            await self._mark_reserved_cycle_unknown(
-                identity=identity,
-                cycle_id=cycle_id,
-                reserved_version=expected_version + 1,
-                reason_code="reservation_outcome_unknown",
-            )
-            raise
+        # Do not immediately mark an unacknowledged reservation unknown. A
+        # concurrent Director instance may own this same deterministic cycle
+        # key and still be reading/committing it. In particular, a fingerprint
+        # conflict is a known reservation rejection, while a lost response is
+        # ambiguous; neither gives this caller authority to fence the peer's
+        # live reservation. The next runner observes the durable row and fences
+        # it only after the bounded runtime window expires.
+        reservation = await self._store.reserve_cycle(SupervisoryCycle(
+            cycle_id, identity, idempotency_key, fingerprint, CycleStatus.RUNNING,
+            expected_version, now,
+        ))
         if not isinstance(reservation, Mapping):
             raise ValueError("coordinator_reservation_response_invalid")
         if reservation.get("status") != "running" or reservation.get("cycle_id") != cycle_id:
@@ -151,24 +145,14 @@ class PersistentSupervisionCoordinator:
             or not isinstance(reserved_version, int)
             or reserved_version != expected_version + 1
         ):
-            # The reservation response itself is uncertain or malformed. The
-            # database contract advances exactly one version per reservation;
-            # try to fence the known cycle as outcome_unknown. Never continue
-            # to a commit with an untrusted reservation response.
-            await self._mark_reserved_cycle_unknown(
-                identity=identity,
-                cycle_id=cycle_id,
-                reserved_version=expected_version + 1,
-                reason_code="reservation_response_unverified",
-            )
+            # The reservation may belong to another active instance. Do not
+            # mutate it on the strength of a malformed/untrusted response;
+            # fail closed and let the bounded stale-cycle check reconcile it.
             raise ValueError("coordinator_reserved_version_invalid")
         if checkpoint.aggregate_version != reserved_version + 1:
-            await self._mark_reserved_cycle_unknown(
-                identity=identity,
-                cycle_id=cycle_id,
-                reserved_version=reserved_version,
-                reason_code="checkpoint_version_invalid",
-            )
+            # This is a local invariant failure, not evidence that the
+            # reservation's owner has stopped. Leave the reservation intact
+            # for bounded stale-cycle fencing rather than closing a peer run.
             raise ValueError("coordinator_checkpoint_version_invalid")
 
         try:
