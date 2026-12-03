@@ -50,6 +50,8 @@ async def test_coordinator_reserves_and_commits_advisory_batch():
         identity=identity(), expected_version=0, cycle_id="cycle-1",
         idempotency_key="idempotency-1", receipts=(receipt(),),
         status=AssessmentStatus.PARTIAL, unknowns=("facebook-health-unknown",),
+        recommendation_refs=("recommendation:director/1",),
+        source_cursors={" platform_state ": " rev-1 "},
     )
     assert result["status"] == "committed"
     assert len(backend.reserved) == 1 and len(backend.committed) == 1
@@ -57,6 +59,8 @@ async def test_coordinator_reserves_and_commits_advisory_batch():
     assert kwargs["checkpoint"].aggregate_version == 1
     assert kwargs["assessment"].authority == "advisory"
     assert kwargs["assessment"].grants_execution_authority is False
+    assert kwargs["assessment"].recommendation_refs == ("recommendation:director/1",)
+    assert kwargs["source_cursors"] == {"platform_state": "rev-1"}
 
 
 @pytest.mark.asyncio
@@ -115,3 +119,32 @@ def test_idempotency_fingerprint_covers_receipt_provenance_recommendations_and_c
 
     assert len({fingerprint, changed_recommendation, changed_cursor, changed_receipt}) == 4
     assert fingerprint == reordered_cursors
+
+@pytest.mark.asyncio
+async def test_invalid_advisory_payload_does_not_leave_a_reserved_cycle():
+    backend = FakeStore()
+    coordinator = PersistentSupervisionCoordinator(backend)
+
+    with pytest.raises(ValueError, match="recommendation_refs_required"):
+        await coordinator.commit_observation_batch(
+            identity=identity(), expected_version=0, cycle_id="cycle-1",
+            idempotency_key="idempotency-invalid-recommendation", receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL, recommendation_refs=("",),
+        )
+    assert backend.reserved == [] and backend.committed == []
+
+    with pytest.raises(ValueError, match="recommendation_refs_must_be_unique"):
+        await coordinator.commit_observation_batch(
+            identity=identity(), expected_version=0, cycle_id="cycle-1",
+            idempotency_key="idempotency-duplicate-recommendation", receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL, recommendation_refs=("same-ref", "same-ref"),
+        )
+    assert backend.reserved == [] and backend.committed == []
+
+    with pytest.raises(ValueError, match="supervisor_source_cursor_value_invalid"):
+        await coordinator.commit_observation_batch(
+            identity=identity(), expected_version=0, cycle_id="cycle-1",
+            idempotency_key="idempotency-invalid-cursor", receipts=(receipt(),),
+            status=AssessmentStatus.PARTIAL, source_cursors={"platform_state": " "},
+        )
+    assert backend.reserved == [] and backend.committed == []
