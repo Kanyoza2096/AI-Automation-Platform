@@ -396,11 +396,15 @@ class DockerWorkspaceRunner:
         last_error: BaseException | None = None
         while True:
             try:
-                if self._container_exists(container_name):
-                    self._remove_and_verify_patch_container(container_name)
-                    return
+                exists = self._container_exists(container_name)
             except ContainerWorkerError as exc:
                 last_error = exc
+                exists = None
+            if exists is True:
+                # A confirmed container that cannot be removed is an immediate
+                # cleanup failure. Do not mask it as an inspection timeout.
+                self._remove_and_verify_patch_container(container_name)
+                return
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.1)
