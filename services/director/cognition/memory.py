@@ -63,6 +63,8 @@ class OutcomeRecord:
     reliability: Optional[float] = None
     forecast_risk: Optional[float] = None
     plan_id: Optional[str] = None
+    workspace_id: Optional[str] = None
+    scope_type: str = "platform"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -105,6 +107,8 @@ class OutcomeRecord:
                 if self.forecast_risk is not None else None
             ),
             "plan_id": self.plan_id,
+            "workspace_id": self.workspace_id,
+            "scope_type": self.scope_type,
         }
 
     @classmethod
@@ -150,6 +154,10 @@ class OutcomeRecord:
                 if raw.get("forecast_risk") is not None else None
             ),
             plan_id=raw.get("plan_id"),
+            workspace_id=(str(raw.get("workspace_id")).strip() if raw.get("workspace_id") else None),
+            # Rows written before ownership metadata was introduced are
+            # ambiguous and must never be promoted into shared platform learning.
+            scope_type=str(raw.get("scope_type") or "legacy_unclassified"),
         )
 
 
@@ -218,6 +226,11 @@ class DecisionMemory:
         for candidate in getattr(trace, "candidates", ()) or ():
             if not getattr(candidate, "selected", False) or getattr(candidate, "kind", "") != "task":
                 continue
+            candidate_scope = str(getattr(candidate, "scope_type", "legacy_unclassified") or "legacy_unclassified")
+            candidate_workspace = getattr(candidate, "workspace_id", None)
+            # Workspace and legacy candidates must not enter process-global memory.
+            if candidate_scope != "platform" or candidate_workspace:
+                continue
             task_id = getattr(candidate, "task_id", None)
             if not task_id:
                 continue
@@ -251,6 +264,8 @@ class DecisionMemory:
                 duration_ms=0.0,
                 error_class=None,
                 goal_ids=tuple(str(item) for item in (getattr(candidate, "goal_ids", ()) or ())),
+                workspace_id=None,
+                scope_type="platform",
             )
             self._put(record)
             created.append(record)
@@ -260,11 +275,27 @@ class DecisionMemory:
         self._put(record)
         return record
 
-    def load_records(self, records: Iterable[Mapping[str, Any]]) -> int:
+    def load_records(
+        self,
+        records: Iterable[Mapping[str, Any]],
+        *,
+        scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> int:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director memory scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace memory reads")
         loaded = 0
         for raw in records or ():
             try:
                 record = OutcomeRecord.from_dict(raw)
+                if record.scope_type != scope_type:
+                    continue
+                if scope_type == "workspace" and record.workspace_id != workspace_id.strip():
+                    continue
+                if scope_type != "workspace" and record.workspace_id is not None:
+                    continue
                 if not record.record_id or not record.capability:
                     continue
                 self._put(record)
