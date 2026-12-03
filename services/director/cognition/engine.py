@@ -645,6 +645,11 @@ class DirectorCognitionEngine:
             forecast_risk=forecast_risk,
             exploration_bonus=exploration.bonus,
             utility_features=features,
+            workspace_id=(str(task.workspace_id).strip() if getattr(task, "workspace_id", None) else None),
+            scope_type=(
+                "workspace" if getattr(task, "workspace_id", None)
+                else str(getattr(task, "scope_type", "platform") or "legacy_unclassified")
+            ),
         ), match
 
     @staticmethod
@@ -955,6 +960,17 @@ class DirectorCognitionEngine:
             sector=sector,
             risk=risk_value,
         )
+        workspace_id = (
+            str(getattr(task, "workspace_id", "") or "").strip() or None
+        )
+        scope_type = "workspace" if workspace_id else str(
+            getattr(task, "scope_type", "platform") or "legacy_unclassified"
+        )
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            scope_type = "legacy_unclassified"
+        if scope_type == "workspace" and not workspace_id:
+            scope_type = "legacy_unclassified"
+
         record = OutcomeRecord(
             record_id=f"task:{task.id}",
             timestamp=datetime.now(timezone.utc),
@@ -986,7 +1002,14 @@ class DirectorCognitionEngine:
                 self.last_plan.chosen_plan.plan_id
                 if self.last_plan and self.last_plan.chosen_plan else None
             ),
+            workspace_id=workspace_id,
+            scope_type=scope_type,
         )
+        # This engine owns one process-global platform learning state. Tenant
+        # outcomes are persisted for their owner but are not allowed to update
+        # shared memory, attribution, calibration, or learned utility weights.
+        if scope_type != "platform" or workspace_id is not None:
+            return record
         self.memory.record_outcome(record)
         self.weight_learner.observe(record)
         if task.status in {Status.VERIFIED, Status.INEFFECTIVE} and task.id not in self._calibrated_task_ids:
@@ -1001,14 +1024,21 @@ class DirectorCognitionEngine:
         return record
 
     def load_memory(self, records: Iterable[Mapping[str, Any]]) -> Dict[str, int]:
-        records = list(records or [])
+        # Only explicitly platform-owned rows may rebuild this process-global
+        # learner. Missing scope metadata is legacy-unclassified, not platform.
+        records = [
+            raw for raw in (records or [])
+            if isinstance(raw, Mapping)
+            and str(raw.get("scope_type") or "") == "platform"
+            and not raw.get("workspace_id")
+        ]
         self.memory.clear()
         self.scoped_calibrator.reset()
         self.weight_learner.reset()
         self.forecaster.reset()
         self.authority_governor.reset()
         self._calibrated_task_ids.clear()
-        loaded = self.memory.load_records(records)
+        loaded = self.memory.load_records(records, scope_type="platform")
         calibrated = self.scoped_calibrator.rebuild_from_records(records)
         learned = self.weight_learner.rebuild(records)
         self.last_attribution = self.attributor.analyze(self.memory.records)
