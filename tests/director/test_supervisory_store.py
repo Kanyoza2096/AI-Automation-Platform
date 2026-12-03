@@ -124,7 +124,7 @@ def test_supervisor_write_rpc_times_out_without_retrying():
         SimpleNamespace(data={"replayed": False}),
         delay_seconds=0.05,
     )
-    store = PersistentSupervisorStore(backend, rpc_timeout_seconds=0.005)
+    store = PersistentSupervisorStore(backend, rpc_timeout_seconds=0.01)
 
     with pytest.raises(PersistentSupervisorStoreError, match="supervisor_store_timeout"):
         asyncio.run(store.reserve_cycle(cycle()))
