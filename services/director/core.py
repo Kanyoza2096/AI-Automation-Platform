@@ -460,6 +460,7 @@ class Director:
 
         self._loop_task: Optional[asyncio.Task] = None
         self._event_task: Optional[asyncio.Task] = None
+        self._cognition_persistence_tasks: set[asyncio.Task] = set()
         self._execution_semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_EXECUTIONS)
         self._executing: set = set()
         self._lock = asyncio.Lock()
@@ -865,6 +866,19 @@ class Director:
                     pass
         self._loop_task = None
         self._event_task = None
+        pending_cognition_writes = set(self._cognition_persistence_tasks)
+        if pending_cognition_writes:
+            _, pending_cognition_writes = await asyncio.wait(
+                pending_cognition_writes, timeout=5.0,
+            )
+        if pending_cognition_writes:
+            log.warning(
+                "Director shutdown timed out waiting for %d cognition persistence task(s)",
+                len(pending_cognition_writes),
+            )
+            for task in pending_cognition_writes:
+                task.cancel()
+            await asyncio.gather(*pending_cognition_writes, return_exceptions=True)
         timed_out_publications = await flush_pending_event_tasks(timeout_seconds=2.0)
         if timed_out_publications:
             log.warning(
@@ -1126,16 +1140,24 @@ class Director:
         log.info("Director cognition restore: %s", summary)
         return summary
 
+    def _schedule_cognition_persistence(self, coroutine) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if inspect.iscoroutine(coroutine):
+                coroutine.close()
+            log.warning("Director cognition persistence skipped: no running event loop")
+            return
+        task = loop.create_task(coroutine)
+        self._cognition_persistence_tasks.add(task)
+        task.add_done_callback(self._cognition_persistence_tasks.discard)
+
     def _persist_memory_record(self, record) -> None:
         try:
             payload = record.to_dict() if hasattr(record, "to_dict") else dict(record)
         except Exception:
             return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        loop.create_task(self._save_memory_record_safe(payload))
+        self._schedule_cognition_persistence(self._save_memory_record_safe(payload))
 
     async def _save_memory_record_safe(self, payload: dict) -> None:
         try:
@@ -1156,11 +1178,9 @@ class Director:
             )
 
     def _persist_cognition(self, cycle) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        loop.create_task(self._save_decision_trace_safe(cycle.trace.to_dict()))
+        self._schedule_cognition_persistence(
+            self._save_decision_trace_safe(cycle.trace.to_dict())
+        )
 
     @staticmethod
     def _is_process_global_decision_record(raw: dict) -> bool:
