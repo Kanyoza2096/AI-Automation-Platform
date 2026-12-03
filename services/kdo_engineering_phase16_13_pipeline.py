@@ -46,12 +46,22 @@ def make_containerized_dynamic_quality_executor(
         raise EngineeringPipelineCompositionError("test_profile_not_allowlisted")
     if test_execution_mode not in {"docker", "remote"}:
         raise EngineeringPipelineCompositionError("test_execution_mode_invalid")
+    # Both the initial builder patch and later repair patches must run inside
+    # this digest-pinned container. Remote test execution does not relax the
+    # patch-application isolation requirement.
+    if not isinstance(pinned_worker_image, str) or "@sha256:" not in pinned_worker_image:
+        raise EngineeringPipelineCompositionError("digest_pinned_patch_image_required")
+    patch_runner = DockerWorkspaceRunner(
+        workspace_root=workspace_root,
+        image=pinned_worker_image,
+        docker_binary=docker_binary,
+        timeout_seconds=min(300, test_timeout_seconds),
+        memory_limit=memory_limit,
+        cpu_limit=cpu_limit,
+        pids_limit=pids_limit,
+    )
     if test_execution_mode == "docker":
-        if not isinstance(pinned_worker_image, str) or "@sha256:" not in pinned_worker_image:
-            raise EngineeringPipelineCompositionError("digest_pinned_worker_image_required")
-        runner = DockerWorkspaceRunner(workspace_root=workspace_root, image=pinned_worker_image,
-            docker_binary=docker_binary, timeout_seconds=test_timeout_seconds,
-            memory_limit=memory_limit, cpu_limit=cpu_limit, pids_limit=pids_limit)
+        runner = patch_runner
     else:
         if remote_test_provider is None or not callable(getattr(remote_test_provider, "run_tests", None)):
             raise EngineeringPipelineCompositionError("trusted_remote_test_provider_required")
@@ -75,6 +85,29 @@ def make_containerized_dynamic_quality_executor(
             return remote_runner_factory(str(workspace), task_contract, steps, cancellation_event=cancellation_event)
         return make_docker_workspace_test_runner(runner, str(workspace), test_profile=test_profile, cancellation_event=cancellation_event)
 
+    def sandboxed_patch_applier_factory(
+        workspace_path: str,
+        task_contract: Any,
+        steps: tuple[str, ...],
+        cancellation_event: threading.Event | None = None,
+    ):
+        root = Path(workspace_root).resolve()
+        workspace = Path(workspace_path).resolve()
+        try:
+            workspace.relative_to(root)
+        except ValueError as exc:
+            raise EngineeringPipelineCompositionError("workspace_outside_managed_root") from exc
+        if workspace == root or not workspace.is_dir():
+            raise EngineeringPipelineCompositionError("task_scoped_workspace_required")
+
+        def apply(patch_text: str):
+            return patch_runner.apply_patch(
+                str(workspace),
+                patch_text,
+                cancellation_event=cancellation_event,
+            )
+        return apply
+
     try:
         return make_dynamic_quality_executor(
             build_executor=build_executor,
@@ -86,6 +119,7 @@ def make_containerized_dynamic_quality_executor(
             max_repair_attempts=max_repair_attempts,
             test_timeout_seconds=test_timeout_seconds,
             test_runner_factory=sandboxed_runner_factory,
+            patch_applier_factory=sandboxed_patch_applier_factory,
         )
     except DynamicQualityLoopError as exc:
         raise EngineeringPipelineCompositionError("dynamic_quality_executor_composition_failed") from exc
