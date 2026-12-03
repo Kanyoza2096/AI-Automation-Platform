@@ -123,7 +123,9 @@ def create_mission(agent_ids=("agent-a", "agent-b"), task_ids=("task-a",)):
     }
     with psycopg.connect(DSN) as conn:
         conn.execute(
-            "INSERT INTO director_missions VALUES (%s,'workspace',%s,'admitted',%s,%s)",
+            "INSERT INTO director_missions "
+            "(mission_id,scope_type,workspace_id,status,task_ids,state_snapshot) "
+            "VALUES (%s,'workspace',%s,'admitted',%s,%s)",
             (mission_id, WS, json.dumps(list(task_ids)), json.dumps({"agents": agents})),
         )
     return mission_id
