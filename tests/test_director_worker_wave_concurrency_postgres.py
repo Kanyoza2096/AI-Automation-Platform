@@ -64,7 +64,7 @@ def schema():
                 UNIQUE (mission_id, idempotency_key)
             );
             CREATE FUNCTION public.test_guard_mission_event_insert()
-            RETURNS trigger LANGUAGE plpgsql AS $
+            RETURNS trigger LANGUAGE plpgsql AS $test_mission_event$
             DECLARE mission_row public.director_missions%ROWTYPE;
             BEGIN
                 SELECT * INTO mission_row FROM public.director_missions
@@ -77,12 +77,12 @@ def schema():
                     RAISE EXCEPTION 'director_mission_event_sequence_mismatch';
                 END IF;
                 RETURN NEW;
-            END $;
+            END $test_mission_event$;
             CREATE TRIGGER test_mission_event_scope_guard
                 BEFORE INSERT ON public.director_mission_events
                 FOR EACH ROW EXECUTE FUNCTION public.test_guard_mission_event_insert();
             CREATE FUNCTION public.test_guard_mission_state_update()
-            RETURNS trigger LANGUAGE plpgsql AS $
+            RETURNS trigger LANGUAGE plpgsql AS $test_mission_state$
             BEGIN
                 IF NEW.version <> OLD.version + 1 OR NOT EXISTS (
                     SELECT 1 FROM public.director_mission_events
@@ -92,7 +92,7 @@ def schema():
                     RAISE EXCEPTION 'director_mission_state_requires_matching_event';
                 END IF;
                 RETURN NEW;
-            END $;
+            END $test_mission_state$;
             CREATE TRIGGER test_mission_state_event_guard
                 BEFORE UPDATE ON public.director_missions
                 FOR EACH ROW EXECUTE FUNCTION public.test_guard_mission_state_update();
