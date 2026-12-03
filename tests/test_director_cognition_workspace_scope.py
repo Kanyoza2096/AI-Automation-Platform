@@ -313,7 +313,7 @@ async def test_workspace_learning_loop_outcomes_are_not_applied_or_persisted():
     assert persisted is False
     assert list(director.learning_loop.signals) == []
     assert director.learning_loop.capability_stats == {}
-    assert director.store.learnings == []
+    assert len(director.store.learnings) == 0
 
 
 @pytest.mark.asyncio
