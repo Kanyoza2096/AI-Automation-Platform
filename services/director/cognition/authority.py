@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from .calibration import CalibrationReport
 from .forecast import ForecastReport
@@ -107,6 +107,15 @@ class AuthorityGovernor:
 
     def reset(self) -> None:
         self._ready_streak = 0
+
+    def restore(self, state: Mapping[str, Any]) -> int:
+        """Restore the bounded promotion streak from durable evidence."""
+        try:
+            streak = int(state.get("promotion_streak") or 0)
+        except (TypeError, ValueError, AttributeError):
+            streak = 0
+        self._ready_streak = max(0, min(self.required_promotion_cycles, streak))
+        return self._ready_streak
 
     @staticmethod
     def _normalize_mode(mode: str) -> str:

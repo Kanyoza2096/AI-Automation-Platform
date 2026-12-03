@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 
+from services.director import Director
 from services.director.cognition import (
     AUTHORITY_VERSION,
     AuthorityGovernor,
@@ -12,6 +15,7 @@ from services.director.cognition import (
     DirectorCognitionEngine,
 )
 from services.director.models import Authority, Risk, Sector, Status, Task
+from services.director.stores import InMemoryStore
 
 
 def _ready_calibration(samples: int = 60) -> CalibrationReport:
@@ -170,3 +174,67 @@ def test_authority_decision_is_persisted_and_exposed_in_summary():
     assert restored.authority == cycle.trace.authority
     assert restored.authority["version"] == AUTHORITY_VERSION
     assert engine.summary()["authority"]["effective_mode"] == "enforce"
+
+
+def test_authority_governor_restores_bounded_promotion_streak():
+    governor = AuthorityGovernor(required_promotion_cycles=2)
+
+    assert governor.restore({"promotion_streak": 1}) == 1
+    promoted = governor.decide("adaptive", _ready_calibration())
+    assert promoted.authoritative is True
+    assert promoted.promotion_streak == 2
+
+    assert governor.restore({"promotion_streak": 999}) == 2
+    assert governor.restore({"promotion_streak": "invalid"}) == 0
+
+
+def test_restored_prior_meta_demotes_next_adaptive_cycle():
+    source = _ready_engine()
+    cycle = source.build_cycle(
+        tasks=[_task("source-cycle")],
+        observations={},
+        health={"score": 100.0, "status": "nominal"},
+    )
+    low_meta = dict(cycle.trace.meta)
+    low_meta["decision_confidence"] = 0.10
+    low_trace = replace(cycle.trace, meta=low_meta)
+
+    restored = _ready_engine()
+    state = restored.restore_authority_state(low_trace)
+    next_cycle = restored.build_cycle(
+        tasks=[_task("after-restore")],
+        observations={},
+        health={"score": 100.0, "status": "nominal"},
+    )
+
+    assert state["restored"] is True
+    assert state["prior_decision_confidence"] == 0.10
+    assert next_cycle.authoritative is False
+    assert next_cycle.authority.demotion_reason == "prior_decision_confidence_below_floor"
+
+
+def test_director_restore_seeds_authority_state_from_latest_trace():
+    async def scenario():
+        engine = _ready_engine()
+        cycle = engine.build_cycle(
+            tasks=[_task("restart-authority")],
+            observations={},
+            health={"score": 100.0, "status": "nominal"},
+        )
+        store = InMemoryStore()
+        await store.save_decision_trace(cycle.trace.to_dict())
+
+        director = Director(supabase_client=None)
+        director.store = store
+        summary = await director._restore_cognition()
+
+        assert summary["traces_restored"] == 1
+        assert summary["authority_state_restored"] is True
+        assert summary["authority_promotion_streak"] == 1
+        assert director.cognition.last_meta is not None
+        assert (
+            director.cognition.last_meta.decision_confidence
+            == cycle.trace.meta["decision_confidence"]
+        )
+
+    asyncio.run(scenario())

@@ -9,7 +9,7 @@ high-risk actions into experiments.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, Mapping, Sequence
 
 from .planning import PlanCandidate, PlanReport
 
@@ -84,6 +84,22 @@ class DecisionQualityReport:
             "exploration_bonus": round(float(self.exploration_bonus), 6),
             "rationale": self.rationale,
         }
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> "DecisionQualityReport":
+        return cls(
+            expected_utility=float(raw.get("expected_utility") or 0.0),
+            risk_adjusted_utility=float(raw.get("risk_adjusted_utility") or 0.0),
+            best_alternative_utility=float(raw.get("best_alternative_utility") or 0.0),
+            regret=float(raw.get("regret") or 0.0),
+            coverage=int(raw.get("coverage") or 0),
+            decision_confidence=float(raw.get("decision_confidence") or 0.0),
+            calibration_readiness=str(raw.get("calibration_readiness") or "insufficient_data"),
+            forecast_risk=float(raw.get("forecast_risk") or 0.0),
+            exploration_bonus=float(raw.get("exploration_bonus") or 0.0),
+            rationale=str(raw.get("rationale") or ""),
+            version=str(raw.get("version") or META_VERSION),
+        )
 
 
 class MetaCognition:

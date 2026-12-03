@@ -181,6 +181,30 @@ class DirectorCognitionEngine:
         self.authority_governor.reset()
         return self.mode
 
+    def restore_authority_state(self, trace: Optional[DecisionTrace]) -> Dict[str, Any]:
+        """Restore prior decision-quality evidence and promotion hysteresis."""
+        if trace is None:
+            return {"restored": False, "promotion_streak": 0, "prior_decision_confidence": None}
+        authority = getattr(trace, "authority", {}) or {}
+        streak = (
+            self.authority_governor.restore(authority)
+            if isinstance(authority, Mapping) else 0
+        )
+        meta_payload = getattr(trace, "meta", {}) or {}
+        if isinstance(meta_payload, Mapping) and meta_payload:
+            try:
+                self.last_meta = DecisionQualityReport.from_dict(meta_payload)
+            except (TypeError, ValueError):
+                self.last_meta = None
+        return {
+            "restored": bool(authority),
+            "promotion_streak": streak,
+            "prior_decision_confidence": (
+                float(self.last_meta.decision_confidence)
+                if self.last_meta is not None else None
+            ),
+        }
+
     def build_world_model(
         self,
         observations: Mapping[str, Observation],

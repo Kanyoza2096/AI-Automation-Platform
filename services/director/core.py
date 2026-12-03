@@ -1102,6 +1102,8 @@ class Director:
             "traces_restored": 0,
             "memory_records_restored": 0,
             "calibration_samples_restored": 0,
+            "authority_state_restored": False,
+            "authority_promotion_streak": 0,
             "errors": 0,
         }
         try:
@@ -1137,6 +1139,22 @@ class Director:
         if self.decision_traces:
             # Stores return newest first; restore preserves that order.
             self.last_decision_trace = self.decision_traces[0]
+            try:
+                authority_state = self.cognition.restore_authority_state(
+                    self.last_decision_trace,
+                )
+                summary["authority_state_restored"] = bool(
+                    authority_state.get("restored")
+                )
+                summary["authority_promotion_streak"] = int(
+                    authority_state.get("promotion_streak") or 0
+                )
+            except Exception as exc:
+                summary["errors"] += 1
+                log.warning(
+                    "Director authority state restore failed: %s",
+                    sanitize_error_message(exc),
+                )
         log.info("Director cognition restore: %s", summary)
         return summary
 
