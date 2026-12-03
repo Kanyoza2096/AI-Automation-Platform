@@ -358,6 +358,9 @@ class Decision:
     justification: str = ""
     action_taken: Dict[str, Any] = field(default_factory=dict)
     confidence_basis: Dict[str, Any] = field(default_factory=dict)
+    # Explicit ownership for durable decision audit records.
+    record_scope: str = "legacy_unclassified"
+    workspace_id: Optional[str] = None
 
 
 @dataclass
