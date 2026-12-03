@@ -346,6 +346,34 @@ class DaytonaRemoteTestProvider:
             and bool(str(getattr(sandbox, "id", "") or "").strip())
         )
 
+    @staticmethod
+    def _call_bounded(operation: str, callback: Callable[[], Any], timeout_seconds: int) -> Any:
+        """Run an SDK call without a timeout parameter under a host-side deadline."""
+        outcome: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+
+        def invoke() -> None:
+            try:
+                outcome.put(("ok", callback()))
+            except Exception as error:
+                outcome.put(("error", error))
+
+        thread = threading.Thread(
+            target=invoke,
+            name=f"kdo-daytona-{operation}",
+            daemon=True,
+        )
+        thread.start()
+        thread.join(timeout_seconds)
+        if thread.is_alive():
+            raise DaytonaRemoteTestProviderError(f"{operation}_timed_out")
+        try:
+            kind, value = outcome.get_nowait()
+        except queue.Empty as exc:
+            raise DaytonaRemoteTestProviderError(f"{operation}_outcome_missing") from exc
+        if kind == "error":
+            raise value
+        return value
+
     def _stop_sandbox(self, client: Any, sandbox: Any) -> bool:
         # The pinned-source SDK exposes force=True on Sandbox.stop. Do not
         # silently downgrade to SIGTERM if that API is unavailable.
@@ -355,38 +383,20 @@ class DaytonaRemoteTestProvider:
         try:
             stop(timeout=self._stop_timeout_seconds, force=True)
         except Exception:
-            try:
-                sandbox.refresh_data()
-            except Exception:
-                return False
+            return False
         return _state_value(getattr(sandbox, "state", None)) in {"stopped", "destroyed"}
 
     def _confirm_sandbox_absent(self, client: Any, sandbox_id: str) -> bool:
         """Bound the SDK get call because this SDK surface has no timeout parameter."""
-        outcome: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
-
-        def lookup() -> None:
-            try:
-                outcome.put(("ok", client.get(sandbox_id)))
-            except Exception as error:
-                outcome.put(("error", error))
-
-        thread = threading.Thread(
-            target=lookup,
-            name="kdo-daytona-cleanup-verification",
-            daemon=True,
-        )
-        thread.start()
-        thread.join(self._delete_timeout_seconds)
-        if thread.is_alive():
-            return False
         try:
-            kind, value = outcome.get_nowait()
-        except queue.Empty:
-            return False
-        if kind == "error":
-            return _not_found_error(value)
-        return value is None
+            remaining = self._call_bounded(
+                "cleanup-verification",
+                lambda: client.get(sandbox_id),
+                self._delete_timeout_seconds,
+            )
+        except Exception as error:
+            return _not_found_error(error)
+        return remaining is None
 
     def _cleanup_sandbox(self, client: Any, sandbox: Any) -> bool:
         sandbox_id = str(getattr(sandbox, "id", "") or "").strip()
@@ -535,13 +545,26 @@ class DaytonaRemoteTestProvider:
             refresh = getattr(sandbox, "refresh_data", None)
             if not callable(refresh):
                 raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_refresh_unavailable")
-            refresh()
+            try:
+                self._call_bounded(
+                    "sandbox-policy-refresh",
+                    refresh,
+                    self._create_timeout_seconds,
+                )
+            except Exception as error:
+                raise DaytonaRemoteTestProviderError(
+                    "daytona_sandbox_policy_refresh_failed_or_timed_out"
+                ) from error
             if not self._sandbox_matches_safety_contract(sandbox):
                 raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_not_confirmed")
             if request.cancellation_event.is_set():
                 status = "cancelled"
             else:
-                workdir = sandbox.get_work_dir()
+                workdir = self._call_bounded(
+                    "sandbox-working-directory",
+                    sandbox.get_work_dir,
+                    self._create_timeout_seconds,
+                )
                 extract_command, archive_path, workspace_path = self._extractor_command(workdir)
                 upload = getattr(getattr(sandbox, "fs", None), "upload_file_stream", None)
                 if not callable(upload):
