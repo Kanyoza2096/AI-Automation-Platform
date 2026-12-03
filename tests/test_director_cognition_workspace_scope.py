@@ -98,6 +98,97 @@ def test_workspace_observations_do_not_enter_platform_health_or_signals():
     assert signals["accepted"] == []
 
 
+def test_platform_decision_evidence_must_match_exact_observation_scope():
+    from services.director.core import Director
+    from services.director.models import Health, Observation
+
+    director = Director(supabase_client=None)
+    platform_task = Task(
+        id="platform-task",
+        sector=Sector.CONTENT,
+        description="Platform task",
+        capability="publish_content",
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+    )
+    workspace_a_task = Task(
+        id="workspace-a-task",
+        sector=Sector.CONTENT,
+        description="Workspace A task",
+        capability="publish_content",
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+        workspace_id="workspace-a",
+    )
+    platform_observation = Observation(
+        source="platform-monitor", sector=Sector.CONTENT, status=Health.NOMINAL,
+    )
+    workspace_a_observation = Observation(
+        source="workspace-monitor", sector=Sector.CONTENT, status=Health.NOMINAL,
+        workspace_id="workspace-a",
+    )
+    workspace_b_observation = Observation(
+        source="workspace-monitor", sector=Sector.CONTENT, status=Health.NOMINAL,
+        workspace_id="workspace-b",
+    )
+
+    assert director._task_observation_scope_matches(platform_task, platform_observation)
+    assert not director._task_observation_scope_matches(platform_task, workspace_a_observation)
+    assert director._task_observation_scope_matches(workspace_a_task, workspace_a_observation)
+    assert not director._task_observation_scope_matches(workspace_a_task, workspace_b_observation)
+    assert not director._task_observation_scope_matches(workspace_a_task, platform_observation)
+
+
+def test_workspace_task_deduplication_does_not_return_another_workspaces_task():
+    from services.director.core import Director
+
+    director = Director(supabase_client=None)
+    capability = next(iter(director.capabilities.values()))
+    existing = Task(
+        id="workspace-b-existing",
+        sector=capability.sector,
+        description="Same intent",
+        capability=capability.name,
+        authority=Authority.SUGGEST,
+        risk=Risk.LOW,
+        params={},
+        workspace_id="workspace-b",
+    )
+    director.tasks[existing.id] = existing
+
+    created = director._create_task(
+        capability.sector,
+        "Same intent",
+        capability.name,
+        "Workspace A request",
+        params={},
+        workspace_id="workspace-a",
+    )
+
+    assert created.id != existing.id
+    assert created.workspace_id == "workspace-a"
+
+
+def test_decision_audit_restore_requires_explicit_platform_ownership():
+    from services.director.core import Director
+
+    assert Director._is_process_global_decision_record({
+        "record_scope": "platform",
+        "workspace_id": None,
+    })
+    assert not Director._is_process_global_decision_record({
+        "record_scope": "workspace",
+        "workspace_id": "workspace-a",
+    })
+    assert not Director._is_process_global_decision_record({
+        "record_scope": "legacy_unclassified",
+        "workspace_id": None,
+    })
+    assert not Director._is_process_global_decision_record({
+        "id": "legacy-without-scope",
+    })
+
+
 def test_legacy_records_without_scope_are_not_assumed_to_be_platform():
     raw = _record("legacy").copy()
     raw.pop("scope_type")
