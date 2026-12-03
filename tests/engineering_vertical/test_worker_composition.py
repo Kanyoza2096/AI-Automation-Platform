@@ -263,7 +263,8 @@ def test_remote_mode_requires_explicit_opt_in_and_trusted_provider(tmp_path):
     managed = tmp_path / "managed"; managed.mkdir()
     args = dict(
         connection_factory=lambda: None, source_repository_path=source,
-        managed_workspace_root=managed, pinned_worker_image=None,
+        managed_workspace_root=managed,
+        pinned_worker_image="registry.example/kdo-worker@sha256:" + "c"*64,
         workflow_authorize=lambda *args: True,
         build_executor=lambda *args, **kwargs: {},
         registry_factory=lambda *args: object(),
