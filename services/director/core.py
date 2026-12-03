@@ -87,6 +87,7 @@ from .proposals import (
 )
 from .planning import build_strategic_plan
 from .plan_verifier import verify_strategic_plan as verify_plan_contract
+from .cognition import DecisionTrace, DirectorCognitionEngine
 
 log = logging.getLogger("kanyoza.director")
 
@@ -487,6 +488,9 @@ class Director:
 
         self.history: deque = deque(maxlen=5000)
         self.decisions: deque = deque(maxlen=2000)
+        self.decision_traces: deque = deque(maxlen=200)
+        self.last_decision_trace = None
+        self.last_cognition_cycle = None
         self.observations: Dict[str, Observation] = {}
         self.briefings: deque = deque(maxlen=200)
         self._alert_history: deque = deque(maxlen=500)
@@ -528,6 +532,8 @@ class Director:
         self._observation_circuit_reset_time: float = 0.0
 
         self.topology = SystemTopology()
+        self.cognition = DirectorCognitionEngine(topology=self.topology)
+        self.decision_policy = self.cognition
         self.root_cause_analyzer = RootCauseAnalyzer(self.topology)
         self.impact_assessor = ImpactAssessor(self.topology)
         self.cascading_predictor = CascadingFailurePredictor(self.topology)
@@ -1065,6 +1071,7 @@ class Director:
         await asyncio.sleep(2)
         try:
             await self._restore_decisions()
+            await self._restore_cognition()
             await self._restore_tasks()
             await self._reconcile_mission_approvals(include_all=True)
             await self._replay_learning_history()
@@ -1074,6 +1081,86 @@ class Director:
             self.briefing(Briefing.CHECKPOINT)
         except Exception as exc:
             log.exception("Startup failed: %s", sanitize_error_message(exc))
+
+    async def _restore_cognition(self) -> dict:
+        """Restore durable decision traces, memory and calibration state."""
+        summary = {
+            "traces_restored": 0,
+            "memory_records_restored": 0,
+            "calibration_samples_restored": 0,
+            "errors": 0,
+        }
+        try:
+            rows = await self.store.list_decision_traces(limit=200)
+        except Exception as exc:
+            summary["errors"] += 1
+            log.warning("Director cognition trace restore failed: %s", sanitize_error_message(exc))
+            rows = []
+        for row in rows or []:
+            try:
+                raw = row.get("payload", row) if isinstance(row, dict) else row
+                if isinstance(raw, str):
+                    raw = json.loads(raw)
+                if not isinstance(raw, dict):
+                    raise ValueError("trace payload is not an object")
+                trace = DecisionTrace.from_dict(raw)
+                self.decision_traces.append(trace)
+                summary["traces_restored"] += 1
+            except Exception as exc:
+                summary["errors"] += 1
+                log.warning("Skipping invalid persisted Director trace: %s", sanitize_error_message(exc))
+
+        try:
+            records = await self.store.list_memory_records(limit=2000)
+        except Exception as exc:
+            summary["errors"] += 1
+            log.warning("Director decision memory restore failed: %s", sanitize_error_message(exc))
+            records = []
+        loaded = self.cognition.load_memory(records or [])
+        summary["memory_records_restored"] = loaded.get("memory_records", 0)
+        summary["calibration_samples_restored"] = loaded.get("calibration_samples", 0)
+        summary["learned_weight_samples_restored"] = loaded.get("learned_weight_samples", 0)
+        if self.decision_traces:
+            # Stores return newest first; restore preserves that order.
+            self.last_decision_trace = self.decision_traces[0]
+        log.info("Director cognition restore: %s", summary)
+        return summary
+
+    def _persist_memory_record(self, record) -> None:
+        try:
+            payload = record.to_dict() if hasattr(record, "to_dict") else dict(record)
+        except Exception:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._save_memory_record_safe(payload))
+
+    async def _save_memory_record_safe(self, payload: dict) -> None:
+        try:
+            await self.store.save_memory_record(payload)
+        except Exception as exc:
+            log.warning(
+                "Director cognition memory persistence failed: %s",
+                sanitize_error_message(exc),
+            )
+
+    async def _save_decision_trace_safe(self, payload: dict) -> None:
+        try:
+            await self.store.save_decision_trace(payload)
+        except Exception as exc:
+            log.warning(
+                "Director cognition trace persistence failed: %s",
+                sanitize_error_message(exc),
+            )
+
+    def _persist_cognition(self, cycle) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._save_decision_trace_safe(cycle.trace.to_dict()))
 
     @staticmethod
     def _is_process_global_decision_record(raw: dict) -> bool:
@@ -1854,6 +1941,11 @@ class Director:
             "decision_context": strategic_context["evidence"],
             "strategic_context": strategic_context,
             "tasks": [safe(asdict(t)) for t in tasks],
+            "decision_trace": (
+                self.last_decision_trace.to_summary()
+                if self.last_decision_trace is not None else None
+            ),
+            "cognition": self.cognition.summary(),
         }
 
     async def add_task_dependency(self, task_id: str, dependency_id: str) -> dict:
@@ -2171,6 +2263,16 @@ class Director:
                 due.append(tid)
         if not due:
             return
+        cycle = self.last_cognition_cycle
+        if cycle is not None and getattr(cycle, "authoritative", False):
+            order = {
+                task_id: index
+                for index, task_id in enumerate(cycle.trace.chosen_task_ids)
+            }
+            due.sort(key=lambda task_id: (
+                0 if task_id in order else 1,
+                order.get(task_id, 0),
+            ))
         await asyncio.gather(
             *[self._execute_with_semaphore(tid) for tid in due],
             return_exceptions=True,
@@ -2533,6 +2635,7 @@ class Director:
         evidence_observed_at: Optional[datetime] = None,
         condition_fingerprint: Optional[str] = None,
         workspace_id: Optional[str] = None,
+        goal_ids: Optional[List[str]] = None,
     ) -> Task:
         cap = self.capabilities[cap_name]
         normalized_params = params or {}
@@ -2589,6 +2692,7 @@ class Director:
             success_criteria=list(success_criteria or []),
             impact_score=max(0.0, min(100.0, float(impact_score))),
             mission_priority=max(0.0, min(100.0, float(mission_priority))),
+            goal_ids=list(goal_ids or []),
             evidence_observed_at=evidence_observed_at,
             condition_fingerprint=condition_fingerprint,
             workspace_id=str(workspace_id).strip() if workspace_id else None,
@@ -2624,12 +2728,60 @@ class Director:
     def decide(self) -> List[Task]:
         decisions = []
         health = self.health()
-        if health["score"] < 90:
+        health_score = health.get("score")
+        world_model = self.cognition.build_world_model(self.observations, health)
+        forecast = self.cognition.observe_forecast(world_model, health)
+        goal_gaps = self.cognition.detect_goal_gaps(
+            self.goals, world_model, forecast_model=self.cognition.forecaster,
+        )
+        for gap in goal_gaps:
+            capability = self.capabilities.get(gap.capability)
+            if capability is None or not capability.enabled:
+                continue
+            observed_at = None
+            if gap.observed_at:
+                try:
+                    observed_at = datetime.fromisoformat(gap.observed_at.replace("Z", "+00:00"))
+                except ValueError:
+                    observed_at = None
+            decisions.append(self._create_task(
+                capability.sector,
+                f"Close goal gap: {gap.goal_name}",
+                capability.name,
+                (
+                    f"Goal {gap.goal_id} metric {gap.metric_path}={gap.current_value} "
+                    f"misses target {gap.target_value}"
+                    + (
+                        f" (forecast {gap.forecast_value} in {gap.forecast_horizon} cycles)"
+                        if gap.forecasted else ""
+                    )
+                ),
+                gap.confidence,
+                gap.params,
+                f"goal_gap:{gap.goal_id}",
+                impact_score=min(100.0, 50.0 + gap.severity * 50.0),
+                mission_priority=gap.priority,
+                evidence_observed_at=observed_at,
+                condition_fingerprint=self._condition_fingerprint(
+                    capability.name,
+                    gap.params,
+                    f"goal_gap:{gap.goal_id}:{gap.current_value}:{'forecast' if gap.forecasted else 'current'}",
+                ),
+                goal_ids=[gap.goal_id],
+            ))
+        # An unknown aggregate score is not evidence of a problem. Treat it as
+        # missing evidence and let the trace recommend evidence collection
+        # rather than crashing or inventing a health scan.
+        if (
+            isinstance(health_score, (int, float))
+            and not isinstance(health_score, bool)
+            and health_score < 90
+        ):
             decisions.append(self._create_task(
                 Sector.HEALTH,
                 "Run complete platform health scan",
                 "run_health_scan",
-                f"Health score is {health['score']}",
+                f"Health score is {health_score}",
                 0.99,
             ))
         decision_now = datetime.now(timezone.utc)
@@ -2725,7 +2877,68 @@ class Director:
                 task.status = Status.APPROVAL
                 suffix = f" for {target}" if target else ""
                 task.reason += f" (recurring failures detected{suffix})"
-        return sorted(unique, key=self._priority, reverse=True)
+        ordered = sorted(unique, key=self._priority, reverse=True)
+        cycle = self.cognition.build_cycle(
+            tasks=ordered,
+            observations=self.observations,
+            health=health,
+            engine_signals=engine_signals,
+            base_priority_fn=self._priority,
+            target_resolver=self._extract_target,
+            goals=self.goals,
+            world_model=world_model,
+            goal_gaps=goal_gaps,
+            task_universe=self.tasks,
+            forecast=forecast,
+        )
+        self.last_cognition_cycle = cycle
+        self.last_decision_trace = cycle.trace
+        self.decision_traces.append(cycle.trace)
+        _publish_event("director_decision_trace", cycle.trace.to_summary())
+        _publish_event("director_cognition_cycle", {
+            "mode": cycle.mode,
+            "authoritative": cycle.authoritative,
+            "world_model": cycle.world_model.to_dict(),
+            "calibration": cycle.calibration.to_dict(),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "admitted_task_count": len(cycle.admitted_task_ids),
+            "suppressed_task_count": len(cycle.suppressed_task_ids),
+            "forecast": cycle.forecast.to_dict() if cycle.forecast else {},
+            "plan": cycle.plan.to_dict() if cycle.plan else {},
+            "meta": cycle.meta.to_dict() if cycle.meta else {},
+        })
+        self._persist_cognition(cycle)
+        if cycle.authoritative:
+            suppressed = set(cycle.suppressed_task_ids)
+            for task in ordered:
+                if task.id not in suppressed:
+                    continue
+                candidate = next(
+                    (item for item in cycle.trace.candidates if item.task_id == task.id),
+                    None,
+                )
+                reason = (
+                    getattr(candidate, "admission_reason", None)
+                    or "utility_below_admission_threshold"
+                )
+                task.status = Status.SKIPPED
+                task.error = f"cognition_admission_rejected:{reason}"
+                _publish_event("task_admission_rejected", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "reason": reason,
+                    "utility_score": getattr(candidate, "utility_score", None),
+                })
+                self._record_decision(
+                    f"Skipped: {task.description}", reason, task,
+                    outcome="skipped", stage="admission",
+                )
+            admitted = set(cycle.admitted_task_ids)
+            return [
+                self.tasks[task_id] for task_id in cycle.trace.chosen_task_ids
+                if task_id in admitted and task_id in self.tasks
+            ]
+        return ordered
 
     def _priority(self, task: Task) -> float:
         impact = max(0.0, min(100.0, float(getattr(task, "impact_score", 50.0))))
@@ -3127,6 +3340,11 @@ class Director:
             "unknowns": unknowns,
             "conflicts": conflicts,
             "observer_discovery": self._observer_discovery_evidence(),
+            "decision_trace": (
+                self.last_decision_trace.to_summary()
+                if self.last_decision_trace is not None else None
+            ),
+            "cognition": self.cognition.summary(),
         }
 
     def _observer_discovery_evidence(self) -> dict:
@@ -3515,6 +3733,12 @@ class Director:
                 "learning_signals": len(self.learning_loop.signals),
                 "adaptive_thresholds": dict(self.adaptive_thresholds.thresholds),
                 "learning_report": self.learning_loop.get_learning_report(),
+                "decision_trace_count": len(self.decision_traces),
+                "decision_trace": (
+                    self.last_decision_trace.to_summary()
+                    if self.last_decision_trace is not None else None
+                ),
+                "control_plane": self.cognition.summary(),
             },
         }
 
@@ -3917,6 +4141,20 @@ class Director:
             },
         )
         self.decisions.append(d)
+        if outcome in {"verified", "ineffective", "completed", "failed", "unknown", "skipped"}:
+            try:
+                memory_record = self.cognition.record_task_outcome(
+                    task,
+                    outcome=str(outcome),
+                    evidence_state=evidence_state,
+                    target=self._extract_target(task),
+                )
+                self._persist_memory_record(memory_record)
+            except Exception as exc:
+                log.warning(
+                    "Director cognition outcome record failed: %s",
+                    sanitize_error_message(exc),
+                )
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:

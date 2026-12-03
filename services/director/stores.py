@@ -306,6 +306,8 @@ class AsyncSupabaseStore:
     MAX_PERSISTED_OBSERVATIONS = 500
     MAX_PERSISTED_DECISIONS = 250
     MAX_PERSISTED_LEARNINGS = 500
+    MAX_PERSISTED_DECISION_TRACES = 200
+    MAX_PERSISTED_MEMORY_RECORDS = 2000
 
     async def _prune_recent_records(
         self, table_name: str, max_rows: int, *,
@@ -350,6 +352,78 @@ class AsyncSupabaseStore:
             .select("*").order("timestamp", desc=True).limit(limit).execute(),
         )
         return [dict(row) for row in (result.data or [])] if result else []
+
+    async def save_decision_trace(self, trace: dict) -> bool:
+        if not isinstance(trace, dict) or not trace.get("trace_id"):
+            return False
+        payload = safe(trace)
+        result = await self._execute_with_retry(
+            "upsert director_decision_traces",
+            lambda: self.supabase.table("director_decision_traces").upsert({
+                "id": trace["trace_id"],
+                "cycle_id": str(trace.get("cycle_id") or ""),
+                "payload": payload,
+                "timestamp": trace.get("created_at") or iso_now(),
+            }).execute(),
+        )
+        if result is None:
+            return False
+        await self._prune_recent_records(
+            "director_decision_traces", self.MAX_PERSISTED_DECISION_TRACES,
+        )
+        return True
+
+    async def list_decision_traces(self, limit: int = 200) -> List[dict]:
+        result = await self._execute_with_retry(
+            "list from director_decision_traces",
+            lambda: self.supabase.table("director_decision_traces")
+            .select("*").order("timestamp", desc=True).limit(limit).execute(),
+        )
+        return [dict(row) for row in (result.data or [])] if result else []
+
+    async def save_memory_record(self, record: dict) -> bool:
+        if not isinstance(record, dict) or not record.get("record_id"):
+            return False
+        payload = safe(record)
+        result = await self._execute_with_retry(
+            "upsert director_decision_memory",
+            lambda: self.supabase.table("director_decision_memory").upsert({
+                "id": record["record_id"],
+                "task_id": str(record.get("task_id") or ""),
+                "capability": str(record.get("capability") or ""),
+                "sector": str(record.get("sector") or ""),
+                "payload": payload,
+                "timestamp": record.get("timestamp") or iso_now(),
+            }).execute(),
+        )
+        if result is None:
+            return False
+        await self._prune_recent_records(
+            "director_decision_memory", self.MAX_PERSISTED_MEMORY_RECORDS,
+        )
+        return True
+
+    async def list_memory_records(self, limit: int = 2000) -> List[dict]:
+        result = await self._execute_with_retry(
+            "list from director_decision_memory",
+            lambda: self.supabase.table("director_decision_memory")
+            .select("*").order("timestamp", desc=True).limit(limit).execute(),
+        )
+        if not result or not result.data:
+            return []
+        out: List[dict] = []
+        for row in result.data:
+            payload = row.get("payload")
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except Exception:
+                    continue
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload.setdefault("record_id", row.get("id"))
+                out.append(payload)
+        return out
 
     async def save_strategic_plan(self, plan: dict) -> bool:
         """Persist and verify a validated advisory strategic plan.
@@ -668,6 +742,8 @@ class InMemoryStore:
     MAX_OBSERVATIONS = 500
     MAX_APPROVALS = 200
     MAX_LEARNINGS = 500
+    MAX_DECISION_TRACES = 200
+    MAX_MEMORY_RECORDS = 2000
 
     def __init__(self):
         self.tasks: Dict[str, dict] = {}
@@ -675,6 +751,8 @@ class InMemoryStore:
         self.observations: deque = deque(maxlen=self.MAX_OBSERVATIONS)
         self.approvals: Dict[str, dict] = {}
         self.learnings: deque = deque(maxlen=self.MAX_LEARNINGS)
+        self.decision_traces: deque = deque(maxlen=self.MAX_DECISION_TRACES)
+        self.memory_records: Dict[str, dict] = {}
         self.strategic_plans: Dict[str, dict] = {}
 
     async def save_task(self, task: Task) -> bool:
@@ -728,6 +806,26 @@ class InMemoryStore:
 
     async def list_decisions(self, limit: int = 100) -> List[dict]:
         return list(self.decisions)[-limit:]
+
+    async def save_decision_trace(self, trace: dict) -> bool:
+        if not isinstance(trace, dict) or not trace.get("trace_id"):
+            return False
+        self.decision_traces.append(safe(trace))
+        return True
+
+    async def list_decision_traces(self, limit: int = 200) -> List[dict]:
+        return list(self.decision_traces)[-limit:][::-1]
+
+    async def save_memory_record(self, record: dict) -> bool:
+        if not isinstance(record, dict) or not record.get("record_id"):
+            return False
+        self.memory_records[record["record_id"]] = safe(record)
+        while len(self.memory_records) > self.MAX_MEMORY_RECORDS:
+            self.memory_records.pop(next(iter(self.memory_records)))
+        return True
+
+    async def list_memory_records(self, limit: int = 2000) -> List[dict]:
+        return [safe(record) for record in list(self.memory_records.values())[-limit:][::-1]]
 
     MAX_STRATEGIC_PLANS = 100
 
