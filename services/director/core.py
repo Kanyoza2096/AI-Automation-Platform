@@ -761,33 +761,37 @@ class Director:
                 raise RuntimeError("canonical_platform_state_reader_required")
 
             if self._persistent_supervision_runner is None:
-                from services.director.supervision.adapters import PlatformStateObservationAdapter
-                from services.director.supervision.runner import PersistentSupervisionCycleRunner
-                from services.director.supervision.store import PersistentSupervisorStore
                 from services.director.supervision.contracts import (
                     ScopeType,
                     SupervisorIdentity,
                     SupervisorScope,
                 )
+                from services.director.supervision.observation_adapters import (
+                    PlatformStateObservationAdapter,
+                )
+                from services.director.supervision.runner import PersistentSupervisionCycleRunner
+                from services.director.supervision.store import PersistentSupervisorStore
 
+                policy_version = str(
+                    os.environ.get("KDO_DIRECTOR_SUPERVISION_POLICY_VERSION", "supervision/v1")
+                ).strip()
+                if not policy_version or len(policy_version) > 80:
+                    raise RuntimeError("persistent_supervision_policy_version_invalid")
+                identity = SupervisorIdentity(
+                    scope=SupervisorScope(ScopeType.PLATFORM, "platform"),
+                    supervisor_id="director-platform-supervisor",
+                    policy_version=policy_version,
+                )
                 supervisor_store = PersistentSupervisorStore(self.store)
-                self._persistent_supervision_runner = PersistentSupervisionCycleRunner(
+                runner = PersistentSupervisionCycleRunner(
                     store=supervisor_store,
                     platform_state=PlatformStateObservationAdapter(self._platform_state_reader),
                     read_timeout_seconds=8.0,
                     cycle_window_seconds=60,
                     max_receipts=100,
                 )
-                policy_version = str(
-                    os.environ.get("KDO_DIRECTOR_SUPERVISION_POLICY_VERSION", "supervision/v1")
-                ).strip()
-                if not policy_version or len(policy_version) > 80:
-                    raise RuntimeError("persistent_supervision_policy_version_invalid")
-                self._persistent_supervision_identity = SupervisorIdentity(
-                    scope=SupervisorScope(ScopeType.PLATFORM, "platform"),
-                    supervisor_id="director-platform-supervisor",
-                    policy_version=policy_version,
-                )
+                self._persistent_supervision_identity = identity
+                self._persistent_supervision_runner = runner
 
             result = await self._persistent_supervision_runner.run_cycle(
                 self._persistent_supervision_identity,
