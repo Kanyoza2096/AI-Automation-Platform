@@ -83,9 +83,10 @@ def test_supervisor_state_is_scoped_and_pagination_is_explicit(monkeypatch):
 
 def test_supervisor_state_requires_auth_and_bounded_pages(monkeypatch):
     fake = FakePersistentSupervisorStore()
-    client = TestClient(_app(monkeypatch, fake, auth_valid=False))
+    unauthenticated = TestClient(_app(monkeypatch, fake, auth_valid=False))
+    assert unauthenticated.get("/supervision/state").status_code == 401
 
-    assert client.get("/supervision/state").status_code == 401
+    client = TestClient(_app(monkeypatch, fake))
     bad_page = client.get(
         "/supervision/state?receipt_limit=1000",
         headers={"Authorization": "Bearer valid-session"},
