@@ -247,7 +247,11 @@ def test_stale_meta_engine_observation_is_preserved_as_stale():
             "director": ("director", True),
         },
     )
-    assert snapshot.observer_observations[0].readiness is Readiness.STALE
+    meta_observation = next(
+        item for item in snapshot.observer_observations
+        if item.observer_id == "meta_engine"
+    )
+    assert meta_observation.readiness is Readiness.STALE
 
 
 def test_registry_reader_uses_cache_without_invoking_health_probes():
