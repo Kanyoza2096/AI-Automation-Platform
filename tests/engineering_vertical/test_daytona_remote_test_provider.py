@@ -76,6 +76,9 @@ class _FakeSandbox:
         self.state = "started"
         self.public = public
         self.network_block_all = network_block_all
+        self.network_allow_list = None
+        self.domain_allow_list = None
+        self.refresh_calls = 0
         self.cpu = cpu
         self.memory = memory
         self.disk = disk
@@ -93,6 +96,9 @@ class _FakeSandbox:
 
     def get_work_dir(self):
         return "/home/daytona"
+
+    def refresh_data(self):
+        self.refresh_calls += 1
 
     def stop(self, *, timeout, force=False):
         self.stop_calls += 1
@@ -178,6 +184,7 @@ def test_provider_uploads_task_archive_runs_only_allowlisted_profile_and_verifie
     assert result["execution_id"] == sandbox.id
     assert result["cleanup_confirmed"] is True
     assert result["authoritative"] is False
+    assert sandbox.refresh_calls == 1
     assert sandbox.fs.uploaded[0] == request.workspace_archive
     assert sandbox.process.commands[1][0] == "python -m pytest -q"
     assert "synthetic-placeholder" not in str(sandbox.process.commands)
