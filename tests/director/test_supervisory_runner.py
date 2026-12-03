@@ -89,16 +89,31 @@ class _FakeAdapter:
 
 
 class _FakeStore:
-    def __init__(self, aggregate=None, *, error=None):
+    def __init__(self, aggregate=None, *, cycle=None, error=None, mark_error=None):
         self.aggregate = aggregate
+        self.cycle = cycle
         self.error = error
+        self.mark_error = mark_error
         self.calls = []
+        self.unknown_marks = []
 
     async def load_state(self, identity, **kwargs):
         self.calls.append((identity, kwargs))
         if self.error:
             raise self.error
-        return {"aggregate": self.aggregate} if self.aggregate is not None else None
+        if self.aggregate is None:
+            return None
+        return {"aggregate": self.aggregate, **({"cycle": self.cycle} if self.cycle is not None else {})}
+
+    async def mark_cycle_unknown(self, **kwargs):
+        self.unknown_marks.append(kwargs)
+        if self.mark_error:
+            raise self.mark_error
+        return {
+            "status": "outcome_unknown",
+            "cycle_id": kwargs["cycle_id"],
+            "version": kwargs["expected_version"] + 1,
+        }
 
 
 class _FakeCoordinator:
@@ -428,3 +443,142 @@ async def test_runner_marks_assessment_partial_when_one_source_is_empty_and_anot
     assert call["status"] is AssessmentStatus.PARTIAL
     assert len(call["receipts"]) == 1
     assert "workspace_missions.no_records_returned" in call["unknowns"]
+
+
+def _running_aggregate(*, status="running", version=3):
+    return {
+        "supervisor_id": "director-ambient",
+        "scope_type": "workspace",
+        "scope_id": "ws-a",
+        "policy_version": "supervision/v1",
+        "version": version,
+        "status": status,
+        "last_cycle_id": "cycle-running",
+    }
+
+
+def _running_cycle(*, status="running", started_at=None, reserved_version=3):
+    return {
+        "cycle_id": "cycle-running",
+        "status": status,
+        "reserved_version": reserved_version,
+        "started_at": (started_at or NOW - timedelta(seconds=10)).isoformat(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_runner_leaves_a_fresh_running_cycle_untouched_and_does_not_start_another():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(identity.scope))
+    store = _FakeStore(
+        _running_aggregate(),
+        cycle=_running_cycle(started_at=NOW - timedelta(seconds=60)),
+    )
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store,
+        workspace_missions=mission,
+        coordinator=coordinator,
+        max_running_seconds=90,
+    )
+
+    result = await runner.run_cycle(identity, now=NOW)
+
+    assert result["status"] == "running"
+    assert result["reason_code"] == "supervisor_cycle_still_within_runtime_budget"
+    assert result["provider_replay_performed"] is False
+    assert mission.calls == []
+    assert coordinator.calls == []
+    assert store.unknown_marks == []
+
+
+@pytest.mark.asyncio
+async def test_runner_fences_expired_cycle_to_outcome_unknown_without_replaying_observations():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(identity.scope))
+    store = _FakeStore(
+        _running_aggregate(version=7),
+        cycle=_running_cycle(
+            started_at=NOW - timedelta(seconds=120),
+            reserved_version=7,
+        ),
+    )
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store,
+        workspace_missions=mission,
+        coordinator=coordinator,
+        max_running_seconds=90,
+    )
+
+    result = await runner.run_cycle(identity, now=NOW)
+
+    assert result["status"] == "outcome_unknown"
+    assert result["cycle_id"] == "cycle-running"
+    assert result["reason_code"] == "supervisor_cycle_runtime_budget_expired"
+    assert result["provider_replay_performed"] is False
+    assert store.unknown_marks == [{
+        "identity": identity,
+        "cycle_id": "cycle-running",
+        "expected_version": 7,
+        "reason_code": "supervisor_cycle_runtime_budget_expired",
+    }]
+    assert mission.calls == []
+    assert coordinator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runner_blocks_new_work_when_previous_cycle_is_already_unknown():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(identity.scope))
+    store = _FakeStore(_running_aggregate(status="outcome_unknown"))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store, workspace_missions=mission, coordinator=coordinator,
+    )
+
+    result = await runner.run_cycle(identity, now=NOW)
+
+    assert result["status"] == "outcome_unknown"
+    assert result["reason_code"] == "operator_reconciliation_required"
+    assert mission.calls == []
+    assert coordinator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runner_fails_closed_when_expired_cycle_cannot_be_fenced():
+    identity = _identity()
+    mission = _FakeAdapter(_batch(identity.scope))
+    store = _FakeStore(
+        _running_aggregate(),
+        cycle=_running_cycle(started_at=NOW - timedelta(minutes=5)),
+        mark_error=RuntimeError("database unavailable"),
+    )
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=store, workspace_missions=mission, coordinator=coordinator,
+    )
+
+    with pytest.raises(PersistentSupervisionRunnerError, match="could_not_be_fenced"):
+        await runner.run_cycle(identity, now=NOW)
+
+    assert len(store.unknown_marks) == 1
+    assert mission.calls == []
+    assert coordinator.calls == []
+
+
+@pytest.mark.asyncio
+async def test_runner_rejects_inconsistent_running_cycle_fence_metadata():
+    identity = _identity()
+    store = _FakeStore(
+        _running_aggregate(version=3),
+        cycle=_running_cycle(reserved_version=2),
+    )
+    runner = PersistentSupervisionCycleRunner(
+        store=store, workspace_missions=_FakeAdapter(_batch(identity.scope)),
+    )
+
+    with pytest.raises(PersistentSupervisionRunnerError, match="state_inconsistent"):
+        await runner.run_cycle(identity, now=NOW)
+
+    assert store.unknown_marks == []
