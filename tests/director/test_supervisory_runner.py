@@ -162,7 +162,7 @@ async def test_platform_cycle_uses_only_platform_adapter_and_persists_advisory_r
 
     assert result["status"] == "committed"
     assert platform.calls[0][0] == scope
-    assert platform.calls[0][1]["limit"] == 50
+    assert platform.calls[0][1]["limit"] == 100
     assert mission.calls == []
     assert facebook.calls == []
     call = coordinator.calls[0]
@@ -173,6 +173,28 @@ async def test_platform_cycle_uses_only_platform_adapter_and_persists_advisory_r
     assert call["receipts"][0].disposition is ReceiptDisposition.ACCEPTED
     assert call["source_cursors"]["platform_state"].startswith("platform-state_revision_7")
     assert store.calls[0][1]["transition_limit"] == 1
+
+
+@pytest.mark.asyncio
+async def test_platform_read_limit_respects_configured_receipt_budget():
+    identity = _identity(ScopeType.PLATFORM, "platform")
+    platform = _FakeAdapter(_batch(
+        identity.scope,
+        source="platform-state",
+        observations=(_observation(scope=identity.scope, source="one"),),
+    ))
+    coordinator = _FakeCoordinator()
+    runner = PersistentSupervisionCycleRunner(
+        store=_FakeStore(),
+        platform_state=platform,
+        coordinator=coordinator,
+        max_receipts=7,
+    )
+
+    await runner.run_cycle(identity, now=NOW)
+
+    assert platform.calls[0][1]["limit"] == 7
+
 
 
 @pytest.mark.asyncio
