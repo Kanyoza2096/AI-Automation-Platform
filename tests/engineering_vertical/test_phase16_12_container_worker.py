@@ -342,11 +342,13 @@ def test_isolated_patch_cancellation_after_start_is_reported_unknown(tmp_path):
         if cmd[1] == "run":
             assert cleanup_started.wait(2), "Docker container cleanup was not requested"
             return SimpleNamespace(returncode=137, stdout="", stderr="container stopped")
+        if cmd[1] == "inspect":
+            if not cleanup_started.is_set():
+                return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
+            return _fake_inspect_removed(cmd, **kwargs)
         if cmd[1] == "rm":
             cleanup_started.set()
             return SimpleNamespace(returncode=0, stdout="removed", stderr="")
-        if cmd[1] == "inspect":
-            return _fake_inspect_removed(cmd, **kwargs)
         raise AssertionError(f"unexpected Docker command: {cmd}")
 
     runner = DockerWorkspaceRunner(
@@ -366,7 +368,7 @@ def test_isolated_patch_cancellation_after_start_is_reported_unknown(tmp_path):
     assert result["status"] == "outcome_unknown"
     assert result["workspace_mutation"] == "unknown"
     assert result["container_cleanup"] == "confirmed"
-    assert [call[1] for call in calls] == ["run", "rm", "inspect"]
+    assert [call[1] for call in calls] == ["run", "inspect", "rm", "inspect"]
 
 
 def test_isolated_patch_cancelled_before_start_does_not_launch_container(tmp_path):
