@@ -429,6 +429,24 @@ BEGIN
         RAISE EXCEPTION 'director_supervisor_checkpoint_duplicate_receipt_id';
     END IF;
 
+    -- The fact rows and receipt-ID manifest must describe the same unique set.
+    IF EXISTS (
+        SELECT 1
+          FROM jsonb_to_recordset(p_receipts) AS x(receipt_id TEXT)
+         WHERE x.receipt_id IS NULL
+            OR NOT (p_receipt_ids ? x.receipt_id)
+    ) OR EXISTS (
+        SELECT 1
+          FROM jsonb_array_elements_text(p_receipt_ids) AS ids(value)
+         WHERE NOT EXISTS (
+             SELECT 1
+               FROM jsonb_to_recordset(p_receipts) AS x(receipt_id TEXT)
+              WHERE x.receipt_id = ids.value
+         )
+    ) THEN
+        RAISE EXCEPTION 'director_supervisor_checkpoint_receipt_set_mismatch';
+    END IF;
+
     SELECT encode(
         extensions.digest(
             convert_to(COALESCE(string_agg(ids.value, E'\\n' ORDER BY ids.value COLLATE "C"), ''), 'UTF8'),
