@@ -29,6 +29,27 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
         self.assertNotIn("objectives", request_fields)
         self.assertNotIn("inputs_by_agent", request_fields)
 
+    def test_worker_wave_hydrates_canonical_task_from_workspace_store_after_restart(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "run_mission_worker_wave"
+        )
+        canonical_reads = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get_workspace_task"
+        ]
+        self.assertEqual(len(canonical_reads), 1)
+        self.assertFalse(any(
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "director"
+            and node.attr == "tasks"
+            for node in ast.walk(route)
+        ))
+
     def test_worker_wave_receives_only_task_derived_mappings(self):
         route = next(
             node for node in ast.walk(self.tree)
