@@ -9,6 +9,7 @@ on:
       - "tests/test_director_persistent_supervision_lifecycle.py"
       - "migrations/197_director_persistent_supervisor_state.sql"
       - "tests/director/test_supervisory_*.py"
+      - "tests/security/test_kcpg_signed_context.py"
       - "tests/director/test_supervisor_state_migration_contract.py"
       - "docs/architecture/DIRECTOR_OBSERVATION_INGESTION.md"
       - ".github/workflows/director-persistent-supervision-tests.yml"
@@ -68,6 +69,7 @@ jobs:
             tests/director/test_supervisory_api.py \
             tests/director/test_supervisory_observation_adapters.py \
             tests/director/test_supervisory_runner.py \
+            tests/security/test_kcpg_signed_context.py \
             tests/director/test_supervisor_state_migration_contract.py \
             tests/test_director_persistent_supervision_lifecycle.py
 
