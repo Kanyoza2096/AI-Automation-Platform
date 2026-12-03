@@ -161,4 +161,4 @@ async def test_legacy_decision_records_without_scope_are_not_restored_globally()
     summary = await director._restore_decisions()
 
     assert summary == {"restored": 0, "errors": 0}
-    assert director.decisions == []
+    assert len(director.decisions) == 0
