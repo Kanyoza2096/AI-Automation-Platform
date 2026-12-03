@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timezone
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from .contracts import (
     AssessmentStatus, CycleStatus, ObservationReceipt, SupervisoryAssessment,
@@ -81,20 +81,34 @@ class PersistentSupervisionCoordinator:
             raise ValueError("coordinator_receipt_supervisor_scope_mismatch")
         if any(r.cycle_id != cycle_id for r in receipt_tuple):
             raise ValueError("coordinator_receipt_cycle_mismatch")
+
+        if source_cursors is not None and not isinstance(source_cursors, Mapping):
+            raise ValueError("supervisor_source_cursors_invalid")
+        cursor_payload: dict[str, str] = {}
+        for key, value in (source_cursors or {}).items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise ValueError("supervisor_source_cursor_type_invalid")
+            normalized_key, normalized_value = key.strip(), value.strip()
+            if not normalized_key or len(normalized_key) > 256:
+                raise ValueError("supervisor_source_cursor_key_invalid")
+            if not normalized_value or len(normalized_value) > 512:
+                raise ValueError("supervisor_source_cursor_value_invalid")
+            if normalized_key in cursor_payload:
+                raise ValueError("supervisor_source_cursor_duplicate")
+            cursor_payload[normalized_key] = normalized_value
+        if len(json.dumps(cursor_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")) > 8000:
+            raise ValueError("supervisor_source_cursors_too_large")
+
         ids = tuple(sorted(r.observation_id for r in receipt_tuple))
         digest = evidence_set_digest(ids)
         fingerprint = self._fingerprint(
             identity, receipt_tuple, status, reason_codes, unknowns, disagreements,
-            recommendation_refs, source_cursors,
+            recommendation_refs, cursor_payload,
         )
         now = datetime.now(timezone.utc)
-        reservation = await self._store.reserve_cycle(SupervisoryCycle(
-            cycle_id, identity, idempotency_key, fingerprint, CycleStatus.RUNNING,
-            expected_version, now,
-        ))
-        if reservation.get("status") != "running" or reservation.get("cycle_id") != cycle_id:
-            return {"status": reservation.get("status", "reservation_unconfirmed"),
-                    "cycle_id": reservation.get("cycle_id"), "reservation": reservation}
+
+        # Construct every immutable payload before reserving a durable cycle.
+        # Invalid advisory output must never leave a phantom RUNNING reservation.
         checkpoint = SupervisoryCheckpoint(
             f"checkpoint:{cycle_id}", identity, cycle_id, expected_version + 1, ids, digest, now,
         )
@@ -102,8 +116,15 @@ class PersistentSupervisionCoordinator:
             f"assessment:{cycle_id}", identity, cycle_id, status, digest,
             tuple(reason_codes), tuple(unknowns), tuple(disagreements), tuple(recommendation_refs),
         )
+        reservation = await self._store.reserve_cycle(SupervisoryCycle(
+            cycle_id, identity, idempotency_key, fingerprint, CycleStatus.RUNNING,
+            expected_version, now,
+        ))
+        if reservation.get("status") != "running" or reservation.get("cycle_id") != cycle_id:
+            return {"status": reservation.get("status", "reservation_unconfirmed"),
+                    "cycle_id": reservation.get("cycle_id"), "reservation": reservation}
         return await self._store.commit_cycle(
             identity=identity, cycle_id=cycle_id, expected_version=expected_version,
             checkpoint=checkpoint, assessment=assessment, receipts=receipt_tuple,
-            source_cursors=source_cursors,
+            source_cursors=cursor_payload,
         )
