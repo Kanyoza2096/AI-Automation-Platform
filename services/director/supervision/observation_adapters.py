@@ -737,6 +737,23 @@ class TenantFacebookHealthObservationAdapter:
             raise ValueError("integration_evidence_ambiguous")
         return rows[0] if rows else None
 
+    def _load_previous_evidence(
+        self, *, workspace_id: str, connection_id: str, sequence_no: int,
+    ) -> dict[str, Any] | None:
+        if sequence_no <= 1:
+            return None
+        rows = self._rows(
+            self._client.table("integration_evidence")
+            .select("evidence_id,workspace_id,connection_id,sequence_no,evidence_hash")
+            .eq("workspace_id", workspace_id)
+            .eq("connection_id", connection_id)
+            .eq("sequence_no", sequence_no - 1)
+            .limit(2)
+        )
+        if len(rows) > 1:
+            raise ValueError("integration_evidence_predecessor_ambiguous")
+        return rows[0] if rows else None
+
     @staticmethod
     def _mapping(value: Any) -> Mapping[str, Any] | None:
         if isinstance(value, Mapping):
@@ -836,6 +853,7 @@ class TenantFacebookHealthObservationAdapter:
             or observation.get("health_state") != health_state
             or _aware_datetime(observation.get("observed_at")) != observed_at
             or evidence.get("evidence_id") != payload["evidence_id"]
+            or _aware_datetime(evidence.get("occurred_at")) != observed_at
             or evidence.get("workspace_id") != self._workspace_id
             or evidence.get("connection_id") != connection_id
             or evidence.get("connector_key") != "facebook"
@@ -887,6 +905,24 @@ class TenantFacebookHealthObservationAdapter:
             return None, "facebook_event_evidence_record_invalid", True
         if recomputed_hash != evidence_hash:
             return None, "facebook_event_evidence_hash_recomputation_mismatch", True
+        previous_hash = str(evidence.get("previous_hash") or "").strip()
+        if sequence == 1:
+            if previous_hash:
+                return None, "facebook_event_evidence_genesis_hash_invalid", True
+        else:
+            previous = self._load_previous_evidence(
+                workspace_id=self._workspace_id,
+                connection_id=connection_id,
+                sequence_no=sequence,
+            )
+            if (
+                previous is None
+                or previous.get("workspace_id") != self._workspace_id
+                or previous.get("connection_id") != connection_id
+                or previous.get("sequence_no") != sequence - 1
+                or str(previous.get("evidence_hash") or "").strip() != previous_hash
+            ):
+                return None, "facebook_event_evidence_chain_link_invalid", True
         age = (read_at - observed_at).total_seconds()
         if age < -30:
             return None, "facebook_event_observation_from_future", True
