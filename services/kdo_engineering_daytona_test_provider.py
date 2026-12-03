@@ -102,6 +102,15 @@ with tarfile.open(ARCHIVE_PATH, "r:gz") as archive:
             raise RuntimeError("workspace_archive_non_regular_member")
         if member.size < 0:
             raise RuntimeError("workspace_archive_member_size_invalid")
+        if name == MANIFEST_NAME:
+            if manifest_bytes is not None or member.size > 2_000_000:
+                raise RuntimeError("workspace_archive_manifest_invalid")
+        else:
+            if name in files or len(files) >= MAX_FILES:
+                raise RuntimeError("workspace_archive_duplicate_or_excess_file")
+            if member.size > MAX_FILE_BYTES or total_bytes + member.size > MAX_TOTAL_BYTES:
+                raise RuntimeError("workspace_archive_size_limit_exceeded")
+            total_bytes += member.size
         source = archive.extractfile(member)
         if source is None:
             raise RuntimeError("workspace_archive_member_unreadable")
@@ -109,16 +118,9 @@ with tarfile.open(ARCHIVE_PATH, "r:gz") as archive:
         if len(data) != member.size:
             raise RuntimeError("workspace_archive_member_size_mismatch")
         if name == MANIFEST_NAME:
-            if manifest_bytes is not None or len(data) > 2_000_000:
-                raise RuntimeError("workspace_archive_manifest_invalid")
             manifest_bytes = data
-            continue
-        if name in files or len(files) >= MAX_FILES:
-            raise RuntimeError("workspace_archive_duplicate_or_excess_file")
-        if member.size > MAX_FILE_BYTES or total_bytes + member.size > MAX_TOTAL_BYTES:
-            raise RuntimeError("workspace_archive_size_limit_exceeded")
-        files[name] = data
-        total_bytes += member.size
+        else:
+            files[name] = data
 
 if manifest_bytes is None:
     raise RuntimeError("workspace_archive_manifest_required")
