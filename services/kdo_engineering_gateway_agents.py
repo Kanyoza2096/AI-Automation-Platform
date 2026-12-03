@@ -122,8 +122,8 @@ def build_gateway_agents(*, gateway: Any, workspace_id: str,
 
 
 
-# The builder is separate from ordinary specialist analysis: only this adapter can
-# mutate a task worktree, and only after its host-supplied policy callback approves.
+# The builder is separate from ordinary specialist analysis. It may request a
+# task-worktree mutation only through an injected isolated patch runner after policy approval.
 def make_gateway_build_executor(*, gateway: Any, workspace_root: str,
                                 authorize: Callable[[str, Mapping[str, Any]], bool],
                                 patch_applier: Callable[..., Mapping[str, Any]],
