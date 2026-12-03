@@ -407,17 +407,23 @@ class AsyncSupabaseStore:
         result = await self._execute_with_retry(
             "get director_runtime_state",
             lambda: self.supabase.table("director_runtime_state")
-            .select("value").eq("key", state_key).limit(1).execute(),
+            .select("value, updated_by").eq("key", state_key).limit(1).execute(),
         )
         if not result or not result.data:
             return None
-        value = result.data[0].get("value")
+        row = result.data[0]
+        value = row.get("value")
         if isinstance(value, str):
             try:
                 value = json.loads(value)
             except Exception:
                 return None
-        return dict(value) if isinstance(value, dict) else None
+        if not isinstance(value, dict):
+            return None
+        out = dict(value)
+        if row.get("updated_by") and "updated_by" not in out:
+            out["updated_by"] = row.get("updated_by")
+        return out
 
     async def save_memory_record(self, record: dict) -> bool:
         if not isinstance(record, dict) or not record.get("record_id"):

@@ -96,6 +96,52 @@ def test_authority_mode_change_fails_closed_when_persistence_fails(monkeypatch):
     assert director.cognition.mode == "shadow"
 
 
+def test_remote_mode_is_reconciled_without_restart(monkeypatch):
+    director, app = _build_director_app(monkeypatch)
+    TestClient(app).post(
+        "/platform/cognition/authority/mode",
+        headers={"Authorization": "Bearer master-test-token"},
+        json={"mode": "adaptive", "reason": "enable bounded adaptive admission"},
+    )
+    other = type(director)(supabase_client=None)
+    other.store = director.store
+
+    applied = asyncio.run(other._refresh_cognition_mode(force=True))
+
+    assert applied == "adaptive"
+    assert other.cognition.mode == "adaptive"
+    state = other.cognition_authority_state()
+    assert state["mode_source"] == "persisted_operator"
+    assert state["mode_last_checked_at"] is not None
+
+
+def test_mode_refresh_preserves_governor_when_mode_is_unchanged(monkeypatch):
+    director, _app = _build_director_app(monkeypatch)
+    director.cognition.authority_governor.restore({"promotion_streak": 1})
+    asyncio.run(director.store.save_runtime_state(
+        "cognition_mode",
+        {"mode": "shadow", "reason": "same mode must not reset hysteresis"},
+    ))
+
+    applied = asyncio.run(director._refresh_cognition_mode(force=True))
+
+    assert applied == "shadow"
+    assert director.cognition.authority_governor.describe()["promotion_streak"] == 1
+
+
+def test_mode_refresh_ignores_invalid_persisted_mode(monkeypatch):
+    director, _app = _build_director_app(monkeypatch)
+    asyncio.run(director.store.save_runtime_state(
+        "cognition_mode",
+        {"mode": "automatic", "reason": "invalid persisted state"},
+    ))
+
+    applied = asyncio.run(director._refresh_cognition_mode(force=True))
+
+    assert applied is None
+    assert director.cognition.mode == "shadow"
+
+
 def test_platform_operator_rejects_unknown_authority_mode(monkeypatch):
     director, app = _build_director_app(monkeypatch)
     previous = director.cognition.mode

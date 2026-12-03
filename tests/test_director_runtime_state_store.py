@@ -35,7 +35,10 @@ class FakeQuery:
         row = self.client.rows.get(self.filters.get("key"))
         if row is None:
             return SimpleNamespace(data=[])
-        return SimpleNamespace(data=[{"value": row["value"]}])
+        return SimpleNamespace(data=[{
+            "value": row["value"],
+            "updated_by": row.get("updated_by", ""),
+        }])
 
 
 class FakeSupabase:
@@ -58,7 +61,10 @@ def test_runtime_state_roundtrip_preserves_json_object():
     assert saved is True
     assert client.rows["cognition_mode"]["value"] == state
     assert client.rows["cognition_mode"]["updated_by"] == "operator-1"
-    assert asyncio.run(store.get_runtime_state("cognition_mode")) == state
+    loaded = asyncio.run(store.get_runtime_state("cognition_mode"))
+    assert loaded["mode"] == state["mode"]
+    assert loaded["reason"] == state["reason"]
+    assert loaded["updated_by"] == "operator-1"
 
 
 def test_runtime_state_reader_accepts_legacy_json_string():

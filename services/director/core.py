@@ -545,6 +545,18 @@ class Director:
             if str(os.getenv("KDO_DIRECTOR_CONTROL_PLANE_MODE", "") or "").strip()
             else "default"
         )
+        try:
+            refresh_seconds = float(
+                os.getenv("KDO_DIRECTOR_COGNITION_MODE_REFRESH_SECONDS", "15") or 15
+            )
+        except (TypeError, ValueError):
+            refresh_seconds = 15.0
+        self._cognition_mode_refresh_seconds = max(0.0, min(3600.0, refresh_seconds))
+        self._cognition_mode_revision = 0
+        self._cognition_mode_last_refresh_monotonic = 0.0
+        self._cognition_mode_last_refresh_at: Optional[datetime] = None
+        self._cognition_mode_refresh_retry_after = 0.0
+        self._cognition_mode_refresh_failures = 0
         self.decision_policy = self.cognition
         self.root_cause_analyzer = RootCauseAnalyzer(self.topology)
         self.impact_assessor = ImpactAssessor(self.topology)
@@ -927,6 +939,7 @@ class Director:
                     continue
             try:
                 await self._observe_async()
+                await self._refresh_cognition_mode()
                 # Reuse this loop; persistent supervision has no independent
                 # task, timer, event subscription or workspace-enumeration path.
                 await self._run_persistent_supervision_if_enabled()
@@ -1116,6 +1129,11 @@ class Director:
             "mode_persistence": (
                 "restart_durable" if getattr(self.store, "durable", False) else "in_memory"
             ),
+            "mode_refresh_seconds": self._cognition_mode_refresh_seconds,
+            "mode_last_checked_at": (
+                self._cognition_mode_last_refresh_at.isoformat()
+                if self._cognition_mode_last_refresh_at is not None else None
+            ),
             "execution_authority": False,
             "governor": self.cognition.authority_governor.describe(),
             "last_decision": dict(trace.authority) if trace is not None else {},
@@ -1139,6 +1157,7 @@ class Director:
         persist = getattr(self.store, "save_runtime_state", None)
         if not callable(persist):
             raise RuntimeError("cognition_mode_persistence_unavailable")
+        self._cognition_mode_revision += 1
         persisted = await persist(
             "cognition_mode",
             {
@@ -1163,6 +1182,67 @@ class Director:
         }
         _publish_event("director_cognition_mode_changed", change)
         return change
+
+    async def _refresh_cognition_mode(self, *, force: bool = False) -> Optional[str]:
+        """Apply a mode persisted by another Director process without restart."""
+        if self._cognition_mode_refresh_seconds <= 0 and not force:
+            return None
+        mono = time.monotonic()
+        if not force:
+            if mono < self._cognition_mode_refresh_retry_after:
+                return None
+            if (
+                mono - self._cognition_mode_last_refresh_monotonic
+                < self._cognition_mode_refresh_seconds
+            ):
+                return None
+        self._cognition_mode_last_refresh_monotonic = mono
+        self._cognition_mode_last_refresh_at = now()
+        revision = self._cognition_mode_revision
+        try:
+            state = await self.store.get_runtime_state("cognition_mode")
+        except Exception as exc:
+            self._cognition_mode_refresh_failures += 1
+            delay = min(
+                300.0,
+                15.0 * (2 ** min(5, self._cognition_mode_refresh_failures)),
+            )
+            self._cognition_mode_refresh_retry_after = time.monotonic() + delay
+            log.warning(
+                "Director cognition mode refresh failed: %s",
+                sanitize_error_message(exc),
+            )
+            return None
+        self._cognition_mode_refresh_failures = 0
+        self._cognition_mode_refresh_retry_after = 0.0
+        if revision != self._cognition_mode_revision or not isinstance(state, dict):
+            return None
+        persisted_mode = str(state.get("mode") or "").strip().lower()
+        if persisted_mode not in COGNITION_MODES:
+            self._cognition_mode_refresh_retry_after = time.monotonic() + 300.0
+            log.warning("Ignoring invalid persisted Director cognition mode")
+            return None
+        if persisted_mode == self.cognition.mode:
+            return persisted_mode
+        previous = self.cognition.mode
+        self.cognition.set_mode(persisted_mode)
+        self._cognition_mode_source = "persisted_operator"
+        self._cognition_mode_revision += 1
+        change = {
+            "previous_mode": previous,
+            "mode": persisted_mode,
+            "reason": str(state.get("reason") or ""),
+            "actor": str(state.get("updated_by") or "")[:200],
+            "mode_source": self._cognition_mode_source,
+            "execution_authority": False,
+        }
+        _publish_event("director_cognition_mode_reconciled", change)
+        log.info(
+            "Director cognition mode reconciled from durable operator state: %s -> %s",
+            previous,
+            persisted_mode,
+        )
+        return persisted_mode
 
     async def _restore_cognition(self) -> dict:
         """Restore durable decision traces, memory and calibration state."""
