@@ -327,7 +327,7 @@ def test_isolated_patch_timeout_fails_closed_when_cleanup_cannot_be_verified(tmp
         timeout_seconds=1,
         process_runner=fake,
     )
-    with pytest.raises(ContainerWorkerError, match="container_cleanup_unverified"):
+    with pytest.raises(ContainerWorkerError, match="container_timeout_cleanup_failed"):
         runner.apply_patch(task, "diff --git a/a b/a\n")
 
 
