@@ -41,6 +41,7 @@ def _result(recovery="outcome_unknown"):
     status = "needs_reconciliation" if recovery == "outcome_unknown" else "failed"
     return {
         "wave_id": "wave-a",
+        "event_id": "event-123",
         "status": status,
         "recovery": recovery,
         "counts": {
@@ -77,6 +78,7 @@ def test_worker_wave_reconciliation_is_operator_scoped_and_audited(monkeypatch):
     assert response.status_code == 200
     payload = response.json()
     assert payload["recovery"] == "outcome_unknown"
+    assert payload["event_id"] == "event-123"
     assert payload["operator_review_required"] is True
     assert payload["automatic_retry_permitted"] is False
     assert payload["execution_authority_changed"] is False
