@@ -59,7 +59,7 @@ def _build_daytona_remote_test_provider(
     try:
         from services.kdo_engineering_daytona_test_provider import DaytonaRemoteTestProvider
 
-        return DaytonaRemoteTestProvider(
+        provider = DaytonaRemoteTestProvider(
             api_key=_required(environ, "KDO_ENGINEERING_DAYTONA_API_KEY"),
             image_name=_required(environ, "KDO_ENGINEERING_DAYTONA_WORKER_IMAGE"),
             expected_sdk_version=_required(environ, "KDO_ENGINEERING_DAYTONA_SDK_VERSION"),
@@ -78,6 +78,8 @@ def _build_daytona_remote_test_provider(
             target=environ.get("KDO_ENGINEERING_DAYTONA_TARGET"),
             api_url=environ.get("KDO_ENGINEERING_DAYTONA_API_URL"),
         )
+        provider.validate_runtime_dependency()
+        return provider
     except StagingWorkerHostConfigurationError:
         raise
     except Exception as exc:
