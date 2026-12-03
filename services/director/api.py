@@ -395,8 +395,8 @@ def create_app(director: Director):
         _require_platform_scope(request)
         return SupervisorIdentity(
             SupervisorScope(ScopeType.PLATFORM, "platform"),
-            "director-ambient",
-            "supervision/v1",
+            "director-platform-supervisor",
+            str(os.environ.get("KDO_DIRECTOR_SUPERVISION_POLICY_VERSION", "supervision/v1")).strip() or "supervision/v1",
         )
 
     def _persistent_supervisor_store():
