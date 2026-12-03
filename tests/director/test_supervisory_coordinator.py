@@ -208,7 +208,10 @@ async def test_coordinator_rejects_ambiguous_expected_version_before_reserving()
 
 @pytest.mark.asyncio
 async def test_coordinator_marks_reserved_cycle_unknown_when_commit_result_is_ambiguous():
-    backend = FakeStore(commit_error=TimeoutError("commit response lost"))
+    backend = FakeStore(
+        {"status": "running", "cycle_id": "cycle-1", "version": 5},
+        commit_error=TimeoutError("commit response lost"),
+    )
     with pytest.raises(TimeoutError, match="response lost"):
         await PersistentSupervisionCoordinator(backend).commit_observation_batch(
             identity=identity(),
