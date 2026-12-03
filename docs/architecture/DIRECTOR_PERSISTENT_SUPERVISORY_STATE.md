@@ -12,6 +12,7 @@
 Define the minimum durable, workspace-isolated supervisory state required for Director to resume observation and assessment after process restarts without duplicating cycles, losing evidence, or confusing recommendations with admitted missions.
 
 This session defines logical records, identity, versioning, checkpoint, retention, provenance, read/write boundaries and acceptance tests. It does not create a database schema or runtime implementation.
+
 **Implementation status update — 2026-12-03:** Backend PR #500 now contains the private schema/RPC implementation, authenticated read/reconciliation API, restart fencing and a bounded platform-only cycle call inside the existing `Director._main_loop`. The call is gated by `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED` and remains off by default. It does not enumerate or schedule workspace supervisors. All mutating supervisor RPCs are single-attempt and time-bounded; ambiguous outcomes remain unknown rather than being retried. Migration 197 has not been applied to live KDO. The read-only Command Center panel is in separate draft frontend PR #175 and is not merged or deployed.
 
 The supervisory state is a distinct domain from:
