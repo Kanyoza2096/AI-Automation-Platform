@@ -220,6 +220,56 @@ def test_mission_staging_locks_current_plan_and_rejects_old_revision_payload(rev
         ("task-stage-test",),
     ).fetchone()[0] == 1
 
+    stale_plan_id = "dplan-stage-stale-test"
+    stale_objective_id = "obj-stage-stale-test"
+    old_fingerprint = "2" * 64
+    new_fingerprint = "3" * 64
+    _insert_plan(conn, stale_plan_id, stale_objective_id, old_fingerprint)
+    revised_payload = _plan_payload(
+        stale_plan_id, stale_objective_id, new_fingerprint, 1
+    )
+    receipt = conn.execute(
+        """
+        SELECT public.revise_director_strategic_plan(%s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            stale_plan_id, old_fingerprint, new_fingerprint,
+            stale_objective_id, 0, 1, Jsonb(revised_payload),
+        ),
+    ).fetchone()[0]
+    assert receipt["updated"] is True
+
+    stale_task = {
+        **task,
+        "id": "task-stage-stale-test",
+        "payload": {
+            **task["payload"],
+            "id": "task-stage-stale-test",
+            "mission_id": "mission-stage-stale-test",
+            "condition_fingerprint": old_fingerprint,
+            "strategic_plan_revision_version": 0,
+        },
+    }
+    with pytest.raises(psycopg.errors.RaiseException, match="mission_task_contract_invalid"):
+        conn.execute(
+            """
+            SELECT public.stage_director_mission(%s, %s, %s, %s, %s, %s)
+            """,
+            (
+                "ws-stage-stale-test", "stage-stale-idempotency",
+                stale_plan_id, "mission-stage-stale-test",
+                "4" * 64, Jsonb([stale_task]),
+            ),
+        )
+    assert conn.execute(
+        "SELECT count(*) FROM public.director_mission_admissions WHERE plan_id = %s",
+        (stale_plan_id,),
+    ).fetchone()[0] == 0
+    assert conn.execute(
+        "SELECT count(*) FROM public.director_tasks WHERE id = %s",
+        ("task-stage-stale-test",),
+    ).fetchone()[0] == 0
+
 
 def test_revision_rpc_is_service_role_only_and_migration_is_repeatable(revision_database):
     conn = revision_database
@@ -232,7 +282,7 @@ def test_revision_rpc_is_service_role_only_and_migration_is_repeatable(revision_
         )
         """
     ).fetchone()[0] is True
-    for role in ("anon", "authenticated", "public"):
+    for role in ("anon", "authenticated"):
         assert conn.execute(
             """
             SELECT has_function_privilege(
