@@ -48,3 +48,35 @@ Therefore, this integration is ready to consume passage records once they have p
 ## Workspace and publishing boundaries
 
 Passage retrieval uses the existing `KnowledgeBase` instance bound to the brand and workspace. A record from another brand/workspace is rejected. This change does not modify the brand status, posting schedule, Facebook connection, publishing switch, or Action Kernel path. It does not create, preview, or publish a test post.
+
+
+## Non-authoritative Scripture intake boundary
+
+`services/scripture_passage_intake.py` prepares a passage candidate from a
+caller-supplied record without interacting with the knowledge repository or any
+review/promotion endpoint. Workspace and brand IDs are supplied separately by
+trusted server-side context; they are not accepted from the candidate payload.
+The intake contract requires an explicit book/chapter/verse reference, named
+translation and edition, passage text, stable source identity, HTTPS source
+locator, and a rights assertion with a specific basis.
+
+A successful intake result is **not evidence approval**. In particular:
+
+- The rights statement is marked `rights_review_status=not_reviewed`; it is a
+  submitter assertion, not a legal conclusion or permission grant.
+- The source is marked `trusted_source_capture_status=not_captured`; the URL
+  has not been fetched or authenticated.
+- Review is marked `evidence_review_status=not_submitted`.
+- `verified`, `approval_granted`, and
+  `publishing_evidence_authorized` are explicitly false.
+- The result records `persisted=false`, `snapshot_signed=false`,
+  `approved=false`, and `promoted=false`.
+- Unknown payload fields are rejected, including caller-supplied governance,
+  attestation, approval, and promotion fields.
+
+This is a deterministic candidate-preparation contract only. It does not fetch
+external URLs, sign snapshots, write Supabase rows, call the review service,
+create migrations, enqueue work, or activate a pipeline gate. A candidate
+cannot qualify for passage retrieval until the existing independently governed
+evidence process has legitimately produced the required provenance and
+promotion record. No gate is enabled by this intake implementation.
