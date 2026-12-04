@@ -59,6 +59,9 @@ class MissionOrchestrationRuntime:
             raise ValueError("default_timeout_seconds_must_be_positive")
         self.store = store
         self.adapters = adapters
+        attach_capacity_store = getattr(self.adapters, "set_capacity_store", None)
+        if callable(attach_capacity_store):
+            attach_capacity_store(store)
         self.state_machine = state_machine or MissionStateMachine()
         self.task_state_callback = task_state_callback
         self.default_timeout_seconds = float(default_timeout_seconds)
@@ -549,15 +552,6 @@ class MissionOrchestrationRuntime:
             current, estimated_tokens=0, estimated_provider_calls=1
         )
 
-        current = await self.update_agent_status(
-            mission_id=mission_id,
-            workspace_id=workspace_id,
-            agent_id=agent_id,
-            status="running",
-            idempotency_key=f"{idempotency_prefix}:running",
-            correlation_id=correlation_id,
-            director_id=director_id,
-        )
         context = MissionTaskContext(
             task_id=task_id,
             mission_id=mission_id,
@@ -573,8 +567,25 @@ class MissionOrchestrationRuntime:
                 requested_timeout if requested_timeout is not None else float(adapter.timeout_seconds),
             ),
         )
+        # Reserve shared capacity before the durable agent.running transition.
+        capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
         try:
-            contribution = await self.adapters.invoke(engine_id, context)
+            current = await self.update_agent_status(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agent_id=agent_id,
+                status="running",
+                idempotency_key=f"{idempotency_prefix}:running",
+                correlation_id=correlation_id,
+                director_id=director_id,
+            )
+        except Exception:
+            await self.adapters.release_capacity(capacity_lease)
+            raise
+        try:
+            contribution = await self.adapters.invoke(
+                engine_id, context, capacity_lease=capacity_lease
+            )
         except Exception as exc:
             latest = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
             current_agent = (latest.state_snapshot.get("agents") or {}).get(agent_id) or {}
@@ -1310,24 +1321,6 @@ class MissionOrchestrationRuntime:
         if prior_start:
             raise MissionRuntimeConflict("execution_attempt_identity_already_used")
 
-        # The existing append-only mission event is the durable attempt claim.
-        # Its atomic task sync changes approved -> executing in the same DB transaction.
-        # Reuse that ledger rather than maintaining a second table that could drift.
-        current = await self._commit(
-            current,
-            event_type="task.started",
-            idempotency_key=f"{idempotency_prefix}:started",
-            actor_type="operator" if operator_id != "director" else "director",
-            actor_id=operator_id,
-            correlation_id=correlation_id,
-            task_id=task_id,
-            payload={
-                "attempt_id": idempotency_prefix,
-                "engine_id": engine_id,
-                "capability": capability,
-                "requested_by": operator_id,
-            },
-        )
         dependency_task_ids = {
             str(value) for value in (task_row.get("payload", {}).get("depends_on") or [])
             if str(value).strip()
@@ -1357,10 +1350,33 @@ class MissionOrchestrationRuntime:
             attempt_id=idempotency_prefix,
             timeout_seconds=effective_timeout,
         )
+        # Reserve engine-wide capacity before the atomic task.started claim.
+        capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        try:
+            current = await self._commit(
+                current,
+                event_type="task.started",
+                idempotency_key=f"{idempotency_prefix}:started",
+                actor_type="operator" if operator_id != "director" else "director",
+                actor_id=operator_id,
+                correlation_id=correlation_id,
+                task_id=task_id,
+                payload={
+                    "attempt_id": idempotency_prefix,
+                    "engine_id": engine_id,
+                    "capability": capability,
+                    "requested_by": operator_id,
+                },
+            )
+        except Exception:
+            await self.adapters.release_capacity(capacity_lease)
+            raise
 
         try:
             contribution = await asyncio.wait_for(
-                self.adapters.invoke(engine_id, context),
+                self.adapters.invoke(
+                    engine_id, context, capacity_lease=capacity_lease
+                ),
                 timeout=context.timeout_seconds,
             )
         except Exception:
@@ -1803,28 +1819,6 @@ class MissionOrchestrationRuntime:
             estimated_provider_calls=1,
         )
 
-        current, replayed = await self._commit_with_replay(
-            current,
-            event_type="engine.answer.dispatching",
-            idempotency_key=dispatch_key,
-            actor_type="engine",
-            actor_id=recipient_id,
-            correlation_id=correlation_id,
-            task_id=task_id,
-            recipient_type="engine",
-            recipient_id=asker_id,
-            message_id=dispatch_message_id,
-            thread_id=f"task:{task_id}",
-            round_number=int((pending or {}).get("round") or 0),
-            payload={
-                "answer_message_id": answer_message_id,
-                "in_reply_to": question_message_id,
-                "capability": recipient_capability,
-            },
-        )
-        if replayed:
-            raise MissionTaskNotReady("engine_answer_dispatch_already_committed")
-
         context = MissionTaskContext(
             task_id=task_id,
             mission_id=mission_id,
@@ -1837,10 +1831,42 @@ class MissionOrchestrationRuntime:
                 "context": str(question_payload.get("context") or "")[:4000],
             },
             correlation_id=correlation_id,
+            attempt_id=idempotency_prefix,
             timeout_seconds=self.default_timeout_seconds,
         )
+        # Do not persist the at-most-once dispatch claim until a shared slot exists.
+        capacity_lease = await self.adapters.reserve_capacity(recipient_id, context)
+        try:
+            current, replayed = await self._commit_with_replay(
+                current,
+                event_type="engine.answer.dispatching",
+                idempotency_key=dispatch_key,
+                actor_type="engine",
+                actor_id=recipient_id,
+                correlation_id=correlation_id,
+                task_id=task_id,
+                recipient_type="engine",
+                recipient_id=asker_id,
+                message_id=dispatch_message_id,
+                thread_id=f"task:{task_id}",
+                round_number=int((pending or {}).get("round") or 0),
+                payload={
+                    "answer_message_id": answer_message_id,
+                    "in_reply_to": question_message_id,
+                    "capability": recipient_capability,
+                },
+            )
+        except Exception:
+            await self.adapters.release_capacity(capacity_lease)
+            raise
+        if replayed:
+            await self.adapters.release_capacity(capacity_lease)
+            raise MissionTaskNotReady("engine_answer_dispatch_already_committed")
+
         contribution = await asyncio.wait_for(
-            self.adapters.invoke(recipient_id, context),
+            self.adapters.invoke(
+                recipient_id, context, capacity_lease=capacity_lease
+            ),
             timeout=context.timeout_seconds,
         )
         refs = self._evidence_refs(contribution)
