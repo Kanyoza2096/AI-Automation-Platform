@@ -40,11 +40,11 @@ def _job_post_ids(job: Any) -> set[str]:
     return {item for item in candidates if item}
 
 
-def _source(rows: list[dict], *, timestamp: str) -> dict:
+def _source(rows: list[dict], *, timestamp: str, unavailable: bool = False) -> dict:
     return {
-        "status": "available" if rows else "empty",
-        "row_count": len(rows),
-        "latest_observed_at": max(
+        "status": "unavailable" if unavailable else ("available" if rows else "empty"),
+        "row_count": None if unavailable else len(rows),
+        "latest_observed_at": None if unavailable else max(
             (_text(row.get(timestamp)) for row in rows if row.get(timestamp)),
             default=None,
         ),
@@ -62,6 +62,7 @@ def build_publishing_evidence_payload(
     post_records: Iterable[Mapping[str, Any]] = (),
     campaign_outcomes: Iterable[Mapping[str, Any]] = (),
     observed_at: str | None = None,
+    source_errors: Mapping[str, str] | None = None,
 ) -> dict:
     """Project bounded rows that have already been filtered by workspace."""
     if not _text(workspace_id):
@@ -158,6 +159,7 @@ def build_publishing_evidence_payload(
     confirmed_receipts = sum(1 for row in receipts if row["receipt_confirmed"])
     matched_receipts = sum(1 for row in receipts if row["job_match_status"] == "matched")
 
+    source_errors = dict(source_errors or {})
     observed = observed_at or datetime.now(timezone.utc).isoformat()
     return {
         "workspace_id": _text(workspace_id),
@@ -172,12 +174,13 @@ def build_publishing_evidence_payload(
             "automation_jobs": _source(
                 [{"updated_at": _text(_value(job, "updated_at"))} for job in job_rows],
                 timestamp="updated_at",
+                unavailable=bool(source_errors.get("automation_jobs")),
             ),
-            "post_history": _source(history_rows, timestamp="published_at"),
-            "content_social_deliveries": _source(delivery_rows, timestamp="updated_at"),
-            "social_engagement_observations": _source(engagement_rows, timestamp="measured_at"),
-            "posts": _source(post_rows, timestamp="updated_at"),
-            "social_campaign_outcomes": _source(outcome_rows, timestamp="updated_at"),
+            "post_history": _source(history_rows, timestamp="published_at", unavailable=bool(source_errors.get("post_history"))),
+            "content_social_deliveries": _source(delivery_rows, timestamp="updated_at", unavailable=bool(source_errors.get("content_social_deliveries"))),
+            "social_engagement_observations": _source(engagement_rows, timestamp="measured_at", unavailable=bool(source_errors.get("social_engagement_observations"))),
+            "posts": _source(post_rows, timestamp="updated_at", unavailable=bool(source_errors.get("posts"))),
+            "social_campaign_outcomes": _source(outcome_rows, timestamp="updated_at", unavailable=bool(source_errors.get("social_campaign_outcomes"))),
         },
         "summary": {
             "automation_jobs": len(job_rows),
