@@ -12,6 +12,62 @@ def _build_director_app(monkeypatch):
     return director, create_app(director)
 
 
+def test_cognition_assessment_requires_authentication(monkeypatch):
+    _director, app = _build_director_app(monkeypatch)
+
+    response = TestClient(app).post("/platform/cognition/assessment")
+
+    assert response.status_code == 401
+
+
+def test_service_token_cannot_run_platform_cognition_assessment(monkeypatch):
+    _director, app = _build_director_app(monkeypatch)
+
+    response = TestClient(app).post(
+        "/platform/cognition/assessment",
+        headers={"Authorization": "Bearer service-test-token"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_platform_operator_runs_advisory_assessment_without_creating_or_dispatching_tasks(monkeypatch):
+    director, app = _build_director_app(monkeypatch)
+    before_tasks = dict(director.tasks)
+
+    response = TestClient(app).post(
+        "/platform/cognition/assessment",
+        headers={"Authorization": "Bearer master-test-token"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["assessment_only"] is True
+    assert payload["execution_authority"] is False
+    assert payload["task_creation_performed"] is False
+    assert payload["dispatch_performed"] is False
+    assert payload["action_kernel_invoked"] is False
+    assert payload["task_candidate_count"] == 0
+    assert payload["trace"]["trace_id"]
+    assert payload["authority"]["last_trace_id"] == payload["trace"]["trace_id"]
+    assert director.tasks == before_tasks
+    assert director.last_decision_trace.trace_id == payload["trace"]["trace_id"]
+
+
+def test_manual_cognition_assessment_is_rate_limited(monkeypatch):
+    director, app = _build_director_app(monkeypatch)
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer master-test-token"}
+
+    first = client.post("/platform/cognition/assessment", headers=headers)
+    second = client.post("/platform/cognition/assessment", headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 429
+    assert second.headers["Retry-After"] == "10"
+    assert len(director.decision_traces) == 1
+
+
 def test_authority_state_requires_authentication(monkeypatch):
     _director, app = _build_director_app(monkeypatch)
 
