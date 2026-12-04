@@ -128,7 +128,4 @@ def test_publishing_projection_preserves_unknown_engagement_and_source_failure()
     assert payload["sources"]["social_engagement_observations"]["status"] == "unavailable"
     assert payload["sources"]["social_engagement_observations"]["row_count"] is None
     assert payload["summary"]["verified_engagement_observation_rows"] == 0
-    assert payload["engagement"]["metrics"] == {
-        "likes": 0, "comments": 0, "shares": 0,
-        "impressions": 0, "reach": 0, "clicks": 0,
-    }
+    assert payload["engagement"]["metrics"] is None
