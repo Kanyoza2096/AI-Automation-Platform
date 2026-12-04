@@ -9,6 +9,7 @@ promote when calibration is ready and prior decision quality is acceptable.
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional
 
@@ -178,11 +179,33 @@ class AuthorityGovernor:
         min_forecast_confidence = _env_float(
             "KDO_DIRECTOR_ADAPTIVE_MIN_FORECAST_CONFIDENCE", 0.25, 0.0, 1.0
         )
+        raw_forecast_observed_at = (
+            getattr(forecast, "health_last_observed_at", None)
+            if forecast is not None else None
+        )
+        forecast_fresh = False
+        try:
+            parsed_forecast_time = datetime.fromisoformat(
+                str(raw_forecast_observed_at).replace("Z", "+00:00")
+            )
+            if parsed_forecast_time.tzinfo is None:
+                parsed_forecast_time = parsed_forecast_time.replace(tzinfo=timezone.utc)
+            forecast_age_seconds = (
+                datetime.now(timezone.utc) - parsed_forecast_time.astimezone(timezone.utc)
+            ).total_seconds()
+            max_forecast_age = _env_int(
+                "KDO_DIRECTOR_ADAPTIVE_MAX_FORECAST_AGE_SECONDS", 300, 30, 86400
+            )
+            forecast_fresh = -30.0 <= forecast_age_seconds <= max_forecast_age
+        except (TypeError, ValueError, OverflowError):
+            forecast_fresh = False
         forecast_ready = bool(
             forecast is not None
             and forecast_samples >= min_forecast_samples
             and forecast_confidence is not None
+            and forecast_confidence > 0.0
             and min_forecast_confidence <= forecast_confidence <= 1.0
+            and forecast_fresh
             and forecast_risk is not None
             and 0.0 <= forecast_risk <= 1.0
             and getattr(forecast, "current_health", None) is not None
