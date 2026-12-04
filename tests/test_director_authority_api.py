@@ -36,7 +36,10 @@ def _invoke_cognition_assessment(app, token=None):
         "client": ("testclient", 50000),
         "state": {},
     })
-    return asyncio.run(endpoint(request, None))
+    async def invoke():
+        return await endpoint(request, None)
+
+    return asyncio.run(invoke())
 
 
 def test_cognition_assessment_requires_authentication(monkeypatch):
