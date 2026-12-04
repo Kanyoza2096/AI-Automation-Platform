@@ -287,6 +287,7 @@ class DirectorCognitionEngine:
         forecast: Optional[ForecastReport] = None,
         now: Optional[datetime] = None,
         advance_authority_hysteresis: bool = True,
+        record_runtime_state: bool = True,
     ) -> CognitionCycle:
         non_platform_tasks = [
             task for task in tasks
@@ -311,8 +312,11 @@ class DirectorCognitionEngine:
         current = now or datetime.now(timezone.utc)
         world = world_model or self.build_world_model(observations, health, now=current)
         if forecast is None:
-            forecast = self.observe_forecast(world, health, now=current)
-        else:
+            if record_runtime_state:
+                forecast = self.observe_forecast(world, health, now=current)
+            else:
+                forecast = self.forecaster.forecast(horizon=3)
+        elif record_runtime_state:
             self.last_forecast = forecast
         gaps = tuple(goal_gaps) if goal_gaps is not None else self.detect_goal_gaps(
             goals, world, forecast_model=self.forecaster,
@@ -320,7 +324,8 @@ class DirectorCognitionEngine:
         calibration = self.calibrator.evaluate()
         scoped_calibration = self.scoped_calibrator.summary()
         attribution = self.attributor.analyze(self.memory.records)
-        self.last_attribution = attribution
+        if record_runtime_state:
+            self.last_attribution = attribution
         learned_weights = self.weight_learner.snapshot()
         cycle_utility_model = UtilityModel(self.weight_learner.weights())
         authority = self.authority_governor.decide(
@@ -476,8 +481,9 @@ class DirectorCognitionEngine:
             forecast_risk=forecast.health_risk,
             exploration_bonus=exploration["total_bonus"],
         )
-        self.last_plan = plan_report
-        self.last_meta = meta
+        if record_runtime_state:
+            self.last_plan = plan_report
+            self.last_meta = meta
 
         trace = DecisionTrace(
             trace_id="trace_" + uuid.uuid4().hex[:16],
@@ -519,7 +525,8 @@ class DirectorCognitionEngine:
             learned_weights=learned_weights.to_dict(),
             exploration=exploration,
         )
-        self.last_pending_records = self.memory.record_trace(trace)
+        if record_runtime_state:
+            self.last_pending_records = self.memory.record_trace(trace)
         cycle = CognitionCycle(
             trace=trace,
             world_model=world,
@@ -539,7 +546,8 @@ class DirectorCognitionEngine:
             learned_weights=learned_weights.to_dict(),
             exploration=exploration,
         )
-        self.last_cycle = cycle
+        if record_runtime_state:
+            self.last_cycle = cycle
         return cycle
 
     def _candidate_for_task(
