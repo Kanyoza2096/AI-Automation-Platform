@@ -63,6 +63,8 @@ def test_platform_operator_runs_advisory_assessment_without_creating_or_dispatch
     payload = _invoke_cognition_assessment(app, "master-test-token")
 
     assert payload["assessment_only"] is True
+    assert payload["requested_by"] == "platform-operator"
+    assert payload["requested_at"]
     assert payload["execution_authority"] is False
     assert payload["task_creation_performed"] is False
     assert payload["dispatch_performed"] is False
