@@ -788,7 +788,10 @@ class DirectorCognitionEngine:
 
     @staticmethod
     def _evidence_state(world: WorldModel) -> str:
-        if not world.entities:
+        if not any(
+            entity.readiness_scope == "required"
+            for entity in world.entities.values()
+        ):
             return "unknown"
         if world.conflicts or world.stale_entities or world.unknown_entities:
             return "partial"
