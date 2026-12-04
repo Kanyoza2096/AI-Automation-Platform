@@ -2048,6 +2048,15 @@ class Director:
         ):
             raise ValueError("strategic_plan_revision_constraints_invalid")
 
+        revision_request_fingerprint = hashlib.sha256(json.dumps({
+            "plan_id": plan_id,
+            "success_criteria": [item.strip() for item in success_criteria],
+            "constraints": [item.strip() for item in constraints],
+            "expected_source_context_fingerprint": expected,
+            "expected_revision": expected_revision,
+            "reason": reason,
+        }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
         current = await self.load_strategic_plan(plan_id)
         if not isinstance(current, dict):
             raise KeyError("strategic_plan_not_found")
@@ -2058,6 +2067,8 @@ class Director:
             if isinstance(item, dict) and item.get("idempotency_key") == idempotency_key
         ), None)
         if replay is not None:
+            if replay.get("request_fingerprint") != revision_request_fingerprint:
+                raise ValueError("strategic_plan_revision_idempotency_conflict")
             return current
 
         if (
@@ -2102,6 +2113,7 @@ class Director:
         revised["revision_version"] = expected_revision + 1
         revised["revision_history"] = (history + [{
             "idempotency_key": idempotency_key,
+            "request_fingerprint": revision_request_fingerprint,
             "reason": reason,
             "revised_by": actor,
             "revised_at": datetime.now(timezone.utc).isoformat(),
@@ -2116,10 +2128,13 @@ class Director:
         if not saved:
             latest = await self.load_strategic_plan(plan_id)
             latest_history = latest.get("revision_history", []) if isinstance(latest, dict) else []
-            if any(
-                isinstance(item, dict) and item.get("idempotency_key") == idempotency_key
-                for item in (latest_history if isinstance(latest_history, list) else [])
-            ):
+            matching_replay = next((
+                item for item in (latest_history if isinstance(latest_history, list) else [])
+                if isinstance(item, dict) and item.get("idempotency_key") == idempotency_key
+            ), None)
+            if matching_replay is not None:
+                if matching_replay.get("request_fingerprint") != revision_request_fingerprint:
+                    raise ValueError("strategic_plan_revision_idempotency_conflict")
                 return latest
             raise ValueError("strategic_plan_revision_conflict")
         self.strategic_plans[plan_id] = revised
