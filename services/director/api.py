@@ -116,6 +116,12 @@ class CognitionAuthorityModeBody(BaseModel):
     reason: str = Field(..., min_length=8, max_length=500)
 
 
+class MissionCompletionBody(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+    require_healthy: bool = True
+
+
 class MissionTaskAssignBody(BaseModel):
     engine_id: str = Field(..., min_length=1, max_length=100)
     capability: str = Field(..., min_length=1, max_length=120)
@@ -778,6 +784,47 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission health read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission health is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/complete")
+    async def complete_mission(
+        mission_id: str,
+        body: MissionCompletionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record mission completion after the canonical state machine and health gate pass."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
+        try:
+            snapshot = await runtime.complete_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                require_healthy=body.require_healthy,
+            )
+            return {
+                "mission_id": snapshot.mission_id,
+                "workspace_id": workspace_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "mission_phase": snapshot.phase,
+                "task_ids": list(snapshot.task_ids),
+                "health_gate_required": bool(body.require_healthy),
+                "capability_execution_permitted": False,
+            }
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, str(exc)[:200]) from exc
+        except (MissionRuntimeConflict, MissionTransitionRejected) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission completion failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission completion is temporarily unavailable") from exc
 
     @app.get("/missions/{mission_id}/orchestration/worker-waves")
     async def list_mission_worker_waves(

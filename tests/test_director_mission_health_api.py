@@ -3,11 +3,26 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from services.director.orchestration.mission_health import MissionHealthAssessment
+from services.director.orchestration.state_machine import MissionTransitionRejected
 
 
 class FakeMissionRuntime:
     def __init__(self):
         self.calls = []
+        self.complete_calls = []
+        self.completion_error = None
+
+    async def complete_mission(self, **kwargs):
+        self.complete_calls.append(kwargs)
+        if self.completion_error is not None:
+            raise self.completion_error
+        return SimpleNamespace(
+            mission_id=kwargs["mission_id"],
+            version=8,
+            status="completed",
+            phase="completed",
+            task_ids=("task-1",),
+        )
 
     async def assess_mission_health(self, **kwargs):
         self.calls.append(kwargs)
@@ -83,3 +98,51 @@ def test_mission_health_endpoint_rejects_negative_expected_version(monkeypatch):
     )
     assert response.status_code == 422
     assert runtime.calls == []
+
+
+def test_mission_completion_endpoint_requires_health_gate_by_default(monkeypatch):
+    app, runtime = _build_app(monkeypatch)
+    response = TestClient(app).post(
+        "/missions/mission-1/complete",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "idempotency_key": "complete-mission-1",
+            "correlation_id": "correlation-1",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "mission_id": "mission-1",
+        "workspace_id": "workspace-1",
+        "mission_version": 8,
+        "mission_status": "completed",
+        "mission_phase": "completed",
+        "task_ids": ["task-1"],
+        "health_gate_required": True,
+        "capability_execution_permitted": False,
+    }
+    assert runtime.complete_calls == [{
+        "mission_id": "mission-1",
+        "workspace_id": "workspace-1",
+        "idempotency_key": "complete-mission-1",
+        "correlation_id": "correlation-1",
+        "require_healthy": True,
+    }]
+
+
+def test_mission_completion_endpoint_rejects_unhealthy_mission(monkeypatch):
+    app, runtime = _build_app(monkeypatch)
+    runtime.completion_error = MissionTransitionRejected(
+        "mission_health_not_healthy:degraded"
+    )
+    response = TestClient(app).post(
+        "/missions/mission-1/complete",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "idempotency_key": "complete-mission-2",
+            "correlation_id": "correlation-2",
+            "require_healthy": True,
+        },
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "mission_health_not_healthy:degraded"
