@@ -2170,6 +2170,7 @@ def create_app(director: Director):
             status = 409 if code in {
                 "strategic_plan_not_revisable",
                 "strategic_plan_revision_conflict",
+                "strategic_plan_revision_idempotency_conflict",
                 "strategic_plan_already_admitted",
             } else 400
             raise HTTPException(status, code)
