@@ -33,6 +33,7 @@ on:
       - "services/director/cognition/memory.py"
       - "services/director/stores.py"
       - "tests/test_director_cognition_control_plane.py"
+      - "tests/test_director_authority_api.py"
       - "migrations/204_director_task_dependency_atomic.sql"
       - "tests/test_director_task_dependency_atomic.py"
       - "tests/test_director_task_dependency_atomic_postgres.py"
@@ -106,6 +107,7 @@ jobs:
           python -m pytest -q tests/test_director_strategic_plan_persistence.py
           python -m pytest -q tests/test_director_plan_revision_contract.py
           python -m pytest -q tests/test_director_cognition_control_plane.py -k "pending_outcome_and_preserves_origin_trace"
+          python -m pytest -q tests/test_director_authority_api.py -k "cognition_assessment"
 
   production-db-readonly-contract:
     runs-on: ubuntu-latest
