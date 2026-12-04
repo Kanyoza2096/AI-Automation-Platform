@@ -1162,7 +1162,9 @@ class Director:
         observations = self._platform_observations()
         health = self.health(observations=observations)
         world_model = self.cognition.build_world_model(observations, health)
-        forecast = self.cognition.observe_forecast(world_model, health)
+        # Manual diagnostics read existing forecast history only. They must not
+        # append duplicate observations or change future runtime readiness gates.
+        forecast = self.cognition.forecaster.forecast(horizon=3)
         goal_gaps = self.cognition.detect_goal_gaps(
             self.goals, world_model, forecast_model=self.cognition.forecaster,
         )
@@ -1179,6 +1181,7 @@ class Director:
             task_universe={},
             forecast=forecast,
             advance_authority_hysteresis=False,
+            record_runtime_state=False,
         )
 
         self.last_cognition_cycle = cycle
@@ -1206,7 +1209,11 @@ class Director:
             "scope_type": "platform",
             "execution_authority": False,
         }
-        self._persist_cognition(cycle, assessment_metadata=assessment_metadata)
+        self._persist_cognition(
+            cycle,
+            assessment_metadata=assessment_metadata,
+            persist_pending_records=False,
+        )
         _publish_event("director_cognition_assessment_requested", {
             **assessment_metadata,
             "trace_id": cycle.trace.trace_id,
@@ -1486,7 +1493,13 @@ class Director:
                 sanitize_error_message(exc),
             )
 
-    def _persist_cognition(self, cycle, *, assessment_metadata: Optional[dict] = None) -> None:
+    def _persist_cognition(
+        self,
+        cycle,
+        *,
+        assessment_metadata: Optional[dict] = None,
+        persist_pending_records: bool = True,
+    ) -> None:
         payload = cycle.trace.to_dict()
         if assessment_metadata:
             payload["assessment_metadata"] = dict(assessment_metadata)
@@ -1519,8 +1532,9 @@ class Director:
         # gives a later verified result a durable trace/cycle origin even after
         # process restart; keyed writes ensure a subsequent outcome upsert
         # cannot be overtaken by this initial pending write.
-        for record in self.cognition.last_pending_records:
-            self._persist_memory_record(record)
+        if persist_pending_records:
+            for record in self.cognition.last_pending_records:
+                self._persist_memory_record(record)
 
     @staticmethod
     def _is_process_global_decision_record(raw: dict) -> bool:
