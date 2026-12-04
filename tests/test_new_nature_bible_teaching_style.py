@@ -217,6 +217,7 @@ def _promoted_scripture_entry(
     brand_id="brand-new-nature-test",
     reference="John 3:1-8",
     content="Jesus teaches Nicodemus about the necessity of new birth.",
+    source_url="https://scripture.example.org/kjv/john/3",
 ):
     import hashlib
     from services.autonomous_knowledge_evidence_reviewer import (
@@ -225,7 +226,7 @@ def _promoted_scripture_entry(
 
     secret = "test-scripture-snapshot-secret"
     source_id = "publisher-source:kjv:john-3"
-    source_url = "https://scripture.example.org/kjv/john/3"
+    source_url = source_url
     snapshot_text = f"{reference} — {content}"
     trust_class = "publisher_primary"
     attestation = build_source_snapshot_attestation(
@@ -628,4 +629,20 @@ def test_scripture_intake_candidate_cannot_qualify_for_verified_passage_retrieva
         workspace_id="workspace-new-nature",
         brand_id="brand-new-nature-test",
         snapshot_secret="unused-secret",
+    )
+
+
+
+def test_promoted_passage_rejects_credential_bearing_source_url_even_with_valid_attestation():
+    from services.scripture_passage_evidence import is_promoted_scripture_passage
+
+    entry, secret = _promoted_scripture_entry(
+        source_url="https://user:password@scripture.example.org/kjv/john/3"
+    )
+    assert not is_promoted_scripture_passage(
+        entry,
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        requested_reference="John 3:1-8",
+        snapshot_secret=secret,
     )
