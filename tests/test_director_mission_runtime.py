@@ -227,6 +227,7 @@ class MemoryMissionStore:
             "recipient_id": event.recipient_id,
             "round_number": event.round_number,
             "correlation_id": event.correlation_id,
+            "evidence_refs": copy.deepcopy(list(event.evidence_refs)),
             "payload": copy.deepcopy(dict(event.payload)),
         })
         self.idempotency[event.idempotency_key] = {
@@ -847,6 +848,209 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
     assert "engine.answer.received" in event_types
     assert "task.verified" in event_types
     assert event_types[-1] == "mission.completed"
+
+
+@pytest.mark.asyncio
+async def test_completed_task_execution_replays_persisted_result_without_redispatch():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    adapter = FakeNativeAdapter("content_intelligence", "Research completed with evidence.")
+    registry.register(adapter)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="assign-replay",
+        correlation_id="corr-replay",
+    )
+    approved_at = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-replay",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id="corr-replay",
+    )
+    first = await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "workspace growth"},
+        operator_id="operator-replay",
+        idempotency_prefix="execute-replay",
+        correlation_id="corr-replay",
+    )
+    assert first.status == "completed"
+    assert len(adapter.calls) == 1
+    durable_version = store.row["version"]
+    durable_events = len(store.events)
+
+    replayed = await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "workspace growth"},
+        operator_id="operator-replay",
+        idempotency_prefix="execute-replay",
+        correlation_id="corr-replay-retry",
+    )
+
+    assert replayed.status == "completed"
+    assert replayed.engine_id == "content_intelligence"
+    assert replayed.capability == "research.analyze"
+    assert replayed.summary == first.summary
+    assert tuple(replayed.findings) == tuple(first.findings)
+    assert replayed.confidence == first.confidence
+    assert replayed.source_metadata["replayed"] is True
+    assert tuple(replayed.evidence) == ({"ref": "source:content_intelligence"},)
+    # A retry must never invoke the adapter or append a second attempt.
+    assert len(adapter.calls) == 1
+    assert len(store.events) == durable_events
+    assert store.row["version"] == durable_version
+
+
+@pytest.mark.asyncio
+async def test_completed_task_execution_replay_rejects_changed_attempt_engine():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter("content_intelligence", "Research completed with evidence.")
+    other_engine = FakeNativeAdapter("meta_engine", "A different specialist result.")
+    registry.register(researcher)
+    registry.register(other_engine)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="assign-replay-conflict",
+        correlation_id="corr-replay-conflict",
+    )
+    approved_at = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-replay",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id="corr-replay-conflict",
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={},
+        operator_id="operator-replay",
+        idempotency_prefix="execute-replay-conflict",
+        correlation_id="corr-replay-conflict",
+    )
+    assert len(researcher.calls) == 1
+
+    with pytest.raises(MissionRuntimeConflict, match="execution_attempt_identity_already_used"):
+        await runtime.execute_approved_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="meta_engine",
+            objective="Attempt the same identity with another engine.",
+            inputs={},
+            operator_id="operator-replay",
+            idempotency_prefix="execute-replay-conflict",
+            correlation_id="corr-replay-conflict",
+        )
+    assert len(researcher.calls) == 1
+    assert other_engine.calls == []
+
+
+@pytest.mark.asyncio
+async def test_unresolved_task_execution_retry_is_not_replayed_as_success():
+    class RaisingAdapter(FakeNativeAdapter):
+        async def invoke(self, context):
+            self.calls.append(context)
+            raise RuntimeError("simulated_transport_disconnect_after_dispatch")
+
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    adapter = RaisingAdapter("content_intelligence", "This adapter must not return.")
+    registry.register(adapter)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+        default_timeout_seconds=1.0,
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="assign-unresolved-replay",
+        correlation_id="corr-unresolved-replay",
+    )
+    approved_at = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-unresolved",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id="corr-unresolved-replay",
+    )
+    with pytest.raises(RuntimeError, match="simulated_transport_disconnect_after_dispatch"):
+        await runtime.execute_approved_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="content_intelligence",
+            objective="Dispatch once and lose the response.",
+            inputs={},
+            operator_id="operator-unresolved",
+            idempotency_prefix="execute-unresolved-replay",
+            correlation_id="corr-unresolved-replay",
+            timeout_seconds=1.0,
+        )
+    assert store.task["status"] == "executing"
+
+    # The same identity has a durable start but no completion, so it must never
+    # be answered as a successful replay and must not be dispatched again.
+    with pytest.raises(MissionTaskNotReady, match="canonical_director_approval_not_persisted"):
+        await runtime.execute_approved_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="content_intelligence",
+            objective="Dispatch once and lose the response.",
+            inputs={},
+            operator_id="operator-unresolved",
+            idempotency_prefix="execute-unresolved-replay",
+            correlation_id="corr-unresolved-replay",
+            timeout_seconds=1.0,
+        )
+    assert len(adapter.calls) == 1
+    assert not any(event["event_type"] == "task.completed" for event in store.events)
 
 
 @pytest.mark.asyncio
