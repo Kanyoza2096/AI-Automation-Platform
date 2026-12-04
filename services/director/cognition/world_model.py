@@ -314,6 +314,8 @@ class WorldModel:
             "confidence": round(float(self.confidence), 6),
             "uncertainty": round(float(self.uncertainty), 6),
             "entity_count": len(self.entities),
+            "operational_entity_count": len(self.entities) - len(self.non_blocking_entities),
+            "non_blocking_entity_count": len(self.non_blocking_entities),
             "sector_count": len(self.sectors),
             "metric_sample_count": len(self.metric_samples),
             "diagnostic_metric_sample_count": len(self.diagnostic_metric_samples),
