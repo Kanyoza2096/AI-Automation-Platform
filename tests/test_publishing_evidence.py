@@ -127,7 +127,7 @@ def test_publishing_projection_preserves_unknown_engagement_and_source_failure()
     assert payload["sources"]["post_history"]["status"] == "empty"
     assert payload["sources"]["social_engagement_observations"]["status"] == "unavailable"
     assert payload["sources"]["social_engagement_observations"]["row_count"] is None
-    assert payload["summary"]["verified_engagement_observation_rows"] == 0
+    assert payload["summary"]["verified_engagement_observation_rows"] is None
     assert payload["engagement"]["metrics"] is None
 
 def test_publishing_projection_does_not_call_jobs_unmatched_when_history_is_unavailable():
