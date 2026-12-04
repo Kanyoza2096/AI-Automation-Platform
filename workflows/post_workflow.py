@@ -340,39 +340,102 @@ class KnowledgeContextStep(Step):
                 repository=self._repo,
             )
             await kb.initialize()
-            results = await kb.search(topic, top_k=3)
+            is_bible_teaching = (
+                str(getattr(self._brand, "style_category", "") or "").strip().lower()
+                == "bible_teaching"
+            )
+            # The existing corpus is mostly devotional commentary. Search a
+            # wider bounded candidate set so a sparse, exact passage source is
+            # not crowded out by the legacy reflections.
+            results = await kb.search(topic, top_k=20 if is_bible_teaching else 3)
             facts = []
             evidence = []
-            for entry, score in (results or []):
-                text = str(getattr(entry, "content", "") or "").strip()
-                if not text:
-                    continue
-                metadata = getattr(entry, "metadata", None)
-                if not isinstance(metadata, dict):
-                    metadata = {}
-                source_id = str(
-                    metadata.get("source_id")
-                    or getattr(entry, "id", "")
-                    or ""
-                ).strip()
-                verified_value = metadata.get("verified")
-                verified = (
-                    verified_value is True
-                    or verified_value in (1, "true", "yes", "1", "True")
+
+            if is_bible_teaching:
+                from services.scripture_passage_evidence import (
+                    format_legacy_devotional_context,
+                    format_scripture_passage_context,
+                    is_legacy_devotional_commentary,
+                    is_promoted_scripture_passage,
+                    normalize_scripture_reference,
+                    scripture_reference_from_topic,
                 )
-                # Unverified passages are excluded from both the generation
-                # prompt and semantic evidence set. Traceability alone is not trust.
-                if not verified or not source_id:
-                    continue
-                facts.append(
-                    f"[source_id={source_id};verified=true]\n{text}"
-                )
-                evidence.append({
-                    "source_id": source_id,
-                    "text": text,
-                    "metadata": metadata,
-                    "score": score if isinstance(score, (int, float)) else None,
-                })
+
+                requested_reference = scripture_reference_from_topic(topic)
+                scripture_count = 0
+                commentary_count = 0
+                for entry, score in (results or []):
+                    if scripture_count >= 4 and commentary_count >= 2:
+                        break
+                    text = str(getattr(entry, "content", "") or "").strip()
+                    if not text:
+                        continue
+                    metadata = getattr(entry, "metadata", None)
+                    if not isinstance(metadata, dict):
+                        metadata = {}
+
+                    # Only an exact, already-promoted Scripture text record can
+                    # satisfy the detailed-exposition source gate. Approval is
+                    # verified against the existing review metadata and signed
+                    # server-captured source snapshot; this branch never approves.
+                    if is_promoted_scripture_passage(
+                        entry,
+                        workspace_id=str(self._brand.workspace_id),
+                        brand_id=str(self._brand.id),
+                        requested_reference=requested_reference,
+                    ):
+                        facts.append(format_scripture_passage_context(entry))
+                        scripture_count += 1
+                        evidence.append({
+                            "source_id": str(metadata.get("source_id") or ""),
+                            "text": text,
+                            "metadata": metadata,
+                            "score": score if isinstance(score, (int, float)) else None,
+                        })
+                        continue
+
+                    # Retain the legacy Spurgeon corpus as clearly labelled,
+                    # unverified devotional commentary. It can inspire a
+                    # reflection, but is never passed as Bible text/evidence.
+                    if is_legacy_devotional_commentary(entry):
+                        legacy_reference = str(metadata.get("scripture") or "")
+                        if requested_reference and (
+                            normalize_scripture_reference(legacy_reference)
+                            != normalize_scripture_reference(requested_reference)
+                        ):
+                            continue
+                        facts.append(format_legacy_devotional_context(entry))
+                        commentary_count += 1
+            else:
+                for entry, score in (results or []):
+                    text = str(getattr(entry, "content", "") or "").strip()
+                    if not text:
+                        continue
+                    metadata = getattr(entry, "metadata", None)
+                    if not isinstance(metadata, dict):
+                        metadata = {}
+                    source_id = str(
+                        metadata.get("source_id")
+                        or getattr(entry, "id", "")
+                        or ""
+                    ).strip()
+                    verified_value = metadata.get("verified")
+                    verified = (
+                        verified_value is True
+                        or verified_value in (1, "true", "yes", "1", "True")
+                    )
+                    # Preserve the existing non-scripture brand trust contract.
+                    if not verified or not source_id:
+                        continue
+                    facts.append(
+                        f"[source_id={source_id};verified=true]\n{text}"
+                    )
+                    evidence.append({
+                        "source_id": source_id,
+                        "text": text,
+                        "metadata": metadata,
+                        "score": score if isinstance(score, (int, float)) else None,
+                    })
 
             # No verified evidence is not, by itself, proof that the workflow
             # is broken. Continue with an empty evidence set; deterministic
