@@ -85,7 +85,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| 2026-12-04 | Phase 1 task-execution idempotent replay (`KDO-P1-003`) | branch `automation/roadmap-20261204-1710` (commit recorded in the PR) | `tests/test_director_mission_runtime.py` 52 passed (3 new: completed-attempt replay, changed-engine replay conflict, unresolved-attempt retry not replayed); focused Director subset 111 passed; CI-shaped swarm groups 16/5/9/5/5/26 passed; all-Director run 772 passed, 18 skipped, 7 failed (the same 7 fail on clean `staging`) | Local code/test evidence only. No migration, runtime flag, deployment, production data, provider call or external action. Not merged, not deployed, not live-verified. |
+| 2026-12-04 | Phase 1 task-execution idempotent replay (`KDO-P1-003`) | [PR #528](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/528), head `bf61395` | `tests/test_director_mission_runtime.py` 52 passed (3 new: completed-attempt replay, changed-engine replay conflict, unresolved-attempt retry not replayed); focused Director subset 111 passed; CI-shaped swarm groups 16/5/9/5/5/26 passed; all-Director run 772 passed, 18 skipped, 7 failed (the same 7 fail on clean `staging`); all nine GitHub checks passed on the PR head | Local code/test and CI evidence only. No migration, runtime flag, deployment, production data, provider call or external action. Not merged, not deployed, not live-verified. |
 | 2026-12-03 | Director full-suite regression comparison | local branch head `5af249c` vs baseline `88609cd` | baseline `88609cd`: 4379 passed, 88 failed, 33 skipped; current: 4393 passed, 78 failed, 33 skipped; zero new failures and 10 prior failures fixed | Local implementation only; not merged or deployed. Full-suite comparison used the same interpreter and ignored the two pre-existing collection errors in `test_legacy_devotional_source.py` and `test_trend_smart_sensor.py`. Remaining failures are outside the Director paths changed here. |
 | 2026-12-03 | Director evidence probe partial-migration handling | local commit `618d3a1` on `director-advanced-cognition-v2` | 4 probe tests; all Director tests 717 passed, 13 skipped, 0 failed | Local implementation only; not merged or deployed. The probe reports absent attempt-receipt or worker-wave tables as unavailable evidence instead of aborting, so a partially migrated environment produces a usable report. No writes or authority changes. |
 | 2026-12-03 | Director collaboration read helper consolidation | local commit `3fcbebc` on `director-advanced-cognition-v2` | collaboration reconciliation/recovery and evidence probe suites 41 passed; all Director tests 716 passed, 13 skipped, 0 failed | Local implementation only; not merged or deployed. Assessment and reconciliation now share the same workspace-scoped run and attempt-receipt queries, preventing column or scope drift. No behavior or authority changed. |
@@ -409,7 +409,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 ## 18. Roadmap automation — Phase 1 task-execution idempotent replay (2026-12-04)
 
 **Task:** `KDO-P1-003` — one bounded Phase 1 increment on idempotency for canonical task execution.
-**Branch / PR:** `automation/roadmap-20261204-1710`, opened against `staging`. Not merged.
+**Branch / PR:** `automation/roadmap-20261204-1710`, [PR #528](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/528) against `staging`. Not merged.
 
 ### Gap found before coding
 
@@ -430,6 +430,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 - CI-shaped swarm groups: swarm planning/assessment 16 passed; mission state machine `agent or swarm or worker_wave` 5 passed; mission runtime `agent or swarm or worker_wave` 9 passed; engine capacity 5 passed; task dependency atomic 5 passed; worker-wave store/observability/reconciliation 26 passed.
 - Whole Director set (`tests/test_director_*.py` plus `tests/director`) → 772 passed, 18 skipped, 7 failed. The same 7 tests fail on an unmodified `staging` worktree (cognition control plane ×2, strategic plan store ×3, platform success-criteria API, website event adapter), so they are pre-existing and outside this change.
 - The test fake `MemoryMissionStore` now records `evidence_refs` on appended events, matching the production event row, so the replay test can assert evidence preservation.
+- GitHub CI on PR #528 head `bf61395` passed all nine checks: `swarm-focused`, `cross-subsystem-event-lifecycle`, `production-db-readonly-contract`, `director-strategic-plan-revision-postgres`, `director-task-dependency-postgres`, `director-engine-capacity-postgres`, `worker-wave-postgres-concurrency`, and both `github-connector-contract` runs. This is repository/CI verification, not live runtime evidence.
 
 ### Blockers and what remains unproven
 
