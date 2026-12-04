@@ -1388,6 +1388,9 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted signed operator identity is required for task verification")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
         try:
@@ -1420,6 +1423,7 @@ def create_app(director: Director):
                 workspace_id=workspace_id,
                 task_id=task_id,
                 verification_ref=body.verification_ref,
+                actor_id=actor_id,
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
             )
@@ -1432,6 +1436,9 @@ def create_app(director: Director):
                 "mission_status": snapshot.status,
                 "task_status": task_status,
                 "verification_recorded": True,
+                "verification_provenance": "operator_attested",
+                "verification_actor_id": actor_id,
+                "verification_reference_independently_validated": False,
                 "execution_authority_changed": False,
                 "adapter_invoked": False,
             }
