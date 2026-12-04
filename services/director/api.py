@@ -116,12 +116,6 @@ class CognitionAuthorityModeBody(BaseModel):
     reason: str = Field(..., min_length=8, max_length=500)
 
 
-class MissionCompletionBody(BaseModel):
-    idempotency_key: str = Field(..., min_length=8, max_length=128)
-    correlation_id: str = Field(..., min_length=8, max_length=128)
-    require_healthy: bool = True
-
-
 class MissionTaskAssignBody(BaseModel):
     engine_id: str = Field(..., min_length=1, max_length=100)
     capability: str = Field(..., min_length=1, max_length=120)
@@ -215,6 +209,7 @@ class MissionTaskVerificationBody(BaseModel):
 class MissionCompletionBody(BaseModel):
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
+    require_healthy: bool = True
 
 
 class PersistentSupervisorReconciliationBody(BaseModel):
