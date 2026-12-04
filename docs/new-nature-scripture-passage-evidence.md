@@ -6,6 +6,16 @@ New Nature in Christ Community is being redesigned as a balanced Facebook teachi
 
 The existing New Nature knowledge corpus contains 732 Spurgeon *Morning and Evening* reflections. Their current production metadata identifies `source=spurgeon_morneve`, while `source_type`, `verified`, translation, and canonical source URL are absent. These records remain devotional commentary. They are not reclassified as Bible translation text.
 
+## Selected initial translation
+
+The selected initial translation for New Nature in Christ Community is the **World English Bible (WEB)**. This records the editorial/source choice only; it does not certify a particular digital edition, source host, licence, territory, or permission to reproduce the text.
+
+For each future candidate, the exact WEB edition/revision and the actual source file or page must be identified in the passage metadata. The selected translation name must not be used as a substitute for a source URL, stable source ID, edition/version, or passage-level content hash.
+
+**Rights remain on hold.** Public-domain or reuse claims must be checked against the exact WEB text edition and source distribution, including whether the claim covers the intended territories (including Malawi), online publication, storage, quotation, redistribution, and any attribution requirements. Exclude introductions, notes, commentary, formatting, and other supplemental material unless their rights are independently established. A submitter's rights_status and rights_basis remain assertions only; they do not change rights_review_status=not_reviewed.
+
+Until a responsible rights review has documented the applicable basis for the exact edition and intended use, do not fetch or import WEB text, persist passage candidates, or treat WEB as approved/promoted evidence. The existing evidence-review controls remain authoritative and disabled gates remain untouched.
+
 ## Passage record shape
 
 A future passage-text knowledge entry uses:
