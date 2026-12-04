@@ -728,23 +728,31 @@ class AsyncSupabaseStore:
         if not isinstance(payload, dict) or not payload.get("plan_id"):
             return False
         result = await self._execute_with_retry(
-            "compare-and-swap Director strategic plan revision",
-            lambda: self.supabase.table("director_strategic_plans").update({
-                "objective_id": plan["objective"]["objective_id"],
-                "status": "proposed",
-                "authority": "none",
-                "advisory_only": True,
-                "execution_started": False,
-                "tasks_created": False,
-                "source_context_fingerprint": plan["source_context_fingerprint"],
-                "payload": payload,
-                "updated_at": iso_now(),
-            }).eq("plan_id", plan["plan_id"])
-              .eq("source_context_fingerprint", expected_source_context_fingerprint)
-              .select("plan_id").execute(),
+            "atomically revise Director strategic plan",
+            lambda: self.supabase.rpc("revise_director_strategic_plan", {
+                "p_plan_id": str(plan["plan_id"]),
+                "p_expected_source_context_fingerprint": expected_source_context_fingerprint,
+                "p_new_source_context_fingerprint": str(plan["source_context_fingerprint"]),
+                "p_objective_id": str(plan["objective"]["objective_id"]),
+                "p_payload": payload,
+            }).execute(),
         )
-        if result is None or not result.data:
-            return False
+        if result is None:
+            raise RuntimeError("strategic_plan_revision_persistence_unavailable")
+        outcome = result.data
+        if isinstance(outcome, list) and outcome:
+            outcome = outcome[0]
+        if not isinstance(outcome, dict):
+            raise RuntimeError("strategic_plan_revision_receipt_unavailable")
+        if outcome.get("updated") is not True:
+            error = str(outcome.get("error") or "strategic_plan_revision_conflict")
+            if error == "strategic_plan_revision_conflict":
+                return False
+            if error in {"strategic_plan_already_admitted", "strategic_plan_not_revisable"}:
+                raise ValueError(error)
+            if error == "strategic_plan_not_found":
+                raise KeyError(error)
+            raise RuntimeError(error)
         persisted = await self.get_strategic_plan(plan["plan_id"])
         return isinstance(persisted, dict) and persisted == payload
 
