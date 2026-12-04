@@ -499,6 +499,7 @@ class Director:
         self.decision_traces: deque = deque(maxlen=200)
         self.last_decision_trace = None
         self.last_cognition_cycle = None
+        self._last_manual_cognition_assessment_monotonic = 0.0
         self.observations: Dict[str, Observation] = {}
         self.briefings: deque = deque(maxlen=200)
         self._alert_history: deque = deque(maxlen=500)
@@ -1143,6 +1144,76 @@ class Director:
                 trace.created_at.isoformat() if trace is not None else None
             ),
             "calibration": self.cognition.calibrator.evaluate().to_dict(),
+        }
+
+    def assess_cognition(self) -> dict:
+        """Build one platform-scoped cognition trace without creating or dispatching work.
+
+        This operator-triggered path deliberately bypasses decide(): it reuses
+        current platform observations, supplies an empty task set, and never
+        calls task creation, mission admission, worker dispatch, or Action Kernel.
+        """
+        current = time.monotonic()
+        cooldown_seconds = 10.0
+        elapsed = current - self._last_manual_cognition_assessment_monotonic
+        if self._last_manual_cognition_assessment_monotonic and elapsed < cooldown_seconds:
+            raise RuntimeError("cognition_assessment_rate_limited")
+
+        observations = self._platform_observations()
+        health = self.health(observations=observations)
+        world_model = self.cognition.build_world_model(observations, health)
+        forecast = self.cognition.observe_forecast(world_model, health)
+        goal_gaps = self.cognition.detect_goal_gaps(
+            self.goals, world_model, forecast_model=self.cognition.forecaster,
+        )
+        cycle = self.cognition.build_cycle(
+            tasks=(),
+            observations=observations,
+            health=health,
+            engine_signals=[],
+            base_priority_fn=self._priority,
+            target_resolver=self._extract_target,
+            goals=self.goals,
+            world_model=world_model,
+            goal_gaps=goal_gaps,
+            task_universe={},
+            forecast=forecast,
+        )
+
+        self.last_cognition_cycle = cycle
+        self.last_decision_trace = cycle.trace
+        self.decision_traces.append(cycle.trace)
+        _publish_event("director_decision_trace", cycle.trace.to_summary())
+        _publish_event("director_cognition_cycle", {
+            "mode": cycle.mode,
+            "authoritative": cycle.authoritative,
+            "authority": cycle.authority.to_dict() if cycle.authority else {},
+            "world_model": cycle.world_model.to_dict(),
+            "calibration": cycle.calibration.to_dict(),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "admitted_task_count": 0,
+            "suppressed_task_count": 0,
+            "forecast": cycle.forecast.to_dict() if cycle.forecast else {},
+            "plan": cycle.plan.to_dict() if cycle.plan else {},
+            "meta": cycle.meta.to_dict() if cycle.meta else {},
+            "assessment_only": True,
+        })
+        self._persist_cognition(cycle)
+        self._last_manual_cognition_assessment_monotonic = time.monotonic()
+
+        return {
+            "assessment_only": True,
+            "execution_authority": False,
+            "task_creation_performed": False,
+            "dispatch_performed": False,
+            "action_kernel_invoked": False,
+            "task_candidate_count": sum(
+                1 for candidate in cycle.trace.candidates
+                if getattr(candidate, "kind", "") == "task"
+            ),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "trace": cycle.trace.to_summary(),
+            "authority": self.cognition_authority_state(),
         }
 
     async def set_cognition_mode(
