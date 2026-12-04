@@ -81,6 +81,7 @@ class ForecastReport:
     confidence: float
     sector_risk: Dict[str, float] = field(default_factory=dict)
     metrics: Tuple[MetricForecast, ...] = ()
+    health_last_observed_at: Optional[str] = None
     version: str = FORECAST_VERSION
 
     def to_dict(self) -> Dict[str, Any]:
@@ -100,6 +101,7 @@ class ForecastReport:
             "direction": self.direction,
             "health_risk": round(float(self.health_risk), 6),
             "confidence": round(float(self.confidence), 6),
+            "health_last_observed_at": self.health_last_observed_at,
             "sector_risk": {
                 key: round(float(value), 6)
                 for key, value in sorted(self.sector_risk.items())
@@ -197,6 +199,10 @@ class ForecastModel:
             confidence=confidence,
             sector_risk=sector_risk,
             metrics=metrics,
+            health_last_observed_at=(
+                self.health_history[-1][0].isoformat()
+                if self.health_history else None
+            ),
         )
 
     def forecast_metric(
