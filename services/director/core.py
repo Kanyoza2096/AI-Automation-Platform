@@ -2479,6 +2479,85 @@ class Director:
                 edges.append({"prerequisite": dep_id, "dependent": tid, "resolved": dep_id in self.tasks})
         return {"version": 1, "storage_scope": "current_memory_with_startup_restore", "mission_id": mission_id, "nodes": nodes, "edges": edges}
 
+    async def canonical_mission_graph(
+        self, *, workspace_id: str, mission_id: Optional[str] = None, limit: int = 2000,
+    ) -> dict:
+        """Project the persisted workspace task graph after a process restart.
+
+        Read-only by design: it never hydrates the legacy in-memory scheduling
+        map and never widens beyond the requested workspace. An unreadable store
+        raises instead of returning an empty graph that could be mistaken for
+        "this mission has no tasks".
+        """
+        scoped_workspace_id = str(workspace_id or "").strip()
+        if not scoped_workspace_id:
+            raise ValueError("workspace_id is required for the canonical mission graph")
+        graph_limit = max(1, min(int(limit), 2000))
+        try:
+            rows = await self.store.list_workspace_tasks(
+                workspace_id=scoped_workspace_id, limit=graph_limit + 1
+            )
+        except Exception as exc:
+            raise RuntimeError("mission_graph_unavailable") from exc
+
+        rows = list(rows or [])
+        truncated = len(rows) > graph_limit
+        rows = rows[:graph_limit]
+
+        selected: List[dict] = []
+        for row in rows:
+            payload = row.get("payload", row) if isinstance(row, dict) else None
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except ValueError:
+                    continue
+            if not isinstance(payload, dict) or not payload.get("id"):
+                continue
+            if payload.get("scope_type") != "workspace":
+                continue
+            if str(payload.get("workspace_id") or "").strip() != scoped_workspace_id:
+                continue
+            if mission_id is not None and payload.get("mission_id") != mission_id:
+                continue
+            selected.append(payload)
+
+        known_ids = {str(item["id"]) for item in selected}
+        nodes = []
+        edges = []
+        for payload in selected:
+            task_id = str(payload["id"])
+            nodes.append({
+                "task_id": task_id,
+                "mission_id": payload.get("mission_id"),
+                "capability": payload.get("capability"),
+                "description": payload.get("description"),
+                "status": payload.get("status"),
+                "success_criteria": list(payload.get("success_criteria") or []),
+                "recovery_policy": payload.get("recovery_policy", "require_review"),
+                "impact_score": float(payload.get("impact_score") or 50.0),
+                "mission_priority": float(payload.get("mission_priority") or 50.0),
+            })
+            for dependency_id in payload.get("depends_on") or []:
+                edges.append({
+                    "prerequisite": dependency_id,
+                    "dependent": task_id,
+                    "resolved": dependency_id in known_ids,
+                })
+        return {
+            "version": 1,
+            "storage_scope": "canonical_workspace_tasks",
+            "workspace_id": scoped_workspace_id,
+            "mission_id": mission_id,
+            "task_count": len(nodes),
+            "limit": graph_limit,
+            "truncated": truncated,
+            "complete": not truncated,
+            "has_more": truncated,
+            "nodes": nodes,
+            "edges": edges,
+        }
+
     def assess_task_recovery(self, task_id: str) -> dict:
         task = self.tasks.get(task_id)
         if task is None:
