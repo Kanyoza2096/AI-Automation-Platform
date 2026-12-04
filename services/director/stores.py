@@ -1035,7 +1035,8 @@ class InMemoryStore:
         if not (workspace_id and str(workspace_id).strip()):
             raise ValueError("workspace_id is required for workspace task reads")
         scoped_workspace_id = str(workspace_id).strip()
-        bounded_limit = max(1, min(int(limit), 2000))
+        # The graph projection requests one look-ahead row to expose truncation.
+        bounded_limit = max(1, min(int(limit), 2001))
         rows = [
             {
                 "id": row.get("id"),
