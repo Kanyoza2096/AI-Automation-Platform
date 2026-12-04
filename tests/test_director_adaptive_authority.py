@@ -28,13 +28,17 @@ def _ready_calibration(samples: int = 60) -> CalibrationReport:
     )
 
 
-def _ready_forecast(*, samples: int = 8, confidence: float = 1.0, risk: float = 0.0):
+def _ready_forecast(
+    *, samples: int = 8, confidence: float = 1.0, risk: float = 0.0,
+    observed_at: str | None = None,
+):
     return SimpleNamespace(
         health_samples=samples,
         confidence=confidence,
         health_risk=risk,
         current_health=98.0,
         predicted_health=98.0,
+        health_last_observed_at=observed_at or datetime.now(timezone.utc).isoformat(),
     )
 
 
@@ -162,7 +166,8 @@ def test_adaptive_authority_demotes_on_high_forecast_risk():
 
 
 
-def test_adaptive_authority_requires_usable_forecast_evidence():
+def test_adaptive_authority_requires_usable_forecast_evidence(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_ADAPTIVE_MIN_FORECAST_CONFIDENCE", "0")
     governor = AuthorityGovernor(required_promotion_cycles=1)
     calibration = _ready_calibration()
 
@@ -175,13 +180,19 @@ def test_adaptive_authority_requires_usable_forecast_evidence():
     missing_prediction = governor.decide(
         "adaptive",
         calibration,
-        forecast=SimpleNamespace(
-            health_samples=8, confidence=1.0, health_risk=0.0,
-            current_health=98.0, predicted_health=None,
+        forecast=_ready_forecast(observed_at=""),
+    )
+    stale = governor.decide(
+        "adaptive",
+        calibration,
+        forecast=_ready_forecast(
+            observed_at="2020-01-01T00:00:00+00:00"
         ),
     )
 
-    for decision in (missing, empty, one_sample, zero_confidence, missing_prediction):
+    for decision in (
+        missing, empty, one_sample, zero_confidence, missing_prediction, stale
+    ):
         assert decision.authoritative is False
         assert decision.demotion_reason == "forecast_not_ready"
         assert decision.forecast_ready is False
