@@ -216,6 +216,10 @@ class MemoryMissionStore:
             "state_snapshot": copy.deepcopy(dict(event.state_snapshot)),
         })
         self.events.append({
+            "event_id": f"event-{version}",
+            "mission_id": self.mission_id,
+            "scope_type": "workspace",
+            "workspace_id": self.workspace_id,
             "sequence_number": version,
             "event_type": event.event_type,
             "idempotency_key": event.idempotency_key,
@@ -838,6 +842,25 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         correlation_id="corr-runtime-1",
     )
     assert completed.status == "completed"
+
+    event_count = len(store.events)
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+    )
+    assert health.classification == "HEALTHY"
+    assert health.read_only is True
+    assert health.automatic_retry_permitted is False
+    assert health.execution_authority_granted is False
+    assert len(store.events) == event_count
+
+    stale_health = await runtime.assess_mission_health(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        expected_version=completed.version + 1,
+    )
+    assert stale_health.classification == "UNESTABLISHED"
+    assert "canonical_snapshot_identity_or_version_invalid" in stale_health.reason_codes
 
     event_types = [event["event_type"] for event in store.events]
     assert "task.started" in event_types

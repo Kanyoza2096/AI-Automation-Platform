@@ -20,6 +20,7 @@ from .contracts import (
     ExecutionAttemptReference,
     MissionTaskContext,
 )
+from .mission_health import MissionHealthAssessment, assess_mission_health as project_mission_health
 from .recovery import RecoveryAssessment, assess_execution_recovery
 from .state_machine import (
     MissionEventCommand,
@@ -2079,6 +2080,118 @@ class MissionOrchestrationRuntime:
                 )
             },
         )
+
+    async def assess_mission_health(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        expected_version: int | None = None,
+        stale_after_seconds: float = 300.0,
+    ) -> MissionHealthAssessment:
+        """Project mission health from persisted evidence without changing state."""
+        if expected_version is not None and (
+            isinstance(expected_version, bool)
+            or not isinstance(expected_version, int)
+            or expected_version < 0
+        ):
+            raise ValueError("expected_mission_version_invalid")
+        if (
+            isinstance(stale_after_seconds, bool)
+            or not isinstance(stale_after_seconds, (int, float))
+            or not math.isfinite(float(stale_after_seconds))
+            or stale_after_seconds <= 0
+        ):
+            raise ValueError("mission_health_stale_after_seconds_invalid")
+
+        snapshot = await self.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        event_limit = min(500, int(getattr(self.store, "MAX_EVENT_READ_LIMIT", 500)))
+        events = await self.store.list_events(
+            mission_id=mission_id,
+            scope_type="workspace",
+            workspace_id=workspace_id,
+            limit=event_limit,
+        )
+        history_complete = len(events) < event_limit
+
+        waves: tuple[Mapping[str, Any], ...] = ()
+        wave_assessments: tuple[Mapping[str, Any], ...] = ()
+        if callable(getattr(self.store, "list_worker_waves", None)):
+            waves = tuple(await self.store.list_worker_waves(
+                workspace_id=workspace_id, mission_id=mission_id, limit=25,
+            ))
+        if callable(getattr(self.store, "assess_stale_worker_waves", None)):
+            wave_assessments = tuple(await self.store.assess_stale_worker_waves(
+                workspace_id=workspace_id, mission_id=mission_id, limit=25,
+            ))
+
+        recovery_assessments: tuple[RecoveryAssessment, ...] = ()
+        if history_complete:
+            recovery_assessments = await self._task_recovery_for_health(
+                snapshot=snapshot,
+                events=events,
+                workspace_id=workspace_id,
+                stale_after_seconds=float(stale_after_seconds),
+            )
+
+        return project_mission_health(
+            snapshot,
+            expected_version=(
+                expected_version if expected_version is not None else snapshot.version
+            ),
+            events=events,
+            history_complete=history_complete,
+            worker_waves=waves,
+            worker_wave_assessments=wave_assessments,
+            task_recovery_assessments=recovery_assessments,
+        )
+
+    async def _task_recovery_for_health(
+        self,
+        *,
+        snapshot: MissionRuntimeSnapshot,
+        events: Sequence[Mapping[str, Any]],
+        workspace_id: str,
+        stale_after_seconds: float,
+    ) -> tuple[RecoveryAssessment, ...]:
+        state = dict(snapshot.state_snapshot or {})
+        task_status = dict(state.get("task_status") or {})
+        assignments = dict(state.get("task_assignments") or {})
+        assessments: list[RecoveryAssessment] = []
+        for task_id in snapshot.task_ids:
+            status = str(task_status.get(task_id) or "").strip().lower()
+            if status not in {"executing", "failed"}:
+                continue
+            task = await self.store.get_workspace_task(
+                task_id=task_id,
+                workspace_id=workspace_id,
+                mission_id=snapshot.mission_id,
+            )
+            if task is None:
+                assessments.append(RecoveryAssessment(
+                    "outcome_unknown",
+                    snapshot.mission_id,
+                    workspace_id,
+                    task_id,
+                    None,
+                    None,
+                    "canonical_task_row_missing",
+                ))
+                continue
+            assignment = assignments.get(task_id) or {}
+            assessments.append(assess_execution_recovery(
+                task=task,
+                events=events,
+                mission_id=snapshot.mission_id,
+                workspace_id=workspace_id,
+                assigned_engine_id=str(assignment.get("engine_id") or "") or None,
+                assigned_capability=str(assignment.get("capability") or "") or None,
+                now=datetime.now(timezone.utc),
+                stale_after=timedelta(seconds=stale_after_seconds),
+            ))
+        return tuple(assessments)
 
     async def complete_mission(
         self,
