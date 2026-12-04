@@ -1200,9 +1200,13 @@ class MissionOrchestrationRuntime:
         workspace_id: str,
         task_id: str,
         verification_ref: str,
+        actor_id: str,
         idempotency_key: str,
         correlation_id: str,
     ) -> MissionRuntimeSnapshot:
+        actor_id = str(actor_id or "").strip()
+        if not actor_id:
+            raise MissionTransitionRejected("task_verification_operator_identity_required")
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         state = dict(current.state_snapshot or {})
         refs = [
@@ -1214,11 +1218,15 @@ class MissionOrchestrationRuntime:
             current,
             event_type="task.verified",
             idempotency_key=idempotency_key,
-            actor_type="director",
-            actor_id="director",
+            actor_type="operator",
+            actor_id=actor_id,
             correlation_id=correlation_id,
             task_id=task_id,
-            payload={"verification_ref": verification_ref},
+            payload={
+                "verification_ref": verification_ref,
+                "verification_provenance": "operator_attested",
+                "verification_attested_by": actor_id,
+            },
             evidence_refs=refs,
         )
 
