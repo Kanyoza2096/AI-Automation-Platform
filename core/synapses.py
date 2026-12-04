@@ -45,6 +45,7 @@ v1.1 (2026-10-20) — propose-only-real-capabilities:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -153,6 +154,9 @@ class SynapseMatrix:
         self._bus = event_bus
         self._wired = False
         self._unsubs = []
+        # Keep best-effort lifecycle announcements alive without making bus
+        # persistence availability a prerequisite for application startup.
+        self._background_tasks: set[asyncio.Task] = set()
         self._stats = {
             "events_seen": 0,
             "proposals_routed": 0,
@@ -219,16 +223,45 @@ class SynapseMatrix:
             len(subscriptions),
         )
 
-        # Announce species boot on the nerve
+        # Announce species boot on the nerve as a background durable publish.
+        # UnifiedEventBus.publish waits for its Supabase persistence receipt before
+        # dispatching locally. A transient PostgREST outage must not hold the
+        # critical EventBus boot step open until its 30-second deadline.
         try:
-            await bus.publish(
-                "species.boot",
-                {"component": "synapse_matrix", "version": self.VERSION},
-                source="synapses",
-                workspace_id="platform",
+            task = asyncio.create_task(
+                bus.publish(
+                    "species.boot",
+                    {"component": "synapse_matrix", "version": self.VERSION},
+                    source="synapses",
+                    workspace_id="platform",
+                ),
+                name="synapse-matrix-species-boot",
             )
-        except Exception:
-            pass
+            self._background_tasks.add(task)
+
+            def _finish_boot_announcement(done: asyncio.Task) -> None:
+                self._background_tasks.discard(done)
+                try:
+                    event_id = done.result()
+                    if event_id is None:
+                        logger.warning(
+                            "SynapseMatrix species.boot announcement was not accepted"
+                        )
+                except asyncio.CancelledError:
+                    logger.debug("SynapseMatrix species.boot announcement cancelled")
+                except Exception as exc:
+                    logger.warning(
+                        "SynapseMatrix species.boot announcement failed: %s",
+                        str(exc)[:200],
+                    )
+
+            task.add_done_callback(_finish_boot_announcement)
+        except Exception as exc:
+            # Announcement is observability, not a boot prerequisite.
+            logger.warning(
+                "SynapseMatrix species.boot announcement could not be scheduled: %s",
+                str(exc)[:200],
+            )
 
     async def unwire(self) -> None:
         for unsub in self._unsubs:
