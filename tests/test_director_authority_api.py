@@ -2,6 +2,7 @@ import asyncio
 from types import SimpleNamespace
 
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from starlette.requests import Request
 import pytest
 
