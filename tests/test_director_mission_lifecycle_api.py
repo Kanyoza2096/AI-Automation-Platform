@@ -14,7 +14,7 @@ from services.director import Director, create_app
 HEADERS = {"Authorization": "Bearer valid-user-session"}
 
 
-def _app(monkeypatch, role="operator"):
+def _app(monkeypatch, role="operator", principal_id="trusted-operator"):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
     monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
@@ -24,7 +24,7 @@ def _app(monkeypatch, role="operator"):
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a",
-            principal_id="trusted-operator",
+            principal_id=principal_id,
             role=role,
             species_privileges=False,
         )
@@ -98,7 +98,7 @@ def test_verify_mission_task_records_evidence_without_dispatching(monkeypatch):
     app.state.director_mission_runtime = Runtime()
     response = TestClient(app).post(
         "/missions/mission-a/orchestration/tasks/task-a/verify",
-        headers=HEADERS,
+        headers={**HEADERS, "X-User-ID": "caller-forged-actor"},
         json={
             "verification_ref": "receipt:verification-001",
             "idempotency_key": "verify-task-api-001",
@@ -110,6 +110,9 @@ def test_verify_mission_task_records_evidence_without_dispatching(monkeypatch):
     payload = response.json()
     assert payload["verification_recorded"] is True
     assert payload["task_status"] == "verified"
+    assert payload["verification_provenance"] == "operator_attested"
+    assert payload["verification_actor_id"] == "trusted-operator"
+    assert payload["verification_reference_independently_validated"] is False
     assert payload["adapter_invoked"] is False
     assert payload["execution_authority_changed"] is False
     assert calls == [{
@@ -117,6 +120,7 @@ def test_verify_mission_task_records_evidence_without_dispatching(monkeypatch):
         "workspace_id": "ws-a",
         "task_id": "task-a",
         "verification_ref": "receipt:verification-001",
+        "actor_id": "trusted-operator",
         "idempotency_key": "verify-task-api-001",
         "correlation_id": "correlation-api-001",
     }]
@@ -311,3 +315,29 @@ def test_complete_mission_rejects_terminal_non_completed_mission(monkeypatch):
         },
     )
     assert response.status_code == 409
+
+
+
+def test_verify_mission_task_requires_trusted_operator_identity(monkeypatch):
+    app = _app(monkeypatch, principal_id=None)
+
+    class Runtime:
+        store = _store("present", task_status="completed")
+
+        async def load_snapshot(self, **kwargs):
+            raise AssertionError("identity must be required before loading mission state")
+
+        async def verify_task(self, **kwargs):
+            raise AssertionError("verification must not proceed without a trusted actor")
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/verify",
+        headers=HEADERS,
+        json={
+            "verification_ref": "receipt:verification-001",
+            "idempotency_key": "verify-task-api-002",
+            "correlation_id": "correlation-api-002",
+        },
+    )
+    assert response.status_code == 403
