@@ -79,7 +79,9 @@ BEGIN
         RAISE EXCEPTION 'task_dependency_dependent_already_executing';
     END IF;
 
-    IF jsonb_typeof(coalesce(task_row.payload->'depends_on', '[]'::jsonb)) <> 'array'
+    IF jsonb_typeof(coalesce(task_row.payload, '{}'::jsonb)) <> 'object'
+       OR jsonb_typeof(coalesce(dependency_row.payload, '{}'::jsonb)) <> 'object'
+       OR jsonb_typeof(coalesce(task_row.payload->'depends_on', '[]'::jsonb)) <> 'array'
        OR jsonb_typeof(coalesce(dependency_row.payload->'depends_on', '[]'::jsonb)) <> 'array' THEN
         RAISE EXCEPTION 'task_dependency_graph_malformed';
     END IF;
