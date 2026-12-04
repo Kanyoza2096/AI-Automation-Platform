@@ -20,7 +20,11 @@ from .contracts import (
     ExecutionAttemptReference,
     MissionTaskContext,
 )
-from .mission_health import MissionHealthAssessment, assess_mission_health as project_mission_health
+from .mission_health import (
+    HEALTHY,
+    MissionHealthAssessment,
+    assess_mission_health as project_mission_health,
+)
 from .recovery import RecoveryAssessment, assess_execution_recovery
 from .state_machine import (
     MissionEventCommand,
@@ -2200,7 +2204,16 @@ class MissionOrchestrationRuntime:
         workspace_id: str,
         idempotency_key: str,
         correlation_id: str,
+        require_healthy: bool = False,
     ) -> MissionRuntimeSnapshot:
+        if require_healthy:
+            assessment = await self.assess_mission_health(
+                mission_id=mission_id, workspace_id=workspace_id,
+            )
+            if assessment.classification != HEALTHY:
+                raise MissionTransitionRejected(
+                    f"mission_health_not_healthy:{assessment.classification.lower()}"
+                )
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         return await self._commit(
             current,

@@ -835,11 +835,26 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
     assert verification_event["payload"]["verification_provenance"] == "operator_attested"
     assert verification_event["payload"]["verification_attested_by"] == "operator-runtime-test"
     assert [status for _, status in task_state_changes] == ["approved", "executing", "completed", "verified"]
+
+    saved_events = copy.deepcopy(store.events)
+    store.events = []
+    with pytest.raises(MissionTransitionRejected) as rejected:
+        await runtime.complete_mission(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            idempotency_key="mission-complete-degraded",
+            correlation_id="corr-runtime-1",
+            require_healthy=True,
+        )
+    assert str(rejected.value).startswith("mission_health_not_healthy:")
+    store.events = saved_events
+
     completed = await runtime.complete_mission(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
         idempotency_key="mission-complete-1",
         correlation_id="corr-runtime-1",
+        require_healthy=True,
     )
     assert completed.status == "completed"
 

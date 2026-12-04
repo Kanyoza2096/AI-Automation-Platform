@@ -367,13 +367,13 @@ def assess_mission_health(
         reasons.append("canonical_mission_failed")
         return result(FAILED)
 
-    if mission_status == "completed" and all_verified:
+    if mission_status in {"completed", "running", "awaiting_review"} and all_verified:
         if (
             _mapping(state.get("pending_handoffs"))
             or _mapping(state.get("pending_questions"))
             or bool(state.get("unresolved_disagreements"))
         ):
-            reasons.append("completed_mission_has_unresolved_collaboration")
+            reasons.append("mission_has_unresolved_collaboration")
             return result(UNESTABLISHED)
         active_agents = [
             agent for agent in _mapping(state.get("agents")).values()
