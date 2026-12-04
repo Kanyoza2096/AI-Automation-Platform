@@ -1016,6 +1016,26 @@ class PromptBuilder:
 
         style_guide, style_source = self._registry.resolve_for_brand(brand)
 
+        scripture_source_guard = ""
+        if str(style_source or "").startswith("registry:bible_teaching"):
+            verified_passage_sources = (
+                knowledge_context.count(";verified=true]")
+                if isinstance(knowledge_context, str)
+                else 0
+            )
+            if verified_passage_sources == 0:
+                scripture_source_guard = """
+BIBLE PASSAGE SOURCE GATE — NO VERIFIED PASSAGE SOURCE WAS RETRIEVED:
+The current source context contains no explicitly verified passage source.
+Do not present a verse-by-verse explanation, quote Scripture from memory,
+assert historical or cultural background, or claim that an interpretation
+is established by the retrieved knowledge base. Do not turn a devotional
+reflection into evidence about the biblical text. You may produce a clearly
+labelled devotional reflection limited to a modest, general application of
+the selected reference, without pretending to have established its full
+context. Do not invent citations or source identifiers.
+""".strip()
+
         resolved_platform = platform or getattr(brand, "platform", None)
         spec = resolve_spec_for_style(resolved_platform, style_source)
 
@@ -1065,6 +1085,7 @@ Write one social media post for {brand.name}.
 {brand_context}
 --- SOURCE MATERIAL ---
 {knowledge_str}
+{scripture_source_guard}
 Before you write, decide these three things in silence:
   - Who is the specific reader inside the audience group?
   - What is the one point this post makes?
