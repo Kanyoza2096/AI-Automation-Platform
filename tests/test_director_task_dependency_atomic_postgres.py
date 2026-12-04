@@ -239,14 +239,20 @@ def test_executing_task_and_malformed_graph_fail_closed():
         seed_task(conn, "executing-b")
         seed_task(conn, "malformed-a", depends_on=["not-present"])
         seed_task(conn, "malformed-b")
+        seed_task(conn, "scalar-payload")
         conn.execute(
             "UPDATE public.director_tasks SET payload = "
             "jsonb_set(payload, '{depends_on}', 'null'::jsonb) WHERE id='malformed-a'"
+        )
+        conn.execute(
+            "UPDATE public.director_tasks SET payload = '42'::jsonb WHERE id='scalar-payload'"
         )
         with pytest.raises(psycopg.Error, match="already_executing"):
             add_edge(conn, "executing-a", "executing-b")
         with pytest.raises(psycopg.Error, match="graph_incomplete"):
             add_edge(conn, "malformed-b", "malformed-a")
+        with pytest.raises(psycopg.Error, match="graph_malformed"):
+            add_edge(conn, "malformed-b", "scalar-payload")
 
 
 def test_function_is_backend_only_and_task_rows_are_not_modified_by_privilege_checks():
