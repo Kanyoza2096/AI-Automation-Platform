@@ -570,10 +570,10 @@ async def test_workspace_task_store_uses_keyset_pages_with_unique_order():
             if len(captured) == 1:
                 data = [
                     {"id": f"task-{index:04d}", "created_at": timestamp}
-                    for index in range(500)
+                    for index in range(500, 0, -1)
                 ]
             else:
-                data = [{"id": "task-next", "created_at": timestamp}]
+                data = [{"id": "task-0000", "created_at": timestamp}]
             return SimpleNamespace(data=data)
 
     class Client:
@@ -588,7 +588,7 @@ async def test_workspace_task_store_uses_keyset_pages_with_unique_order():
     assert len(captured) == 2
     assert captured[0]["orders"] == [("created_at", True), ("id", True)]
     assert captured[1]["orders"] == [("created_at", True), ("id", True)]
-    assert "id.lt.task-0499" in captured[1]["cursor"]
+    assert "id.lt.task-0001" in captured[1]["cursor"]
     assert captured[1]["limit"] == 1
 
 
