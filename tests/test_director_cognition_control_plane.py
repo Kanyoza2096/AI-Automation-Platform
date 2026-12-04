@@ -548,7 +548,7 @@ def test_director_persists_pending_outcome_and_preserves_origin_trace():
         # Let the trace and its pending outcome record reach the store first.
         await asyncio.gather(*tuple(director._cognition_persistence_tasks))
         pending = next(
-            row for row in director.store.memory_records
+            row for row in director.store.memory_records.values()
             if row["task_id"] == tasks[0].id
         )
         assert pending["outcome"] == "pending"
@@ -574,7 +574,7 @@ def test_director_persists_pending_outcome_and_preserves_origin_trace():
 
         assert len(director.store.decision_traces) == 1
         assert len(director.store.memory_records) == 1
-        outcome = director.store.memory_records[0]
+        outcome = next(iter(director.store.memory_records.values()))
         assert outcome["outcome"] == "verified"
         assert outcome["verified"] is True
         assert outcome["trace_id"] == original_trace.trace_id
