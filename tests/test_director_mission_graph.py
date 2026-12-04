@@ -489,3 +489,125 @@ async def test_canonical_mission_graph_requires_workspace_identity():
     director = Director(supabase_client=None)
     with pytest.raises(ValueError, match="workspace_id"):
         await director.canonical_mission_graph(workspace_id="  ")
+
+
+
+@pytest.mark.asyncio
+async def test_canonical_workspace_graph_marks_limit_truncation_explicitly():
+    director = Director(supabase_client=None)
+
+    class Store:
+        async def list_workspace_tasks(self, *, workspace_id, limit):
+            assert workspace_id == "ws-a"
+            assert limit == 2001
+            return [
+                {
+                    "payload": {
+                        "id": f"task-{index:04d}",
+                        "scope_type": "workspace",
+                        "workspace_id": "ws-a",
+                        "mission_id": "mission-a",
+                        "depends_on": [],
+                    }
+                }
+                for index in range(2001)
+            ]
+
+    director.store = Store()
+    graph = await director.canonical_mission_graph(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+
+    assert graph["task_count"] == 2000
+    assert len(graph["nodes"]) == 2000
+    assert graph["truncated"] is True
+    assert graph["complete"] is False
+    assert graph["has_more"] is True
+
+
+@pytest.mark.asyncio
+async def test_workspace_task_store_uses_keyset_pages_with_unique_order():
+    from types import SimpleNamespace
+
+    from services.director.stores import AsyncSupabaseStore
+
+    timestamp = "2026-12-03T12:00:00+00:00"
+    captured = []
+
+    class Query:
+        def __init__(self):
+            self.filters = []
+            self.orders = []
+            self.page_limit = None
+            self.cursor_filter = None
+
+        def select(self, value):
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def order(self, key, desc=False):
+            self.orders.append((key, desc))
+            return self
+
+        def limit(self, value):
+            self.page_limit = value
+            return self
+
+        def or_(self, value):
+            self.cursor_filter = value
+            return self
+
+        def execute(self):
+            captured.append({
+                "filters": list(self.filters),
+                "orders": list(self.orders),
+                "limit": self.page_limit,
+                "cursor": self.cursor_filter,
+            })
+            if len(captured) == 1:
+                data = [
+                    {"id": f"task-{index:04d}", "created_at": timestamp}
+                    for index in range(500)
+                ]
+            else:
+                data = [{"id": "task-next", "created_at": timestamp}]
+            return SimpleNamespace(data=data)
+
+    class Client:
+        def table(self, name):
+            assert name == "director_tasks"
+            return Query()
+
+    store = AsyncSupabaseStore(Client())
+    rows = await store.list_workspace_tasks(workspace_id="ws-a", limit=501)
+
+    assert len(rows) == 501
+    assert len(captured) == 2
+    assert captured[0]["orders"] == [("created_at", True), ("id", True)]
+    assert captured[1]["orders"] == [("created_at", True), ("id", True)]
+    assert "id.lt.task-0499" in captured[1]["cursor"]
+    assert captured[1]["limit"] == 1
+
+
+@pytest.mark.asyncio
+async def test_workspace_task_store_fails_closed_when_a_page_is_unavailable():
+    from types import SimpleNamespace
+
+    from services.director.stores import AsyncSupabaseStore
+
+    class Query:
+        def select(self, value): return self
+        def eq(self, key, value): return self
+        def order(self, key, desc=False): return self
+        def limit(self, value): return self
+        def execute(self): return None
+
+    class Client:
+        def table(self, name): return Query()
+
+    store = AsyncSupabaseStore(Client())
+    with pytest.raises(RuntimeError, match="workspace_task_read_unavailable"):
+        await store.list_workspace_tasks(workspace_id="ws-a", limit=501)
