@@ -2410,12 +2410,80 @@ class Director:
             raise KeyError("task and dependency must both exist")
         if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
             raise ValueError("dependencies can only be changed before execution")
-        if dependency_id in (getattr(task, "depends_on", []) or []):
-            return {"task_id": task_id, "depends_on": list(task.depends_on), "changed": False}
+
+        task_workspace = str(getattr(task, "workspace_id", None) or "").strip() or None
+        dependency_workspace = str(getattr(dependency, "workspace_id", None) or "").strip() or None
+        task_scope = "workspace" if task_workspace else str(getattr(task, "scope_type", "platform") or "platform")
+        dependency_scope = (
+            "workspace" if dependency_workspace
+            else str(getattr(dependency, "scope_type", "platform") or "platform")
+        )
+        if task_scope != dependency_scope or task_workspace != dependency_workspace:
+            raise ValueError("tasks must belong to the same ownership scope")
+        if task_scope not in {"workspace", "platform"}:
+            raise ValueError("task dependency requires a canonical ownership scope")
+
         task_mission = getattr(task, "mission_id", None)
         dependency_mission = getattr(dependency, "mission_id", None)
         if task_mission and dependency_mission and task_mission != dependency_mission:
             raise ValueError("tasks already belong to different missions")
+        new_mission_id = (
+            task_mission or dependency_mission or f"mission_{uuid.uuid4().hex[:12]}"
+        )
+
+        # The durable store owns cycle detection, scope binding, mission identity,
+        # and both row updates under one database transaction. Do not trust the
+        # process-local task map as the canonical graph in production.
+        atomic_add = getattr(self.store, "add_task_dependency_atomic", None)
+        if callable(atomic_add):
+            try:
+                persisted = await atomic_add(
+                    task_id=task_id,
+                    dependency_id=dependency_id,
+                    scope_type=task_scope,
+                    workspace_id=task_workspace,
+                    new_mission_id=new_mission_id,
+                )
+            except Exception as exc:
+                message = str(exc).lower()
+                if "task_dependency_would_create_cycle" in message:
+                    raise ValueError("dependency would create a cycle") from exc
+                if "task_dependency_mission_mismatch" in message:
+                    raise ValueError("tasks already belong to different missions") from exc
+                if "task_dependency_dependent_already_executing" in message:
+                    raise ValueError("dependencies can only be changed before execution") from exc
+                if "task_dependency_scope_invalid" in message or "not_found_in_scope" in message:
+                    raise ValueError("task dependency is not valid in this ownership scope") from exc
+                raise RuntimeError("task_dependency_persistence_uncertain") from exc
+
+            task_row = persisted.get("task") if isinstance(persisted, dict) else None
+            dependency_row = persisted.get("dependency") if isinstance(persisted, dict) else None
+            task_payload = task_row.get("payload") if isinstance(task_row, dict) else None
+            dependency_payload = (
+                dependency_row.get("payload") if isinstance(dependency_row, dict) else None
+            )
+            if not isinstance(task_payload, dict) or not isinstance(dependency_payload, dict):
+                raise RuntimeError("task_dependency_persistence_uncertain")
+
+            task.depends_on = list(task_payload.get("depends_on") or [])
+            task.mission_id = task_payload.get("mission_id")
+            dependency.mission_id = dependency_payload.get("mission_id")
+            return {
+                "task_id": task_id,
+                "depends_on": list(task.depends_on),
+                "mission_id": task.mission_id,
+                "changed": bool(persisted.get("changed")),
+            }
+
+        # In-memory/test stores do not expose a transactional RPC. Keep their
+        # behavior isolated from the production durable path.
+        if dependency_id in (getattr(task, "depends_on", []) or []):
+            return {
+                "task_id": task_id,
+                "depends_on": list(task.depends_on),
+                "mission_id": task.mission_id,
+                "changed": False,
+            }
 
         stack, visited = [dependency_id], set()
         while stack:
@@ -2433,10 +2501,8 @@ class Director:
         previous_task_mission = task.mission_id
         previous_dependency_mission = dependency.mission_id
         task.depends_on.append(dependency_id)
-        if task.mission_id is None:
-            task.mission_id = dependency.mission_id or f"mission_{uuid.uuid4().hex[:12]}"
-        if dependency.mission_id is None:
-            dependency.mission_id = task.mission_id
+        task.mission_id = new_mission_id
+        dependency.mission_id = new_mission_id
 
         def _rollback_memory() -> None:
             task.depends_on = previous_depends_on
@@ -2476,7 +2542,12 @@ class Director:
                 raise RuntimeError("task_dependency_persistence_uncertain")
             raise RuntimeError("task_dependency_persistence_failed")
 
-        return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
+        return {
+            "task_id": task_id,
+            "depends_on": list(task.depends_on),
+            "mission_id": task.mission_id,
+            "changed": True,
+        }
 
     async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or not 1 <= max_age_seconds <= 86400:
