@@ -286,6 +286,7 @@ class DirectorCognitionEngine:
         task_universe: Optional[Mapping[str, Task]] = None,
         forecast: Optional[ForecastReport] = None,
         now: Optional[datetime] = None,
+        advance_authority_hysteresis: bool = True,
     ) -> CognitionCycle:
         non_platform_tasks = [
             task for task in tasks
@@ -327,6 +328,7 @@ class DirectorCognitionEngine:
             calibration,
             prior_meta=self.last_meta,
             forecast=forecast,
+            advance_hysteresis=advance_authority_hysteresis,
         )
         authoritative = authority.authoritative
         priority_fn = base_priority_fn or self._default_priority
