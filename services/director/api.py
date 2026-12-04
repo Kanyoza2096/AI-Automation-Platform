@@ -182,6 +182,17 @@ class MissionTaskReconciliationBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionTaskVerificationBody(BaseModel):
+    verification_ref: str = Field(..., min_length=1, max_length=500)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionCompletionBody(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class PersistentSupervisorReconciliationBody(BaseModel):
     expected_version: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -1360,6 +1371,155 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission task execution failed: %s", type(exc).__name__)
             raise HTTPException(503, "Native engine execution could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/verify")
+    async def verify_mission_task(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskVerificationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record operator evidence that a completed task met its criteria.
+
+        Verification is a lifecycle transition only: it never invokes an engine,
+        adapter, or capability handler. Mission completion is derived separately
+        from persisted, verified task outcomes.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted signed operator identity is required for task verification")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        try:
+            _, task_payload = await _get_workspace_mission_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            current_task_status = (
+                current.state_snapshot.get("task_status") or {}
+            ).get(task_id)
+            if task_payload.get("status") == "verified" or current_task_status == "verified":
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "task_id": task_id,
+                    "mission_version": current.version,
+                    "mission_status": current.status,
+                    "task_status": "verified",
+                    "verification_recorded": False,
+                    "replayed": True,
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                }
+            if current.status in {"completed", "partial", "failed", "cancelled"}:
+                raise HTTPException(409, "Mission is not accepting task verification")
+            snapshot = await runtime.verify_task(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                verification_ref=body.verification_ref,
+                actor_id=actor_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            task_status = (snapshot.state_snapshot.get("task_status") or {}).get(task_id)
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": task_status,
+                "verification_recorded": True,
+                "verification_provenance": "operator_attested",
+                "verification_actor_id": actor_id,
+                "verification_reference_independently_validated": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task verification failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task verification could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/complete")
+    async def complete_workspace_mission(
+        mission_id: str,
+        body: MissionCompletionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Derive mission completion from persisted, verified task outcomes.
+
+        The state machine rejects completion unless every mission task is
+        verified and no collaboration, handoff, question, or agent is active.
+        This route never executes an engine or external action.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if current.status == "completed":
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "mission_version": current.version,
+                    "mission_status": "completed",
+                    "completion_derived": False,
+                    "replayed": True,
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                }
+            if current.status in {"partial", "failed", "cancelled"}:
+                raise HTTPException(409, "Mission is already terminal and cannot be completed")
+            snapshot = await runtime.complete_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            task_status = dict(state.get("task_status") or {})
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "completion_derived": snapshot.status == "completed",
+                "verified_task_count": sum(
+                    1 for value in task_status.values() if value == "verified"
+                ),
+                "task_count": len(snapshot.task_ids),
+                "replayed": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except MissionTransitionRejected as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission completion failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission completion could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/messages")
     async def ask_mission_engine(
