@@ -526,7 +526,7 @@ def test_director_adaptive_mode_becomes_authoritative_when_calibration_is_ready(
     assert director.status()["intelligence"]["control_plane"]["authoritative"] is True
 
 
-def test_director_persists_trace_and_outcome_memory_in_running_loop():
+def test_director_persists_pending_outcome_and_preserves_origin_trace():
     async def scenario():
         director = Director(supabase_client=None)
         director.running = True
@@ -543,19 +543,42 @@ def test_director_persists_trace_and_outcome_memory_in_running_loop():
         )
 
         tasks = director.decide()
+        assert tasks
+        original_trace = director.last_decision_trace
+        # Let the trace and its pending outcome record reach the store first.
+        await asyncio.gather(*tuple(director._cognition_persistence_tasks))
+        pending = next(
+            row for row in director.store.memory_records.values()
+            if row["task_id"] == tasks[0].id
+        )
+        assert pending["outcome"] == "pending"
+        assert pending["trace_id"] == original_trace.trace_id
+        assert pending["cycle_id"] == original_trace.cycle_id
+
+        # A later unrelated decision cycle must not steal this task's origin.
+        intervening = _task("intervening-cycle-task")
+        director.cognition.build_cycle(
+            tasks=[intervening],
+            observations={"content-engine": _observation()},
+            health={"score": 100.0, "status": "nominal"},
+        )
+        tasks[0].status = Status.VERIFIED
         director._record_decision(
-            "Completed: measured schedule change",
-            "done",
+            "Verified: measured schedule change",
+            "verification evidence accepted",
             tasks[0],
-            outcome="completed",
-            stage="execution",
+            outcome="verified",
+            stage="verification",
         )
         await director.stop()
 
-        assert tasks
         assert len(director.store.decision_traces) == 1
         assert len(director.store.memory_records) == 1
-        assert director.store.decision_traces[0]["trace_id"] == director.last_decision_trace.trace_id
+        outcome = next(iter(director.store.memory_records.values()))
+        assert outcome["outcome"] == "verified"
+        assert outcome["verified"] is True
+        assert outcome["trace_id"] == original_trace.trace_id
+        assert outcome["cycle_id"] == original_trace.cycle_id
 
     asyncio.run(scenario())
 

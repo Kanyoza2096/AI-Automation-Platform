@@ -276,6 +276,10 @@ class DecisionMemory:
             created.append(record)
         return tuple(created)
 
+    def get_record(self, record_id: str) -> Optional[OutcomeRecord]:
+        """Return an exact stored record, including a pending decision record."""
+        return self._records.get(str(record_id or ""))
+
     def record_outcome(self, record: OutcomeRecord) -> OutcomeRecord:
         self._put(record)
         return record

@@ -973,6 +973,18 @@ class DirectorCognitionEngine:
         if scope_type == "workspace" and not workspace_id:
             scope_type = "legacy_unclassified"
 
+        record_id = (
+            f"task:{workspace_id}:{task.id}" if workspace_id
+            else f"task:{task.id}"
+        )
+        # The pending record is the durable origin pointer for this task. A
+        # later Director cycle may have replaced last_cycle by the time an
+        # execution result arrives, so never infer origin from "latest cycle".
+        prior_record = (
+            self.memory.get_record(record_id)
+            if scope_type == "platform" and workspace_id is None
+            else None
+        )
         trace = self.last_cycle.trace if self.last_cycle is not None else None
         candidate = None
         if trace is not None:
@@ -985,6 +997,16 @@ class DirectorCognitionEngine:
                 ),
                 None,
             )
+        origin_trace_id = (
+            prior_record.trace_id
+            if prior_record is not None and prior_record.trace_id
+            else (getattr(trace, "trace_id", None) if candidate is not None else None)
+        )
+        origin_cycle_id = (
+            prior_record.cycle_id
+            if prior_record is not None and prior_record.cycle_id
+            else (getattr(trace, "cycle_id", None) if candidate is not None else None)
+        )
         verified = task.status == Status.VERIFIED or outcome == "verified"
         capability = str(getattr(task, "capability", "") or "")
         sector = _enum_value(getattr(task, "sector", "unknown"))
@@ -1001,38 +1023,63 @@ class DirectorCognitionEngine:
             else None
         )
         record = OutcomeRecord(
-            record_id=(
-                f"task:{workspace_id}:{task.id}" if workspace_id
-                else f"task:{task.id}"
-            ),
+            record_id=record_id,
             timestamp=datetime.now(timezone.utc),
             task_id=str(task.id),
-            trace_id=getattr(trace, "trace_id", None),
-            cycle_id=getattr(trace, "cycle_id", None),
+            trace_id=origin_trace_id,
+            cycle_id=origin_cycle_id,
             capability=capability,
             sector=sector,
-            target=target or (getattr(candidate, "target", None) if candidate else None),
+            target=(
+                target
+                or (prior_record.target if prior_record is not None else None)
+                or (getattr(candidate, "target", None) if candidate else None)
+            ),
             description=str(getattr(task, "description", "") or ""),
             outcome=str(outcome or "unknown"),
             verified=verified,
             raw_confidence=raw_confidence,
             calibrated_confidence=calibrated.value if calibrated is not None else None,
-            utility_score=getattr(candidate, "utility_score", None) if candidate else None,
+            utility_score=(
+                prior_record.utility_score
+                if prior_record is not None and prior_record.utility_score is not None
+                else (getattr(candidate, "utility_score", None) if candidate else None)
+            ),
             evidence_state=str(evidence_state or "unknown"),
             risk=risk_value,
             authority=_enum_value(getattr(task, "authority", "suggest")),
             duration_ms=float(duration_ms or 0.0),
             error_class=error_class,
-            goal_ids=self._goal_ids_for_task(task),
-            utility_features=(
-                dict(getattr(candidate, "utility_features", {}) or {})
-                if candidate else {}
+            goal_ids=(
+                prior_record.goal_ids
+                if prior_record is not None and prior_record.goal_ids
+                else self._goal_ids_for_task(task)
             ),
-            reliability=getattr(candidate, "reliability", None) if candidate else None,
-            forecast_risk=getattr(candidate, "forecast_risk", None) if candidate else None,
+            utility_features=(
+                dict(prior_record.utility_features)
+                if prior_record is not None and prior_record.utility_features
+                else (
+                    dict(getattr(candidate, "utility_features", {}) or {})
+                    if candidate else {}
+                )
+            ),
+            reliability=(
+                prior_record.reliability
+                if prior_record is not None and prior_record.reliability is not None
+                else (getattr(candidate, "reliability", None) if candidate else None)
+            ),
+            forecast_risk=(
+                prior_record.forecast_risk
+                if prior_record is not None and prior_record.forecast_risk is not None
+                else (getattr(candidate, "forecast_risk", None) if candidate else None)
+            ),
             plan_id=(
-                self.last_plan.chosen_plan.plan_id
-                if self.last_plan and self.last_plan.chosen_plan else None
+                prior_record.plan_id
+                if prior_record is not None and prior_record.plan_id
+                else (
+                    self.last_plan.chosen_plan.plan_id
+                    if self.last_plan and self.last_plan.chosen_plan else None
+                )
             ),
             workspace_id=workspace_id,
             scope_type=scope_type,
