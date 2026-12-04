@@ -7,6 +7,7 @@ from services.prompt_builder import (
     build_format_block,
     resolve_spec_for_style,
 )
+from domain.content.topic_selector import TopicSelector
 
 
 def _new_nature_brand(**overrides):
@@ -136,3 +137,51 @@ def test_prompt_cache_key_changes_when_editorial_style_changes():
     )
 
     assert before != after
+
+
+def test_new_nature_topic_preset_adds_teaching_categories_without_replacing_existing_topics():
+    existing_topics = {
+        "Daily Verse": ["John 3:16"],
+        "Faith Reflection": ["trust in God"],
+        "Encouragement": ["morning encouragement"],
+        "Prayer": ["prayer for peace"],
+        "Worship": ["worship and praise"],
+    }
+    brand = _new_nature_brand(custom_topics=existing_topics)
+
+    selector = TopicSelector(brand=brand)
+
+    categories = selector.all_categories()
+    assert len(categories) == 9
+    assert "Scripture Explained" in categories
+    assert "Bible Chapter Studies" in categories
+    assert "Difficult Passages" in categories
+    assert "Biblical Themes" in categories
+    assert selector.topics_for("Daily Verse") == ["John 3:16"]
+    assert selector.topics_for("Prayer") == ["prayer for peace"]
+    assert len(selector.topics_for("Scripture Explained")) >= 8
+    assert existing_topics == {
+        "Daily Verse": ["John 3:16"],
+        "Faith Reflection": ["trust in God"],
+        "Encouragement": ["morning encouragement"],
+        "Prayer": ["prayer for peace"],
+        "Worship": ["worship and praise"],
+    }
+
+
+def test_new_nature_topic_preset_is_not_applied_to_other_styles_or_brands():
+    devotional_brand = _new_nature_brand(
+        style_category="devotional",
+        custom_topics={"Prayer": ["prayer for peace"]},
+    )
+    other_brand = _new_nature_brand(
+        slug="another-christian-page",
+        name="Another Christian Page",
+        custom_topics={"Prayer": ["prayer for peace"]},
+    )
+
+    devotional_selector = TopicSelector(brand=devotional_brand)
+    other_selector = TopicSelector(brand=other_brand)
+
+    assert devotional_selector.all_categories() == ["Prayer"]
+    assert other_selector.all_categories() == ["Prayer"]
