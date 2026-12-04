@@ -533,6 +533,10 @@ def build_world_model(
 
 
 def _prefer_entity(candidate: EntityBelief, existing: EntityBelief) -> bool:
+    # If aliases collapse to one entity ID, required operational evidence must
+    # take precedence over a non-blocking diagnostic alias.
+    if candidate.readiness_scope != existing.readiness_scope:
+        return candidate.readiness_scope == "required"
     freshness_rank = {"fresh": 3, "stale": 2, "invalid": 1}
     if freshness_rank.get(candidate.freshness, 0) != freshness_rank.get(existing.freshness, 0):
         return freshness_rank.get(candidate.freshness, 0) > freshness_rank.get(existing.freshness, 0)
