@@ -119,14 +119,14 @@ def test_queue_persists_across_repository_reopen(tmp_path):
     reopened.close()
 
 
-def test_enqueue_contract_is_high_risk_and_requires_explicit_decision(tmp_path):
+def test_enqueue_contract_is_high_risk_and_rejects_inline_council_authority(tmp_path):
     queue = make_queue(tmp_path)
     kernel = ActionKernel(allow_in_memory=True)
     register_engineering_build_enqueue_contract(kernel, queue)
     metadata = kernel.get_contract_metadata("kdo_engineering_build_enqueue")
     assert metadata["risk_level"] == "high"
     assert metadata["requires_approval"] is True
-    assert metadata["inline_with_decision"] is True
+    assert metadata["inline_with_decision"] is False
     import asyncio
     result = asyncio.run(kernel.execute(workspace_id="w1", action_type="kdo_engineering_build_enqueue",
         risk_level="high", parameters={"tenant_id": "t1", "workspace_id": "w1", "task_id": "task1",
