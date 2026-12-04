@@ -455,6 +455,12 @@ class ContentEngine:
     def _brand_name(brand) -> str:
         return str(getattr(brand, "name", None) or getattr(brand, "brand_name", None) or "Default")
 
+    @staticmethod
+    def _max_output_tokens(brand) -> int:
+        """Give the detailed Bible-teaching style enough room without changing other brands."""
+        style_category = str(getattr(brand, "style_category", "") or "").strip().lower()
+        return 900 if style_category == "bible_teaching" else 400
+
     # ═══════════════════════════════════════════════════════════════
     # FREE-FORM DETECTION (default True)
     # ═══════════════════════════════════════════════════════════════
@@ -498,8 +504,18 @@ class ContentEngine:
         )
         normalized_topic = " ".join(str(topic).lower().split())
         suffix = "structured" if structured else "prose"
+        style_category = str(getattr(brand, "style_category", "") or "").strip().lower()
+        custom_guide = str(getattr(brand, "custom_style_guide", "") or "")
+        try:
+            from services.prompt_builder import get_style_registry
+            registry_version = get_style_registry().version
+        except Exception:
+            registry_version = 0
+        style_fingerprint = hashlib.sha256(
+            f"{style_category}::{custom_guide}::{registry_version}".encode("utf-8")
+        ).hexdigest()[:12]
         digest = hashlib.sha256(
-            f"{normalized_topic}::{suffix}".encode("utf-8")
+            f"{normalized_topic}::{suffix}::{style_fingerprint}".encode("utf-8")
         ).hexdigest()[:24]
         return f"kanyoza:prompt:{brand_id}:{profile_id}:{suffix}:{digest}"
 
@@ -995,6 +1011,7 @@ class ContentEngine:
                 if prompt_prose:
                     text_body, intel_mode = self._llm_generate_text(
                         prompt_prose,
+                        max_tokens=self._max_output_tokens(brand),
                         workspace_id=str(brand_id or "platform"),
                     )
                     if text_body:
@@ -1063,7 +1080,9 @@ class ContentEngine:
                 )
                 axis_used = self._axis_from_builder()
                 text_body, intel_mode = self._llm_generate_text(
-                    prompt_prose, workspace_id=str(brand_id or "platform"),
+                    prompt_prose,
+                    max_tokens=self._max_output_tokens(brand),
+                    workspace_id=str(brand_id or "platform"),
                 )
                 if text_body:
                     result = await self._handle_unstructured_content(
