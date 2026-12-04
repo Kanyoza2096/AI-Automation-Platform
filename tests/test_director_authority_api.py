@@ -92,6 +92,13 @@ def test_manual_cognition_assessment_is_rate_limited(monkeypatch):
 def test_manual_cognition_assessment_does_not_advance_or_reset_promotion_hysteresis(monkeypatch):
     director, app = _build_director_app(monkeypatch)
     director.cognition.authority_governor.restore({"promotion_streak": 2})
+    prior_meta = director.cognition.last_meta
+    prior_plan = director.cognition.last_plan
+    prior_forecast = director.cognition.last_forecast
+    prior_attribution = director.cognition.last_attribution
+    prior_pending = tuple(director.cognition.last_pending_records)
+    prior_memory = len(director.cognition.memory.records)
+    prior_forecast_samples = tuple(director.cognition.forecaster.health_history)
 
     payload = _invoke_cognition_assessment(app, "master-test-token")
 
@@ -99,6 +106,13 @@ def test_manual_cognition_assessment_does_not_advance_or_reset_promotion_hystere
     assert payload["authority"]["governor"]["promotion_streak"] == 2
     assert director.cognition.authority_governor.describe()["promotion_streak"] == 2
     assert payload["trace"]["authority"]["authoritative"] is False
+    assert director.cognition.last_meta is prior_meta
+    assert director.cognition.last_plan is prior_plan
+    assert director.cognition.last_forecast is prior_forecast
+    assert director.cognition.last_attribution is prior_attribution
+    assert tuple(director.cognition.last_pending_records) == prior_pending
+    assert len(director.cognition.memory.records) == prior_memory
+    assert tuple(director.cognition.forecaster.health_history) == prior_forecast_samples
 
 
 def test_authority_state_requires_authentication(monkeypatch):
