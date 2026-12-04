@@ -36,7 +36,11 @@ DECLARE
 BEGIN
     IF p_plan_id IS NULL OR length(trim(p_plan_id)) = 0
        OR p_expected_source_context_fingerprint IS NULL
-       OR p_expected_source_context_fingerprint !~ '^[0-9a-f]{64}
+       OR length(p_expected_source_context_fingerprint) <> 64
+       OR p_expected_source_context_fingerprint ~ '[^0-9a-f]'
+       OR p_new_source_context_fingerprint IS NULL
+       OR length(p_new_source_context_fingerprint) <> 64
+       OR p_new_source_context_fingerprint ~ '[^0-9a-f]'
        OR p_objective_id IS NULL OR length(trim(p_objective_id)) = 0
        OR p_expected_revision IS NULL OR p_expected_revision < 0
        OR p_new_revision IS DISTINCT FROM p_expected_revision + 1
