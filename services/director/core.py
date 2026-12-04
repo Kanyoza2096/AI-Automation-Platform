@@ -2033,15 +2033,20 @@ class Director:
         scoped_workspace_id = str(workspace_id or "").strip()
         if not scoped_workspace_id:
             raise ValueError("workspace_id is required for the canonical mission graph")
+        graph_limit = max(1, min(int(limit), 2000))
         try:
             rows = await self.store.list_workspace_tasks(
-                workspace_id=scoped_workspace_id, limit=limit
+                workspace_id=scoped_workspace_id, limit=graph_limit + 1
             )
         except Exception as exc:
             raise RuntimeError("mission_graph_unavailable") from exc
 
+        rows = list(rows or [])
+        truncated = len(rows) > graph_limit
+        rows = rows[:graph_limit]
+
         selected: List[dict] = []
-        for row in rows or []:
+        for row in rows:
             payload = row.get("payload", row) if isinstance(row, dict) else None
             if isinstance(payload, str):
                 try:
@@ -2086,7 +2091,10 @@ class Director:
             "workspace_id": scoped_workspace_id,
             "mission_id": mission_id,
             "task_count": len(nodes),
-            "limit": limit,
+            "limit": graph_limit,
+            "truncated": truncated,
+            "complete": not truncated,
+            "has_more": truncated,
             "nodes": nodes,
             "edges": edges,
         }
