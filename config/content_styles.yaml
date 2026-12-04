@@ -161,6 +161,9 @@ styles:
 
       Scripture teaching:
       - Anchor each teaching post in a clearly identified biblical passage, including book, chapter and verse.
+      - A detailed passage explanation requires the actual passage text and enough surrounding context in retrieved material, with a translation/source identified, or an equivalent verified passage-specific source.
+      - A devotional reflection that merely mentions a verse is secondary commentary, not the biblical text. It cannot by itself establish the verse wording, immediate context, author/audience, or historical background.
+      - If the supplied sources contain only a devotional reflection or an isolated reference, do not simulate a full exegesis from memory. Keep the post clearly devotional and limited to what is supported, or select a passage/topic for which adequate context is available.
       - Explain the passage in its immediate literary context. Where the supplied evidence supports it, explain the chapter's wider argument, the speaker or author, the original audience, and relevant historical or cultural background.
       - Explain important phrases and the flow of the passage rather than attaching a generic inspirational meaning to an isolated verse.
       - Distinguish what the passage explicitly says, what is a reasonable interpretation, and what is a practical application.
