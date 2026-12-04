@@ -1811,6 +1811,29 @@ def create_app(director: Director):
         _require_platform_scope(request)
         return director.cognition_authority_state()
 
+    @app.post("/platform/cognition/assessment")
+    async def run_platform_cognition_assessment(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Run one governed, advisory-only platform cognition assessment."""
+        await _require_auth(request, credentials, write=True)
+        _require_platform_scope(request)
+        try:
+            return director.assess_cognition()
+        except RuntimeError as exc:
+            if str(exc) == "cognition_assessment_rate_limited":
+                raise HTTPException(
+                    status_code=429,
+                    detail="A cognition assessment was run recently; retry after 10 seconds",
+                    headers={"Retry-After": "10"},
+                ) from exc
+            log.warning("Director cognition assessment unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Director cognition assessment is unavailable") from exc
+        except Exception as exc:
+            log.exception("Director cognition assessment failed")
+            raise HTTPException(503, "Director cognition assessment failed") from exc
+
     @app.post("/platform/cognition/authority/mode")
     async def set_platform_cognition_authority_mode(
         body: CognitionAuthorityModeBody,
