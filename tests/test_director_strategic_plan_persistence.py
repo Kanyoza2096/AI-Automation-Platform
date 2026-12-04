@@ -142,6 +142,7 @@ def test_strategic_plan_revision_updates_same_proposal_and_is_idempotent(monkeyp
             "Do not publish, change brands or alter scheduled publishing.",
         ],
         "expected_source_context_fingerprint": old_fingerprint,
+        "expected_revision": plan["revision_version"],
         "idempotency_key": "revise-plan-quality-001",
         "reason": "Restore the missing measurable criteria and governance boundaries.",
     }
@@ -157,7 +158,7 @@ def test_strategic_plan_revision_updates_same_proposal_and_is_idempotent(monkeyp
     assert saved["objective"]["objective_id"] == plan["objective"]["objective_id"]
     assert saved["objective"]["success_criteria"] == revision["success_criteria"]
     assert saved["objective"]["constraints"] == revision["constraints"]
-    assert saved["source_context_fingerprint"] != old_fingerprint
+    assert saved["revision_version"] == plan["revision_version"] + 1
     assert saved["status"] == "proposed"
     assert saved["authority"] == "none"
     assert saved["advisory_only"] is True
@@ -190,6 +191,7 @@ def test_strategic_plan_revision_rejects_stale_fingerprint_and_tenant_scope(monk
         "success_criteria": ["A task lifecycle can be independently verified."],
         "constraints": ["No execution or admission."],
         "expected_source_context_fingerprint": "0" * 64,
+        "expected_revision": 0,
         "idempotency_key": "revise-stale-plan-01",
         "reason": "Stale version must not overwrite a concurrent revision.",
     }
@@ -233,6 +235,7 @@ def test_strategic_plan_revision_rejects_admitted_plan(monkeypatch):
             success_criteria=["A task lifecycle is independently verifiable."],
             constraints=["No execution during re-planning."],
             expected_source_context_fingerprint=plan["source_context_fingerprint"],
+            expected_revision=plan["revision_version"],
             idempotency_key="revise-admitted-plan-01",
             reason="This plan already has a mission admission.",
             actor="test-platform-operator",
