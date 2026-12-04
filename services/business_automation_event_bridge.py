@@ -16,9 +16,12 @@ logger = logging.getLogger("kanyoza.business_automation.event_bridge")
 
 
 class BusinessAutomationEventBridge:
-    VERSION = "2.2.0"
+    VERSION = "2.3.0"
     CONSUMER_GROUP = "business_automation"
     POLL_INTERVAL_SECONDS = 2.0
+    MAX_IDLE_POLL_INTERVAL_SECONDS = 15.0
+    MAX_ERROR_BACKOFF_SECONDS = 30.0
+    POLL_JITTER_RATIO = 0.15
     CLAIM_BATCH_SIZE = 25
     FANOUT_READINESS_RPC = "business_automation_event_fanout_ready"
     RECOVERY_READINESS_RPC = "business_automation_stale_reservation_guard_ready"
@@ -103,22 +106,54 @@ class BusinessAutomationEventBridge:
         self._recovery_guard_ready = False
         self._wired = False
 
+    @staticmethod
+    def _next_backoff(current: float, maximum: float) -> float:
+        """Double a retry/poll delay without exceeding its configured ceiling."""
+        return min(maximum, max(BusinessAutomationEventBridge.POLL_INTERVAL_SECONDS, current * 2.0))
+
+    @staticmethod
+    def _jittered_delay(delay: float) -> float:
+        """Desynchronize independent consumers while keeping delay bounded."""
+        spread = BusinessAutomationEventBridge.POLL_JITTER_RATIO
+        return delay * random.uniform(1.0 - spread, 1.0 + spread)
+
     async def _durable_loop(self) -> None:
+        # The in-process EventBus subscription remains the low-latency path.
+        # Durable polling is a restart/recovery safety net, so an empty inbox
+        # should back off rather than issuing a database RPC every two seconds.
+        idle_delay = self.POLL_INTERVAL_SECONDS
+        error_delay = self.POLL_INTERVAL_SECONDS
         while self._wired:
             try:
                 rows = await self._claim_durable_events()
+                error_delay = self.POLL_INTERVAL_SECONDS
                 if not rows:
-                    await asyncio.sleep(self.POLL_INTERVAL_SECONDS); continue
+                    await asyncio.sleep(self._jittered_delay(idle_delay))
+                    idle_delay = self._next_backoff(
+                        idle_delay, self.MAX_IDLE_POLL_INTERVAL_SECONDS
+                    )
+                    continue
+
+                # A non-empty claim indicates work; drain it immediately and
+                # return to the short interval for the next durable check.
+                idle_delay = self.POLL_INTERVAL_SECONDS
                 for row in rows:
                     self._durable_claimed += 1
                     try:
-                        await self._process_durable_row(row); self._durable_processed += 1
+                        await self._process_durable_row(row)
+                        self._durable_processed += 1
                     except Exception:
-                        self._durable_failures += 1; logger.exception("durable business automation event failed")
-            except asyncio.CancelledError: break
+                        self._durable_failures += 1
+                        logger.exception("durable business automation event failed")
+            except asyncio.CancelledError:
+                break
             except Exception:
-                self._durable_failures += 1; logger.exception("durable business automation inbox error")
-                await asyncio.sleep(self.POLL_INTERVAL_SECONDS)
+                self._durable_failures += 1
+                logger.exception("durable business automation inbox error")
+                await asyncio.sleep(self._jittered_delay(error_delay))
+                error_delay = self._next_backoff(
+                    error_delay, self.MAX_ERROR_BACKOFF_SECONDS
+                )
 
     @staticmethod
     def _is_transport_failure(exc: Exception) -> bool:
