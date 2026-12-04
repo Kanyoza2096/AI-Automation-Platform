@@ -709,6 +709,45 @@ class AsyncSupabaseStore:
             return False
         return True
 
+    async def has_strategic_plan_admission(self, plan_id: str) -> bool:
+        """Fail closed when a proposal has already been admitted to a mission."""
+        result = await self._execute_with_retry(
+            "check Director strategic plan admission",
+            lambda: self.supabase.table("director_mission_admissions")
+            .select("plan_id").eq("plan_id", str(plan_id)).limit(1).execute(),
+        )
+        if result is None:
+            raise RuntimeError("strategic_plan_admission_check_unavailable")
+        return bool(result.data)
+
+    async def update_strategic_plan(
+        self, plan: dict, *, expected_source_context_fingerprint: str,
+    ) -> bool:
+        """Compare-and-swap a proposal revision without changing its authority."""
+        payload = safe(plan)
+        if not isinstance(payload, dict) or not payload.get("plan_id"):
+            return False
+        result = await self._execute_with_retry(
+            "compare-and-swap Director strategic plan revision",
+            lambda: self.supabase.table("director_strategic_plans").update({
+                "objective_id": plan["objective"]["objective_id"],
+                "status": "proposed",
+                "authority": "none",
+                "advisory_only": True,
+                "execution_started": False,
+                "tasks_created": False,
+                "source_context_fingerprint": plan["source_context_fingerprint"],
+                "payload": payload,
+                "updated_at": iso_now(),
+            }).eq("plan_id", plan["plan_id"])
+              .eq("source_context_fingerprint", expected_source_context_fingerprint)
+              .select("plan_id").execute(),
+        )
+        if result is None or not result.data:
+            return False
+        persisted = await self.get_strategic_plan(plan["plan_id"])
+        return isinstance(persisted, dict) and persisted == payload
+
     async def get_strategic_plan(self, plan_id: str) -> Optional[dict]:
         result = await self._execute_with_retry(
             "get director_strategic_plans",
@@ -1195,6 +1234,24 @@ class InMemoryStore:
         self.strategic_plans[plan["plan_id"]] = safe(plan)
         while len(self.strategic_plans) > self.MAX_STRATEGIC_PLANS:
             self.strategic_plans.pop(next(iter(self.strategic_plans)))
+        return True
+
+    async def has_strategic_plan_admission(self, plan_id: str) -> bool:
+        admissions = getattr(self, "mission_admissions", {})
+        return any(
+            isinstance(item, dict) and str(item.get("plan_id") or "") == str(plan_id)
+            for item in admissions.values()
+        )
+
+    async def update_strategic_plan(
+        self, plan: dict, *, expected_source_context_fingerprint: str,
+    ) -> bool:
+        current = self.strategic_plans.get(str(plan.get("plan_id") or ""))
+        if not isinstance(current, dict):
+            return False
+        if current.get("source_context_fingerprint") != expected_source_context_fingerprint:
+            return False
+        self.strategic_plans[plan["plan_id"]] = safe(plan)
         return True
 
     async def get_strategic_plan(self, plan_id: str) -> Optional[dict]:
