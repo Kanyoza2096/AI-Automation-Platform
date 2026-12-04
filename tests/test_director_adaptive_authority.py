@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from services.director import Director
@@ -58,6 +59,11 @@ def _ready_engine(*, promotion_cycles: int = 1) -> DirectorCognitionEngine:
     engine.authority_governor = AuthorityGovernor(
         required_promotion_cycles=promotion_cycles,
     )
+    forecast_stamp = datetime.now(timezone.utc)
+    engine.forecaster.health_history.extend((
+        (forecast_stamp, 98.0, {}),
+        (forecast_stamp, 98.0, {}),
+    ))
     for index in range(60):
         engine.calibrator.record(0.8, success=index % 5 != 0)
     return engine
@@ -132,6 +138,7 @@ def test_adaptive_authority_demotes_on_low_prior_decision_confidence():
         "adaptive",
         _ready_calibration(),
         prior_meta=SimpleNamespace(decision_confidence=0.20),
+        forecast=_ready_forecast(),
     )
 
     assert decision.authoritative is False
@@ -255,7 +262,7 @@ def test_authority_governor_restores_bounded_promotion_streak():
     governor = AuthorityGovernor(required_promotion_cycles=2)
 
     assert governor.restore({"promotion_streak": 1}) == 1
-    promoted = governor.decide("adaptive", _ready_calibration())
+    promoted = governor.decide("adaptive", _ready_calibration(), forecast=_ready_forecast())
     assert promoted.authoritative is True
     assert promoted.promotion_streak == 2
 
