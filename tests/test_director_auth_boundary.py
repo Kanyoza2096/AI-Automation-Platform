@@ -1431,3 +1431,40 @@ def test_legacy_non_mission_task_approval_keeps_existing_persistence_path(monkey
     assert task.status == Status.APPROVED
     assert task.approved_by == "trusted-legacy-operator"
     assert task.approved_at is not None
+
+
+
+def test_decision_evaluation_requires_platform_scope(monkeypatch):
+    app = _workspace_context_app(monkeypatch, workspace_id="ws-a", role="owner")
+    response = TestClient(app).get(
+        "/evaluation",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 403
+
+
+def test_decision_evaluation_is_available_to_platform_operator(monkeypatch):
+    from services.director import Director, create_app
+
+    director = Director(supabase_client=None)
+    director.evaluate_decisions = lambda limit=100: {"limit": limit, "scope": "platform"}
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def platform_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id=None,
+            principal_id="trusted-platform-operator",
+            role="owner",
+            platform_role="super_admin",
+            species_privileges=True,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).get(
+        "/evaluation?limit=25",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"limit": 25, "scope": "platform"}
