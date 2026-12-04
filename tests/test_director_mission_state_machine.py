@@ -85,9 +85,23 @@ def test_mission_requires_operator_approval_and_verification_before_completion()
     with pytest.raises(MissionTransitionRejected, match="task_verification_evidence_required"):
         machine.prepare(current, _command("task.verified", task_id="task-a"))
 
+    with pytest.raises(MissionTransitionRejected, match="task_verification_operator_attestation_invalid"):
+        machine.prepare(current, _command(
+            "task.verified", actor_type="operator", actor_id="operator-1", task_id="task-a",
+            payload={
+                "verification_ref": "verification-1",
+                "verification_provenance": "operator_attested",
+                "verification_attested_by": "caller-forged-actor",
+            },
+        ))
+
     current = _advance(machine, current, _command(
-        "task.verified", task_id="task-a",
-        payload={"verification_ref": "verification-1"},
+        "task.verified", actor_type="operator", actor_id="operator-1", task_id="task-a",
+        payload={
+            "verification_ref": "verification-1",
+            "verification_provenance": "operator_attested",
+            "verification_attested_by": "operator-1",
+        },
     ))
     assert current.state_snapshot["task_status"]["task-a"] == "verified"
 

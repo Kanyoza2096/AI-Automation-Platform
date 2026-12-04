@@ -497,10 +497,16 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         workspace_id=store.workspace_id,
         task_id=store.task_id,
         verification_ref="director-verification-1",
+        actor_id="operator-runtime-test",
         idempotency_key="verify-1",
         correlation_id="corr-runtime-1",
     )
     assert store.task["status"] == "verified"
+    verification_event = next(event for event in store.events if event["event_type"] == "task.verified")
+    assert verification_event["actor_type"] == "operator"
+    assert verification_event["actor_id"] == "operator-runtime-test"
+    assert verification_event["payload"]["verification_provenance"] == "operator_attested"
+    assert verification_event["payload"]["verification_attested_by"] == "operator-runtime-test"
     assert [status for _, status in task_state_changes] == ["approved", "executing", "completed", "verified"]
     completed = await runtime.complete_mission(
         mission_id=store.mission_id,

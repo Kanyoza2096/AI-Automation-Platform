@@ -18,10 +18,10 @@
 
 ## 1. Current position
 
-- **Current roadmap priority:** P0 — collaboration and consultation reliability.
-- **Current roadmap phase:** Phase 0 — stabilise the intelligence foundation.
-- **Current milestone:** establish reliable consultation dispatch, reconciliation, persistence and truthful outcome/evidence reporting before dependent swarm capabilities are treated as ready.
-- **State confidence:** Reverified 2026-12-03 against backend staging `403add29fa032c0dfea5441f0cf1139e851647ff`, backend Persistent Director PR #500 head `f22fdeaac177f55d1b08cd47b05c068523f635c2`, frontend KDO PR #175 head `446ef90d62c8e6f913671903f694bc07cbe2ff28`, GitHub workflow results and a read-only query of the active KDO Supabase project. PRs #471/#472 backend recovery work and PR #174 frontend recovery controls remain merged/deployed, but live workspace finalization has not been exercised. The KDO database still has 10 collaboration runs (4 completed, 6 partial), 0 durable attempt receipts, latest run created 2026-11-27 13:29:23 UTC, and 0 runs created after migrations 194–196; therefore Phase 0 remains NOT PASSED. Backend PR #500 is staging-current (0 commits behind) and all five backend workflow groups passed on its current head, but migration 197 is not applied, the Persistent Director tables are absent from KDO, its runtime flag remains default-off, and PR #500 remains draft. Frontend PR #175 passes its 9-check Phase 155 UI certification and Gateway-owned auth certification; broader frontend CI still fails on existing TypeScript errors in unrelated pages and the Phase 132 API-key telemetry assertion.
+- **Current roadmap priority:** P1 — Durable Swarm Runtime.
+- **Current roadmap phase:** Phase 1 — Swarm Runtime foundation.
+- **Current milestone:** close the remaining Phase 1 lifecycle, persistence, dependency and restart gaps. The project owner states Phase 0 passed on production-code test evidence; this file records that as an owner attestation, not an independent live re-verification.
+- **State confidence:** Phase 1 work is now proceeding on `staging`. The 2026-12-03 roadmap automation added the missing governed mission task-verification and mission-completion HTTP transitions and ran focused plus cross-subsystem regression tests; see section 16. Earlier Phase 0 and Persistent Director checkpoints below remain historical evidence and are not rewritten. Live workspace mission verification/completion, production deployment of this change and the remaining Phase 1 gaps are still unproven.
 
 ## 2. Current task checklist
 
@@ -57,7 +57,7 @@
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
 | 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #471 (d1ce37e) added provider-attempt correlation; PR #472 (cfd439f) persists final synthesis and safely finalizes only fully persisted results; both merged and deployed. Backend focused cross-subsystem suite: 338 passed. Frontend PR #174 (c00479c) adds operator-gated recovery controls and is deployed; Phase 154 UI certification and production build passed. Live workspace assessment/finalization has not yet been exercised; ambiguous dispatches remain held and no provider replay is permitted. Issues #444/#450 remain open pending end-to-end evidence. |
-| 1 — Swarm Runtime | BLOCKED — Phase 0 gate | PR #441 merged ownership documentation only; Phase 1 runtime acceptance is not established. Agent B's current register retains workspace task hydration, dependency-write acknowledgement/atomicity, worker-wave reconciliation caller and cross-phase message replay gaps. PR #419 remains open/non-mergeable, 44 ahead / 47 behind; its branch must not be merged blindly. |
+| 1 — Swarm Runtime | IN PROGRESS / NOT PASSED | Phase 0 is treated as owner-attested passed; Phase 1 is the active gate. The 2026-12-03 roadmap automation added governed task-verification and mission-completion API transitions (`POST .../tasks/{task_id}/verify`, `POST .../complete`) over the existing durable runtime; focused and cross-subsystem tests passed. Workspace task hydration after restart, atomic dependency persistence, the governed worker-wave reconciliation caller, cross-process capacity semantics and live mission verification/completion remain open. PR #419 remains open/non-mergeable and must not be merged blindly. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
 | 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
@@ -302,3 +302,31 @@ The active work register is authoritative for ownership. If no owner is recorded
 **Command Center UI status:** frontend PR #175 remains open/draft at head `2c4a686243752b24bd135c21a8ea98a9b7c75fb4`. Its dedicated Phase 155 certification and gateway-owned authentication certification passed on the earlier UI head `446ef90d62c8e6f913671903f694bc07cbe2ff28`, and the production build completed. The follow-up updates a stale Phase 132 API-key telemetry assertion to check the source's actual unknown-on-error and stale-snapshot behavior. Fresh CI on the follow-up head still reports failures in verify, contracts, security-regression and Director Swarm UI; the connector could not retrieve those job logs (missing log blob), so no additional failing step is attributed or marked passed. TypeScript errors remain in unrelated existing pages and store typings. The panel is not merged or deployed.
 
 **Gate decision:** Phase 0 remains IN PROGRESS / NOT PASSED because there is no post-ledger live collaboration run and no durable attempt receipt to reconcile. Phase 1 / general Swarm Runtime remains blocked by Phase 0. Persistent Director foundation code and passing backend CI do not change that gate. The Engineering Worker remains disabled in the live Render service. No phase is marked PASSED by code presence or CI alone.
+
+
+## 16. Roadmap automation — Phase 1 mission verification/completion API (2026-12-03)
+
+**Task:** `KDO-P1-B-001` bounded Phase 1 increment.
+**Gate basis:** the project owner states Phase 0 passed on production-code test evidence. This checkpoint records that as an owner attestation and treats Phase 1 as the active gate; it did not independently re-run a live production collaboration reconciliation.
+
+### Change (code commit `e19ccd5`)
+
+- Added `POST /missions/{mission_id}/orchestration/tasks/{task_id}/verify`. It requires operator write access, resolves the trusted workspace, reads the canonical workspace/mission task row, and records a `task.verified` journal event carrying the supplied `verification_ref`. It never invokes an engine, adapter, capability handler, migration, feature flag, or Action Kernel operation. Replaying an already-verified task returns the persisted verified state without appending another event.
+- Added `POST /missions/{mission_id}/orchestration/complete`. It requires operator write access and workspace scope, then calls the existing `complete_mission` transition. The state machine only permits completion when every mission task is `verified` and no pending questions, unresolved disagreements, pending handoffs, or active agents remain. Already-completed missions replay; terminal non-completed missions are rejected.
+- These routes connect the existing `MissionOrchestrationRuntime.verify_task` and `complete_mission` methods to the HTTP lifecycle. No runtime, schema, migration, runtime-flag, deployment, or external-action change was made.
+
+### Tests executed
+
+- `tests/test_director_mission_lifecycle_api.py` — 9 passed: operator-role gate, canonical workspace/mission scoping, no engine dispatch, terminal-mission rejection, verification replay, completion derived from verified outcomes, unverified-outcome rejection, completion replay, and terminal non-completed rejection.
+- Focused regression: 96 passed across the lifecycle API, Director auth boundary, mission graph and mission runtime; the broader focused set was 125 passed with state machine and swarm planning/assessment included.
+- CI-shaped focused suites: 32 passed (swarm planning/assessment, job diagnostics, event consumer); mission state-machine agent/swarm/worker-wave selection 5 passed; mission-runtime agent/swarm/worker-wave selection 6 passed; worker-wave store/observability/reconciliation 21 passed.
+- Cross-subsystem event lifecycle suite: 299 passed.
+- GitHub CI on PR #516 head `af7d154`: all nine checks passed — `focused-tests`, `swarm-focused`, `cross-subsystem-event-lifecycle`, `supervision-contracts`, `supervision-postgres`, `worker-wave-postgres-concurrency`, `production-db-readonly-contract`, and both `github-connector-contract` runs.
+- Environment note: local pytest ran on Python 3.13 after installing `requirements.txt` without `pycairo`/`PyMuPDF`/`PyPDF2`/`Pillow` (native build failed locally); the affected imports are not exercised by these tests.
+
+### Blockers and unproven items
+
+- No live workspace mission was verified or completed. No production data, migration, feature flag, deployment, provider call, engine invocation, publishing action, or external account was touched.
+- Mission completion is operator-initiated; it is not automatically derived when the last task becomes verified.
+- Workspace task hydration after process restart for non-swarm routes, atomic dependency persistence, the governed worker-wave reconciliation caller, and cross-process engine-capacity semantics remain open (other PRs and register items).
+- The new routes are not deployed and have no live UI/API evidence. Phase 1 is not marked PASSED; this is one lifecycle increment, not gate acceptance.

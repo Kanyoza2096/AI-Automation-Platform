@@ -388,8 +388,17 @@ class MissionStateMachine:
             verification_ref = str(payload.get("verification_ref") or "").strip()
             if not command.evidence_refs and not verification_ref:
                 raise MissionTransitionRejected("task_verification_evidence_required")
-            if command.actor_type not in {"director", "system"}:
-                raise MissionTransitionRejected("task_verification_requires_director_or_system")
+            if command.actor_type == "operator":
+                actor_id = str(command.actor_id or "").strip()
+                attested_by = str(payload.get("verification_attested_by") or "").strip()
+                if (
+                    not actor_id
+                    or actor_id != attested_by
+                    or payload.get("verification_provenance") != "operator_attested"
+                ):
+                    raise MissionTransitionRejected("task_verification_operator_attestation_invalid")
+            elif command.actor_type not in {"director", "system"}:
+                raise MissionTransitionRejected("task_verification_requires_trusted_actor")
             task_status[task_id] = "verified"
             event_task_id = task_id
             next_phase = "verification"
