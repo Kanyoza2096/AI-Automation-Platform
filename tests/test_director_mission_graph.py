@@ -751,9 +751,6 @@ async def test_workspace_task_store_uses_keyset_pages_with_unique_order():
 
 
 @pytest.mark.asyncio
-
-
-@pytest.mark.asyncio
 async def test_in_memory_workspace_task_store_supports_graph_lookahead_limit():
     from services.director.stores import InMemoryStore
 
@@ -781,7 +778,7 @@ async def test_in_memory_workspace_task_store_supports_graph_lookahead_limit():
     assert len(capped) == 2001
     assert all(row["workspace_id"] == "ws-a" for row in rows)
 
-    
+
 @pytest.mark.asyncio
 async def test_workspace_task_store_fails_closed_when_a_page_is_unavailable():
     from types import SimpleNamespace
