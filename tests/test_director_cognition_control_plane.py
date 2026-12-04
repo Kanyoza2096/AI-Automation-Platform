@@ -193,6 +193,20 @@ def test_non_blocking_observers_remain_visible_without_affecting_readiness():
     assert summary["fresh_observers"] == 2
     assert summary["evidence_state"] == "present"
 
+    trace_cycle = DirectorCognitionEngine(mode="shadow").build_cycle(
+        tasks=[],
+        observations=observations,
+        health=health,
+    )
+    trace_world_model = trace_cycle.trace.to_summary()["world_model"]
+    assert trace_world_model["operational_entity_count"] == 2
+    assert trace_world_model["non_blocking_entity_count"] == 3
+    assert set(trace_world_model["non_blocking_unknown_entities"]) == {
+        "card_renderer",
+        "plugin_registry",
+        "website_integration_events",
+    }
+
     # An operator can explicitly put an optional observer back into the
     # operational evidence profile without changing the default policy.
     re_enabled = build_world_model(observations, health, non_blocking_sources=())
