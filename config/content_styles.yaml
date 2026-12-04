@@ -125,6 +125,7 @@ styles:
   # ────────────────────────────────────────────────────────────────────────
   bible_teaching:
     display_name: "Bible Teaching / Christian Community"
+    merge_custom_style_guide: true
     match:
       tones:
         - biblical
