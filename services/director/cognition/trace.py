@@ -359,8 +359,11 @@ class DecisionTrace:
                 key: self.world_model.get(key)
                 for key in (
                     "global_status", "confidence", "uncertainty",
-                    "entity_count", "sector_count", "conflicts",
+                    "entity_count", "operational_entity_count",
+                    "non_blocking_entity_count", "sector_count", "conflicts",
                     "stale_entities", "unknown_entities",
+                    "non_blocking_entities", "non_blocking_unknown_entities",
+                    "non_blocking_stale_entities", "diagnostic_metric_sample_count",
                 )
                 if key in self.world_model
             },

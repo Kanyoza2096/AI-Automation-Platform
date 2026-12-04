@@ -32,6 +32,15 @@ _STATUS_SEVERITY = {
     Health.UNKNOWN.value: 4,
 }
 
+# These optional integrations remain visible in diagnostics but are not part of
+# KDO's active operational evidence profile unless explicitly re-enabled by
+# passing a different non_blocking_sources collection to build_world_model().
+DEFAULT_NON_BLOCKING_OBSERVER_SOURCES = frozenset({
+    "website_integration_events",
+    "card_renderer",
+    "plugin_registry",
+})
+
 
 def enum_value(value: Any) -> str:
     return str(getattr(value, "value", value) or "").strip().lower()
@@ -91,6 +100,7 @@ class EntityBelief:
     criticality: int
     blast_radius: int
     observed_at: Optional[str]
+    readiness_scope: str = "required"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -105,6 +115,7 @@ class EntityBelief:
             "criticality": int(self.criticality),
             "blast_radius": int(self.blast_radius),
             "observed_at": self.observed_at,
+            "readiness_scope": self.readiness_scope,
         }
 
 
@@ -119,6 +130,7 @@ class SectorBelief:
     issue_count: int
     conflict: bool
     observer_ids: Tuple[str, ...]
+    non_blocking_observer_ids: Tuple[str, ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -131,6 +143,7 @@ class SectorBelief:
             "issue_count": int(self.issue_count),
             "conflict": bool(self.conflict),
             "observer_ids": list(self.observer_ids),
+            "non_blocking_observer_ids": list(self.non_blocking_observer_ids),
         }
 
 
@@ -181,6 +194,10 @@ class WorldModel:
     stale_entities: Tuple[str, ...] = ()
     unknown_entities: Tuple[str, ...] = ()
     metric_samples: Tuple[MetricSample, ...] = ()
+    non_blocking_entities: Tuple[str, ...] = ()
+    non_blocking_unknown_entities: Tuple[str, ...] = ()
+    non_blocking_stale_entities: Tuple[str, ...] = ()
+    diagnostic_metric_samples: Tuple[MetricSample, ...] = ()
 
     def entity(self, entity_id: str) -> Optional[EntityBelief]:
         return self.entities.get(canonical_entity_id(entity_id))
@@ -225,6 +242,8 @@ class WorldModel:
         entity = self.entities.get(canonical_entity_id(name))
         if entity is None:
             return 0.3, "unresolved_source"
+        if entity.readiness_scope != "required":
+            return 0.3, "non_blocking_source"
         if entity.freshness == "invalid":
             return 0.15, "invalid_observer_timestamp"
         if entity.freshness == "stale":
@@ -295,11 +314,17 @@ class WorldModel:
             "confidence": round(float(self.confidence), 6),
             "uncertainty": round(float(self.uncertainty), 6),
             "entity_count": len(self.entities),
+            "operational_entity_count": len(self.entities) - len(self.non_blocking_entities),
+            "non_blocking_entity_count": len(self.non_blocking_entities),
             "sector_count": len(self.sectors),
             "metric_sample_count": len(self.metric_samples),
+            "diagnostic_metric_sample_count": len(self.diagnostic_metric_samples),
             "conflicts": list(self.conflicts),
             "stale_entities": list(self.stale_entities),
             "unknown_entities": list(self.unknown_entities),
+            "non_blocking_entities": list(self.non_blocking_entities),
+            "non_blocking_unknown_entities": list(self.non_blocking_unknown_entities),
+            "non_blocking_stale_entities": list(self.non_blocking_stale_entities),
             "entities": [
                 self.entities[key].to_dict() for key in sorted(self.entities)
             ],
@@ -327,10 +352,17 @@ def build_world_model(
     health: Mapping[str, Any],
     topology: Any = None,
     now: Optional[datetime] = None,
+    non_blocking_sources: Optional[Iterable[str]] = None,
 ) -> WorldModel:
     current = now or datetime.now(timezone.utc)
     entities: Dict[str, EntityBelief] = {}
     metric_samples: List[MetricSample] = []
+    diagnostic_metric_samples: List[MetricSample] = []
+    configured_non_blocking = (
+        DEFAULT_NON_BLOCKING_OBSERVER_SOURCES
+        if non_blocking_sources is None
+        else frozenset(canonical_entity_id(name, topology) for name in non_blocking_sources)
+    )
 
     for observer_name, observation in sorted((observations or {}).items()):
         source = str(getattr(observation, "source", observer_name) or observer_name)
@@ -358,6 +390,12 @@ def build_world_model(
         stamp = getattr(observation, "timestamp", None)
         observed_at = stamp.isoformat() if isinstance(stamp, datetime) else None
 
+        source_id = canonical_entity_id(source, topology)
+        readiness_scope = (
+            "non_blocking"
+            if entity_id in configured_non_blocking or source_id in configured_non_blocking
+            else "required"
+        )
         candidate = EntityBelief(
             entity_id=entity_id,
             source=source,
@@ -370,13 +408,19 @@ def build_world_model(
             criticality=criticality,
             blast_radius=blast_radius,
             observed_at=observed_at,
+            readiness_scope=readiness_scope,
         )
         existing = entities.get(entity_id)
         if existing is None or _prefer_entity(candidate, existing):
             entities[entity_id] = candidate
 
+        target_metric_samples = (
+            diagnostic_metric_samples
+            if readiness_scope != "required"
+            else metric_samples
+        )
         for path, value in _flatten_metrics("", getattr(observation, "metrics", None) or {}):
-            metric_samples.append(MetricSample(
+            target_metric_samples.append(MetricSample(
                 sector=sector,
                 source=source,
                 path=path,
@@ -388,8 +432,12 @@ def build_world_model(
 
     sectors: Dict[str, SectorBelief] = {}
     by_sector: Dict[str, List[EntityBelief]] = defaultdict(list)
+    non_blocking_by_sector: Dict[str, List[EntityBelief]] = defaultdict(list)
     for entity in entities.values():
-        by_sector[entity.sector].append(entity)
+        if entity.readiness_scope == "required":
+            by_sector[entity.sector].append(entity)
+        else:
+            non_blocking_by_sector[entity.sector].append(entity)
 
     for sector, items in sorted(by_sector.items()):
         fresh = [item for item in items if item.freshness == "fresh"]
@@ -415,14 +463,35 @@ def build_world_model(
             unknown_observers=sum(1 for item in items if item.status == Health.UNKNOWN.value),
             issue_count=sum(item.issue_count for item in items),
             conflict=conflict,
-            observer_ids=tuple(sorted(item.entity_id for item in items)),
+            observer_ids=tuple(sorted(
+                item.entity_id
+                for item in items + non_blocking_by_sector.get(sector, [])
+            )),
+            non_blocking_observer_ids=tuple(sorted(
+                item.entity_id for item in non_blocking_by_sector.get(sector, [])
+            )),
         )
 
     conflicts = tuple(sorted(sector for sector, belief in sectors.items() if belief.conflict))
-    stale_entities = tuple(sorted(entity_id for entity_id, entity in entities.items() if entity.freshness == "stale"))
+    stale_entities = tuple(sorted(
+        entity_id for entity_id, entity in entities.items()
+        if entity.readiness_scope == "required" and entity.freshness == "stale"
+    ))
     unknown_entities = tuple(sorted(
         entity_id for entity_id, entity in entities.items()
-        if entity.status == Health.UNKNOWN.value
+        if entity.readiness_scope == "required" and entity.status == Health.UNKNOWN.value
+    ))
+    non_blocking_entities = tuple(sorted(
+        entity_id for entity_id, entity in entities.items()
+        if entity.readiness_scope != "required"
+    ))
+    non_blocking_stale_entities = tuple(sorted(
+        entity_id for entity_id in non_blocking_entities
+        if entities[entity_id].freshness == "stale"
+    ))
+    non_blocking_unknown_entities = tuple(sorted(
+        entity_id for entity_id in non_blocking_entities
+        if entities[entity_id].status == Health.UNKNOWN.value
     ))
 
     health_score = health.get("score") if isinstance(health, Mapping) else None
@@ -437,9 +506,13 @@ def build_world_model(
     else:
         global_status = Health.UNKNOWN.value
 
+    readiness_entities = [
+        entity for entity in entities.values()
+        if entity.readiness_scope == "required"
+    ]
     confidence = (
-        sum(entity.confidence for entity in entities.values()) / len(entities)
-        if entities else 0.0
+        sum(entity.confidence for entity in readiness_entities) / len(readiness_entities)
+        if readiness_entities else 0.0
     )
     confidence = max(0.0, confidence - 0.05 * len(conflicts))
     return WorldModel(
@@ -454,10 +527,18 @@ def build_world_model(
         stale_entities=stale_entities,
         unknown_entities=unknown_entities,
         metric_samples=tuple(metric_samples),
+        non_blocking_entities=non_blocking_entities,
+        non_blocking_unknown_entities=non_blocking_unknown_entities,
+        non_blocking_stale_entities=non_blocking_stale_entities,
+        diagnostic_metric_samples=tuple(diagnostic_metric_samples),
     )
 
 
 def _prefer_entity(candidate: EntityBelief, existing: EntityBelief) -> bool:
+    # If aliases collapse to one entity ID, required operational evidence must
+    # take precedence over a non-blocking diagnostic alias.
+    if candidate.readiness_scope != existing.readiness_scope:
+        return candidate.readiness_scope == "required"
     freshness_rank = {"fresh": 3, "stale": 2, "invalid": 1}
     if freshness_rank.get(candidate.freshness, 0) != freshness_rank.get(existing.freshness, 0):
         return freshness_rank.get(candidate.freshness, 0) > freshness_rank.get(existing.freshness, 0)

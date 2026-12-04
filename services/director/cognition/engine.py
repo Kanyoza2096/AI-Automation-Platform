@@ -788,7 +788,10 @@ class DirectorCognitionEngine:
 
     @staticmethod
     def _evidence_state(world: WorldModel) -> str:
-        if not world.entities:
+        if not any(
+            entity.readiness_scope == "required"
+            for entity in world.entities.values()
+        ):
             return "unknown"
         if world.conflicts or world.stale_entities or world.unknown_entities:
             return "partial"
@@ -801,10 +804,16 @@ class DirectorCognitionEngine:
         evidence_state: str,
     ) -> Dict[str, Any]:
         accepted, rejected = _signal_counts(engine_signals)
+        operational_entities = [
+            entity for entity in world.entities.values()
+            if entity.readiness_scope == "required"
+        ]
         return {
-            "observation_count": len(world.entities),
+            "observation_count": len(operational_entities),
+            "non_blocking_observer_count": len(world.non_blocking_entities),
+            "non_blocking_unknown_observers": len(world.non_blocking_unknown_entities),
             "fresh_observers": sum(
-                1 for entity in world.entities.values() if entity.freshness == "fresh"
+                1 for entity in operational_entities if entity.freshness == "fresh"
             ),
             "stale_observers": len(world.stale_entities),
             "unknown_observers": len(world.unknown_entities),
