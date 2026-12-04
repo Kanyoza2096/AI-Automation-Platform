@@ -1391,6 +1391,27 @@ class Director:
         summary["calibration_samples_restored"] = loaded.get("calibration_samples", 0)
         summary["learned_weight_samples_restored"] = loaded.get("learned_weight_samples", 0)
 
+        # load_memory resets process-local cognition state. Rebuild only the
+        # health observations explicitly represented by persisted platform
+        # traces; do not count repeated manual assessments as new samples.
+        forecast_samples = []
+        for trace in reversed(self.decision_traces):
+            forecast = trace.forecast if isinstance(trace.forecast, dict) else {}
+            world_model = (
+                trace.world_model if isinstance(trace.world_model, dict) else {}
+            )
+            health_score = forecast.get("current_health")
+            if health_score is None:
+                health_score = world_model.get("health_score")
+            forecast_samples.append({
+                "observed_at": forecast.get("health_last_observed_at"),
+                "health_score": health_score,
+                "sectors": world_model.get("sectors"),
+            })
+        summary["forecast_samples_restored"] = (
+            self.cognition.forecaster.restore_health_history(forecast_samples)
+        )
+
         try:
             mode_state = await self.store.get_runtime_state("cognition_mode")
         except Exception as exc:
