@@ -508,11 +508,14 @@ class ContentEngine:
         custom_guide = str(getattr(brand, "custom_style_guide", "") or "")
         try:
             from services.prompt_builder import get_style_registry
-            registry_version = get_style_registry().version
+            registry = get_style_registry()
+            registry_version = registry.version
+            registry_guide = registry.guide_for(style_category) or ""
         except Exception:
             registry_version = 0
+            registry_guide = ""
         style_fingerprint = hashlib.sha256(
-            f"{style_category}::{custom_guide}::{registry_version}".encode("utf-8")
+            f"{style_category}::{custom_guide}::{registry_version}::{registry_guide}".encode("utf-8")
         ).hexdigest()[:12]
         digest = hashlib.sha256(
             f"{normalized_topic}::{suffix}::{style_fingerprint}".encode("utf-8")
