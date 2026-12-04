@@ -127,7 +127,12 @@ def _verify_restart(
     pre_state: dict,
     post_state: dict,
 ) -> Optional[bool]:
-    """Return True/False only with comparable evidence; None means unknown."""
+    """Verify a fresh, newer health observation shows actual recovery.
+
+    A handler acknowledgement is not proof of recovery. The post-action
+    observation must be newer than the pre-action baseline and both must be
+    fresh. Unchanged health is ineffective; missing/stale evidence is unknown.
+    """
     service_name = str(task_params.get("service_name") or "").strip()
     if not service_name:
         return None
@@ -135,19 +140,46 @@ def _verify_restart(
     post = post_state.get(service_name)
     if not isinstance(pre, dict) or not isinstance(post, dict):
         return None
+
+    def observed_at(snapshot: dict) -> Optional[datetime]:
+        raw = snapshot.get("observed_at")
+        if not raw:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    pre_at = observed_at(pre)
+    post_at = observed_at(post)
+    if pre_at is None or post_at is None or post_at <= pre_at:
+        return None
+
+    current = datetime.now(timezone.utc)
+    for stamp in (pre_at, post_at):
+        age_seconds = (current - stamp).total_seconds()
+        if age_seconds < -30 or age_seconds > 300:
+            return None
+
     pre_status = str(pre.get("status") or "").lower()
     post_status = str(post.get("status") or "").lower()
     known = {"nominal", "healthy", "ok", "degraded", "critical", "offline"}
     if pre_status not in known or post_status not in known:
         return None
+
     healthy = ("nominal", "healthy", "ok")
     if pre_status in healthy:
-        return post_status in healthy
+        # A restart requested for an already healthy service is not a
+        # successful recovery outcome, even when the service stays healthy.
+        return False
     if pre_status in ("critical", "offline"):
         return post_status in (*healthy, "degraded")
     if pre_status == "degraded":
-        return post_status in (*healthy, "degraded")
-    return False
+        return post_status in healthy
+    return None
 
 
 def _authoritative_resource_state(
