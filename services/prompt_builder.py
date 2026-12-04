@@ -428,6 +428,38 @@ def resolve_spec(platform: Optional[str]) -> FormatSpec:
     return _FORMAT_SPECS.get(key, _FORMAT_SPECS[_DEFAULT_FORMAT_NAME])
 
 
+def resolve_spec_for_style(
+    platform: Optional[str],
+    style_source: Optional[str],
+) -> FormatSpec:
+    """Apply brand-specific Facebook teaching bounds without changing other brands."""
+    spec = resolve_spec(platform)
+    if spec.name != "facebook" or not str(style_source or "").startswith(
+        "registry:bible_teaching"
+    ):
+        return spec
+
+    return FormatSpec(
+        name=spec.name,
+        min_words=120,
+        max_words=420,
+        target_words=300,
+        min_paragraphs=4,
+        max_paragraphs=8,
+        allow_markdown=spec.allow_markdown,
+        allow_title=spec.allow_title,
+        contract=(
+            spec.contract
+            + "\\n\\nBIBLE-TEACHING FACEBOOK FORMAT:\\n"
+            "Use the available evidence to explain the passage with enough "
+            "depth to be genuinely useful. Prefer 4-8 short paragraphs. "
+            "Develop one coherent passage-level teaching point; include "
+            "context, explanation and application where supported. Do not "
+            "pad when the retrieved source material is insufficient."
+        ),
+    )
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Knowledge block builder — fences retrieved passages as data
 # ═══════════════════════════════════════════════════════════════════════════
@@ -499,7 +531,21 @@ def build_format_block(
     """
     source_words = _count_words(knowledge_context)
 
-    if source_words >= 1000:
+    if spec.target_words >= 300:
+        # Detailed Bible teaching receives a larger budget only when the
+        # retrieved context can support it. Thin or absent context stays
+        # deliberately short rather than inviting invented detail.
+        if source_words >= 1000:
+            target_words = min(spec.max_words, max(spec.target_words, 360))
+        elif source_words >= 500:
+            target_words = min(spec.max_words, spec.target_words)
+        elif source_words >= 200:
+            target_words = min(spec.max_words, max(spec.min_words, 220))
+        elif source_words > 0:
+            target_words = min(spec.max_words, max(spec.min_words, 140))
+        else:
+            target_words = max(spec.min_words, min(spec.target_words, 140))
+    elif source_words >= 1000:
         target_words = min(spec.max_words, max(spec.target_words, 180))
     elif source_words >= 500:
         target_words = min(spec.max_words, max(spec.min_words, 150))
@@ -713,11 +759,31 @@ class StyleRegistry:
 
     def resolve_for_brand(self, brand: Brand) -> tuple[str, str]:
         custom = getattr(brand, "custom_style_guide", None)
-        if isinstance(custom, str) and custom.strip():
-            return custom.strip(), "custom"
+        custom_text = custom.strip() if isinstance(custom, str) else ""
 
         key = self.infer_style_for(brand)
         guide = self.guide_for(key)
+
+        # Some editorial identities intentionally extend an existing
+        # brand-specific guide rather than replacing it. This is opt-in
+        # per registry entry so other brands retain the historical
+        # custom-guide-is-a-full-override behavior.
+        entry = self.get(key)
+        if (
+            custom_text
+            and guide
+            and isinstance(entry, Mapping)
+            and entry.get("merge_custom_style_guide") is True
+        ):
+            merged = (
+                f"{guide}\n\n"
+                "--- EXISTING BRAND-SPECIFIC EDITORIAL GUIDANCE (preserved) ---\n"
+                f"{custom_text}"
+            )
+            return merged, f"registry:{key}+custom"
+
+        if custom_text:
+            return custom_text, "custom"
         if guide:
             return guide, f"registry:{key}"
         return _SAFE_FALLBACK_GUIDE.strip(), "fallback"
@@ -951,7 +1017,7 @@ class PromptBuilder:
         style_guide, style_source = self._registry.resolve_for_brand(brand)
 
         resolved_platform = platform or getattr(brand, "platform", None)
-        spec = resolve_spec(resolved_platform)
+        spec = resolve_spec_for_style(resolved_platform, style_source)
 
         format_block = build_format_block(
             spec, structured=structured, knowledge_context=knowledge_context,
