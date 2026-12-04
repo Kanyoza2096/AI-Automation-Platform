@@ -237,8 +237,10 @@ def test_executing_task_and_malformed_graph_fail_closed():
     with psycopg.connect(DSN, autocommit=True) as conn:
         seed_task(conn, "executing-a", status="executing")
         seed_task(conn, "executing-b")
-        seed_task(conn, "malformed-a", depends_on=["not-present"])
+        seed_task(conn, "malformed-a")
         seed_task(conn, "malformed-b")
+        seed_task(conn, "dangling-a", depends_on=["not-present"])
+        seed_task(conn, "dangling-b")
         seed_task(conn, "scalar-payload")
         conn.execute(
             "UPDATE public.director_tasks SET payload = "
@@ -249,8 +251,10 @@ def test_executing_task_and_malformed_graph_fail_closed():
         )
         with pytest.raises(psycopg.Error, match="already_executing"):
             add_edge(conn, "executing-a", "executing-b")
-        with pytest.raises(psycopg.Error, match="graph_incomplete"):
+        with pytest.raises(psycopg.Error, match="graph_malformed"):
             add_edge(conn, "malformed-b", "malformed-a")
+        with pytest.raises(psycopg.Error, match="graph_incomplete"):
+            add_edge(conn, "dangling-b", "dangling-a")
         with pytest.raises(psycopg.Error, match="graph_malformed"):
             add_edge(conn, "malformed-b", "scalar-payload")
 
