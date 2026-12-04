@@ -1178,6 +1178,7 @@ class Director:
             goal_gaps=goal_gaps,
             task_universe={},
             forecast=forecast,
+            advance_authority_hysteresis=False,
         )
 
         self.last_cognition_cycle = cycle
