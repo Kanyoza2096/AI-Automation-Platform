@@ -45,7 +45,7 @@ def _required_text(record: dict[str, Any], field: str, *, max_chars: int = _MAX_
         raise ScripturePassageIntakeError(f"{field}_required")
     if len(value) > max_chars:
         raise ScripturePassageIntakeError(f"{field}_too_long")
-    if "\\x00" in value:
+    if "\x00" in value:
         raise ScripturePassageIntakeError(f"{field}_contains_invalid_character")
     return value
 
@@ -128,7 +128,11 @@ def prepare_scripture_passage_candidate(
             normalize_scripture_reference(reference),
             translation.casefold(),
             translation_version.casefold(),
+            source_name.casefold(),
             source_id,
+            source_url,
+            rights_status,
+            rights_basis,
             content_sha256,
         )
     )
