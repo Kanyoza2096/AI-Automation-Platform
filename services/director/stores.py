@@ -734,6 +734,8 @@ class AsyncSupabaseStore:
                 "p_expected_source_context_fingerprint": expected_source_context_fingerprint,
                 "p_new_source_context_fingerprint": str(plan["source_context_fingerprint"]),
                 "p_objective_id": str(plan["objective"]["objective_id"]),
+                "p_expected_revision": max(0, int(plan.get("revision_version", 1)) - 1),
+                "p_new_revision": int(plan.get("revision_version", 1)),
                 "p_payload": payload,
             }).execute(),
         )
@@ -760,23 +762,28 @@ class AsyncSupabaseStore:
         result = await self._execute_with_retry(
             "get director_strategic_plans",
             lambda: self.supabase.table("director_strategic_plans")
-            .select("payload").eq("plan_id", plan_id).limit(1).execute(),
+            .select("payload,revision_number").eq("plan_id", plan_id).limit(1).execute(),
         )
         if not result or not result.data:
             return None
-        payload = result.data[0].get("payload")
+        row = result.data[0]
+        payload = row.get("payload")
         if isinstance(payload, str):
             try:
                 payload = json.loads(payload)
             except (TypeError, ValueError):
                 return None
-        return payload if isinstance(payload, dict) else None
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            payload["revision_version"] = int(row.get("revision_number") or 0)
+            return payload
+        return None
 
     async def list_strategic_plans(self, limit: int = 50) -> List[dict]:
         result = await self._execute_with_retry(
             "list director_strategic_plans",
             lambda: self.supabase.table("director_strategic_plans")
-            .select("payload").order("created_at", desc=True).limit(limit).execute(),
+            .select("payload,revision_number").order("created_at", desc=True).limit(limit).execute(),
         )
         plans = []
         for row in (result.data or []) if result else []:
@@ -787,6 +794,8 @@ class AsyncSupabaseStore:
                 except (TypeError, ValueError):
                     continue
             if isinstance(payload, dict):
+                payload = dict(payload)
+                payload["revision_version"] = int(row.get("revision_number") or 0)
                 plans.append(payload)
         return plans
 
@@ -1038,6 +1047,7 @@ class InMemoryStore:
         self.memory_records: Dict[str, dict] = {}
         self.strategic_plans: Dict[str, dict] = {}
         self.runtime_state: Dict[str, dict] = {}
+        self.mission_admissions: Dict[str, dict] = {}
 
     async def save_task(self, task: Task) -> bool:
         if len(self.tasks) >= self.MAX_TASKS:
@@ -1258,6 +1268,9 @@ class InMemoryStore:
         if not isinstance(current, dict):
             return False
         if current.get("source_context_fingerprint") != expected_source_context_fingerprint:
+            return False
+        expected_revision = max(0, int(plan.get("revision_version", 1)) - 1)
+        if int(current.get("revision_version", 0)) != expected_revision:
             return False
         self.strategic_plans[plan["plan_id"]] = safe(plan)
         return True
