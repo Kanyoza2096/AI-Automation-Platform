@@ -45,7 +45,10 @@ class AuthorityDecision:
     calibration_samples: int
     expected_calibration_error: Optional[float]
     prior_decision_confidence: Optional[float]
-    forecast_risk: float
+    forecast_risk: Optional[float]
+    forecast_ready: bool
+    forecast_samples: int
+    forecast_confidence: Optional[float]
     promotion_streak: int
     required_promotion_cycles: int
     demotion_reason: Optional[str]
@@ -69,7 +72,16 @@ class AuthorityDecision:
                 round(float(self.prior_decision_confidence), 6)
                 if self.prior_decision_confidence is not None else None
             ),
-            "forecast_risk": round(float(self.forecast_risk), 6),
+            "forecast_risk": (
+                round(float(self.forecast_risk), 6)
+                if self.forecast_risk is not None else None
+            ),
+            "forecast_ready": bool(self.forecast_ready),
+            "forecast_samples": int(self.forecast_samples),
+            "forecast_confidence": (
+                round(float(self.forecast_confidence), 6)
+                if self.forecast_confidence is not None else None
+            ),
             "promotion_streak": int(self.promotion_streak),
             "required_promotion_cycles": int(self.required_promotion_cycles),
             "demotion_reason": self.demotion_reason,
@@ -146,7 +158,39 @@ class AuthorityGovernor:
         prior_confidence = (
             float(prior_meta.decision_confidence) if prior_meta is not None else None
         )
-        forecast_risk = float(forecast.health_risk) if forecast is not None else 0.0
+        forecast_samples = max(0, int(getattr(forecast, "health_samples", 0) or 0)) if forecast is not None else 0
+        raw_forecast_confidence = getattr(forecast, "confidence", None) if forecast is not None else None
+        try:
+            forecast_confidence = (
+                float(raw_forecast_confidence)
+                if raw_forecast_confidence is not None else None
+            )
+        except (TypeError, ValueError):
+            forecast_confidence = None
+        raw_forecast_risk = getattr(forecast, "health_risk", None) if forecast is not None else None
+        try:
+            forecast_risk = float(raw_forecast_risk) if raw_forecast_risk is not None else None
+        except (TypeError, ValueError):
+            forecast_risk = None
+        min_forecast_samples = _env_int(
+            "KDO_DIRECTOR_ADAPTIVE_MIN_FORECAST_SAMPLES", 2, 2, 100
+        )
+        min_forecast_confidence = _env_float(
+            "KDO_DIRECTOR_ADAPTIVE_MIN_FORECAST_CONFIDENCE", 0.25, 0.0, 1.0
+        )
+        forecast_ready = bool(
+            forecast is not None
+            and forecast_samples >= min_forecast_samples
+            and forecast_confidence is not None
+            and min_forecast_confidence <= forecast_confidence <= 1.0
+            and forecast_risk is not None
+            and 0.0 <= forecast_risk <= 1.0
+            and getattr(forecast, "current_health", None) is not None
+            and getattr(forecast, "predicted_health", None) is not None
+        )
+        if not forecast_ready:
+            # A missing/empty forecast is unknown evidence, never zero risk.
+            forecast_risk = None
 
         def decision(
             *,
@@ -165,6 +209,9 @@ class AuthorityGovernor:
                 expected_calibration_error=ece,
                 prior_decision_confidence=prior_confidence,
                 forecast_risk=forecast_risk,
+                forecast_ready=forecast_ready,
+                forecast_samples=forecast_samples,
+                forecast_confidence=forecast_confidence,
                 promotion_streak=self._ready_streak,
                 required_promotion_cycles=self.required_promotion_cycles,
                 demotion_reason=reason,
@@ -207,6 +254,17 @@ class AuthorityGovernor:
                 rationale=(
                     f"Calibration is {readiness} with {samples} verified samples; "
                     "adaptive authority remains advisory."
+                ),
+            )
+        if not forecast_ready:
+            self._ready_streak = 0
+            return decision(
+                effective_mode="advise",
+                authoritative=False,
+                reason="forecast_not_ready",
+                rationale=(
+                    f"Forecast evidence is not ready ({forecast_samples} health samples, "
+                    f"confidence {forecast_confidence}); adaptive authority remains advisory."
                 ),
             )
         if (
