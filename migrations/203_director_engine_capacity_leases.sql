@@ -78,7 +78,8 @@ BEGIN
         RAISE EXCEPTION 'director_engine_capacity_request_invalid';
     END IF;
 
-    IF p_scope_type NOT IN ('workspace', 'platform')
+    IF p_scope_type IS NULL
+       OR p_scope_type NOT IN ('workspace', 'platform')
        OR (p_scope_type = 'workspace' AND (p_workspace_id IS NULL OR btrim(p_workspace_id) = ''))
        OR (p_scope_type = 'platform' AND p_workspace_id IS NOT NULL) THEN
         RAISE EXCEPTION 'director_engine_capacity_scope_invalid';
