@@ -1,0 +1,50 @@
+# New Nature Scripture passage evidence contract
+
+## Purpose
+
+New Nature in Christ Community is being redesigned as a balanced Facebook teaching and devotional page. Detailed passage explanation must be grounded in the biblical text and its context, not merely in a devotional reflection that cites a verse.
+
+The existing New Nature knowledge corpus contains 732 Spurgeon *Morning and Evening* reflections. Their current production metadata identifies `source=spurgeon_morneve`, while `source_type`, `verified`, translation, and canonical source URL are absent. These records remain devotional commentary. They are not reclassified as Bible translation text.
+
+## Passage record shape
+
+A future passage-text knowledge entry uses:
+
+- `doc_type=bible_passage_text`
+- `metadata.source_type=bible_passage_text`
+- `metadata.scripture_reference`: explicit book, chapter, and verse range.
+- `metadata.translation` and `metadata.translation_version`: named translation and edition/version.
+- `metadata.source_name`, `source_id`, and HTTPS `source_url`: stable source attribution.
+- `metadata.rights_status`: one of `public_domain`, `licensed`, or `permission_granted`.
+- `metadata.rights_basis`: a concrete explanation of the permitted edition, territory, licence or permission.
+- `metadata.passage_text_sha256`: SHA-256 of the exact passage text stored in `content`.
+
+Store only text that the organisation is entitled to reproduce. A public-domain statement about an underlying historical text does not automatically clear a modern electronic edition, formatting, annotations, or every jurisdiction. Do not assume that one translation's rights apply to another.
+
+## Promotion required before detailed exposition
+
+The retrieval adapter `services/scripture_passage_evidence.py` deliberately requires more than a caller-supplied `verified=true` value. The record must also carry:
+
+- The database promotion fields `evidence_review_case_id`, `evidence_reviewed_by`, `evidence_reviewed_at`, and `evidence_content_sha256`, with the content hash matching the current passage.
+- A valid HMAC source snapshot created by trusted server-side ingestion for the same workspace, source ID, source URL, and trust class.
+- An explicit translation/version, source attribution, HTTPS source URL, and rights basis.
+- A matching passage reference when the requested topic specifies one.
+- Exact brand and workspace ownership.
+
+The helper is read-only. It does not create review cases, approve sources, write `verified`, promote entries, or change the existing knowledge evidence governance mode.
+
+## Existing corpus handling
+
+The 732 Spurgeon reflections are retained as `verified=false` devotional commentary in the Bible-teaching prompt context, clearly labelled with their original source, date/time and referenced Scripture. They are not included in the semantic evidence set and do not count toward the passage-source gate.
+
+A detailed exposition is enabled only when an exact, promoted Bible passage record is retrieved. If only devotional commentary or an isolated reference is available, the prompt gate permits a limited devotional reflection and prohibits pretending that a full verse-by-verse explanation has been established.
+
+## Current operational limitation
+
+The knowledge evidence system is configured in lightweight mode. In that mode the review/promotion write endpoints remain disabled; lightweight checks never approve evidence or set `verified=true`. This P1 change intentionally does not switch that mode, bypass it, or modify the P0 governance foundation.
+
+Therefore, this integration is ready to consume passage records once they have passed the existing source-review and promotion process, but it does not claim that any New Nature passage has already been imported or approved. No Bible text is added by this code change.
+
+## Workspace and publishing boundaries
+
+Passage retrieval uses the existing `KnowledgeBase` instance bound to the brand and workspace. A record from another brand/workspace is rejected. This change does not modify the brand status, posting schedule, Facebook connection, publishing switch, or Action Kernel path. It does not create, preview, or publish a test post.
