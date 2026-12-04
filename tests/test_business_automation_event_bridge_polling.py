@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,3 +51,30 @@ async def test_idle_poll_backoff_resets_after_a_durable_delivery(monkeypatch):
     assert processed == ["evt-1"]
     assert bridge._durable_claimed == 1
     assert bridge._durable_processed == 1
+
+@pytest.mark.asyncio
+async def test_transport_refresh_reuses_the_shared_supabase_client(monkeypatch):
+    from services import supabase as supabase_module
+
+    pooled_client = object()
+    engine = SimpleNamespace(client=None)
+
+    def set_supabase_client(client):
+        engine.client = client
+
+    engine.set_supabase_client = set_supabase_client
+    monkeypatch.setattr(
+        supabase_module,
+        "get_service_client_from_settings",
+        lambda: pooled_client,
+    )
+    monkeypatch.setattr(
+        supabase_module,
+        "create_fresh_service_client",
+        lambda: pytest.fail("transport refresh must not create a fresh client pool"),
+    )
+
+    bridge = BusinessAutomationEventBridge(engine=engine)
+
+    assert await bridge._refresh_db_client() is True
+    assert engine.client is pooled_client
