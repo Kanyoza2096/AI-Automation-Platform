@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -18,22 +18,43 @@ def _observer(metrics, *, status="healthy", observed_at=None):
     }
 
 
-def test_restart_verification_distinguishes_unknown_from_measured_failure():
-    assert _verify_restart({"service_name": "api"}, {}, {}) is None
+def test_restart_verification_requires_fresh_newer_health_improvement():
+    current = datetime.now(timezone.utc)
+    before = (current - timedelta(seconds=2)).isoformat()
+    after = (current - timedelta(seconds=1)).isoformat()
+
+    def state(status, observed_at):
+        return {"api": {"status": status, "observed_at": observed_at}}
+
+    params = {"service_name": "api"}
+    assert _verify_restart(params, {}, {}) is None
     assert _verify_restart(
-        {"service_name": "api"},
-        {"api": {"status": "offline"}},
-        {"api": {"status": "healthy"}},
+        params, state("offline", before), state("healthy", after)
     ) is True
     assert _verify_restart(
-        {"service_name": "api"},
-        {"api": {"status": "offline"}},
-        {"api": {"status": "critical"}},
+        params, state("offline", before), state("critical", after)
     ) is False
     assert _verify_restart(
-        {"service_name": "api"},
-        {"api": {"status": "unknown"}},
-        {"api": {"status": "healthy"}},
+        params, state("degraded", before), state("degraded", after)
+    ) is False
+    assert _verify_restart(
+        params, state("degraded", before), state("nominal", after)
+    ) is True
+    assert _verify_restart(
+        params, state("healthy", before), state("healthy", after)
+    ) is False
+    assert _verify_restart(
+        params, state("unknown", before), state("healthy", after)
+    ) is None
+
+    # A repeated or stale snapshot cannot prove that the post-action service
+    # recovered; the correct classification is unknown, not verified.
+    assert _verify_restart(
+        params, state("offline", before), state("healthy", before)
+    ) is None
+    stale = (current - timedelta(minutes=10)).isoformat()
+    assert _verify_restart(
+        params, state("offline", stale), state("healthy", after)
     ) is None
 
 
