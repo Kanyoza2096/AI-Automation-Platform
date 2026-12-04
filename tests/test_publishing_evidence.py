@@ -129,3 +129,25 @@ def test_publishing_projection_preserves_unknown_engagement_and_source_failure()
     assert payload["sources"]["social_engagement_observations"]["row_count"] is None
     assert payload["summary"]["verified_engagement_observation_rows"] == 0
     assert payload["engagement"]["metrics"] is None
+
+def test_publishing_projection_does_not_call_jobs_unmatched_when_history_is_unavailable():
+    job = AutomationJob(
+        id="job-row-2",
+        job_id="pub-job-2",
+        idempotency_key="brand-a-slot-2",
+        workspace_id="workspace-alpha",
+        brand_id="brand-a",
+        status=JobStatus.PUBLISHED,
+        platform="facebook",
+        platform_post_id="fb-post-456",
+    )
+    payload = build_publishing_evidence_payload(
+        workspace_id="workspace-alpha",
+        jobs=[job],
+        post_history=[],
+        source_errors={"post_history": "read_failed"},
+    )
+
+    assert payload["sources"]["post_history"]["status"] == "unavailable"
+    assert payload["summary"]["jobs_without_post_history_match"] is None
+    assert payload["unlinked_jobs"] == []
