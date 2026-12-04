@@ -1444,27 +1444,12 @@ def test_decision_evaluation_requires_platform_scope(monkeypatch):
 
 
 def test_decision_evaluation_is_available_to_platform_operator(monkeypatch):
-    from services.director import Director, create_app
-
-    director = Director(supabase_client=None)
+    app = _build_director_app(monkeypatch)
+    director = app.state.director
     director.evaluate_decisions = lambda limit=100: {"limit": limit, "scope": "platform"}
-    app = create_app(director)
-
-    @app.middleware("http")
-    async def platform_context(request, call_next):
-        request.state.request_context = SimpleNamespace(
-            workspace_id=None,
-            principal_id="trusted-platform-operator",
-            role="owner",
-            platform_role="super_admin",
-            species_privileges=True,
-        )
-        request.state.auth_identity = SimpleNamespace(valid=True)
-        return await call_next(request)
-
     response = TestClient(app).get(
         "/evaluation?limit=25",
-        headers={"Authorization": "Bearer valid-user-session"},
+        headers={"Authorization": "Bearer master-test-token"},
     )
     assert response.status_code == 200
     assert response.json() == {"limit": 25, "scope": "platform"}
