@@ -1146,7 +1146,7 @@ class Director:
             "calibration": self.cognition.calibrator.evaluate().to_dict(),
         }
 
-    def assess_cognition(self, *, actor: str = "platform-operator") -> dict:
+    async def assess_cognition(self, *, actor: str = "platform-operator") -> dict:
         """Build one platform-scoped cognition trace without creating or dispatching work.
 
         This operator-triggered path deliberately bypasses decide(): it reuses
@@ -1184,6 +1184,24 @@ class Director:
             record_runtime_state=False,
         )
 
+        assessment_metadata = {
+            "trigger": "manual_platform_operator",
+            "actor": str(actor or "platform-operator")[:100],
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+            "scope_type": "platform",
+            "execution_authority": False,
+        }
+        persisted_trace = cycle.trace.to_dict()
+        persisted_trace["assessment_metadata"] = dict(assessment_metadata)
+        persisted_trace["scope_type"] = "platform"
+        persisted_trace["workspace_id"] = None
+        save_trace = getattr(self.store, "save_decision_trace", None)
+        if not callable(save_trace):
+            raise RuntimeError("cognition_assessment_persistence_unavailable")
+        saved = await save_trace(persisted_trace)
+        if saved is not True:
+            raise RuntimeError("cognition_assessment_persistence_failed")
+
         self.last_cognition_cycle = cycle
         self.last_decision_trace = cycle.trace
         self.decision_traces.append(cycle.trace)
@@ -1202,18 +1220,6 @@ class Director:
             "meta": cycle.meta.to_dict() if cycle.meta else {},
             "assessment_only": True,
         })
-        assessment_metadata = {
-            "trigger": "manual_platform_operator",
-            "actor": str(actor or "platform-operator")[:100],
-            "requested_at": datetime.now(timezone.utc).isoformat(),
-            "scope_type": "platform",
-            "execution_authority": False,
-        }
-        self._persist_cognition(
-            cycle,
-            assessment_metadata=assessment_metadata,
-            persist_pending_records=False,
-        )
         _publish_event("director_cognition_assessment_requested", {
             **assessment_metadata,
             "trace_id": cycle.trace.trace_id,
