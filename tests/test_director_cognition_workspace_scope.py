@@ -470,3 +470,26 @@ async def test_workspace_scope_reads_require_workspace_identity():
         await store.list_memory_records(scope_type="workspace")
     with pytest.raises(ValueError, match="workspace_id is required"):
         await store.list_decision_traces(scope_type="workspace")
+
+
+
+def test_unknown_outcomes_are_unresolved_not_failures_or_rate_denominator():
+    memory = DecisionMemory()
+    loaded = memory.load_records(
+        [
+            _record("known-success", outcome="verified"),
+            _record("known-failure", outcome="failed"),
+            _record("unresolved", outcome="unknown"),
+        ],
+        scope_type="platform",
+    )
+    assert loaded == 3
+
+    match = memory.retrieve(capability="publish_content", sector="content")
+
+    assert match.sample_count == 3
+    assert match.success_count == 1
+    assert match.failure_count == 1
+    assert match.unknown_count == 1
+    assert match.to_dict()["known_outcome_count"] == 2
+    assert match.success_rate == 0.5
