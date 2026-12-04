@@ -2035,11 +2035,17 @@ class Director:
             raise ValueError("strategic_plan_revision_reason_invalid")
         if not isinstance(success_criteria, list) or not 1 <= len(success_criteria) <= 20:
             raise ValueError("strategic_plan_revision_success_criteria_invalid")
-        if any(not isinstance(item, str) or not item.strip() for item in success_criteria):
+        if any(
+            not isinstance(item, str) or not item.strip() or len(item.strip()) > 1500
+            for item in success_criteria
+        ):
             raise ValueError("strategic_plan_revision_success_criteria_invalid")
         if not isinstance(constraints, list) or len(constraints) > 20:
             raise ValueError("strategic_plan_revision_constraints_invalid")
-        if any(not isinstance(item, str) or not item.strip() for item in constraints):
+        if any(
+            not isinstance(item, str) or not item.strip() or len(item.strip()) > 1500
+            for item in constraints
+        ):
             raise ValueError("strategic_plan_revision_constraints_invalid")
 
         current = await self.load_strategic_plan(plan_id)
