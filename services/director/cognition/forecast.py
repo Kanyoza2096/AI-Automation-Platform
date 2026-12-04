@@ -150,6 +150,8 @@ class ForecastModel:
                 continue
             raw_stamp = sample.get("observed_at")
             raw_score = sample.get("health_score")
+            if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
+                continue
             try:
                 stamp = datetime.fromisoformat(
                     str(raw_stamp).replace("Z", "+00:00")
