@@ -450,7 +450,7 @@ def resolve_spec_for_style(
         allow_title=spec.allow_title,
         contract=(
             spec.contract
-            + "\\n\\nBIBLE-TEACHING FACEBOOK FORMAT:\\n"
+            + "\n\nBIBLE-TEACHING FACEBOOK FORMAT:\n"
             "Use the available evidence to explain the passage with enough "
             "depth to be genuinely useful. Prefer 4-8 short paragraphs. "
             "Develop one coherent passage-level teaching point; include "
