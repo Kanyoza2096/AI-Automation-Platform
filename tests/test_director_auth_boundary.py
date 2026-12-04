@@ -1444,9 +1444,13 @@ def test_decision_evaluation_requires_platform_scope(monkeypatch):
 
 
 def test_decision_evaluation_is_available_to_platform_operator(monkeypatch):
-    app = _build_director_app(monkeypatch)
-    director = app.state.director
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    from services.director import Director, create_app
+
+    director = Director(supabase_client=None)
     director.evaluate_decisions = lambda limit=100: {"limit": limit, "scope": "platform"}
+    app = create_app(director)
     response = TestClient(app).get(
         "/evaluation?limit=25",
         headers={"Authorization": "Bearer master-test-token"},
