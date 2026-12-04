@@ -38,7 +38,7 @@ def _ready_forecast(
         health_risk=risk,
         current_health=98.0,
         predicted_health=98.0,
-        health_last_observed_at=observed_at or datetime.now(timezone.utc).isoformat(),
+        health_last_observed_at=(observed_at if observed_at is not None else datetime.now(timezone.utc).isoformat()),
     )
 
 
@@ -180,7 +180,14 @@ def test_adaptive_authority_requires_usable_forecast_evidence(monkeypatch):
     missing_prediction = governor.decide(
         "adaptive",
         calibration,
-        forecast=_ready_forecast(observed_at=""),
+        forecast=SimpleNamespace(
+            health_samples=8,
+            confidence=1.0,
+            health_risk=0.0,
+            current_health=98.0,
+            predicted_health=None,
+            health_last_observed_at=datetime.now(timezone.utc).isoformat(),
+        ),
     )
     stale = governor.decide(
         "adaptive",
