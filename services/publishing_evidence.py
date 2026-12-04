@@ -138,15 +138,22 @@ def build_publishing_evidence_payload(
     verified_engagement = [
         row for row in engagement_rows if row.get("verified") is True
     ]
+    engagement_unavailable = bool(source_errors.get("social_engagement_observations"))
+    history_unavailable = bool(source_errors.get("post_history"))
     engagement_summary = {
-        "row_count": len(engagement_rows),
-        "verified_row_count": len(verified_engagement),
-        "unverified_or_unknown_row_count": len(engagement_rows) - len(verified_engagement),
-        "metrics": {
-            key: sum(int(row.get(key) or 0) for row in verified_engagement)
-            for key in ("likes", "comments", "shares", "impressions", "reach", "clicks")
-        },
-        "latest_measured_at": max(
+        "row_count": None if engagement_unavailable else len(engagement_rows),
+        "verified_row_count": None if engagement_unavailable else len(verified_engagement),
+        "unverified_or_unknown_row_count": (
+            None if engagement_unavailable
+            else len(engagement_rows) - len(verified_engagement)
+        ),
+        "metrics": (
+            None if engagement_unavailable else {
+                key: sum(int(row.get(key) or 0) for row in verified_engagement)
+                for key in ("likes", "comments", "shares", "impressions", "reach", "clicks")
+            }
+        ),
+        "latest_measured_at": None if engagement_unavailable else max(
             (_text(row.get("measured_at")) for row in engagement_rows if row.get("measured_at")),
             default=None,
         ),
@@ -186,16 +193,16 @@ def build_publishing_evidence_payload(
             "automation_jobs": len(job_rows),
             "published_jobs": published_jobs,
             "jobs_with_platform_post_id": jobs_with_post_id,
-            "jobs_without_post_history_match": len(unlinked_jobs),
-            "facebook_post_history_receipts": len(receipts),
-            "confirmed_facebook_receipts": confirmed_receipts,
-            "receipts_linked_to_jobs": matched_receipts,
-            "receipts_without_matching_job": len(receipts) - matched_receipts,
-            "content_social_delivery_rows": len(delivery_rows),
-            "engagement_observation_rows": len(engagement_rows),
-            "verified_engagement_observation_rows": len(verified_engagement),
-            "post_analytics_rows": len(post_rows),
-            "social_campaign_outcome_rows": len(outcome_rows),
+            "jobs_without_post_history_match": None if history_unavailable else len(unlinked_jobs),
+            "facebook_post_history_receipts": None if history_unavailable else len(receipts),
+            "confirmed_facebook_receipts": None if history_unavailable else confirmed_receipts,
+            "receipts_linked_to_jobs": None if history_unavailable else matched_receipts,
+            "receipts_without_matching_job": None if history_unavailable else len(receipts) - matched_receipts,
+            "content_social_delivery_rows": None if source_errors.get("content_social_deliveries") else len(delivery_rows),
+            "engagement_observation_rows": None if engagement_unavailable else len(engagement_rows),
+            "verified_engagement_observation_rows": None if engagement_unavailable else len(verified_engagement),
+            "post_analytics_rows": None if source_errors.get("posts") else len(post_rows),
+            "social_campaign_outcome_rows": None if source_errors.get("social_campaign_outcomes") else len(outcome_rows),
             "job_status_counts": dict(sorted(job_status_counts.items())),
         },
         "receipts": receipts,
