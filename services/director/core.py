@@ -1499,16 +1499,8 @@ class Director:
                 sanitize_error_message(exc),
             )
 
-    def _persist_cognition(
-        self,
-        cycle,
-        *,
-        assessment_metadata: Optional[dict] = None,
-        persist_pending_records: bool = True,
-    ) -> None:
+    def _persist_cognition(self, cycle) -> None:
         payload = cycle.trace.to_dict()
-        if assessment_metadata:
-            payload["assessment_metadata"] = dict(assessment_metadata)
         task_candidates = [
             item for item in cycle.trace.candidates
             if getattr(item, "kind", "") == "task"
@@ -1538,9 +1530,8 @@ class Director:
         # gives a later verified result a durable trace/cycle origin even after
         # process restart; keyed writes ensure a subsequent outcome upsert
         # cannot be overtaken by this initial pending write.
-        if persist_pending_records:
-            for record in self.cognition.last_pending_records:
-                self._persist_memory_record(record)
+        for record in self.cognition.last_pending_records:
+            self._persist_memory_record(record)
 
     @staticmethod
     def _is_process_global_decision_record(raw: dict) -> bool:
