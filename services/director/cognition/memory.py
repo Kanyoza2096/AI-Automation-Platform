@@ -21,7 +21,6 @@ _SUCCESS_WEIGHT = {
 _FAILURE_WEIGHT = {
     "failed": 0.0,
     "ineffective": 0.0,
-    "unknown": 0.0,
 }
 _IGNORED_OUTCOMES = {"pending", "cancelled", "skipped", "blocked", "flagged"}
 
@@ -170,6 +169,7 @@ class MemoryMatch:
     verified_count: int
     success_count: int
     failure_count: int
+    unknown_count: int
     success_rate: Optional[float]
     avg_utility: Optional[float]
     last_outcome: Optional[str]
@@ -182,6 +182,8 @@ class MemoryMatch:
             "verified_count": int(self.verified_count),
             "success_count": int(self.success_count),
             "failure_count": int(self.failure_count),
+            "unknown_count": int(self.unknown_count),
+            "known_outcome_count": int(self.success_count + self.failure_count),
             "success_rate": (
                 round(float(self.success_rate), 6)
                 if self.success_rate is not None else None
@@ -331,14 +333,14 @@ class DecisionMemory:
         if not scored:
             return MemoryMatch(
                 sample_count=0, verified_count=0, success_count=0,
-                failure_count=0, success_rate=None, avg_utility=None,
+                failure_count=0, unknown_count=0, success_rate=None, avg_utility=None,
                 last_outcome=None, similarity=0.0,
             )
 
         scored.sort(key=lambda item: (item[0], item[1].timestamp), reverse=True)
         weighted_success = 0.0
         total_weight = 0.0
-        verified = successes = failures = 0
+        verified = successes = failures = unknowns = 0
         utilities: List[float] = []
         for _, record in scored:
             if record.verified:
@@ -351,6 +353,8 @@ class DecisionMemory:
                 failures += 1
                 weighted_success += _FAILURE_WEIGHT[record.outcome]
                 total_weight += 1.0
+            elif record.outcome == "unknown":
+                unknowns += 1
             if record.utility_score is not None:
                 utilities.append(float(record.utility_score))
 
@@ -360,6 +364,7 @@ class DecisionMemory:
             verified_count=verified,
             success_count=successes,
             failure_count=failures,
+            unknown_count=unknowns,
             success_rate=(weighted_success / total_weight) if total_weight else None,
             avg_utility=(sum(utilities) / len(utilities)) if utilities else None,
             last_outcome=scored[0][1].outcome,
