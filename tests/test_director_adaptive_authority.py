@@ -27,6 +27,16 @@ def _ready_calibration(samples: int = 60) -> CalibrationReport:
     )
 
 
+def _ready_forecast(*, samples: int = 8, confidence: float = 1.0, risk: float = 0.0):
+    return SimpleNamespace(
+        health_samples=samples,
+        confidence=confidence,
+        health_risk=risk,
+        current_health=98.0,
+        predicted_health=98.0,
+    )
+
+
 def _task(task_id: str) -> Task:
     return Task(
         id=task_id,
@@ -57,9 +67,10 @@ def test_adaptive_authority_default_requires_three_ready_cycles():
     governor = AuthorityGovernor()
     calibration = _ready_calibration()
 
-    first = governor.decide("adaptive", calibration)
-    second = governor.decide("adaptive", calibration)
-    third = governor.decide("adaptive", calibration)
+    forecast = _ready_forecast()
+    first = governor.decide("adaptive", calibration, forecast=forecast)
+    second = governor.decide("adaptive", calibration, forecast=forecast)
+    third = governor.decide("adaptive", calibration, forecast=forecast)
 
     assert governor.required_promotion_cycles == 3
     assert first.version == AUTHORITY_VERSION
@@ -87,13 +98,14 @@ def test_adaptive_authority_resets_default_streak_after_failed_readiness():
         readiness="insufficient_data",
     )
 
-    assert governor.decide("adaptive", ready).promotion_streak == 1
-    failed = governor.decide("adaptive", not_ready)
+    forecast = _ready_forecast()
+    assert governor.decide("adaptive", ready, forecast=forecast).promotion_streak == 1
+    failed = governor.decide("adaptive", not_ready, forecast=forecast)
     assert failed.authoritative is False
     assert failed.promotion_streak == 0
     assert failed.demotion_reason == "calibration_insufficient_data"
 
-    restarted = governor.decide("adaptive", ready)
+    restarted = governor.decide("adaptive", ready, forecast=forecast)
     assert restarted.authoritative is False
     assert restarted.promotion_streak == 1
     assert restarted.demotion_reason == "promotion_hysteresis"
@@ -103,8 +115,9 @@ def test_adaptive_authority_requires_consecutive_ready_cycles():
     governor = AuthorityGovernor(required_promotion_cycles=2)
     calibration = _ready_calibration()
 
-    first = governor.decide("adaptive", calibration)
-    second = governor.decide("adaptive", calibration)
+    forecast = _ready_forecast()
+    first = governor.decide("adaptive", calibration, forecast=forecast)
+    second = governor.decide("adaptive", calibration, forecast=forecast)
 
     assert first.authoritative is False
     assert first.demotion_reason == "promotion_hysteresis"
@@ -132,12 +145,40 @@ def test_adaptive_authority_demotes_on_high_forecast_risk():
     decision = governor.decide(
         "adaptive",
         _ready_calibration(),
-        forecast=SimpleNamespace(health_risk=0.95),
+        forecast=_ready_forecast(risk=0.95),
     )
 
     assert decision.authoritative is False
     assert decision.demotion_reason == "forecast_risk_above_ceiling"
 
+
+
+
+
+def test_adaptive_authority_requires_usable_forecast_evidence():
+    governor = AuthorityGovernor(required_promotion_cycles=1)
+    calibration = _ready_calibration()
+
+    missing = governor.decide("adaptive", calibration, forecast=None)
+    empty = governor.decide("adaptive", calibration, forecast=_ready_forecast(samples=0))
+    one_sample = governor.decide("adaptive", calibration, forecast=_ready_forecast(samples=1))
+    zero_confidence = governor.decide(
+        "adaptive", calibration, forecast=_ready_forecast(confidence=0.0)
+    )
+    missing_prediction = governor.decide(
+        "adaptive",
+        calibration,
+        forecast=SimpleNamespace(
+            health_samples=8, confidence=1.0, health_risk=0.0,
+            current_health=98.0, predicted_health=None,
+        ),
+    )
+
+    for decision in (missing, empty, one_sample, zero_confidence, missing_prediction):
+        assert decision.authoritative is False
+        assert decision.demotion_reason == "forecast_not_ready"
+        assert decision.forecast_ready is False
+        assert decision.forecast_risk is None
 
 def test_enforce_mode_is_an_unconditional_operator_ceiling():
     governor = AuthorityGovernor()
