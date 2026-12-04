@@ -467,6 +467,7 @@ class Director:
         self._loop_task: Optional[asyncio.Task] = None
         self._event_task: Optional[asyncio.Task] = None
         self._cognition_persistence_tasks: set[asyncio.Task] = set()
+        self._cognition_memory_persistence_tails: Dict[str, asyncio.Task] = {}
         self._execution_semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_EXECUTIONS)
         self._executing: set = set()
         self._lock = asyncio.Lock()
@@ -1331,7 +1332,7 @@ class Director:
         log.info("Director cognition restore: %s", summary)
         return summary
 
-    def _schedule_cognition_persistence(self, coroutine) -> None:
+    def _schedule_cognition_persistence(self, coroutine, *, ordering_key: Optional[str] = None) -> None:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -1339,16 +1340,46 @@ class Director:
                 coroutine.close()
             log.warning("Director cognition persistence skipped: no running event loop")
             return
-        task = loop.create_task(coroutine)
+
+        if ordering_key:
+            previous = self._cognition_memory_persistence_tails.get(ordering_key)
+
+            async def run_in_order():
+                if previous is not None:
+                    try:
+                        await previous
+                    except Exception as exc:
+                        log.warning(
+                            "Prior Director cognition persistence failed: %s",
+                            sanitize_error_message(exc),
+                        )
+                await coroutine
+
+            task = loop.create_task(run_in_order())
+            self._cognition_memory_persistence_tails[ordering_key] = task
+
+            def finish_ordered(completed):
+                self._cognition_persistence_tasks.discard(completed)
+                if self._cognition_memory_persistence_tails.get(ordering_key) is completed:
+                    self._cognition_memory_persistence_tails.pop(ordering_key, None)
+
+            task.add_done_callback(finish_ordered)
+        else:
+            task = loop.create_task(coroutine)
+            task.add_done_callback(self._cognition_persistence_tasks.discard)
         self._cognition_persistence_tasks.add(task)
-        task.add_done_callback(self._cognition_persistence_tasks.discard)
 
     def _persist_memory_record(self, record) -> None:
         try:
             payload = record.to_dict() if hasattr(record, "to_dict") else dict(record)
         except Exception:
             return
-        self._schedule_cognition_persistence(self._save_memory_record_safe(payload))
+        record_id = str(payload.get("record_id") or "").strip()
+        ordering_key = f"memory:{record_id}" if record_id else None
+        self._schedule_cognition_persistence(
+            self._save_memory_record_safe(payload),
+            ordering_key=ordering_key,
+        )
 
     async def _save_memory_record_safe(self, payload: dict) -> None:
         try:
@@ -1395,6 +1426,12 @@ class Director:
         self._schedule_cognition_persistence(
             self._save_decision_trace_safe(payload)
         )
+        # Persist selected tasks as pending outcome records immediately. This
+        # gives a later verified result a durable trace/cycle origin even after
+        # process restart; keyed writes ensure a subsequent outcome upsert
+        # cannot be overtaken by this initial pending write.
+        for record in self.cognition.last_pending_records:
+            self._persist_memory_record(record)
 
     @staticmethod
     def _is_process_global_decision_record(raw: dict) -> bool:
