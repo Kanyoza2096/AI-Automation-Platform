@@ -110,6 +110,99 @@ async def workflow_history_endpoint(
         return _safe_err(exc, "GET /api/v1/workflow/history")
 
 
+@router.get("/workflow/publishing-evidence")
+async def workflow_publishing_evidence(
+    request: Request,
+    container=Depends(get_container),
+    _auth: bool = Depends(require_auth),
+    limit: int = 100,
+):
+    """Read durable scheduler jobs and Facebook receipts for the signed workspace.
+
+    This endpoint is deliberately observational. It does not pause, resume,
+    trigger, retry, generate or publish content.
+    """
+    try:
+        from services.job_service import JobService
+        from services.publishing_evidence import build_publishing_evidence_payload
+
+        bounded_limit = min(200, max(1, int(limit)))
+        workspace_id = await require_workspace(request)
+        if not workspace_id:
+            raise HTTPException(status_code=403, detail="Authenticated workspace is required")
+
+        job_service = await _async_wrap(container.resolve, JobService)
+        jobs = await job_service.find_by_workspace(workspace_id, limit=bounded_limit)
+        client = job_service._require_client()
+        source_errors: dict[str, str] = {}
+
+        async def read_workspace_rows(
+            table_name: str,
+            columns: str,
+            timestamp_column: str,
+        ) -> list[dict]:
+            try:
+                query = (
+                    client.table(table_name)
+                    .select(columns)
+                    .eq("workspace_id", workspace_id)
+                    .order(timestamp_column, desc=True)
+                    .limit(bounded_limit)
+                )
+                result = await _async_wrap(lambda: query.execute())
+                return [dict(row) for row in (result.data or [])]
+            except Exception as exc:
+                logger.warning(
+                    "Director publishing evidence source unavailable table=%s workspace=%s error=%s",
+                    table_name,
+                    workspace_id,
+                    type(exc).__name__,
+                )
+                source_errors[table_name] = "read_failed"
+                return []
+
+        post_history = await read_workspace_rows(
+            "post_history",
+            "id,brand_id,workspace_id,facebook_post_id,published_at,created_at,decision_id,degraded,media_status,intelligence_mode",
+            "published_at",
+        )
+        deliveries = await read_workspace_rows(
+            "content_social_deliveries",
+            "candidate_id,brand_id,workspace_id,platform,status,decision_id,authority_granted,external_side_effect_executed,execution_id,provider_object_id,action_status,created_at,updated_at",
+            "updated_at",
+        )
+        engagement = await read_workspace_rows(
+            "social_engagement_observations",
+            "observation_id,workspace_id,platform,provider_post_id,likes,comments,shares,impressions,reach,clicks,engagement_rate,measured_at,source,verified",
+            "measured_at",
+        )
+        post_records = await read_workspace_rows(
+            "posts",
+            "id,workspace_id,brand_id,platform,post_id,platform_post_id,published_at,engagement_count,likes,comments,shares,updated_at",
+            "updated_at",
+        )
+        campaign_outcomes = await read_workspace_rows(
+            "social_campaign_outcomes",
+            "outcome_record_id,workspace_id,outcome_state,business_success,attribution_basis,explicit_campaign_attribution,confidence,updated_at",
+            "updated_at",
+        )
+
+        payload = build_publishing_evidence_payload(
+            workspace_id=workspace_id,
+            jobs=jobs,
+            post_history=post_history,
+            deliveries=deliveries,
+            engagement_observations=engagement,
+            post_records=post_records,
+            campaign_outcomes=campaign_outcomes,
+            source_errors=source_errors,
+        )
+        payload["query_limit"] = bounded_limit
+        return _ok(payload)
+    except Exception as exc:
+        return _safe_err(exc, "GET /api/v1/workflow/publishing-evidence")
+
+
 @router.post("/workflow/pause")
 async def workflow_pause(_auth=Depends(require_workspace_operator)):
     """Global scheduler pause is disabled until workspace-scoped pause exists."""

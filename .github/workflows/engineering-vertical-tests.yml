@@ -27,6 +27,9 @@ on:
       - "core/security/deps.py"
       - "tests/test_auth_dependency_direct_call.py"
       - "services/job_service.py"
+      - "services/publishing_evidence.py"
+      - "api/routers/workflows.py"
+      - "tests/test_publishing_evidence.py"
       - "scheduler/brand_scheduler.py"
       - "tests/test_publish_confirmation_contract.py"
       - "services/connectors/facebook_connector.py"
@@ -533,6 +536,7 @@ jobs:
             tests/test_cloudflare_structured_json_mode.py \
             tests/test_article_workflow.py \
             tests/test_publish_confirmation_contract.py \
+            tests/test_publishing_evidence.py \
             tests/test_growthbridge_article_console.py \
             tests/test_auth_dependency_direct_call.py \
             tests/engineering_vertical/test_staging_lifecycle.py \

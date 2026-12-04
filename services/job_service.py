@@ -399,6 +399,42 @@ class JobService:
         except Exception as e:
             raise DatabaseQueryError(message=f"Failed to find jobs for brand: {brand_id}", cause=e)
 
+    async def find_by_workspace(
+        self,
+        workspace_id: str,
+        limit: int = 100,
+    ) -> List[AutomationJob]:
+        """Read recent automation jobs for exactly one authenticated workspace.
+
+        This read model is intentionally workspace-only: callers cannot omit
+        the tenant key or request a platform-wide collection. The limit is
+        bounded to keep Director publishing evidence queries predictable.
+        """
+        scope = str(workspace_id or "").strip()
+        if not scope:
+            raise ValueError("workspace_id is required")
+        bounded_limit = max(1, min(200, int(limit)))
+        client = self._require_client()
+        try:
+            loop = asyncio.get_event_loop()
+            result = await loop.run_in_executor(
+                None,
+                lambda: (
+                    client.table(self._table)
+                    .select("*")
+                    .eq("workspace_id", scope)
+                    .order("created_at", desc=True)
+                    .limit(bounded_limit)
+                    .execute()
+                ),
+            )
+            return [AutomationJob(**row) for row in (result.data or [])]
+        except Exception as exc:
+            raise DatabaseQueryError(
+                message="Failed to read automation jobs for the authenticated workspace",
+                cause=exc,
+            )
+
     async def is_slot_claimed(self, idempotency_key: str) -> bool:
         client = self._require_client()
         try:
