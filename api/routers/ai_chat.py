@@ -1211,20 +1211,22 @@ async def ai_chat(
         run_id = str(context.get("collaboration_id") or "").strip()
         if not run_id or len(run_id) > 64:
             raise HTTPException(status_code=422, detail="A valid collaboration_id is required")
-        result = await _db_call(lambda: db.table("director_collaboration_runs")
-            .select("id,workspace_id,requested_engines,status,consultations,synthesis,evidence_summary,started_at,completed_at")
-            .eq("id", run_id)
-            .eq("workspace_id", workspace_id)
-            .limit(1)
-            .execute())
-        runs = _rows(result)
-        if not runs:
-            raise HTTPException(status_code=404, detail="Collaboration run not found")
-        from services.director.legacy_collaboration_recovery import assess_legacy_collaboration_run
-        assessment = assess_legacy_collaboration_run(runs[0], workspace_id=workspace_id)
+        from services.director.legacy_collaboration_reconciliation import (
+            load_legacy_collaboration_run_assessment,
+        )
+        try:
+            assessment = await load_legacy_collaboration_run_assessment(
+                db,
+                workspace_id=workspace_id,
+                run_id=run_id,
+                db_call=_db_call,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         return _ok({
             "collaboration_id": run_id,
             "recovery_assessment": assessment,
+            "durable_attempt_receipts_considered": True,
             "persistence": "supabase_workspace_scoped",
             "execution_authority": "none",
             "read_only": True,

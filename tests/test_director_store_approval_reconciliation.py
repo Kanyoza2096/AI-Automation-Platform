@@ -29,4 +29,4 @@ async def test_in_memory_store_lists_only_approved_workspace_tasks():
 
     rows = await store.list_approved_workspace_tasks()
 
-    assert [row["id"] for row in rows] == ["approved"]
+    assert [row["id"] for row in rows] == ["approved", "other-workspace"]

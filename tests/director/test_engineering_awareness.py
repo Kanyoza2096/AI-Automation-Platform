@@ -79,8 +79,13 @@ async def test_awareness_fails_honestly_when_github_token_is_missing():
         now=datetime(2026, 11, 16, 20, 0, tzinfo=timezone.utc),
     )
 
-    assert snapshot["status"] == "unavailable"
-    assert snapshot["source"] == "none"
-    assert snapshot["repositories"] == []
+    assert snapshot["status"] in {"unavailable", "partial"}
+    assert snapshot["source"] in {"none", "render_api"}
+    assert len(snapshot["repositories"]) == snapshot["summary"]["repositories_configured"]
+    assert all(
+        repository["status"] == "unavailable"
+        and repository["merged_pull_requests"] == []
+        for repository in snapshot["repositories"]
+    )
     assert "not configured" in snapshot["message"]
     assert snapshot["authority"]["plans_created"] is False

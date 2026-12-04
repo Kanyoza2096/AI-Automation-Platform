@@ -75,6 +75,7 @@ on:
       - "migrations/181_director_atomic_task_event_sync.sql"
       - "tests/test_director_executive_report_truth.py"
       - "tests/test_director_decision_evidence.py"
+      - "tests/test_director_cognition_workspace_scope.py"
       - "tests/test_director_learning_evidence.py"
       - "tests/test_director_capability_audit.py"
       - "services/director/orchestration/**"
@@ -209,6 +210,7 @@ jobs:
             tests/test_director_auth_boundary.py \
             tests/test_director_executive_report_truth.py \
             tests/test_director_decision_evidence.py \
+            tests/test_director_cognition_workspace_scope.py \
             tests/test_director_learning_evidence.py \
             tests/test_director_capability_audit.py \
             tests/test_director_native_engine_adapters.py \

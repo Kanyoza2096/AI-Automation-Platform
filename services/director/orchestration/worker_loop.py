@@ -11,7 +11,7 @@ import json
 import math
 from typing import Any, Mapping, Sequence
 
-from .runtime import MissionOrchestrationRuntime
+from .runtime import MissionOrchestrationRuntime, MissionTaskNotReady
 from .state_machine import MissionTransitionRejected
 
 
@@ -136,6 +136,24 @@ async def _run_wave_locked(
         "timeout_seconds": timeout,
     }
     request_fingerprint = _sha256_json(fingerprint_payload)
+    existing_wave = await runtime.store.find_worker_wave_by_idempotency_key(
+        workspace_id=workspace_id,
+        mission_id=mission_id,
+        idempotency_key=idempotency_prefix,
+    )
+    if existing_wave is None:
+        # Replay must return the stored receipt even if a dependency later regresses.
+        for reservation in reservations:
+            try:
+                await runtime.ensure_task_dependencies_ready(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    task_id=reservation["task_id"],
+                )
+            except MissionTaskNotReady as exc:
+                raise MissionTransitionRejected(
+                    f"worker_wave_dependency_not_ready:{exc}"
+                ) from exc
     admission = await runtime.store.admit_worker_wave(
         workspace_id=workspace_id,
         mission_id=mission_id,
@@ -147,14 +165,35 @@ async def _run_wave_locked(
     wave_id = str(admission["wave_id"])
     if admission.get("replayed"):
         # A retry of the HTTP request must never redispatch an existing wave.
+        persisted = await runtime.store.get_worker_wave(
+            workspace_id=workspace_id, mission_id=mission_id, wave_id=wave_id,
+        )
+        persisted_summary = (persisted or {}).get("result_summary")
+        persisted_summary = (
+            persisted_summary if isinstance(persisted_summary, Mapping) else {}
+        )
+        stored_results = persisted_summary.get("results")
+        results = (
+            [dict(item) for item in stored_results[:MAX_AGENTS_PER_RUN] if isinstance(item, Mapping)]
+            if isinstance(stored_results, list)
+            else []
+        )
+        stored_version = persisted_summary.get("mission_version")
+        mission_version = (
+            stored_version
+            if isinstance(stored_version, int)
+            and not isinstance(stored_version, bool)
+            and stored_version >= 0
+            else snapshot.version
+        )
         return {
             "mission_id": mission_id,
             "workspace_id": workspace_id,
             "wave_id": wave_id,
-            "status": admission.get("status", "unknown"),
-            "results": [],
+            "status": str((persisted or {}).get("status") or admission.get("status") or "unknown"),
+            "results": results,
             "replayed": True,
-            "mission_version": snapshot.version,
+            "mission_version": mission_version,
             "authority": "advisory_only",
             "external_actions_permitted": False,
             "task_approval_or_verification_performed": False,

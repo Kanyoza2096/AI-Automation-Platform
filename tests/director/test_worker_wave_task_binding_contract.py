@@ -41,7 +41,13 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
             and isinstance(node.func, ast.Attribute)
             and node.func.attr == "get_workspace_task"
         ]
-        self.assertEqual(len(canonical_reads), 1)
+        scoped_helpers = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_get_workspace_mission_task"
+        ]
+        self.assertEqual(len(canonical_reads) + len(scoped_helpers), 1)
         self.assertFalse(any(
             isinstance(node, ast.Attribute)
             and isinstance(node.value, ast.Name)

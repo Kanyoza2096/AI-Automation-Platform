@@ -322,6 +322,8 @@ class Task:
     # Advisory ranking inputs. They never grant execution authority.
     impact_score: float = 50.0
     mission_priority: float = 50.0
+    # Goal provenance for decision memory and goal-alignment utility.
+    goal_ids: List[str] = field(default_factory=list)
     # Timestamp of the observation that justified this task; enables evidence-aware recurrence deduplication.
     evidence_observed_at: Optional[datetime] = None
     condition_fingerprint: Optional[str] = None
@@ -356,6 +358,9 @@ class Decision:
     justification: str = ""
     action_taken: Dict[str, Any] = field(default_factory=dict)
     confidence_basis: Dict[str, Any] = field(default_factory=dict)
+    # Explicit ownership for durable decision audit records.
+    record_scope: str = "legacy_unclassified"
+    workspace_id: Optional[str] = None
 
 
 @dataclass
@@ -366,6 +371,15 @@ class Goal:
     sector: Sector
     priority: int = 50
     enabled: bool = True
+    # Optional measurable goal contract. A goal without a metric contract is
+    # descriptive only and cannot create a task.
+    metric_source: Optional[str] = None
+    metric_path: Optional[str] = None
+    target_value: Optional[float] = None
+    # "min" means current must be >= target; "max" means current must be <= target.
+    direction: str = "min"
+    capability: Optional[str] = None
+    params: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

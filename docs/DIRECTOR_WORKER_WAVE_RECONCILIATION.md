@@ -29,6 +29,10 @@ The request requires the trusted signed workspace operator, a reason, idempotenc
 
 The separate feature flag `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` defaults off. Read-only observability has its own flag. No route automatically reconciles a wave in the background.
 
+## Bounded stale-wave batch reconciliation
+
+`POST /missions/{mission_id}/orchestration/worker-waves/reconcile-stale` lets an operator submit one audited request for up to 25 expired waves in the mission. It first reads the existing read-only stale-wave assessment, then calls the same audited per-wave runtime operation for each candidate with a derived idempotency key. Each wave keeps its own fingerprint and journal event; a failure on one wave does not skip the rest. Unknown outcomes remain held, unexpired leases are skipped, and the response separates `closed`, `held`, `skipped`, and `failed` counts. The route never invokes an adapter, retries work, or grants execution authority.
+
 ## Safety and release gates
 
 Neither the read-only assessment nor the audited operator operation invokes an adapter, restarts a worker, retries work, cancels an in-flight provider, publishes content, approves or verifies a canonical task, or grants Action Kernel/KCPG authority. Possible adapter invocations remain held until an authoritative reconciliation path or further explicit operator review establishes what happened.

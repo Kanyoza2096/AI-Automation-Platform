@@ -93,10 +93,29 @@ def test_verified_learning_requires_both_durable_and_outcome_verification():
         "capability": "review_content_quality",
         "sector": "self_improvement",
         "outcome": "success",
+        "record_scope": "platform",
         "context": {"status": "verified"},
     }
 
     assert Director._is_replayable_learning_signal(verified) is True
+
+
+def test_workspace_or_unclassified_learning_cannot_replay_into_shared_loop():
+    from services.director.core import Director
+
+    base = {
+        "id": "learn-tenant",
+        "task_id": "tenant-task",
+        "capability": "review_content_quality",
+        "sector": "self_improvement",
+        "outcome": "success",
+        "context": {"status": "verified"},
+    }
+    workspace = {**base, "record_scope": "workspace"}
+    legacy = dict(base)
+
+    assert Director._is_replayable_learning_signal(workspace) is False
+    assert Director._is_replayable_learning_signal(legacy) is False
 
 
 def test_learning_without_task_identity_cannot_restore_idempotency():
@@ -214,4 +233,4 @@ async def test_save_observation_updates_existing_numeric_database_id():
     update_calls = [values for operation, values in client.calls if operation == "update"]
     assert len(update_calls) == 1
     assert update_calls[0]["id"] == 42
-    assert "id" not in update_calls[0]
+    assert "id" not in update_calls[0]["payload"]

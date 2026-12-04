@@ -314,7 +314,7 @@ def test_unknown_engine_capability_is_reported_as_advisory_candidate_not_registe
     director.observations["campaign_engine"] = Observation(
         source="campaign_engine",
         sector=Sector.CONTENT,
-        status=Health.HEALTHY,
+        status=Health.NOMINAL,
         metrics={
             "director_signal_contract": "metrics.director_signals/v1",
             "director_signals": [signal],
@@ -342,7 +342,7 @@ def test_unknown_engine_capability_candidate_requires_declared_signal_contract()
     director.observations["uncontracted_engine"] = Observation(
         source="uncontracted_engine",
         sector=Sector.CONTENT,
-        status=Health.HEALTHY,
+        status=Health.NOMINAL,
         metrics={"director_signals": [{
             "capability": "invented_action",
             "description": "Uncontracted suggestion",
@@ -386,8 +386,8 @@ def test_capability_parameter_contract_rejects_unknown_and_invalid_inputs():
 def test_catalog_marks_capabilities_without_closed_parameter_contract_not_stageable():
     director = Director(supabase_client=None)
     catalog = director.capability_catalog()
-    assert catalog["run_health_scan"]["parameter_contract_bound"] is False
-    assert catalog["run_health_scan"]["mission_staging_ready"] is False
+    assert catalog["update_brand_posting_schedule"]["parameter_contract_bound"] is False
+    assert catalog["update_brand_posting_schedule"]["mission_staging_ready"] is False
 
 
 def test_only_bounded_diagnostic_capabilities_receive_closed_mission_contracts():

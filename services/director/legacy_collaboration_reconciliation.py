@@ -17,6 +17,87 @@ class LegacyCollaborationReconciliationConflict(RuntimeError):
     """The run changed concurrently or no longer matches the safe-finalize gate."""
 
 
+_RUN_COLUMNS = (
+    "id,workspace_id,requested_engines,status,consultations,synthesis,"
+    "synthesis_provider,synthesis_model,evidence_summary,started_at,completed_at"
+)
+_RECEIPT_COLUMNS = (
+    "attempt_id,workspace_id,run_id,state,result_payload,"
+    "result_fingerprint,provider_request_id"
+)
+
+
+def _run_query(db: Any, *, workspace_id: str, run_id: str):
+    return (
+        db.table("director_collaboration_runs")
+        .select(_RUN_COLUMNS)
+        .eq("id", run_id)
+        .eq("workspace_id", workspace_id)
+        .limit(1)
+    )
+
+
+def _receipts_query(db: Any, *, workspace_id: str, run_id: str):
+    return (
+        db.table("director_collaboration_attempt_receipts")
+        .select(_RECEIPT_COLUMNS)
+        .eq("run_id", run_id)
+        .eq("workspace_id", workspace_id)
+        .order("started_at")
+    )
+
+
+async def _read_run(
+    db: Any,
+    *,
+    workspace_id: str,
+    run_id: str,
+    db_call: Callable[[Callable[[], Any]], Awaitable[Any]],
+) -> dict[str, Any] | None:
+    result = await db_call(lambda: _run_query(
+        db, workspace_id=workspace_id, run_id=run_id
+    ).execute())
+    rows = list(getattr(result, "data", None) or [])
+    return rows[0] if rows else None
+
+
+async def _read_attempt_receipts(
+    db: Any,
+    *,
+    workspace_id: str,
+    run_id: str,
+    db_call: Callable[[Callable[[], Any]], Awaitable[Any]],
+) -> list[dict[str, Any]]:
+    result = await db_call(lambda: _receipts_query(
+        db, workspace_id=workspace_id, run_id=run_id
+    ).execute())
+    return list(getattr(result, "data", None) or [])
+
+
+async def load_legacy_collaboration_run_assessment(
+    db: Any,
+    *,
+    workspace_id: str,
+    run_id: str,
+    db_call: Callable[[Callable[[], Any]], Awaitable[Any]],
+) -> dict[str, Any]:
+    """Assess one workspace-scoped run with its durable attempt receipts."""
+    if not str(workspace_id or "").strip() or not str(run_id or "").strip():
+        raise ValueError("collaboration_run_scope_required")
+
+    run = await _read_run(
+        db, workspace_id=workspace_id, run_id=run_id, db_call=db_call,
+    )
+    if run is None:
+        raise LookupError("Director collaboration run not found in this workspace")
+    attempt_receipts = await _read_attempt_receipts(
+        db, workspace_id=workspace_id, run_id=run_id, db_call=db_call,
+    )
+    return assess_legacy_collaboration_run(
+        run, workspace_id=workspace_id, attempt_receipts=attempt_receipts
+    )
+
+
 async def reconcile_legacy_collaboration_run(
     db: Any,
     *,
@@ -30,30 +111,14 @@ async def reconcile_legacy_collaboration_run(
     The conditional status update plus terminal-row immutability makes repeated
     requests idempotent. A concurrent winner is re-read and returned as such.
     """
-    def _read():
-        return db.table("director_collaboration_runs").select(
-            "id,workspace_id,requested_engines,status,consultations,synthesis,"
-            "synthesis_provider,synthesis_model,evidence_summary,started_at,completed_at"
-        ).eq("id", run_id).eq("workspace_id", workspace_id).limit(1).execute()
-
-    result = await db_call(_read)
-    rows = list(getattr(result, "data", None) or [])
-    if not rows:
+    run = await _read_run(
+        db, workspace_id=workspace_id, run_id=run_id, db_call=db_call,
+    )
+    if run is None:
         raise LookupError("Director collaboration run not found in this workspace")
-
-    def _read_attempt_receipts():
-        return (
-            db.table("director_collaboration_attempt_receipts")
-            .select("attempt_id,workspace_id,run_id,state,result_payload,result_fingerprint,provider_request_id")
-            .eq("run_id", run_id)
-            .eq("workspace_id", workspace_id)
-            .order("started_at")
-            .execute()
-        )
-
-    attempts_result = await db_call(_read_attempt_receipts)
-    attempt_receipts = list(getattr(attempts_result, "data", None) or [])
-    run = rows[0]
+    attempt_receipts = await _read_attempt_receipts(
+        db, workspace_id=workspace_id, run_id=run_id, db_call=db_call,
+    )
     assessment = assess_legacy_collaboration_run(
         run, workspace_id=workspace_id, attempt_receipts=attempt_receipts
     )
@@ -164,12 +229,13 @@ async def reconcile_legacy_collaboration_run(
 
     # A concurrent request may have finalized the same row. Re-read under the
     # same workspace predicate and accept only an authoritative terminal row.
-    current_result = await db_call(_read)
-    current_rows = list(getattr(current_result, "data", None) or [])
-    if current_rows:
-        current = current_rows[0]
-        current_attempts_result = await db_call(_read_attempt_receipts)
-        current_attempt_receipts = list(getattr(current_attempts_result, "data", None) or [])
+    current = await _read_run(
+        db, workspace_id=workspace_id, run_id=run_id, db_call=db_call,
+    )
+    if current is not None:
+        current_attempt_receipts = await _read_attempt_receipts(
+            db, workspace_id=workspace_id, run_id=run_id, db_call=db_call,
+        )
         current_assessment = assess_legacy_collaboration_run(
             current, workspace_id=workspace_id,
             attempt_receipts=current_attempt_receipts,

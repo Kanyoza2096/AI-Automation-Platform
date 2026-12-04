@@ -59,6 +59,45 @@ def _result(recovery="outcome_unknown"):
     }
 
 
+class FakeBatchRuntime:
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    async def reconcile_stale_worker_waves(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.result
+
+
+def _batch_result():
+    return {
+        "mission_id": "mission-a",
+        "workspace_id": "workspace-a",
+        "scanned": 2,
+        "attempted": 2,
+        "closed": 1,
+        "held": 1,
+        "failed": 0,
+        "waves": [
+            {
+                "wave_id": "wave-closed",
+                "status": "failed",
+                "recovery": "not_dispatched_closed",
+                "event_id": "event-closed",
+                "operator_review_required": False,
+            },
+            {
+                "wave_id": "wave-held",
+                "status": "needs_reconciliation",
+                "recovery": "outcome_unknown",
+                "event_id": "event-held",
+                "operator_review_required": True,
+            },
+        ],
+    }
+
+
+
 def _request(client):
     return client.post(
         "/missions/mission-a/orchestration/worker-waves/wave-a/reconcile",
@@ -133,3 +172,63 @@ def test_worker_wave_reconciliation_records_safe_close_without_retry(monkeypatch
     assert payload["recovery"] == "not_dispatched_closed"
     assert payload["operator_review_required"] is False
     assert payload["automatic_retry_permitted"] is False
+
+
+def _batch_request(client, *, max_waves=5):
+    return client.post(
+        "/missions/mission-a/orchestration/worker-waves/reconcile-stale",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "reason": "Review all expired waves and hold uncertain outcomes.",
+            "idempotency_key": "operator-batch-review-123",
+            "correlation_id": "corr-batch-review-123",
+            "max_waves": max_waves,
+        },
+    )
+
+
+def test_stale_worker_wave_batch_is_operator_scoped_and_audited(monkeypatch):
+    runtime = FakeBatchRuntime(_batch_result())
+    response = _batch_request(_app(monkeypatch, runtime))
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["scanned"] == 2
+    assert payload["closed"] == 1
+    assert payload["held"] == 1
+    assert payload["operator_review_required"] is True
+    assert payload["automatic_retry_permitted"] is False
+    assert payload["execution_authority_changed"] is False
+    assert runtime.calls == [{
+        "mission_id": "mission-a",
+        "workspace_id": "workspace-a",
+        "operator_id": "trusted-operator",
+        "reason": "Review all expired waves and hold uncertain outcomes.",
+        "idempotency_key": "operator-batch-review-123",
+        "correlation_id": "corr-batch-review-123",
+        "max_waves": 5,
+    }]
+
+
+def test_stale_worker_wave_batch_rejects_viewer_and_does_not_call_runtime(monkeypatch):
+    runtime = FakeBatchRuntime(_batch_result())
+    response = _batch_request(_app(monkeypatch, runtime, role="viewer"))
+
+    assert response.status_code == 403
+    assert runtime.calls == []
+
+
+def test_stale_worker_wave_batch_feature_flag_defaults_closed(monkeypatch):
+    runtime = FakeBatchRuntime(_batch_result())
+    response = _batch_request(_app(monkeypatch, runtime, enabled="0"))
+
+    assert response.status_code == 404
+    assert runtime.calls == []
+
+
+def test_stale_worker_wave_batch_rejects_excessive_limit(monkeypatch):
+    runtime = FakeBatchRuntime(_batch_result())
+    response = _batch_request(_app(monkeypatch, runtime), max_waves=26)
+
+    assert response.status_code == 422
+    assert runtime.calls == []

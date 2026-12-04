@@ -125,6 +125,7 @@ async def test_decision_audit_is_restored_from_store_after_director_restart():
         justification="Fresh event monitor observation",
         action_taken={"task_id": "task-persisted-1", "stage": "planning"},
         confidence_basis={"calibration": "not_evidence_calibrated"},
+        record_scope="platform",
     )
     await original.store.save_decision(decision)
 
@@ -142,7 +143,7 @@ async def test_decision_audit_is_restored_from_store_after_director_restart():
 
 
 @pytest.mark.asyncio
-async def test_legacy_decision_records_restore_with_safe_defaults():
+async def test_legacy_decision_records_without_scope_are_not_restored_globally():
     director = Director(supabase_client=None)
     director.store.decisions.append({
         "id": "decision-legacy-1",
@@ -159,9 +160,5 @@ async def test_legacy_decision_records_restore_with_safe_defaults():
 
     summary = await director._restore_decisions()
 
-    assert summary == {"restored": 1, "errors": 0}
-    restored = director.decisions[-1]
-    assert restored.id == "decision-legacy-1"
-    assert restored.evidence_state == "unknown"
-    assert restored.evidence_sources == []
-    assert restored.assumptions == []
+    assert summary == {"restored": 0, "errors": 0}
+    assert len(director.decisions) == 0
