@@ -611,6 +611,7 @@ def test_legacy_website_event_decision_is_excluded_from_global_restore():
     assert Director._is_process_global_decision_record(legacy) is False
     assert Director._is_process_global_decision_record({
         "id": "normal-global-decision",
+        "record_scope": "platform",
         "observed_state": [{"source": "health_monitor"}],
     }) is True
 
