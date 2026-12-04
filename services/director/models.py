@@ -232,6 +232,24 @@ class Briefing(str, Enum):
     WEEKLY = "weekly"
 
 
+class ExecutionGovernanceMode(str, Enum):
+    """Declared execution boundary for a Director capability.
+
+    ``read_only`` and ``action_kernel`` may execute through the task handler.
+    ``proposal_action_kernel`` requires an approved proposal and a governed
+    handoff. ``legacy_direct`` is an explicit, audited migration state and must
+    not be used for new capabilities. ``blocked`` and ``unclassified`` fail
+    closed.
+    """
+
+    READ_ONLY = "read_only"
+    ACTION_KERNEL = "action_kernel"
+    PROPOSAL_ACTION_KERNEL = "proposal_action_kernel"
+    LEGACY_DIRECT = "legacy_direct"
+    BLOCKED = "blocked"
+    UNCLASSIFIED = "unclassified"
+
+
 class ProposalStatus(str, Enum):
     PENDING = "pending"
     APPROVED = "approved"
@@ -264,6 +282,9 @@ class Capability:
     parameter_schema: Optional[Dict[str, Any]] = None
     # Explicit admission policy; only read-only review operations are enabled initially.
     mission_staging_mode: str = "disabled"
+    # Declared governance boundary. New capabilities must set this explicitly;
+    # the default fails closed rather than silently using the legacy handler.
+    governance_mode: ExecutionGovernanceMode = ExecutionGovernanceMode.UNCLASSIFIED
 
 
 @dataclass

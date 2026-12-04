@@ -52,6 +52,7 @@ from .models import (
     Capability,
     Decision,
     DirectorSignal,
+    ExecutionGovernanceMode,
     Goal,
     Health,
     LearningSignal,
@@ -87,6 +88,7 @@ from .proposals import (
 )
 from .planning import build_strategic_plan
 from .plan_verifier import verify_strategic_plan as verify_plan_contract
+from .governance import GovernedExecutionRouter
 from .cognition import (
     COGNITION_MODES,
     DecisionEvaluator,
@@ -487,6 +489,7 @@ class Director:
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
+        self.execution_router = GovernedExecutionRouter()
         log.info("Director storage: %s", "Supabase" if supabase_client else "In-Memory")
 
         self.interval = max(10, interval)
@@ -3152,6 +3155,20 @@ class Director:
             return await result
         return result
 
+    def _audit_receipt_expectation(
+        self, *, task: Task, governance: Any, result: Any,
+    ) -> None:
+        if not getattr(governance, "receipt_expected", False):
+            return
+        if self.execution_router.canonical_receipt(result) is not None:
+            return
+        _publish_event("action_kernel_receipt_missing", {
+            "task_id": task.id,
+            "capability": task.capability,
+            "proposal_id": task.proposal_id,
+            "governance_mode": getattr(governance, "mode", "unknown"),
+        })
+
     def set_authority_fence(self, fence: Any) -> None:
         self._authority_fence = fence
         log.info("Director legacy authority fence installed")
@@ -3174,6 +3191,20 @@ class Director:
                 "error": "proposal_governed_handoff_required",
                 "capability": cap_name,
             }
+        governance = self.execution_router.preflight(cap)
+        if not governance.allowed:
+            return {
+                "ok": False,
+                "status": "governance_required",
+                "error": governance.reason,
+                "capability": cap_name,
+                "governance": governance.to_dict(),
+            }
+        if governance.audit_required:
+            _publish_event("legacy_direct_execution", {
+                "capability": cap_name,
+                "governance": governance.to_dict(),
+            })
         if self.policy.requires_approval(cap):
             return {
                 "ok": False,
@@ -3195,6 +3226,14 @@ class Director:
             }
         try:
             result = await self._invoke_capability_handler(handler, params)
+            if (
+                governance.receipt_expected
+                and self.execution_router.canonical_receipt(result) is None
+            ):
+                _publish_event("action_kernel_receipt_missing", {
+                    "capability": cap_name,
+                    "governance_mode": governance.mode,
+                })
             ok = self._handler_result_ok(result)
             out = {"ok": ok, "capability": cap_name, "result": result}
             if not ok and isinstance(result, dict):
@@ -3258,6 +3297,33 @@ class Director:
                 })
                 return task
 
+            governance = self.execution_router.preflight(
+                cap, proposal=proposal, proposal_id=task.proposal_id,
+            )
+            if not governance.allowed:
+                task.status = Status.APPROVAL
+                task.error = f"execution_governance_denied:{governance.reason}"
+                task.result = {
+                    "status": "deferred",
+                    "reason": governance.reason,
+                    "governance": governance.to_dict(),
+                }
+                await self.store.save_task(task)
+                _publish_event("execution_governance_denied", {
+                    "proposal_id": task.proposal_id,
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    **governance.to_dict(),
+                })
+                return task
+            if governance.audit_required:
+                _publish_event("legacy_direct_execution", {
+                    "proposal_id": task.proposal_id,
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance": governance.to_dict(),
+                })
+
             async with self._lock:
                 if task_id in self._executing:
                     return task
@@ -3274,6 +3340,9 @@ class Director:
                 result = governed_handoff(task=task, proposal=proposal, actor=task.approved_by or "")
                 if inspect.isawaitable(result):
                     result = await result
+                self._audit_receipt_expectation(
+                    task=task, governance=governance, result=result,
+                )
                 task.result = safe(result if result is not None else {"status": "unknown"})
                 has_canonical_receipt = (
                     isinstance(result, dict)
@@ -3333,7 +3402,36 @@ class Director:
                 _publish_event("legacy_action_fenced", task.result)
                 return task
 
-            cap = self.capabilities[task.capability]
+            cap = self.capabilities.get(task.capability)
+            if cap is None:
+                task.status = Status.FAILED
+                task.error = "unknown_capability"
+                task.result = {"status": "failed", "reason": "unknown_capability"}
+                await self.store.save_task(task)
+                return task
+
+            governance = self.execution_router.preflight(cap)
+            if not governance.allowed:
+                task.status = Status.APPROVAL
+                task.error = f"execution_governance_denied:{governance.reason}"
+                task.result = {
+                    "status": "deferred",
+                    "reason": governance.reason,
+                    "governance": governance.to_dict(),
+                }
+                await self.store.save_task(task)
+                _publish_event("execution_governance_denied", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    **governance.to_dict(),
+                })
+                return task
+            if governance.audit_required:
+                _publish_event("legacy_direct_execution", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance": governance.to_dict(),
+                })
 
             if not cap.enabled:
                 task.status = Status.SKIPPED
@@ -3362,6 +3460,9 @@ class Director:
             pre_state = self._snapshot_observations() if needs_verification else {}
 
             result = await self._invoke_capability_handler(cap.handler, task.params)
+            self._audit_receipt_expectation(
+                task=task, governance=governance, result=result,
+            )
 
             if not self._handler_result_ok(result):
                 err = None
@@ -5300,6 +5401,24 @@ class Director:
             approval_required = self.policy.requires_approval(cap)
             verification_bound = callable(getattr(cap, "outcome_predicate", None))
             verification_window = int(getattr(cap, "verification_window_seconds", 0) or 0)
+            raw_governance_mode = getattr(
+                cap, "governance_mode", ExecutionGovernanceMode.UNCLASSIFIED
+            )
+            governance_mode = (
+                raw_governance_mode.value
+                if isinstance(raw_governance_mode, ExecutionGovernanceMode)
+                else str(raw_governance_mode)
+            )
+            governance_ready = (
+                governance_mode not in {
+                    ExecutionGovernanceMode.BLOCKED.value,
+                    ExecutionGovernanceMode.UNCLASSIFIED.value,
+                }
+                and (
+                    governance_mode != ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value
+                    or governed_bound
+                )
+            )
             issues = []
             if not cap.enabled:
                 issues.append("disabled")
@@ -5309,29 +5428,44 @@ class Director:
                 issues.append("safety_blocked_handler")
             if cap.proposal_capable and not governed_bound:
                 issues.append("governed_handoff_missing")
+            if governance_mode == ExecutionGovernanceMode.UNCLASSIFIED.value:
+                issues.append("execution_governance_unclassified")
+            if governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
+                issues.append("legacy_direct_execution_boundary")
             if verification_window and not verification_bound:
                 issues.append("outcome_verification_missing")
             if cap.risk == Risk.CRITICAL and effective_authority == Authority.AUTO:
                 issues.append("critical_risk_auto_authority")
 
-            if cap.proposal_capable:
+            if governance_mode == ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value:
                 execution_path = "proposal_governed_handoff"
                 execution_boundary = "canonical_action_kernel_receipt_required"
-            elif intentionally_blocked:
+            elif governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value:
+                execution_path = "director_task_handler_action_kernel"
+                execution_boundary = "declared_action_kernel_boundary_receipt_expected"
+            elif governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
+                execution_path = "director_task_handler_legacy"
+                execution_boundary = "explicit_migration_state_audit_required"
+            elif governance_mode == ExecutionGovernanceMode.BLOCKED.value:
                 execution_path = "safety_blocked"
                 execution_boundary = "human_review_and_explicit_safe_handler_required"
-            else:
+            elif governance_mode == ExecutionGovernanceMode.READ_ONLY.value:
                 execution_path = "director_task_handler"
-                execution_boundary = "policy_approval_and_authority_fence"
+                execution_boundary = "read_only_handler_boundary"
+            else:
+                execution_path = "blocked_unclassified"
+                execution_boundary = "explicit_execution_governance_mode_required"
 
             implementation_ready = handler_bound and not intentionally_blocked
             ready = bool(
                 cap.enabled and implementation_ready
+                and governance_ready
                 and (not cap.proposal_capable or governed_bound)
                 and (not verification_window or verification_bound)
                 and not any(issue in issues for issue in (
                     "critical_risk_auto_authority", "production_handler_missing",
                     "safety_blocked_handler", "governed_handoff_missing",
+                    "execution_governance_unclassified", "legacy_direct_execution_boundary",
                     "outcome_verification_missing", "disabled",
                 ))
             )
@@ -5352,6 +5486,7 @@ class Director:
                     "director_policy_approval": bool(approval_required),
                     "proposal_approval": bool(cap.proposal_capable),
                     "authority_fence": "enforced_when_configured",
+                    "execution_governance_mode": governance_mode,
                 },
                 "risk": cap.risk.value,
                 "target_param": cap.target_param,
@@ -5378,6 +5513,15 @@ class Director:
                 "readiness_scope": "static_wiring_and_contracts_only",
                 "implementation_ready": implementation_ready,
                 "governed_handoff_bound": governed_bound,
+                "governance_mode": governance_mode,
+                "governance_ready": bool(governance_ready),
+                "legacy_direct_audit_required": (
+                    governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value
+                ),
+                "canonical_receipt_expected": governance_mode in {
+                    ExecutionGovernanceMode.ACTION_KERNEL.value,
+                    ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value,
+                },
                 "execution_path": execution_path,
                 "execution_boundary": execution_boundary,
                 "has_verification": verification_bound,
@@ -5508,7 +5652,37 @@ class Director:
                 name, sector, name.replace("_", " ").title(),
                 self._blocked, Authority.SUGGEST, Risk.CRITICAL,
                 target_param=None,
+                governance_mode=ExecutionGovernanceMode.BLOCKED,
             )
+
+        governance_modes = {
+            "optimize_content_schedule": ExecutionGovernanceMode.ACTION_KERNEL,
+            "queue_brand_revival": ExecutionGovernanceMode.ACTION_KERNEL,
+            "update_brand_posting_schedule": ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL,
+            "scale_worker_pool": ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL,
+            # Explicit migration state: the handler performs recovery directly
+            # and does not yet return a canonical Action Kernel receipt.
+            "restart_failed_service": ExecutionGovernanceMode.LEGACY_DIRECT,
+            "quarantine_security_issue": ExecutionGovernanceMode.LEGACY_DIRECT,
+            "prepare_security_remediation": ExecutionGovernanceMode.READ_ONLY,
+            "optimize_infrastructure": ExecutionGovernanceMode.READ_ONLY,
+            "generate_client_report": ExecutionGovernanceMode.READ_ONLY,
+            "prepare_client_message": ExecutionGovernanceMode.READ_ONLY,
+            "analyze_growth_opportunity": ExecutionGovernanceMode.READ_ONLY,
+            "run_health_scan": ExecutionGovernanceMode.READ_ONLY,
+            "run_guardian_scan": ExecutionGovernanceMode.READ_ONLY,
+            "run_learning_cycle": ExecutionGovernanceMode.READ_ONLY,
+            "self_diagnostic": ExecutionGovernanceMode.READ_ONLY,
+            "web_search": ExecutionGovernanceMode.READ_ONLY,
+            "web_fetch": ExecutionGovernanceMode.READ_ONLY,
+            "ask_with_tools": ExecutionGovernanceMode.READ_ONLY,
+            "calculate_brand_health": ExecutionGovernanceMode.READ_ONLY,
+            "review_content_quality": ExecutionGovernanceMode.READ_ONLY,
+        }
+        for name, mode in governance_modes.items():
+            capability = self.capabilities.get(name)
+            if capability is not None:
+                capability.governance_mode = mode
 
     def _placeholder(self, name: str) -> Callable:
         def _unbound(p: dict) -> dict:
