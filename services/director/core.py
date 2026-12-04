@@ -1146,7 +1146,7 @@ class Director:
             "calibration": self.cognition.calibrator.evaluate().to_dict(),
         }
 
-    def assess_cognition(self) -> dict:
+    def assess_cognition(self, *, actor: str = "platform-operator") -> dict:
         """Build one platform-scoped cognition trace without creating or dispatching work.
 
         This operator-triggered path deliberately bypasses decide(): it reuses
@@ -1198,12 +1198,27 @@ class Director:
             "meta": cycle.meta.to_dict() if cycle.meta else {},
             "assessment_only": True,
         })
-        self._persist_cognition(cycle)
+        assessment_metadata = {
+            "trigger": "manual_platform_operator",
+            "actor": str(actor or "platform-operator")[:100],
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+            "scope_type": "platform",
+            "execution_authority": False,
+        }
+        self._persist_cognition(cycle, assessment_metadata=assessment_metadata)
+        _publish_event("director_cognition_assessment_requested", {
+            **assessment_metadata,
+            "trace_id": cycle.trace.trace_id,
+            "assessment_only": True,
+            "dispatch_performed": False,
+        })
         self._last_manual_cognition_assessment_monotonic = time.monotonic()
 
         return {
             "assessment_only": True,
             "execution_authority": False,
+            "requested_by": assessment_metadata["actor"],
+            "requested_at": assessment_metadata["requested_at"],
             "task_creation_performed": False,
             "dispatch_performed": False,
             "action_kernel_invoked": False,
@@ -1470,8 +1485,10 @@ class Director:
                 sanitize_error_message(exc),
             )
 
-    def _persist_cognition(self, cycle) -> None:
+    def _persist_cognition(self, cycle, *, assessment_metadata: Optional[dict] = None) -> None:
         payload = cycle.trace.to_dict()
+        if assessment_metadata:
+            payload["assessment_metadata"] = dict(assessment_metadata)
         task_candidates = [
             item for item in cycle.trace.candidates
             if getattr(item, "kind", "") == "task"
