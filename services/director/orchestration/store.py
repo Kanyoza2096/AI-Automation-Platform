@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
+import uuid
 
 from ..utils import safe
 
@@ -86,6 +87,70 @@ class MissionRuntimeStore:
         if isinstance(payload, list) and payload:
             payload = payload[0]
         return payload if isinstance(payload, dict) else None
+
+    async def reserve_engine_capacity(
+        self,
+        *,
+        engine_id: str,
+        scope_type: str,
+        workspace_id: str | None,
+        mission_id: str,
+        task_id: str,
+        attempt_id: str,
+        max_concurrency: int,
+        lease_seconds: int,
+    ) -> dict[str, Any]:
+        """Reserve one shared engine slot using an idempotent lease token."""
+        if scope_type not in {"workspace", "platform"}:
+            raise ValueError("engine_capacity_scope_invalid")
+        if scope_type == "workspace" and not str(workspace_id or "").strip():
+            raise ValueError("engine_capacity_workspace_required")
+        if scope_type == "platform" and workspace_id is not None:
+            raise ValueError("engine_capacity_platform_workspace_must_be_null")
+        if not all(str(value or "").strip() for value in (engine_id, mission_id, task_id, attempt_id)):
+            raise ValueError("engine_capacity_identity_required")
+        if not 1 <= int(max_concurrency) <= 64 or not 1 <= int(lease_seconds) <= 900:
+            raise ValueError("engine_capacity_limits_invalid")
+
+        # The token is stable across the pooled store's bounded transport retry:
+        # the SQL RPC can safely return the already reserved lease after a lost
+        # response without creating a second active slot.
+        lease_token = str(uuid.uuid4())
+        params = {
+            "p_engine_id": engine_id,
+            "p_scope_type": scope_type,
+            "p_workspace_id": workspace_id,
+            "p_mission_id": mission_id,
+            "p_task_id": task_id,
+            "p_attempt_id": attempt_id,
+            "p_max_concurrency": int(max_concurrency),
+            "p_lease_token": lease_token,
+            "p_lease_seconds": int(lease_seconds),
+        }
+        response = await self._execute(
+            "reserve shared Director native-engine capacity",
+            lambda: self._store.supabase.rpc("reserve_director_engine_capacity", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("engine_capacity_reservation_unacknowledged")
+        return payload
+
+    async def release_engine_capacity(
+        self, *, lease_id: str, lease_token: str
+    ) -> bool:
+        """Release exactly the lease identified by its opaque id and token."""
+        if not str(lease_id or "").strip() or not str(lease_token or "").strip():
+            raise ValueError("engine_capacity_release_identity_required")
+        params = {"p_lease_id": lease_id, "p_lease_token": lease_token}
+        response = await self._execute(
+            "release shared Director native-engine capacity",
+            lambda: self._store.supabase.rpc("release_director_engine_capacity", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("engine_capacity_release_unacknowledged")
+        return bool(payload.get("released"))
 
     async def admit_workspace_mission(
         self,
