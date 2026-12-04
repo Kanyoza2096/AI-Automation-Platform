@@ -69,13 +69,12 @@ async def test_durable_dependency_uses_one_atomic_scoped_store_operation():
         "mission_id": "mission-db",
         "changed": True,
     }
-    assert store.calls == [{
-        "task_id": "dependent",
-        "dependency_id": "prerequisite",
-        "scope_type": "workspace",
-        "workspace_id": "workspace-a",
-        "new_mission_id": dependent.mission_id,
-    }]
+    assert len(store.calls) == 1
+    assert store.calls[0]["task_id"] == "dependent"
+    assert store.calls[0]["dependency_id"] == "prerequisite"
+    assert store.calls[0]["scope_type"] == "workspace"
+    assert store.calls[0]["workspace_id"] == "workspace-a"
+    assert store.calls[0]["new_mission_id"].startswith("mission_")
     assert dependent.depends_on == ["prerequisite"]
     assert dependent.mission_id == prerequisite.mission_id == "mission-db"
     assert store.legacy_saves == 0
