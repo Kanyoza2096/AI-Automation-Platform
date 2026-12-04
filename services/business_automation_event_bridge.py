@@ -175,11 +175,14 @@ class BusinessAutomationEventBridge:
     async def _refresh_db_client(self) -> bool:
         """Replace a stale Supabase transport without changing authority semantics."""
         try:
-            from services.supabase import create_fresh_service_client
-            client = await asyncio.to_thread(create_fresh_service_client)
+            # Re-acquire the process-wide pooled singleton. Creating a fresh
+            # httpx pool for every transport failure leaks sockets and can
+            # amplify connection churn during a Supabase incident.
+            from services.supabase import get_service_client_from_settings
+            client = await asyncio.to_thread(get_service_client_from_settings)
             if client is not None and hasattr(self.engine, "set_supabase_client"):
                 self.engine.set_supabase_client(client)
-                logger.info("BusinessAutomation DB: refreshed Supabase transport after connection failure")
+                logger.info("BusinessAutomation DB: re-acquired shared Supabase transport after connection failure")
                 return True
         except Exception as exc:
             logger.warning("BusinessAutomation DB: transport refresh failed: %s", str(exc)[:200])
