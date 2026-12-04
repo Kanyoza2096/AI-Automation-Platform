@@ -2000,6 +2000,7 @@ class Director:
         plan = await asyncio.to_thread(self.plan_objective, objective, planner)
         if plan.get("status") == "unavailable":
             return plan
+        plan["revision_version"] = 0
         saved = await self.store.save_strategic_plan(plan)
         if not saved:
             self.strategic_plans.pop(plan["plan_id"], None)
@@ -2008,8 +2009,8 @@ class Director:
 
     async def revise_strategic_plan(
         self, plan_id: str, *, success_criteria: list[str], constraints: list[str],
-        expected_source_context_fingerprint: str, idempotency_key: str,
-        reason: str, actor: str,
+        expected_source_context_fingerprint: str, expected_revision: int,
+        idempotency_key: str, reason: str, actor: str,
     ) -> dict:
         """Regenerate an unadmitted proposal in place; never stage or execute it."""
         import re
@@ -2020,7 +2021,13 @@ class Director:
         idempotency_key = str(idempotency_key or "").strip()
         reason = str(reason or "").strip()
         actor = str(actor or "platform-operator").strip()[:100]
-        if not plan_id or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        if (
+            not plan_id
+            or not re.fullmatch(r"[0-9a-f]{64}", expected)
+            or not isinstance(expected_revision, int)
+            or isinstance(expected_revision, bool)
+            or expected_revision < 0
+        ):
             raise ValueError("strategic_plan_revision_input_invalid")
         if not 8 <= len(idempotency_key) <= 128:
             raise ValueError("strategic_plan_revision_idempotency_key_invalid")
@@ -2055,7 +2062,10 @@ class Director:
             or current.get("tasks_created") is not False
         ):
             raise ValueError("strategic_plan_not_revisable")
-        if current.get("source_context_fingerprint") != expected:
+        if (
+            current.get("source_context_fingerprint") != expected
+            or int(current.get("revision_version", 0)) != expected_revision
+        ):
             raise ValueError("strategic_plan_revision_conflict")
         if await self.store.has_strategic_plan_admission(plan_id):
             raise ValueError("strategic_plan_already_admitted")
@@ -2083,6 +2093,7 @@ class Director:
         revised["advisory_only"] = True
         revised["execution_started"] = False
         revised["tasks_created"] = False
+        revised["revision_version"] = expected_revision + 1
         revised["revision_history"] = (history + [{
             "idempotency_key": idempotency_key,
             "reason": reason,
@@ -2255,12 +2266,14 @@ class Director:
                 condition_fingerprint=str(plan.get("source_context_fingerprint") or ""),
             )
             tasks.append(task)
+            task_payload = safe(asdict(task))
+            task_payload["strategic_plan_revision_version"] = int(plan.get("revision_version", 0))
             persisted_rows.append({
                 "id": task.id,
                 "workspace_id": workspace_id,
                 "status": task.status.value,
                 "created_at": iso(task.created_at),
-                "payload": safe(asdict(task)),
+                "payload": task_payload,
             })
 
         request_fingerprint = hashlib.sha256(json.dumps({
