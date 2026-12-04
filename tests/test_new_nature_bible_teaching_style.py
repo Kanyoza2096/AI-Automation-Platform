@@ -209,3 +209,259 @@ def test_verified_passage_source_does_not_trigger_missing_source_gate():
 
     assert "BIBLE PASSAGE SOURCE GATE — NO VERIFIED PASSAGE SOURCE WAS RETRIEVED" not in prompt
     assert "PASSAGE SOURCE GATE" not in prompt
+
+
+def _promoted_scripture_entry(
+    *,
+    workspace_id="workspace-new-nature",
+    brand_id="brand-new-nature-test",
+    reference="John 3:1-8",
+    content="Jesus teaches Nicodemus about the necessity of new birth.",
+):
+    import hashlib
+    from services.autonomous_knowledge_evidence_reviewer import (
+        build_source_snapshot_attestation,
+    )
+
+    secret = "test-scripture-snapshot-secret"
+    source_id = "publisher-source:kjv:john-3"
+    source_url = "https://scripture.example.org/kjv/john/3"
+    snapshot_text = f"{reference} — {content}"
+    trust_class = "publisher_primary"
+    attestation = build_source_snapshot_attestation(
+        secret=secret,
+        workspace_id=workspace_id,
+        source_id=source_id,
+        source_url=source_url,
+        trust_class=trust_class,
+        snapshot_text=snapshot_text,
+    )
+    content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    metadata = {
+        **attestation,
+        "source_id": source_id,
+        "source_url": source_url,
+        "source_type": "bible_passage_text",
+        "source_name": "Test Public-Domain Scripture Publisher",
+        "trust_class": trust_class,
+        "verified": True,
+        "scripture_reference": reference,
+        "translation": "KJV",
+        "translation_version": "1769 edition",
+        "rights_status": "public_domain",
+        "rights_basis": "Publisher declares this edition public domain in the stated jurisdiction.",
+        "passage_text_sha256": content_hash,
+        "evidence_content_sha256": content_hash,
+        "evidence_review_case_id": "review-case-123",
+        "evidence_reviewed_by": "human:workspace-admin",
+        "evidence_reviewed_at": "2026-12-04T12:00:00Z",
+    }
+    return SimpleNamespace(
+        id="kb-scripture-john-3",
+        brand_id=brand_id,
+        workspace_id=workspace_id,
+        doc_type="bible_passage_text",
+        content=content,
+        metadata=metadata,
+    ), secret
+
+
+def test_only_promoted_passage_with_signed_snapshot_and_rights_is_eligible():
+    from services.scripture_passage_evidence import is_promoted_scripture_passage
+
+    entry, secret = _promoted_scripture_entry()
+    assert is_promoted_scripture_passage(
+        entry,
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        requested_reference="John 3:1–8",
+        snapshot_secret=secret,
+    )
+
+    assert not is_promoted_scripture_passage(
+        entry,
+        workspace_id="another-workspace",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    )
+    assert not is_promoted_scripture_passage(
+        entry,
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        requested_reference="Romans 8:1-4",
+        snapshot_secret=secret,
+    )
+
+
+def test_verified_flag_alone_cannot_qualify_a_scripture_passage():
+    from services.scripture_passage_evidence import is_promoted_scripture_passage
+
+    entry, _secret = _promoted_scripture_entry()
+    entry.metadata = {
+        "verified": True,
+        "source_type": "bible_passage_text",
+        "scripture_reference": "John 3:1-8",
+        "translation": "KJV",
+        "source_url": "https://scripture.example.org/john-3",
+        "source_id": "client-supplied-id",
+    }
+
+    assert not is_promoted_scripture_passage(
+        entry,
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret="missing-snapshot-secret",
+    )
+
+
+def test_spurgeon_legacy_record_is_classified_as_devotional_commentary_not_scripture():
+    from services.scripture_passage_evidence import (
+        format_legacy_devotional_context,
+        is_legacy_devotional_commentary,
+    )
+
+    entry = SimpleNamespace(
+        id="kb-spurgeon-1",
+        doc_type="scripture_reflection",
+        content="A devotional reflection that discusses Numbers 11:23.",
+        metadata={
+            "source": "spurgeon_morneve",
+            "scripture": "Numbers 11:23",
+            "date": "June 8",
+            "time_of_day": "evening",
+        },
+    )
+
+    assert is_legacy_devotional_commentary(entry)
+    context = format_legacy_devotional_context(entry)
+    assert ";verified=false]" in context
+    assert "source_type=devotional_commentary" in context
+    assert "not the biblical passage text" in context
+    assert ";verified=true]" not in context
+
+
+def test_bible_knowledge_context_uses_promoted_passage_and_keeps_spurgeon_unverified(monkeypatch):
+    import asyncio
+    import services.knowledge_base as knowledge_base
+    from workflows.post_workflow import KnowledgeContextStep
+
+    passage, secret = _promoted_scripture_entry()
+    spurgeon = SimpleNamespace(
+        id="kb-spurgeon-john-3",
+        brand_id="brand-new-nature-test",
+        workspace_id="workspace-new-nature",
+        doc_type="scripture_reflection",
+        content="A historical devotional reflection about new birth.",
+        metadata={
+            "source": "spurgeon_morneve",
+            "scripture": "John 3:1-8",
+            "date": "May 1",
+            "time_of_day": "morning",
+        },
+    )
+    forged = SimpleNamespace(
+        id="kb-forged-passage",
+        brand_id="brand-new-nature-test",
+        workspace_id="workspace-new-nature",
+        doc_type="bible_passage_text",
+        content="A passage supplied without evidence review or signed provenance.",
+        metadata={
+            "source_type": "bible_passage_text",
+            "verified": True,
+            "scripture_reference": "John 3:1-8",
+        },
+    )
+
+    class FakeKnowledgeBase:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def initialize(self):
+            return None
+
+        async def search(self, _topic, top_k=3):
+            return [(passage, 0.99), (spurgeon, 0.91), (forged, 0.89)][:top_k]
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", FakeKnowledgeBase)
+    # Verify with the same test secret used to sign the source fixture.
+    import services.scripture_passage_evidence as scripture_evidence
+    monkeypatch.setenv("KDO_KB_SOURCE_SNAPSHOT_HMAC_SECRET", secret)
+
+    brand = SimpleNamespace(
+        id="brand-new-nature-test",
+        name="New Nature in Christ Community",
+        workspace_id="workspace-new-nature",
+        style_category="bible_teaching",
+    )
+    step = KnowledgeContextStep(brand, knowledge_repo=object())
+
+    async def no_recent_posts():
+        return []
+
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "John 3:1-8 — Jesus teaches Nicodemus about new birth"}
+
+    evidence = asyncio.run(step.async_run(context))
+
+    assert [item["source_id"] for item in evidence] == [
+        "publisher-source:kjv:john-3"
+    ]
+    assert context["knowledge_context"].count(";verified=true]") == 1
+    assert "source_type=bible_passage_text" in context["knowledge_context"]
+    assert "translation=KJV" in context["knowledge_context"]
+    assert "source_type=devotional_commentary" in context["knowledge_context"]
+    assert "not the biblical passage text" in context["knowledge_context"]
+    assert "historical devotional reflection about new birth" in context["knowledge_context"]
+    assert "supplied without evidence review" not in context["knowledge_context"]
+
+
+def test_bible_knowledge_context_with_only_spurgeon_entries_does_not_unlock_exposition(monkeypatch):
+    import asyncio
+    import services.knowledge_base as knowledge_base
+    from workflows.post_workflow import KnowledgeContextStep
+
+    spurgeon = SimpleNamespace(
+        id="kb-spurgeon-john-3",
+        brand_id="brand-new-nature-test",
+        workspace_id="workspace-new-nature",
+        doc_type="scripture_reflection",
+        content="A historical devotional reflection about new birth.",
+        metadata={
+            "source": "spurgeon_morneve",
+            "scripture": "John 3:1-8",
+            "date": "May 1",
+            "time_of_day": "morning",
+        },
+    )
+
+    class CommentaryOnlyKnowledgeBase:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def initialize(self):
+            return None
+
+        async def search(self, _topic, top_k=3):
+            return [(spurgeon, 0.9)]
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", CommentaryOnlyKnowledgeBase)
+    brand = SimpleNamespace(
+        id="brand-new-nature-test",
+        name="New Nature in Christ Community",
+        workspace_id="workspace-new-nature",
+        style_category="bible_teaching",
+    )
+    step = KnowledgeContextStep(brand, knowledge_repo=object())
+
+    async def no_recent_posts():
+        return []
+
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "John 3:1-8 — Jesus teaches Nicodemus about new birth"}
+
+    evidence = asyncio.run(step.async_run(context))
+
+    assert evidence == []
+    assert ";verified=true]" not in context["knowledge_context"]
+    assert ";verified=false]" in context["knowledge_context"]
+    assert "source_type=devotional_commentary" in context["knowledge_context"]
