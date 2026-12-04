@@ -111,6 +111,8 @@ def test_bible_teaching_prompt_preserves_custom_instructions_and_source_limits()
     assert "Unverified or verification-unspecified passages: 1" in prompt
     assert "must not support empirical, numerical, performance" in prompt
     assert "distinguish what the passage explicitly says" in prompt.lower()
+    assert "actual passage text and enough surrounding context" in prompt
+    assert "secondary commentary, not the biblical text" in prompt
 
 
 def test_bible_teaching_uses_more_prose_tokens_without_changing_other_brands():
