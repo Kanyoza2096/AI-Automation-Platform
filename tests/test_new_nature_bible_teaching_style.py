@@ -465,3 +465,167 @@ def test_bible_knowledge_context_with_only_spurgeon_entries_does_not_unlock_expo
     assert ";verified=true]" not in context["knowledge_context"]
     assert ";verified=false]" in context["knowledge_context"]
     assert "source_type=devotional_commentary" in context["knowledge_context"]
+
+
+
+def _scripture_intake_record(**overrides):
+    record = {
+        "scripture_reference": "John 3:1-8",
+        "translation": "King James Version",
+        "translation_version": "1769 edition",
+        "content": "Jesus answered Nicodemus about being born again.",
+        "source_name": "Example Scripture Publisher",
+        "source_id": "publisher:kjv:john:3",
+        "source_url": "https://scripture.example.org/kjv/john/3",
+        "rights_status": "public_domain",
+        "rights_basis": (
+            "Submitter states this edition is public domain in the publisher's "
+            "documented jurisdiction; independent review is still required."
+        ),
+    }
+    record.update(overrides)
+    return record
+
+
+def test_scripture_intake_returns_unpersisted_candidate_with_hard_negative_governance_flags():
+    from services.scripture_passage_intake import prepare_scripture_passage_candidate
+
+    candidate = prepare_scripture_passage_candidate(
+        _scripture_intake_record(),
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+    )
+
+    assert candidate["doc_type"] == "bible_passage_text"
+    assert candidate["workspace_id"] == "workspace-new-nature"
+    assert candidate["brand_id"] == "brand-new-nature-test"
+    assert candidate["metadata"]["intake_status"] == "candidate_only"
+    assert candidate["metadata"]["rights_review_status"] == "not_reviewed"
+    assert candidate["metadata"]["trusted_source_capture_status"] == "not_captured"
+    assert candidate["metadata"]["evidence_review_status"] == "not_submitted"
+    assert candidate["metadata"]["verified"] is False
+    assert candidate["metadata"]["approval_granted"] is False
+    assert candidate["metadata"]["publishing_evidence_authorized"] is False
+    assert candidate["disposition"] == {
+        "persisted": False,
+        "source_fetched": False,
+        "snapshot_signed": False,
+        "review_created": False,
+        "approved": False,
+        "promoted": False,
+        "publishing_authorized": False,
+    }
+    assert "source_snapshot_hmac" not in candidate["metadata"]
+    assert "evidence_review_case_id" not in candidate["metadata"]
+
+
+def test_scripture_intake_rejects_client_supplied_verification_or_gate_fields():
+    import pytest
+    from services.scripture_passage_intake import (
+        ScripturePassageIntakeError,
+        prepare_scripture_passage_candidate,
+    )
+
+    forged = _scripture_intake_record(verified=True)
+    with pytest.raises(ScripturePassageIntakeError, match="governance_field"):
+        prepare_scripture_passage_candidate(
+            forged,
+            workspace_id="workspace-new-nature",
+            brand_id="brand-new-nature-test",
+        )
+
+
+def test_scripture_intake_uses_trusted_tenant_binding_not_record_fields():
+    import pytest
+    from services.scripture_passage_intake import (
+        ScripturePassageIntakeError,
+        prepare_scripture_passage_candidate,
+    )
+
+    with pytest.raises(ScripturePassageIntakeError, match="workspace_binding"):
+        prepare_scripture_passage_candidate(
+            _scripture_intake_record(),
+            workspace_id="platform",
+            brand_id="brand-new-nature-test",
+        )
+
+    candidate = prepare_scripture_passage_candidate(
+        _scripture_intake_record(),
+        workspace_id="trusted-workspace",
+        brand_id="trusted-brand",
+    )
+    assert candidate["workspace_id"] == "trusted-workspace"
+    assert candidate["brand_id"] == "trusted-brand"
+
+
+def test_scripture_intake_fails_closed_on_invalid_reference_url_and_rights_claim():
+    import pytest
+    from services.scripture_passage_intake import (
+        ScripturePassageIntakeError,
+        prepare_scripture_passage_candidate,
+    )
+
+    invalid_records = [
+        _scripture_intake_record(scripture_reference="John"),
+        _scripture_intake_record(source_url="http://scripture.example.org/john/3"),
+        _scripture_intake_record(source_url="https://user:pass@example.org/john/3"),
+        _scripture_intake_record(rights_status="unknown"),
+        _scripture_intake_record(rights_basis="public domain"),
+    ]
+    for record in invalid_records:
+        with pytest.raises(ScripturePassageIntakeError):
+            prepare_scripture_passage_candidate(
+                record,
+                workspace_id="workspace-new-nature",
+                brand_id="brand-new-nature-test",
+            )
+
+
+def test_scripture_intake_candidates_are_deterministic_but_content_sensitive():
+    from services.scripture_passage_intake import prepare_scripture_passage_candidate
+
+    first = prepare_scripture_passage_candidate(
+        _scripture_intake_record(),
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+    )
+    same = prepare_scripture_passage_candidate(
+        _scripture_intake_record(),
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+    )
+    changed = prepare_scripture_passage_candidate(
+        _scripture_intake_record(content="A different submitted passage text."),
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+    )
+
+    assert first["candidate_id"] == same["candidate_id"]
+    assert first["candidate_id"] != changed["candidate_id"]
+
+
+def test_scripture_intake_candidate_cannot_qualify_for_verified_passage_retrieval():
+    from types import SimpleNamespace
+    from services.scripture_passage_evidence import is_promoted_scripture_passage
+    from services.scripture_passage_intake import prepare_scripture_passage_candidate
+
+    candidate = prepare_scripture_passage_candidate(
+        _scripture_intake_record(),
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+    )
+    entry = SimpleNamespace(
+        id=candidate["candidate_id"],
+        workspace_id=candidate["workspace_id"],
+        brand_id=candidate["brand_id"],
+        doc_type=candidate["doc_type"],
+        content=candidate["content"],
+        metadata=candidate["metadata"],
+    )
+
+    assert not is_promoted_scripture_passage(
+        entry,
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret="unused-secret",
+    )
