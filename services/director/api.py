@@ -1820,7 +1820,7 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         _require_platform_scope(request)
         try:
-            return director.assess_cognition(
+            return await director.assess_cognition(
                 actor=_trusted_actor(request, fallback="platform-operator"),
             )
         except RuntimeError as exc:
