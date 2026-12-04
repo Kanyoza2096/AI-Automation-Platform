@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
@@ -314,7 +315,7 @@ class AdapterRegistry:
         if not callable(reconcile):
             return unknown
         lease_attempt_id = "reconcile:" + hashlib.sha256(
-            f"{reference.engine_id}|{reference.attempt_id}".encode("utf-8")
+            f"{reference.engine_id}|{reference.attempt_id}|{uuid.uuid4().hex}".encode("utf-8")
         ).hexdigest()[:48]
         try:
             async with self._semaphores[reference.engine_id]:
@@ -376,17 +377,19 @@ class AdapterRegistry:
             float(context.timeout_seconds) if context.timeout_seconds is not None else float(adapter.timeout_seconds),
         )
         semaphore = self._semaphores[engine_id]
-        async with semaphore:
-            lease = capacity_lease
-            if lease is None:
-                lease = await self.reserve_capacity(engine_id, context)
-            try:
+        lease = capacity_lease
+        try:
+            async with semaphore:
+                if lease is None:
+                    lease = await self.reserve_capacity(engine_id, context)
                 try:
                     result = await asyncio.wait_for(adapter.invoke(context), timeout=timeout)
                 except asyncio.TimeoutError as exc:
                     raise AdapterInvocationTimeout(f"native_engine_timeout:{engine_id}:{context.task_id}") from exc
-            finally:
-                await self.release_capacity(lease)
+        finally:
+            # Also release a pre-reserved lease if this coroutine is cancelled
+            # while waiting for the process-local semaphore.
+            await self.release_capacity(lease)
 
         if not isinstance(result, EngineContribution):
             raise TypeError("native_adapter_must_return_engine_contribution")
