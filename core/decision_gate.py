@@ -243,6 +243,40 @@ class DecisionGate:
                     return None
         return None
 
+    def require_for_action(
+        self,
+        decision_id: Optional[str],
+        *,
+        action_name: str,
+        workspace_id: str,
+    ) -> Decision:
+        """Require an existing, approved, action- and workspace-bound decision.
+
+        Unlike the legacy publish compatibility path, this method is always
+        strict. It never treats an unknown decision as a legacy approval.
+        """
+        decision_key = str(decision_id or "").strip()
+        requested_action = str(action_name or "").strip()
+        requested_workspace = str(workspace_id or "").strip()
+        if not decision_key or not requested_action or not requested_workspace:
+            raise DecisionGateError("A decision, action, and workspace are required")
+
+        decision = self.get(decision_key)
+        if decision is None:
+            raise DecisionGateError("Unknown or unavailable decision")
+        if not decision.approved:
+            raise DecisionGateError("Decision is not approved")
+
+        # get() verifies a species override against the configured secret.
+        if decision.source != DecisionSource.SPECIES_OVERRIDE:
+            if decision.action_name != requested_action:
+                raise DecisionGateError(
+                    f"Decision authorizes '{decision.action_name}', not '{requested_action}'"
+                )
+            if decision.workspace_id not in (requested_workspace, "platform"):
+                raise DecisionGateError("Decision workspace mismatch")
+        return decision
+
     def require_for_publish(
         self,
         decision_id: Optional[str],

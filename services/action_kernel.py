@@ -174,6 +174,8 @@ class ActionContract:
     handler: Optional[Callable[..., Any]] = None
     reconciler: Optional[Callable[..., Any]] = None
     autonomous_retryable: bool = False
+    # Canonical DecisionGate action name required for governed inline execution.
+    decision_action: Optional[str] = None
 
     def validate(self, intent: ActionIntent) -> None:
         if intent.action_type != self.action_type:
@@ -225,11 +227,19 @@ class ActionResult:
 class ActionKernel:
     """Single governed execution boundary for typed business actions."""
 
-    def __init__(self, db=None, *, allow_in_memory: bool = False):
+    def __init__(
+        self, db=None, *, allow_in_memory: bool = False, decision_gate=None,
+    ):
         self.db = db
         self.allow_in_memory = allow_in_memory
         self.ledger = ExecutionLedger(db=db, allow_in_memory=allow_in_memory)
         self.executor = ExternalActionExecutor(self.ledger)
+        if decision_gate is None:
+            from core.decision_gate import decision_gate as shared_decision_gate
+            decision_gate = shared_decision_gate
+        self.decision_gate = decision_gate
+        if db is not None and callable(getattr(self.decision_gate, "set_supabase", None)):
+            self.decision_gate.set_supabase(db)
         self._contracts: dict[str, ActionContract] = {}
         self._memory_intents: dict[str, dict[str, Any]] = {}
 
@@ -249,6 +259,7 @@ class ActionKernel:
             "irreversible": bool(contract.irreversible),
             "requires_approval": bool(contract.requires_approval),
             "inline_with_decision": bool(contract.inline_with_decision),
+            "decision_action": contract.decision_action,
             "autonomous_retryable": bool(contract.autonomous_retryable),
             "has_reconciler": callable(contract.reconciler),
         }
@@ -871,7 +882,50 @@ class ActionKernel:
                         )
                     },
                 ).to_dict()
-            # Fall through: decision present and contract opted in to inline.
+            # A decision ID is a reference, not authority. Resolve it through
+            # the shared strict DecisionGate before writing an intent or
+            # invoking any handler. Keep the action and workspace bindings
+            # consistent between the API argument and handler parameters.
+            expected_action = str(contract.decision_action or "").strip()
+            supplied_decision = str(intent.decision_id or "").strip()
+            parameter_decision = str(intent.parameters.get("decision_id") or "").strip()
+            if (
+                not expected_action
+                or not supplied_decision
+                or parameter_decision != supplied_decision
+            ):
+                return ActionResult(
+                    status="approval_required",
+                    action_type=intent.action_type,
+                    execution_id="",
+                    intent_id="",
+                    output={
+                        "code": "decision_authorization_invalid",
+                        "reason": "Inline decision binding is invalid",
+                    },
+                ).to_dict()
+            try:
+                self.decision_gate.require_for_action(
+                    supplied_decision,
+                    action_name=expected_action,
+                    workspace_id=intent.workspace_id,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Inline governed action denied: action=%s reason=%s",
+                    intent.action_type,
+                    type(exc).__name__,
+                )
+                return ActionResult(
+                    status="approval_required",
+                    action_type=intent.action_type,
+                    execution_id="",
+                    intent_id="",
+                    output={
+                        "code": "decision_authorization_invalid",
+                        "reason": "Decision is missing or not authorized for this action",
+                    },
+                ).to_dict()
 
         intent_id = "act_" + hashlib.sha256(
             f"{intent.workspace_id}|{intent.idempotency_key}".encode()
@@ -1449,6 +1503,7 @@ def build_default_action_kernel(
             required_parameters=("platform", "caption", "decision_id"),
             requires_approval=True,
             inline_with_decision=True,
+            decision_action="publish",
             handler=publish_content,
         )
     )
@@ -1509,6 +1564,7 @@ def build_default_action_kernel(
             required_parameters=("social_account_id", "content", "decision_id"),
             requires_approval=True,
             inline_with_decision=True,
+            decision_action="publish",
             handler=website_publish,
         )
     )
