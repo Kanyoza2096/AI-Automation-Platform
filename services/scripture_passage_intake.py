@@ -8,7 +8,6 @@ Workspace and brand identity must come from trusted server-side context.
 from __future__ import annotations
 
 import hashlib
-import re
 from typing import Any
 from urllib.parse import urlparse
 
