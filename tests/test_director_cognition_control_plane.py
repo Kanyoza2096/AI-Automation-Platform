@@ -182,6 +182,16 @@ def test_non_blocking_observers_remain_visible_without_affecting_readiness():
     assert world.resolve_metric("content", "quality").value == 80.0
     assert world.resolve_metric("infra", "errors").value is None
     assert world.evidence_quality_for_sources(("card_renderer",))[0] == 0.3
+    summary = DirectorCognitionEngine._evidence_summary(
+        world,
+        engine_signals=None,
+        evidence_state=DirectorCognitionEngine._evidence_state(world),
+    )
+    assert summary["observation_count"] == 2
+    assert summary["non_blocking_observer_count"] == 3
+    assert summary["non_blocking_unknown_observers"] == 3
+    assert summary["fresh_observers"] == 2
+    assert summary["evidence_state"] == "present"
 
     # An operator can explicitly put an optional observer back into the
     # operational evidence profile without changing the default policy.
