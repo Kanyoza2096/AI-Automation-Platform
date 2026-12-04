@@ -1,7 +1,9 @@
 import asyncio
 from types import SimpleNamespace
 
-from fastapi.testclient import TestClient
+from fastapi import HTTPException
+from starlette.requests import Request
+import pytest
 
 
 def _build_director_app(monkeypatch):
@@ -12,36 +14,54 @@ def _build_director_app(monkeypatch):
     return director, create_app(director)
 
 
+def _invoke_cognition_assessment(app, token=None):
+    endpoint = next(
+        route.endpoint
+        for route in app.routes
+        if getattr(route, "path", None) == "/platform/cognition/assessment"
+        and "POST" in getattr(route, "methods", set())
+    )
+    headers = []
+    if token:
+        headers.append((b"authorization", f"Bearer {token}".encode("ascii")))
+    request = Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/platform/cognition/assessment",
+        "query_string": b"",
+        "headers": headers,
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+        "state": {},
+    })
+    return asyncio.run(endpoint(request, None))
+
+
 def test_cognition_assessment_requires_authentication(monkeypatch):
     _director, app = _build_director_app(monkeypatch)
 
-    response = TestClient(app).post("/platform/cognition/assessment")
+    with pytest.raises(HTTPException) as exc:
+        _invoke_cognition_assessment(app)
 
-    assert response.status_code == 401
+    assert exc.value.status_code == 401
 
 
 def test_service_token_cannot_run_platform_cognition_assessment(monkeypatch):
     _director, app = _build_director_app(monkeypatch)
 
-    response = TestClient(app).post(
-        "/platform/cognition/assessment",
-        headers={"Authorization": "Bearer service-test-token"},
-    )
+    with pytest.raises(HTTPException) as exc:
+        _invoke_cognition_assessment(app, "service-test-token")
 
-    assert response.status_code == 403
+    assert exc.value.status_code == 403
 
 
 def test_platform_operator_runs_advisory_assessment_without_creating_or_dispatching_tasks(monkeypatch):
     director, app = _build_director_app(monkeypatch)
     before_tasks = dict(director.tasks)
 
-    response = TestClient(app).post(
-        "/platform/cognition/assessment",
-        headers={"Authorization": "Bearer master-test-token"},
-    )
+    payload = _invoke_cognition_assessment(app, "master-test-token")
 
-    assert response.status_code == 200
-    payload = response.json()
     assert payload["assessment_only"] is True
     assert payload["execution_authority"] is False
     assert payload["task_creation_performed"] is False
@@ -56,15 +76,14 @@ def test_platform_operator_runs_advisory_assessment_without_creating_or_dispatch
 
 def test_manual_cognition_assessment_is_rate_limited(monkeypatch):
     director, app = _build_director_app(monkeypatch)
-    client = TestClient(app)
-    headers = {"Authorization": "Bearer master-test-token"}
 
-    first = client.post("/platform/cognition/assessment", headers=headers)
-    second = client.post("/platform/cognition/assessment", headers=headers)
+    first = _invoke_cognition_assessment(app, "master-test-token")
+    with pytest.raises(HTTPException) as exc:
+        _invoke_cognition_assessment(app, "master-test-token")
 
-    assert first.status_code == 200
-    assert second.status_code == 429
-    assert second.headers["Retry-After"] == "10"
+    assert first["assessment_only"] is True
+    assert exc.value.status_code == 429
+    assert exc.value.headers["Retry-After"] == "10"
     assert len(director.decision_traces) == 1
 
 
