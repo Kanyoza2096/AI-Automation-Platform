@@ -106,6 +106,7 @@ class StrategicPlanRevisionBody(BaseModel):
     success_criteria: list[str] = Field(..., min_length=1, max_length=20)
     constraints: list[str] = Field(default_factory=list, max_length=20)
     expected_source_context_fingerprint: str = Field(..., min_length=64, max_length=64)
+    expected_revision: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     reason: str = Field(..., min_length=8, max_length=500)
 
@@ -2150,6 +2151,7 @@ def create_app(director: Director):
                 success_criteria=body.success_criteria,
                 constraints=body.constraints,
                 expected_source_context_fingerprint=body.expected_source_context_fingerprint,
+                expected_revision=body.expected_revision,
                 idempotency_key=body.idempotency_key,
                 reason=body.reason,
                 actor=_trusted_actor(request),
