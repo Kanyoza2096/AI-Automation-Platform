@@ -231,6 +231,44 @@ class AsyncSupabaseStore:
                 await asyncio.sleep(delay)
         return None
 
+    async def add_task_dependency_atomic(
+        self,
+        *,
+        task_id: str,
+        dependency_id: str,
+        scope_type: str,
+        workspace_id: Optional[str],
+        new_mission_id: str,
+    ) -> dict:
+        """Atomically add a same-scope edge and resolve shared mission identity."""
+        if scope_type not in {"workspace", "platform"}:
+            raise ValueError("task_dependency_scope_invalid")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("task_dependency_workspace_required")
+        if scope_type == "platform" and workspace_id is not None:
+            raise ValueError("task_dependency_platform_workspace_must_be_null")
+        params = {
+            "p_task_id": str(task_id),
+            "p_dependency_id": str(dependency_id),
+            "p_scope_type": scope_type,
+            "p_workspace_id": workspace_id,
+            "p_new_mission_id": str(new_mission_id),
+        }
+        response = await self._execute_with_retry(
+            "atomically add Director task dependency",
+            lambda: self.supabase.rpc("add_director_task_dependency_atomic", params).execute(),
+        )
+        if response is None or not hasattr(response, "data"):
+            raise RuntimeError("task_dependency_persistence_uncertain")
+        payload = response.data
+        if isinstance(payload, list) and payload:
+            payload = payload[0]
+        if not isinstance(payload, dict):
+            raise RuntimeError("task_dependency_persistence_uncertain")
+        if not isinstance(payload.get("task"), dict) or not isinstance(payload.get("dependency"), dict):
+            raise RuntimeError("task_dependency_persistence_uncertain")
+        return payload
+
     async def save_task(self, task: Task) -> bool:
         """Persist a task and report whether the write was acknowledged."""
         workspace_id = str(task.workspace_id).strip() if task.workspace_id else None

@@ -30,6 +30,9 @@ on:
       - "migrations/202_director_strategic_plan_revision.sql"
       - "services/director/core.py"
       - "services/director/stores.py"
+      - "migrations/204_director_task_dependency_atomic.sql"
+      - "tests/test_director_task_dependency_atomic.py"
+      - "tests/test_director_task_dependency_atomic_postgres.py"
       - "tests/test_director_worker_wave_concurrency_postgres.py"
       - "tests/test_director_strategic_plan_revision_postgres.py"
       - "tests/test_director_plan_revision_contract.py"
@@ -40,6 +43,11 @@ on:
       - feature/director-dynamic-swarm-foundation
     paths:
       - "services/director/orchestration/**"
+      - "services/director/core.py"
+      - "services/director/stores.py"
+      - "migrations/204_director_task_dependency_atomic.sql"
+      - "tests/test_director_task_dependency_atomic.py"
+      - "tests/test_director_task_dependency_atomic_postgres.py"
       - "migrations/203_director_engine_capacity_leases.sql"
       - "tests/test_director_engine_capacity.py"
       - "tests/test_director_engine_capacity_postgres.py"
@@ -85,6 +93,7 @@ jobs:
           python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm or worker_wave"
           python -m pytest -q tests/test_director_mission_runtime.py -k "agent or swarm or worker_wave"
           python -m pytest -q tests/test_director_engine_capacity.py
+          python -m pytest -q tests/test_director_task_dependency_atomic.py
           python -m pytest -q tests/test_director_engagement_by_hour_detector.py
           python -m pytest -q tests/test_director_worker_wave_reconciliation_store.py
           python -m pytest -q tests/test_director_worker_wave_observability_store.py tests/test_director_worker_wave_observability_api.py tests/test_director_worker_wave_reconciliation_api.py
@@ -229,3 +238,33 @@ jobs:
           DIRECTOR_ENGINE_CAPACITY_TEST_DSN: postgresql://postgres:test-password@localhost:5432/engine-capacity-tests
         run: python -m pytest -q tests/test_director_engine_capacity_postgres.py
 
+  director-task-dependency-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: director-dependency-tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d director-dependency-tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PostgreSQL test dependencies
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]" pytest
+      - name: Run atomic task dependency multi-session tests
+        env:
+          DIRECTOR_TASK_DEPENDENCY_TEST_DSN: postgresql://postgres:test-password@localhost:5432/director-dependency-tests
+        run: python -m pytest -q tests/test_director_task_dependency_atomic_postgres.py
