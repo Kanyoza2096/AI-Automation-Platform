@@ -28,3 +28,11 @@ def test_revision_rpc_is_service_role_only_and_preserves_advisory_authority():
     assert "advisory_only = TRUE" in migration
     assert "execution_started = FALSE" in migration
     assert "tasks_created = FALSE" in migration
+
+
+def test_revision_migration_defines_each_rpc_once_and_preserves_objective_identity():
+    migration = Path("migrations/202_director_strategic_plan_revision.sql").read_text()
+    assert migration.count("CREATE OR REPLACE FUNCTION public.revise_director_strategic_plan(") == 1
+    assert migration.count("CREATE OR REPLACE FUNCTION public.stage_director_mission(") == 1
+    assert "current_plan.objective_id IS DISTINCT FROM p_objective_id" in migration
+    assert "COALESCE(task_row->'payload'->>'strategic_plan_revision_version', '0')" in migration
