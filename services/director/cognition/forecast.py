@@ -8,6 +8,8 @@ causal model.
 
 from __future__ import annotations
 
+import math
+
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -129,6 +131,60 @@ class ForecastModel:
     def reset(self) -> None:
         self.health_history.clear()
         self.metric_history.clear()
+
+    def restore_health_history(
+        self,
+        samples: Iterable[Mapping[str, Any]],
+    ) -> int:
+        """Restore bounded health history from persisted Director trace evidence.
+
+        A trace records the timestamp and health value for the observation used
+        by its forecast. Repeated traces may reference the same observation
+        (for example, an advisory manual assessment), so timestamps are
+        normalized and deduplicated before restoring the chronological deque.
+        No new observation timestamps or health values are synthesized.
+        """
+        restored: Dict[datetime, Tuple[float, Dict[str, str]]] = {}
+        for sample in samples or ():
+            if not isinstance(sample, Mapping):
+                continue
+            raw_stamp = sample.get("observed_at")
+            raw_score = sample.get("health_score")
+            try:
+                stamp = datetime.fromisoformat(
+                    str(raw_stamp).replace("Z", "+00:00")
+                )
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                stamp = stamp.astimezone(timezone.utc)
+                score = float(raw_score)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(score) or not 0.0 <= score <= 100.0:
+                continue
+
+            raw_sectors = sample.get("sectors")
+            sectors: Dict[str, str] = {}
+            if isinstance(raw_sectors, Mapping):
+                for sector, belief in raw_sectors.items():
+                    status = (
+                        belief.get("status")
+                        if isinstance(belief, Mapping)
+                        else getattr(belief, "status", belief)
+                    )
+                    if hasattr(status, "value"):
+                        status = status.value
+                    status_text = str(status or "unknown").strip().lower()
+                    sectors[str(sector)] = status_text or "unknown"
+
+            # Input order is oldest-to-newest at the call site. On duplicate
+            # timestamps, the newest persisted trace wins deterministically.
+            restored[stamp] = (score, sectors)
+
+        self.health_history.clear()
+        for stamp, (score, sectors) in sorted(restored.items(), key=lambda item: item[0]):
+            self.health_history.append((stamp, score, sectors))
+        return len(self.health_history)
 
     def observe(
         self,
