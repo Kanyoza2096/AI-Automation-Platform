@@ -114,6 +114,8 @@ def test_bible_teaching_prompt_preserves_custom_instructions_and_source_limits()
     assert "distinguish what the passage explicitly says" in prompt.lower()
     assert "actual passage text and enough surrounding context" in prompt
     assert "secondary commentary, not the biblical text" in prompt
+    assert "BIBLE PASSAGE SOURCE GATE — NO VERIFIED PASSAGE SOURCE WAS RETRIEVED" in prompt
+    assert "Do not present a verse-by-verse explanation" in prompt
 
 
 def test_bible_teaching_uses_more_prose_tokens_without_changing_other_brands():
@@ -185,3 +187,25 @@ def test_new_nature_topic_preset_is_not_applied_to_other_styles_or_brands():
 
     assert devotional_selector.all_categories() == ["Prayer"]
     assert other_selector.all_categories() == ["Prayer"]
+
+
+def test_verified_passage_source_does_not_trigger_missing_source_gate():
+    brand = _new_nature_brand()
+    profile = SimpleNamespace(
+        build_system_prompt=lambda **_kwargs: "Test system profile."
+    )
+    source = (
+        "[source_id=verified-passage-1;verified=true]\n"
+        "John 3:1-8 (translation identified): passage text and surrounding context."
+    )
+
+    prompt = PromptBuilder().build_post_prompt(
+        brand=brand,
+        ai_profile=profile,
+        topic="John 3:1-8 — Jesus teaches Nicodemus about new birth",
+        knowledge_context=source,
+        platform="facebook",
+    )
+
+    assert "BIBLE PASSAGE SOURCE GATE — NO VERIFIED PASSAGE SOURCE WAS RETRIEVED" not in prompt
+    assert "PASSAGE SOURCE GATE" not in prompt
