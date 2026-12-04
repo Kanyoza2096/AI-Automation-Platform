@@ -31,6 +31,20 @@ All three stages serve the same fixed final architecture. Do not build a busines
 **Last established roadmap:** 2026-11-28  
 **Change control:** Update only through an explicit, reviewed roadmap change.
 
+## 0. Owner execution directive (2026-12-03; revised 2026-12-04)
+
+The destination in this document is unchanged. The execution strategy is constrained by the following owner-approved directive:
+
+- **Phase 0 is owner-declared passed.** The project owner states Phase 0 passed on production-code test evidence on 2026-12-03. This roadmap records an owner attestation, not an independent live re-verification.
+- **Only Phase 1 is admitted.** No new Level 3 collaboration or Level 4 autonomy feature work is admitted while Phase 1 is NOT PASSED. Phase 6 governance controls remain enforced continuously; fixes required to close a governance bypass are allowed.
+- **Feature freeze.** New collaboration, swarm or autonomy features must wait for the Phase 1 gate unless they are required to close Phase 1 or to fix a production safety defect.
+- **Gated sequence.** The admitted order is Phase 1 → Phase 3 → Phase 6 → controlled Level 4 pilot → Level 5. Phases 2, 4, 5, 7, 8 and 9 remain defined but are not admitted as parallel feature work until their dependencies and gates are satisfied and the owner opens them.
+- **Binary gates.** A phase passes only with an owner, an acceptance checklist, automated tests, staging/runtime evidence, a rollback path and reviewed sign-off. Code presence, a local test run or a successful build is not a pass. Owner attestation is recorded separately from independent verification.
+- **One canonical path.** Each capability must have one mission journal, one task lifecycle, one collaboration path, one health truth and one governed execution boundary. Legacy paths must be fenced and removed, not maintained in parallel.
+- **Autonomy ceiling.** Default autonomy remains Level 2 reversible operations. Level 4 requires a clean operational record, bounded cost, reliable receipts, effective revocation, no unresolved governance bypasses and explicit owner approval. Level 5 is not a delivery target until real-organisation adaptability is evidenced.
+- **Product wedge.** Keep the core sector-neutral, but prove one or two real organisational workflows before building universal adaptability or an ecosystem.
+- **Status truth.** Do not describe a capability as active, complete or production-ready when its gate is not passed.
+
 ## 1. Mission
 
 Evolve Kanyoza Digital Organism (KDO) incrementally into a governed, adaptive, resilient, traceable and budget-conscious AI operating system. This is an evolution of existing KDO infrastructure—not a rewrite or replacement.
@@ -185,20 +199,20 @@ Organisational Goals & Requests
 
 ## 4. Priority order
 
-| Priority | Focus | Dependency |
-|---|---|---|
-| P0 | Collaboration and consultation reliability | Phase 0 |
-| P1 | Durable Swarm Runtime | Phase 1 |
-| P2 | Adaptive swarm sizing | Phase 2 |
-| P3 | Engine/agent collaboration | Phase 3 |
-| P4 | Resilience and partial failure | Phase 4 |
-| P5 | Resource/cost intelligence | Phase 5 |
-| P6 | Governance and admission | Phase 6 |
-| P7 | Mission Control observability | Phase 7 |
-| P8 | OODA adaptation | Phase 8 |
-| P9 | Ecosystem scale | Phase 9 |
+| Priority | Focus | Dependency | Current admission |
+|---|---|---|---|
+| P0 | Collaboration and consultation reliability | Phase 0 | **OWNER-DECLARED PASSED — 2026-12-03** |
+| P1 | Durable Swarm Runtime | Phase 1 | **ADMITTED — current** |
+| P2 | Adaptive swarm sizing | Phase 2 | **DEFERRED — not admitted** |
+| P3 | Engine/agent collaboration | Phase 3 | **BLOCKED — Phase 1 gate** |
+| P4 | Resilience and partial failure | Phase 4 | **DEFERRED — not admitted** |
+| P5 | Resource/cost intelligence | Phase 5 | **DEFERRED — not admitted** |
+| P6 | Governance and admission | Phase 6 | **CROSS-CUTTING — enforce now; full acceptance after Phase 3** |
+| P7 | Mission Control observability | Phase 7 | **DEFERRED — not admitted** |
+| P8 | OODA adaptation | Phase 8 | **DEFERRED — not admitted** |
+| P9 | Ecosystem scale | Phase 9 | **DEFERRED — final vision** |
 
-Prioritize dependency gates over visually impressive features. A phase is not complete until its acceptance gate is evidenced.
+Prioritize dependency gates over visually impressive features. A phase is not complete until its acceptance gate is evidenced. Phase 1 is the only admitted implementation priority; no other priority may be opened in parallel without an explicit owner decision recorded in this document and in the active work register.
 
 ## 5. Permanent architecture rules
 
