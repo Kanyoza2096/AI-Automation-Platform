@@ -104,8 +104,11 @@ def is_promoted_scripture_passage(
         or not source_name
         or not source_id
         or source_id.startswith("unverified-entry:")
+        or any(ch.isspace() for ch in source_id)
         or parsed_url.scheme != "https"
         or not parsed_url.hostname
+        or parsed_url.username
+        or parsed_url.password
         or rights_status not in _ALLOWED_RIGHTS_STATUS
         or len(rights_basis) < 12
     ):
