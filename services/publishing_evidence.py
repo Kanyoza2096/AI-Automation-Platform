@@ -148,7 +148,7 @@ def build_publishing_evidence_payload(
             else len(engagement_rows) - len(verified_engagement)
         ),
         "metrics": (
-            None if engagement_unavailable else {
+            None if engagement_unavailable or not verified_engagement else {
                 key: sum(int(row.get(key) or 0) for row in verified_engagement)
                 for key in ("likes", "comments", "shares", "impressions", "reach", "clicks")
             }
