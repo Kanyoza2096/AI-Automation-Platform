@@ -143,10 +143,14 @@ async def test_pre_reserved_lease_is_used_without_reserving_a_second_slot():
     registry = AdapterRegistry()
     registry.register(adapter)
     registry.set_capacity_store(store)
-    lease = await registry.reserve_capacity("engine-test", context("attempt-preclaimed"))
+    lease = await registry.reserve_capacity(
+        "engine-test", context(attempt_id="attempt-preclaimed")
+    )
 
     result = await registry.invoke(
-        "engine-test", context("attempt-preclaimed"), capacity_lease=lease
+        "engine-test",
+        context(attempt_id="attempt-preclaimed"),
+        capacity_lease=lease,
     )
 
     assert result.status == "completed"
