@@ -179,6 +179,17 @@ def test_strategic_plan_revision_updates_same_proposal_and_is_idempotent(monkeyp
     assert fetched.status_code == 200
     assert fetched.json()["objective"]["success_criteria"] == revision["success_criteria"]
 
+    reused_key = client.patch(
+        f"/strategic-plans/{plan['plan_id']}/revise",
+        headers=headers,
+        json={
+            **revision,
+            "success_criteria": ["A different payload must not replay under the previous key."],
+        },
+    )
+    assert reused_key.status_code == 409
+    assert reused_key.json()["detail"] == "strategic_plan_revision_idempotency_conflict"
+
 
 def test_strategic_plan_revision_rejects_stale_fingerprint_and_tenant_scope(monkeypatch):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
