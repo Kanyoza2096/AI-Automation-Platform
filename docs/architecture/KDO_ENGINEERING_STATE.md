@@ -355,3 +355,42 @@ The active work register is authoritative for ownership. If no owner is recorded
 - Mission completion is operator-initiated; it is not automatically derived when the last task becomes verified.
 - Workspace task hydration after process restart for non-swarm routes, atomic dependency persistence, the governed worker-wave reconciliation caller, and cross-process engine-capacity semantics remain open (other PRs and register items).
 - The new routes are not deployed and have no live UI/API evidence. Phase 1 is not marked PASSED; this is one lifecycle increment, not gate acceptance.
+
+## 16. Roadmap automation — Phase 1 restart-persistence checkpoint (2026-12-03)
+
+**Task:** KDO-P1-002 — canonical workspace mission graph projection (single bounded change).
+**Branch:** `automation/roadmap-20261203-1911`; commits `3355233` (code) and `f01e141` (docs). PR [#515](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/515) against `staging`; open and not merged.
+
+### Gate context
+
+- The project owner stated that Phase 0 passed on production-code test evidence. This file records that as an owner gate decision and moves the active gate to Phase 1. No live KDO query, deployment check or runtime-flag change was performed in this run, so the earlier P0 live-evidence statements are retained as history rather than re-confirmed.
+- Open-PR overlap was checked before coding. PR #483 (workspace-task canonical reads, dependency-edge atomicity, scheduler acknowledgement) and PR #484 (engine-answer at-most-once, based on #483) already cover the dependency and route-hydration findings, so this run did not duplicate them. PR #514 (advanced Director cognition) is untouched.
+
+### Change
+
+- `GET /missions/graph` previously projected only the process-local `director.tasks` map. Startup restore is deliberately platform-scoped, so after a restart a workspace mission graph was empty even though its canonical `director_tasks` rows and `depends_on` edges were persisted.
+- `stores.list_workspace_tasks()` performs a paged, single-workspace read of `director_tasks` and raises when the read is unacknowledged instead of returning an empty page.
+- `Director.canonical_mission_graph()` builds the existing node/edge shape from persisted task payloads, filters to the requested mission, and deliberately does **not** hydrate `director.tasks`, so projecting state cannot make workspace tasks dispatchable by the legacy scheduler.
+- The route uses the canonical projection for trusted workspace callers and returns `503` when the canonical read cannot be confirmed, rather than returning an empty graph that would read as "no tasks". Platform/species callers keep the in-memory view.
+
+### Verified evidence
+
+- `pytest tests/test_director_mission_graph.py` → 17 passed (4 new: restart projection, workspace/mission scoping, fail-closed store, missing identity).
+- `pytest tests/test_director_auth_boundary.py` → 34 passed (2 new: API restart projection with an emptied in-memory map, and `503` fail-closed contract).
+- 171-test director subset passed: mission runtime, mission state machine, native adapters, swarm/strategic planning, worker-wave reconciliation/observability store+API.
+- `python -m compileall` clean on the three changed modules. No database, migration, deployment, secret, runtime-flag or publishing action was performed.
+
+### Blockers and what remains unproven
+
+- The local environment had no preinstalled test dependencies; `pytest`, `fastapi` and the core requirements were installed locally for this run. Full `requirements.txt` could not be installed because `pycairo` needs system cairo, so heavyweight modules were not exercised locally.
+- CI on PR #515 head `f01e141` is fully green: Cross-Subsystem Event Lifecycle Tests (run `47182548174`), Director Swarm Focused Tests (`47182548332`), Persistent Director Supervision Focused Tests (`47182547986`), Engineering Vertical Focused Tests (`47182547866`) and Backend GitHub Connector Contract CI (`47182547841`). This is repository/CI verification, not live runtime evidence.
+- Still unproven for the Phase 1 gate: cross-process engine-wide capacity semantics, the cross-phase message replay contract, dependency readiness for advisory wave agents, and any live workspace swarm execution. `director.tasks` remains platform-scoped by design; request-scoped canonical reads for the remaining mutation routes stay with PR #483.
+
+
+## 17. Backend review and merge checkpoint (2026-12-04)
+
+- PR #516 merged to `staging` as `527036936fe28128d4543d0249ccd56281fd506b`. Mission verification events retain the trusted operator identity; submitted references are recorded as operator-attested rather than independently validated. Verification remains separate from dispatch.
+- PR #514 merged to `staging` as `3854cd61cc5e795175212d05a91a9421b4b0226c`. Adaptive authority requires fresh forecast evidence and positive confidence; workspace callers are denied the platform-wide evaluation endpoint; unresolved outcomes are excluded from the known success/failure denominator.
+- Migrations 199–201 are present as repository changes from PR #514. This checkpoint did not apply or execute them against Supabase; database migration state must be confirmed separately before a live migration action.
+- The canonical workspace mission graph is being rebased onto current `staging`. It remains read-only, does not hydrate the legacy scheduler map, uses keyset pagination, and reports bounded graph truncation explicitly.
+- No adaptive/enforce mode, Engineering Worker, Swarm Runtime, brand schedule, or publishing flag was enabled or changed in this work.
