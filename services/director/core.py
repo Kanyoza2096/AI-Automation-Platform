@@ -2006,6 +2006,108 @@ class Director:
             raise RuntimeError("strategic_plan_persistence_unavailable")
         return plan
 
+    async def revise_strategic_plan(
+        self, plan_id: str, *, success_criteria: list[str], constraints: list[str],
+        expected_source_context_fingerprint: str, idempotency_key: str,
+        reason: str, actor: str,
+    ) -> dict:
+        """Regenerate an unadmitted proposal in place; never stage or execute it."""
+        import re
+        from .planning import StrategicPlannerUnavailable
+
+        plan_id = str(plan_id or "").strip()
+        expected = str(expected_source_context_fingerprint or "").strip()
+        idempotency_key = str(idempotency_key or "").strip()
+        reason = str(reason or "").strip()
+        actor = str(actor or "platform-operator").strip()[:100]
+        if not plan_id or not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError("strategic_plan_revision_input_invalid")
+        if not 8 <= len(idempotency_key) <= 128:
+            raise ValueError("strategic_plan_revision_idempotency_key_invalid")
+        if not 8 <= len(reason) <= 500:
+            raise ValueError("strategic_plan_revision_reason_invalid")
+        if not isinstance(success_criteria, list) or not 1 <= len(success_criteria) <= 20:
+            raise ValueError("strategic_plan_revision_success_criteria_invalid")
+        if any(not isinstance(item, str) or not item.strip() for item in success_criteria):
+            raise ValueError("strategic_plan_revision_success_criteria_invalid")
+        if not isinstance(constraints, list) or len(constraints) > 20:
+            raise ValueError("strategic_plan_revision_constraints_invalid")
+        if any(not isinstance(item, str) or not item.strip() for item in constraints):
+            raise ValueError("strategic_plan_revision_constraints_invalid")
+
+        current = await self.load_strategic_plan(plan_id)
+        if not isinstance(current, dict):
+            raise KeyError("strategic_plan_not_found")
+        history = current.get("revision_history")
+        history = history if isinstance(history, list) else []
+        replay = next((
+            item for item in history
+            if isinstance(item, dict) and item.get("idempotency_key") == idempotency_key
+        ), None)
+        if replay is not None:
+            return current
+
+        if (
+            current.get("status") != "proposed"
+            or current.get("authority") != "none"
+            or current.get("advisory_only") is not True
+            or current.get("execution_started") is not False
+            or current.get("tasks_created") is not False
+        ):
+            raise ValueError("strategic_plan_not_revisable")
+        if current.get("source_context_fingerprint") != expected:
+            raise ValueError("strategic_plan_revision_conflict")
+        if await self.store.has_strategic_plan_admission(plan_id):
+            raise ValueError("strategic_plan_already_admitted")
+
+        old_objective = current.get("objective")
+        if not isinstance(old_objective, dict):
+            raise ValueError("strategic_plan_objective_unavailable")
+        objective = dict(old_objective)
+        objective["success_criteria"] = [item.strip() for item in success_criteria]
+        objective["constraints"] = [item.strip() for item in constraints]
+
+        # A new bounded platform snapshot is the basis for re-planning. Provider
+        # failure happens before the durable compare-and-swap, leaving the
+        # existing proposal untouched.
+        await self.refresh_platform_state_context()
+        revised = await asyncio.to_thread(self.plan_objective, objective)
+        if revised.get("status") == "unavailable":
+            raise StrategicPlannerUnavailable("strategic_planner_not_configured")
+        generated_plan_id = revised.get("plan_id")
+        if generated_plan_id:
+            self.strategic_plans.pop(str(generated_plan_id), None)
+        revised["plan_id"] = plan_id
+        revised["status"] = "proposed"
+        revised["authority"] = "none"
+        revised["advisory_only"] = True
+        revised["execution_started"] = False
+        revised["tasks_created"] = False
+        revised["revision_history"] = (history + [{
+            "idempotency_key": idempotency_key,
+            "reason": reason,
+            "revised_by": actor,
+            "revised_at": datetime.now(timezone.utc).isoformat(),
+            "previous_source_context_fingerprint": expected,
+            "source_context_fingerprint": revised["source_context_fingerprint"],
+        }])[-20:]
+
+        saved = await self.store.update_strategic_plan(
+            revised,
+            expected_source_context_fingerprint=expected,
+        )
+        if not saved:
+            latest = await self.load_strategic_plan(plan_id)
+            latest_history = latest.get("revision_history", []) if isinstance(latest, dict) else []
+            if any(
+                isinstance(item, dict) and item.get("idempotency_key") == idempotency_key
+                for item in (latest_history if isinstance(latest_history, list) else [])
+            ):
+                return latest
+            raise ValueError("strategic_plan_revision_conflict")
+        self.strategic_plans[plan_id] = revised
+        return revised
+
     async def load_strategic_plan(self, plan_id: str) -> Optional[dict]:
         """Load a plan from durable storage, falling back to the bounded cache."""
         plan = await self.store.get_strategic_plan(str(plan_id))
