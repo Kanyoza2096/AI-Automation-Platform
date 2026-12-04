@@ -2,12 +2,84 @@ from __future__ import annotations
 
 import random
 import logging
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Optional, TYPE_CHECKING
+
+import yaml
 
 if TYPE_CHECKING:
     from models.brand import Brand
 
 logger = logging.getLogger(__name__)
+
+
+_TOPIC_PRESETS_PATH = (
+    Path(__file__).resolve().parents[2] / "config" / "brand_topic_presets.yaml"
+)
+
+
+@lru_cache(maxsize=1)
+def _load_topic_presets() -> dict[str, Any]:
+    """Load optional editorial topic presets; failure leaves existing sources intact."""
+    try:
+        with _TOPIC_PRESETS_PATH.open("r", encoding="utf-8") as handle:
+            payload = yaml.safe_load(handle) or {}
+        brands = payload.get("brands") if isinstance(payload, dict) else {}
+        return brands if isinstance(brands, dict) else {}
+    except FileNotFoundError:
+        logger.debug("Brand topic preset file is absent: %s", _TOPIC_PRESETS_PATH)
+    except Exception as exc:
+        logger.warning("Brand topic presets unavailable: %s", exc)
+    return {}
+
+
+def _merge_topic_categories(
+    primary: Optional[dict[str, list[str]]],
+    additional: Optional[dict[str, list[str]]],
+) -> dict[str, list[str]]:
+    """Merge topic sources without mutating the brand's configured categories."""
+    merged: dict[str, list[str]] = {}
+    for source in (primary, additional):
+        if not isinstance(source, dict):
+            continue
+        for raw_category, raw_topics in source.items():
+            category = str(raw_category or "").strip()
+            if not category or not isinstance(raw_topics, (list, tuple)):
+                continue
+            bucket = merged.setdefault(category, [])
+            seen = {topic.casefold() for topic in bucket}
+            for raw_topic in raw_topics:
+                topic = str(raw_topic or "").strip()
+                if topic and topic.casefold() not in seen:
+                    bucket.append(topic)
+                    seen.add(topic.casefold())
+    return {category: topics for category, topics in merged.items() if topics}
+
+
+def _topics_for_brand_preset(brand) -> Optional[dict[str, list[str]]]:
+    """Return a preset only for its exact brand slug and required style category."""
+    if brand is None:
+        return None
+    slug = str(getattr(brand, "slug", "") or "").strip().lower()
+    style_category = str(
+        getattr(brand, "style_category", "") or ""
+    ).strip().lower()
+    if not slug or not style_category:
+        return None
+
+    entry = _load_topic_presets().get(slug)
+    if not isinstance(entry, dict):
+        return None
+    required_style = str(entry.get("style_category") or "").strip().lower()
+    if required_style != style_category:
+        return None
+
+    categories = entry.get("categories")
+    if not isinstance(categories, dict):
+        return None
+    normalized = _merge_topic_categories(categories, None)
+    return normalized or None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -214,20 +286,28 @@ class TopicSelector:
             self._categories = categories
             return
 
+        preset_categories = _topics_for_brand_preset(brand)
+
         if brand and getattr(brand, 'custom_topics', None):
             if isinstance(brand.custom_topics, dict) and brand.custom_topics:
-                self._categories = brand.custom_topics
+                self._categories = _merge_topic_categories(
+                    brand.custom_topics, preset_categories
+                )
                 logger.info(
-                    "TopicSelector: Using custom_topics for brand '%s' (%d categories)",
-                    brand.name, len(self._categories),
+                    "TopicSelector: Using custom_topics plus %d editorial preset categories "
+                    "for brand '%s' (%d categories)",
+                    len(preset_categories or {}),
+                    brand.name,
+                    len(self._categories),
                 )
                 return
 
         bc = _categories_from_brand_config(brand)
         if bc:
-            self._categories = bc
+            self._categories = _merge_topic_categories(bc, preset_categories)
             logger.info(
-                "TopicSelector: Using brand_config topics for brand '%s' (%d categories)",
+                "TopicSelector: Using brand_config topics plus editorial preset for brand '%s' "
+                "(%d categories)",
                 getattr(brand, "name", "unknown") if brand else "default",
                 len(self._categories),
             )
@@ -235,7 +315,18 @@ class TopicSelector:
 
         kb_categories = _build_categories_from_knowledge_base(brand, knowledge_repo)
         if kb_categories:
-            self._categories = kb_categories
+            self._categories = _merge_topic_categories(
+                kb_categories, preset_categories
+            )
+            return
+
+        if preset_categories:
+            self._categories = preset_categories
+            logger.info(
+                "TopicSelector: Using editorial topic preset for brand '%s' (%d categories)",
+                getattr(brand, "name", "unknown") if brand else "default",
+                len(self._categories),
+            )
             return
 
         try:
