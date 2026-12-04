@@ -102,6 +102,15 @@ class StrategicObjectiveBody(BaseModel):
     constraints: list[str] = Field(default_factory=list, max_length=20)
 
 
+class StrategicPlanRevisionBody(BaseModel):
+    success_criteria: list[str] = Field(..., min_length=1, max_length=20)
+    constraints: list[str] = Field(default_factory=list, max_length=20)
+    expected_source_context_fingerprint: str = Field(..., min_length=64, max_length=64)
+    expected_revision: int = Field(..., ge=0)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    reason: str = Field(..., min_length=8, max_length=500)
+
+
 class CognitionAuthorityModeBody(BaseModel):
     mode: str = Field(..., min_length=1, max_length=20)
     reason: str = Field(..., min_length=8, max_length=500)
@@ -2125,6 +2134,48 @@ def create_app(director: Director):
                 detail="Strategic planner is not configured; no plan was generated.",
             )
         return plan
+
+    @app.patch("/strategic-plans/{plan_id}/revise")
+    async def revise_strategic_plan(
+        plan_id: str,
+        body: StrategicPlanRevisionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Rebuild an unadmitted advisory proposal in place under platform authority."""
+        await _require_auth(request, credentials, write=True)
+        _require_platform_scope(request)
+        try:
+            return await director.revise_strategic_plan(
+                plan_id,
+                success_criteria=body.success_criteria,
+                constraints=body.constraints,
+                expected_source_context_fingerprint=body.expected_source_context_fingerprint,
+                expected_revision=body.expected_revision,
+                idempotency_key=body.idempotency_key,
+                reason=body.reason,
+                actor=_trusted_actor(request),
+            )
+        except StrategicPlannerUnavailable as exc:
+            raise HTTPException(503, detail={
+                "code": "STRATEGIC_PLANNER_UNAVAILABLE",
+                "message": str(exc)[:200],
+                "retryable": True,
+                "side_effects": False,
+            })
+        except KeyError as exc:
+            raise HTTPException(404, str(exc).strip("'"))
+        except ValueError as exc:
+            code = str(exc)
+            status = 409 if code in {
+                "strategic_plan_not_revisable",
+                "strategic_plan_revision_conflict",
+                "strategic_plan_revision_idempotency_conflict",
+                "strategic_plan_already_admitted",
+            } else 400
+            raise HTTPException(status, code)
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc))
 
     @app.get("/strategic-plans")
     async def list_strategic_plans(
