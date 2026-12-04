@@ -4,7 +4,7 @@
 
 **Repository:** Kanyoza2096/AI-Automation-Platform  
 **Operational branch reported by project owner:** `staging`  
-**Last initialized:** 2026-12-03  
+**Last initialized:** 2026-12-04  
 **Update rule:** Every agent must update this file when it claims, completes, blocks or hands off work. Never turn an assumption into a verified fact.
 
 ## Permanent architecture and coordination mandate
@@ -12,8 +12,8 @@
 - **Final architecture:** Universal Digital Organism — universal, intelligent, adaptive and governed; capable of understanding, managing, coordinating and continuously improving almost any organisation or complex operation.
 - **Commercial sequence:** businesses/organisations first; universal adaptability next; developer and organisation ecosystem later.
 - **Architecture status:** destination fixed by project owner; implementation remains phased and evidence-gated. Technical implementation may evolve; the final destination may not be independently redefined by agents.
-- **Coordinating Director:** Agent A (ChatGPT) owns Phase 0 and coordinates/supervises Agents B–E. Agent A tracks reported progress, dependencies, conflicts and evidence, and updates shared documentation. This is not continuous background monitoring; agent reports and verifiable repository/runtime evidence are required.
-- **Specialist allocation:** B — Phase 1 Swarm Runtime; C — Phase 4 Failure Recovery; D — Phase 3 Collaboration; E — Phase 6 Governance. Designation is not evidence of acceptance or progress; consult the active work register.
+- **Coordinating Director:** ChatGPT is the sole active engineering agent. The project owner cancelled the other agent assignments on 2026-12-01. Work remains limited to explicitly authorized tasks and verifiable repository/runtime evidence; no background monitoring or unverified agent progress is implied.
+- **Specialist allocation:** None. ChatGPT owns the current task directly; historical B–E assignments below are not active.
 - **Governing documents:** README, canonical architecture, swarm roadmap, agent protocol, engineering state and active work register must remain aligned. The agent protocol controls how changes and exceptions are handled.
 
 ## 1. Current position
@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P1 — Durable Swarm Runtime.
 - **Current roadmap phase:** Phase 1 — Swarm Runtime foundation.
 - **Current milestone:** close the remaining Phase 1 lifecycle, persistence, dependency and restart gaps. The project owner states Phase 0 passed on production-code test evidence; this file records that as an owner attestation, not an independent live re-verification.
-- **State confidence:** Phase 1 work is now proceeding on `staging`. The 2026-12-03 roadmap automation added the missing governed mission task-verification and mission-completion HTTP transitions and ran focused plus cross-subsystem regression tests; see section 16. Earlier Phase 0 and Persistent Director checkpoints below remain historical evidence and are not rewritten. Live workspace mission verification/completion, production deployment of this change and the remaining Phase 1 gaps are still unproven.
+- **State confidence:** Phase 1 work is proceeding on `staging`. On 2026-12-04, backend PRs #521, #522 and #524 merged; migrations 203 and 204 were applied to active KDO Supabase. These close the inline Action Kernel decision-reference bypass, add cross-process engine-capacity leases, and make task dependency updates atomic and ownership-scoped. CI passed, but the source/schema changes are not yet verified on the live Render backend. Live workspace mission verification/completion and worker-wave acceptance remain unproven.
 
 ## 2. Current task checklist
 
@@ -49,15 +49,25 @@
 - [x] Verify KDO Supabase migration history and worker-wave RPC/table presence; migrations 191–193 are recorded as applied and all five required RPCs are service-role-only.
 - [ ] Confirm production values of `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED`, `KDO_DIRECTOR_MISSION_RUNTIME_V2` and `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED`; values were not read.
 - [ ] Confirm JobService health and retry-pending diagnostics; Render's internal health monitor reported Director and JobService healthy in the inspected window, but this is not a full operational audit.
-- [ ] Preserve both publishing brands as ACTIVE; do not pause or alter brand status without explicit owner authorization.
+- [x] Keep all publishing brands and scheduled publishing PAUSED per the project owner's 2026-12-02 instruction; do not resume without explicit owner authorization.
 - [ ] Do not publish test content to real social accounts.
+
+## 2026-12-04 Director readiness checkpoint
+
+- **Merged backend changes:** PR #521 (`6b39f39`) closes Action Kernel inline decision-reference authorization gaps; PR #522 (`94e1f996`) adds cross-process native-engine capacity leases; PR #524 (`04c38e4`) makes task dependency updates atomic and ownership-scoped.
+- **Applied KDO migrations:** 203 `director_engine_capacity_leases` and 204 `director_task_dependency_atomic`. The capacity lease tables are RLS-enabled with no direct table grants. The dependency RPC is executable only by `service_role`; browser roles are denied.
+- **Test evidence:** PR #524 CI passed Director Swarm, Persistent Director Supervision, Engineering Vertical, Cross-Subsystem Event Lifecycle, Backend Connector Contract, and dedicated PostgreSQL 16 multi-session tests for both new migrations.
+- **Not yet live-verified:** Render rollout of these backend commits, successful application startup, real workspace task hydration after restart, creation/claim/reconciliation of a worker wave, and an end-to-end mission verify/complete cycle. The Render account previously used for backend service `srv-dc1vqrafngtc738qfh40` is not currently available through the connected Render account.
+- **Cognition authority:** latest verified trace: configured `shadow`, effective `advise`, non-authoritative; calibration `insufficient_data` with zero verified samples. Adaptive promotion requires 50 verified calibration samples and three consecutive ready cycles. Mode override is available only through the authenticated platform-operator route with an audit reason.
+- **Persistent supervision:** `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED` is an opt-in, read-only loop hook and defaults off in source. Its last persisted platform cycle predates the latest platform-state snapshot; a fresh cycle and current assessment are still needed.
+- **Safety holds:** AI Engineering Worker stays OFF. Brands and publishing stay PAUSED. No adaptive/enforce, mission-runtime or worker-wave flags were changed during this checkpoint.
 
 ## 3. Phase gate tracker
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
 | 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #471 (d1ce37e) added provider-attempt correlation; PR #472 (cfd439f) persists final synthesis and safely finalizes only fully persisted results; both merged and deployed. Backend focused cross-subsystem suite: 338 passed. Frontend PR #174 (c00479c) adds operator-gated recovery controls and is deployed; Phase 154 UI certification and production build passed. Live workspace assessment/finalization has not yet been exercised; ambiguous dispatches remain held and no provider replay is permitted. Issues #444/#450 remain open pending end-to-end evidence. |
-| 1 — Swarm Runtime | IN PROGRESS / NOT PASSED | Phase 0 is treated as owner-attested passed; Phase 1 is the active gate. The 2026-12-03 roadmap automation added governed task-verification and mission-completion API transitions (`POST .../tasks/{task_id}/verify`, `POST .../complete`) over the existing durable runtime; focused and cross-subsystem tests passed. Workspace task hydration after restart, atomic dependency persistence, the governed worker-wave reconciliation caller, cross-process capacity semantics and live mission verification/completion remain open. PR #419 remains open/non-mergeable and must not be merged blindly. |
+| 1 — Swarm Runtime | IN PROGRESS / NOT PASSED | Phase 0 is treated as owner-attested, not independently live-verified. PR #522 added cross-process engine-capacity leases (migration 203); PR #524 added atomic, ownership-scoped task dependency persistence/cycle checks (migration 204). Both migrations are applied to KDO; focused Swarm, Persistent Supervision, Engineering Vertical, event-lifecycle and multi-session PostgreSQL tests passed on PR #524. Remaining: live Render deployment/runtime confirmation, workspace task hydration acceptance after restart, a governed worker-wave reconciliation caller test, fresh supervisory cycle, and live mission verification/completion. AI Engineering Worker remains OFF. PR #419 remains diverged/non-mergeable and must not be merged blindly. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
 | 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
