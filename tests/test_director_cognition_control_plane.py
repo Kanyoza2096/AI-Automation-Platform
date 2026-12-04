@@ -201,6 +201,21 @@ def test_non_blocking_observers_remain_visible_without_affecting_readiness():
     assert "website_integration_events" in re_enabled.unknown_entities
     assert re_enabled.confidence < world.confidence
 
+    optional_only = build_world_model(
+        {"card_renderer": observations["card_renderer"]},
+        health,
+    )
+    assert optional_only.confidence == 0.0
+    assert DirectorCognitionEngine._evidence_state(optional_only) == "unknown"
+    optional_summary = DirectorCognitionEngine._evidence_summary(
+        optional_only,
+        engine_signals=None,
+        evidence_state=DirectorCognitionEngine._evidence_state(optional_only),
+    )
+    assert optional_summary["observation_count"] == 0
+    assert optional_summary["non_blocking_observer_count"] == 1
+    assert optional_summary["evidence_state"] == "unknown"
+
 
 def test_world_model_conflicting_metric_values_are_not_authoritative():
     world = build_world_model(
