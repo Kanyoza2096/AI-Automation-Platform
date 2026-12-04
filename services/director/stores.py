@@ -683,6 +683,7 @@ class AsyncSupabaseStore:
                 "execution_started": False,
                 "tasks_created": False,
                 "source_context_fingerprint": plan["source_context_fingerprint"],
+                "revision_number": int(plan.get("revision_version", 0)),
                 "payload": payload,
                 "created_at": iso_now(),
                 "updated_at": iso_now(),
