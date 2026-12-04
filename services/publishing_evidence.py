@@ -74,6 +74,8 @@ def build_publishing_evidence_payload(
     engagement_rows = [dict(row) for row in (engagement_observations or [])]
     post_rows = [dict(row) for row in (post_records or [])]
     outcome_rows = [dict(row) for row in (campaign_outcomes or [])]
+    source_errors = dict(source_errors or {})
+    history_unavailable = bool(source_errors.get("post_history"))
 
     jobs_by_post_id: dict[str, Any] = {}
     job_status_counts: Counter[str] = Counter()
@@ -120,20 +122,21 @@ def build_publishing_evidence_payload(
     receipts.sort(key=lambda row: row.get("published_at") or "", reverse=True)
 
     unlinked_jobs = []
-    for job in job_rows:
-        job_id = _text(_value(job, "job_id"))
-        post_ids = _job_post_ids(job)
-        if job_id in matched_job_ids:
-            continue
-        unlinked_jobs.append({
-            "job_id": job_id or None,
-            "brand_id": _text(_value(job, "brand_id")) or None,
-            "status": _text(_value(job, "status", "UNKNOWN")).upper() or "UNKNOWN",
-            "platform": _text(_value(job, "platform")) or None,
-            "platform_post_id_present": bool(post_ids),
-            "updated_at": _text(_value(job, "updated_at")) or None,
-            "reason": "no_matching_post_history_receipt",
-        })
+    if not history_unavailable:
+        for job in job_rows:
+            job_id = _text(_value(job, "job_id"))
+            post_ids = _job_post_ids(job)
+            if job_id in matched_job_ids:
+                continue
+            unlinked_jobs.append({
+                "job_id": job_id or None,
+                "brand_id": _text(_value(job, "brand_id")) or None,
+                "status": _text(_value(job, "status", "UNKNOWN")).upper() or "UNKNOWN",
+                "platform": _text(_value(job, "platform")) or None,
+                "platform_post_id_present": bool(post_ids),
+                "updated_at": _text(_value(job, "updated_at")) or None,
+                "reason": "no_matching_post_history_receipt",
+            })
 
     verified_engagement = [
         row for row in engagement_rows if row.get("verified") is True
@@ -166,7 +169,6 @@ def build_publishing_evidence_payload(
     confirmed_receipts = sum(1 for row in receipts if row["receipt_confirmed"])
     matched_receipts = sum(1 for row in receipts if row["job_match_status"] == "matched")
 
-    source_errors = dict(source_errors or {})
     observed = observed_at or datetime.now(timezone.utc).isoformat()
     return {
         "workspace_id": _text(workspace_id),
