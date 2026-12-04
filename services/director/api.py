@@ -2466,6 +2466,7 @@ def create_app(director: Director):
     ):
         """Return read-only decision-quality metrics for persisted traces."""
         await _require_auth(request, credentials)
+        _require_platform_scope(request)
         if limit < 1 or limit > 500:
             raise HTTPException(400, "limit must be between 1 and 500")
         return director.evaluate_decisions(limit=limit)
