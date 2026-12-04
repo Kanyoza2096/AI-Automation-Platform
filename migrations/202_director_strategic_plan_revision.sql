@@ -1,11 +1,30 @@
 -- Safe in-place revision of an unadmitted advisory Director strategic plan.
 -- Serializes plan revision against mission admission and rejects stale revisions.
 
+ALTER TABLE public.director_strategic_plans
+    ADD COLUMN IF NOT EXISTS revision_number INTEGER NOT NULL DEFAULT 0;
+
+DO $
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'public.director_strategic_plans'::regclass
+           AND conname = 'director_strategic_plans_revision_number_nonnegative'
+    ) THEN
+        ALTER TABLE public.director_strategic_plans
+            ADD CONSTRAINT director_strategic_plans_revision_number_nonnegative
+            CHECK (revision_number >= 0);
+    END IF;
+END;
+$;
+
 CREATE OR REPLACE FUNCTION public.revise_director_strategic_plan(
     p_plan_id TEXT,
     p_expected_source_context_fingerprint TEXT,
     p_new_source_context_fingerprint TEXT,
     p_objective_id TEXT,
+    p_expected_revision INTEGER,
+    p_new_revision INTEGER,
     p_payload JSONB
 ) RETURNS JSONB
 LANGUAGE plpgsql
@@ -19,7 +38,10 @@ BEGIN
        OR p_expected_source_context_fingerprint !~ '^[0-9a-f]{64}$'
        OR p_new_source_context_fingerprint !~ '^[0-9a-f]{64}$'
        OR p_objective_id IS NULL OR length(trim(p_objective_id)) = 0
+       OR p_expected_revision IS NULL OR p_expected_revision < 0
+       OR p_new_revision IS DISTINCT FROM p_expected_revision + 1
        OR p_payload IS NULL OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
+       OR p_payload->>'revision_version' IS DISTINCT FROM p_new_revision::TEXT
        OR p_payload->>'plan_id' IS DISTINCT FROM p_plan_id
        OR p_payload->>'source_context_fingerprint' IS DISTINCT FROM p_new_source_context_fingerprint
        OR p_payload->>'status' IS DISTINCT FROM 'proposed'
@@ -53,7 +75,8 @@ BEGIN
         RETURN jsonb_build_object('updated', FALSE, 'error', 'strategic_plan_not_revisable');
     END IF;
 
-    IF current_plan.source_context_fingerprint IS DISTINCT FROM p_expected_source_context_fingerprint THEN
+    IF current_plan.source_context_fingerprint IS DISTINCT FROM p_expected_source_context_fingerprint
+       OR current_plan.revision_number IS DISTINCT FROM p_expected_revision THEN
         RETURN jsonb_build_object('updated', FALSE, 'error', 'strategic_plan_revision_conflict');
     END IF;
 
@@ -72,6 +95,7 @@ BEGIN
            execution_started = FALSE,
            tasks_created = FALSE,
            source_context_fingerprint = p_new_source_context_fingerprint,
+           revision_number = p_new_revision,
            payload = p_payload,
            updated_at = NOW()
      WHERE plan_id = p_plan_id
@@ -89,12 +113,12 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, JSONB) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, JSONB) FROM anon;
-REVOKE ALL ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, JSONB) FROM authenticated;
-GRANT EXECUTE ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, JSONB) TO service_role;
+REVOKE ALL ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, INTEGER, INTEGER, JSONB) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, INTEGER, INTEGER, JSONB) FROM anon;
+REVOKE ALL ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, INTEGER, INTEGER, JSONB) FROM authenticated;
+GRANT EXECUTE ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, INTEGER, INTEGER, JSONB) TO service_role;
 
-COMMENT ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, JSONB) IS
+COMMENT ON FUNCTION public.revise_director_strategic_plan(TEXT, TEXT, TEXT, TEXT, INTEGER, INTEGER, JSONB) IS
     'CAS-revises only proposed advisory Director plans without mission admissions; keeps the same plan ID and never grants authority.';
 
 -- Serialize admission with revision. Mission staging locks the plan row and
@@ -200,7 +224,8 @@ BEGIN
            OR task_row->'payload'->>'scope_type' IS DISTINCT FROM 'workspace'
            OR task_row->'payload'->>'status' IS DISTINCT FROM 'approval_required'
            OR task_row->'payload'->>'mission_id' IS DISTINCT FROM p_mission_id
-           OR task_row->'payload'->>'condition_fingerprint' IS DISTINCT FROM current_plan.source_context_fingerprint THEN
+           OR task_row->'payload'->>'condition_fingerprint' IS DISTINCT FROM current_plan.source_context_fingerprint
+           OR task_row->'payload'->>'strategic_plan_revision_version' IS DISTINCT FROM current_plan.revision_number::TEXT THEN
             RAISE EXCEPTION 'mission_task_contract_invalid';
         END IF;
 
