@@ -340,13 +340,16 @@ class KnowledgeContextStep(Step):
                 repository=self._repo,
             )
             await kb.initialize()
-            results = await kb.search(topic, top_k=3)
-            facts = []
-            evidence = []
             is_bible_teaching = (
                 str(getattr(self._brand, "style_category", "") or "").strip().lower()
                 == "bible_teaching"
             )
+            # The existing corpus is mostly devotional commentary. Search a
+            # wider bounded candidate set so a sparse, exact passage source is
+            # not crowded out by the legacy reflections.
+            results = await kb.search(topic, top_k=20 if is_bible_teaching else 3)
+            facts = []
+            evidence = []
 
             if is_bible_teaching:
                 from services.scripture_passage_evidence import (
@@ -359,7 +362,11 @@ class KnowledgeContextStep(Step):
                 )
 
                 requested_reference = scripture_reference_from_topic(topic)
+                scripture_count = 0
+                commentary_count = 0
                 for entry, score in (results or []):
+                    if scripture_count >= 4 and commentary_count >= 2:
+                        break
                     text = str(getattr(entry, "content", "") or "").strip()
                     if not text:
                         continue
@@ -378,6 +385,7 @@ class KnowledgeContextStep(Step):
                         requested_reference=requested_reference,
                     ):
                         facts.append(format_scripture_passage_context(entry))
+                        scripture_count += 1
                         evidence.append({
                             "source_id": str(metadata.get("source_id") or ""),
                             "text": text,
@@ -397,6 +405,7 @@ class KnowledgeContextStep(Step):
                         ):
                             continue
                         facts.append(format_legacy_devotional_context(entry))
+                        commentary_count += 1
             else:
                 for entry, score in (results or []):
                     text = str(getattr(entry, "content", "") or "").strip()
