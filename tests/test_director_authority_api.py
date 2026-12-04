@@ -60,7 +60,7 @@ def test_service_token_cannot_run_platform_cognition_assessment(monkeypatch):
     assert exc.value.status_code == 403
 
 
-def test_platform_operator_runs_advisory_assessment_without_creating_or_dispatching_tasks(monkeypatch):
+def test_platform_operator_runs_advisory_cognition_assessment_without_creating_or_dispatching_tasks(monkeypatch):
     director, app = _build_director_app(monkeypatch)
     before_tasks = dict(director.tasks)
 
@@ -78,6 +78,9 @@ def test_platform_operator_runs_advisory_assessment_without_creating_or_dispatch
     assert payload["authority"]["last_trace_id"] == payload["trace"]["trace_id"]
     assert director.tasks == before_tasks
     assert director.last_decision_trace.trace_id == payload["trace"]["trace_id"]
+    persisted = asyncio.run(director.store.list_decision_traces(limit=1, scope_type="platform"))
+    assert persisted[0]["assessment_metadata"]["actor"] == "platform-operator"
+    assert persisted[0]["assessment_metadata"]["trigger"] == "manual_platform_operator"
 
 
 def test_manual_cognition_assessment_is_rate_limited(monkeypatch):
