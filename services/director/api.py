@@ -2269,8 +2269,26 @@ def create_app(director: Director):
         mission_id: Optional[str] = None,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Expose the current Director task graph, scoped to the caller."""
+        """Expose the task graph, scoped to the caller.
+
+        Workspace callers read the canonical persisted task rows so the graph
+        survives a process restart. Platform callers keep the startup-restored
+        in-memory view.
+        """
         await _require_auth(request, credentials)
+        workspace_id = _workspace_id(request)
+        context = getattr(request.state, "request_context", None)
+        species_privileges = bool(getattr(context, "species_privileges", False))
+        if workspace_id and not species_privileges:
+            try:
+                return await director.canonical_mission_graph(
+                    workspace_id=workspace_id, mission_id=mission_id
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except RuntimeError as exc:
+                log.warning("Director mission graph read failed: %s", type(exc).__name__)
+                raise HTTPException(503, "Mission graph is temporarily unavailable") from exc
         graph = director.mission_graph(mission_id=mission_id)
         visible_ids = {
             node["task_id"] for node in graph["nodes"]

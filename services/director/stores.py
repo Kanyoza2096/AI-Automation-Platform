@@ -319,6 +319,65 @@ class AsyncSupabaseStore:
         )
         return [dict(row) for row in (result.data or [])] if result else []
 
+    async def list_workspace_tasks(self, *, workspace_id: str, limit: int = 2000) -> List[dict]:
+        """Read canonical task rows for one workspace only.
+
+        This is a request-scoped read used to project persisted mission state
+        after a process restart. It never widens to other tenants and never
+        mutates the Director's in-memory scheduling map.
+        """
+        if not (workspace_id and str(workspace_id).strip()):
+            raise ValueError("workspace_id is required for workspace task reads")
+        # Fetch one extra row so the graph projection can state explicitly
+        # when its bounded result is incomplete.
+        bounded_limit = max(1, min(int(limit), 2001))
+        page_size = min(500, bounded_limit)
+        scoped_workspace_id = str(workspace_id).strip()
+        rows: List[dict] = []
+        cursor_created_at: Optional[str] = None
+        cursor_id: Optional[str] = None
+
+        # Keyset pagination plus a unique secondary order avoids unstable
+        # offset pages when multiple tasks share the same created_at value.
+        while len(rows) < bounded_limit:
+            requested = min(page_size, bounded_limit - len(rows))
+            query = (
+                self.supabase.table("director_tasks").select("*")
+                .eq("scope_type", "workspace")
+                .eq("workspace_id", scoped_workspace_id)
+                .order("created_at", desc=True)
+                .order("id", desc=True)
+                .limit(requested)
+            )
+            if cursor_created_at is not None and cursor_id is not None:
+                query = query.or_(
+                    "created_at.lt.{created},and(created_at.eq.{created},id.lt.{task_id})".format(
+                        created=cursor_created_at,
+                        task_id=cursor_id,
+                    )
+                )
+            result = await self._execute_with_retry(
+                "list canonical Director workspace tasks",
+                lambda query=query: query.execute(),
+            )
+            if result is None:
+                raise RuntimeError("workspace_task_read_unavailable")
+
+            page = [dict(row) for row in (result.data or [])]
+            rows.extend(page)
+            if len(page) < requested or not page:
+                break
+
+            last = page[-1]
+            last_created_at = last.get("created_at")
+            last_id = last.get("id")
+            if not last_created_at or not last_id:
+                raise RuntimeError("workspace_task_pagination_cursor_unavailable")
+            cursor_created_at = str(last_created_at)
+            cursor_id = str(last_id)
+
+        return rows
+
     async def list_approved_workspace_tasks(self, limit: int = 5000) -> List[dict]:
         """Internal recovery scan; never exposed to workspace-facing API callers."""
         bounded_limit = max(1, min(int(limit), 5000))
@@ -970,6 +1029,27 @@ class InMemoryStore:
                 continue
             rows.append(row)
         return rows[-limit:]
+
+    async def list_workspace_tasks(self, *, workspace_id: str, limit: int = 2000) -> List[dict]:
+        """Read canonical task rows for one workspace only, in store row shape."""
+        if not (workspace_id and str(workspace_id).strip()):
+            raise ValueError("workspace_id is required for workspace task reads")
+        scoped_workspace_id = str(workspace_id).strip()
+        # The graph projection requests one look-ahead row to expose truncation.
+        bounded_limit = max(1, min(int(limit), 2001))
+        rows = [
+            {
+                "id": row.get("id"),
+                "scope_type": row.get("scope_type", "platform"),
+                "workspace_id": row.get("workspace_id"),
+                "status": row.get("status"),
+                "payload": row,
+            }
+            for row in self.tasks.values()
+            if row.get("scope_type") == "workspace"
+            and str(row.get("workspace_id") or "").strip() == scoped_workspace_id
+        ]
+        return rows[-bounded_limit:]
 
     async def list_approved_workspace_tasks(self, limit: int = 5000) -> List[dict]:
         """Internal recovery scan; returns only approved tenant task rows."""
