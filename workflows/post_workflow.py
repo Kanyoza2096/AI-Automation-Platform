@@ -426,13 +426,26 @@ class KnowledgeContextStep(Step):
             # Explicit citations are resolved by exact tenant-scoped repository
             # lookup below. Avoid loading/searching the entire Scripture corpus
             # just to find a known verse range.
-            results = (
-                []
-                if requested_topic_reference
-                else await kb.search(
+            if requested_topic_reference:
+                from services.scripture_passage_evidence import (
+                    scripture_verse_references,
+                )
+                exact_lookup = getattr(
+                    kb, "find_scripture_entries_by_references", None
+                )
+                if callable(exact_lookup):
+                    results = await exact_lookup(
+                        scripture_verse_references(requested_topic_reference)
+                    )
+                else:
+                    # Compatibility for lightweight test adapters and older
+                    # repository implementations; production KnowledgeBase
+                    # uses the tenant-scoped exact repository lookup above.
+                    results = await kb.search(topic, top_k=20)
+            else:
+                results = await kb.search(
                     topic, top_k=20 if is_bible_teaching else 3
                 )
-            )
             facts = []
             evidence = []
 
