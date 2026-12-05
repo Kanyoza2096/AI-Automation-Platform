@@ -22,7 +22,7 @@ PROTECTED_TERMS = (
     "legal", "court", "school", "university", "employment", "job offer",
 )
 _PROTECTED_RE = re.compile(
-    r"\\b(?:" + "|".join(re.escape(term) for term in PROTECTED_TERMS) + r")\\b",
+    r"\b(?:" + "|".join(re.escape(term) for term in PROTECTED_TERMS) + r")\b",
     re.IGNORECASE,
 )
 
@@ -65,7 +65,7 @@ def assess_cleanup_candidate(
 
     subject = str(parsed.get("subject") or "")
     body = str(parsed.get("body") or "")
-    text = f"{subject}\\n{body}"
+    text = f"{subject}\n{body}"
     if _PROTECTED_RE.search(text):
         return CleanupCandidate(False, False, 0.0, "protected_content_signal")
 
