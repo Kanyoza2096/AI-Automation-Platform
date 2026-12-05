@@ -22,6 +22,13 @@ class FakeMissionRuntime:
                 "engine_progress": {"task-1": {"percent": 50}},
                 "task_reconciliations": {"task-1": "held"},
                 "agents": {"agent-1": {"status": "running", "task_id": "task-1"}},
+                "task_results": {
+                    "task-1": {
+                        "agent_contributions": [
+                            {"agent_id": "agent-1", "summary": "Advisory evidence."}
+                        ]
+                    }
+                },
                 "evidence_refs": ["evidence-1"],
                 "pending_questions": {"q-1": {"status": "pending"}},
                 "reconciled_questions": [],
@@ -101,6 +108,10 @@ def test_mission_control_projection_consolidates_read_only_state(monkeypatch):
     assert payload["mission_phase"] == "execution"
     assert payload["task_assignments"]["task-1"]["status"] == "running"
     assert payload["agents"]["agent-1"]["task_id"] == "task-1"
+    assert (
+        payload["task_results"]["task-1"]["agent_contributions"][0]["agent_id"]
+        == "agent-1"
+    )
     assert payload["evidence_refs"] == ["evidence-1"]
     assert payload["pending_questions"]["q-1"]["status"] == "pending"
     assert payload["budget"]["tokens_used"] == 100
