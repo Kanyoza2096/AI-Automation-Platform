@@ -3385,6 +3385,11 @@ class Director:
                         # again through an ordinary approval transition.
                         task.status = Status.FLAGGED
                         task.error = "governed_handoff_outcome_unknown:missing_canonical_receipt"
+                        task.result = safe({
+                            "status": "outcome_unknown",
+                            "reason": "canonical_action_kernel_receipt_missing",
+                            "handler_result": result,
+                        })
                     else:
                         task.status = Status.APPROVAL
                         task.error = f"governed_handoff_not_confirmed:{reason}"
