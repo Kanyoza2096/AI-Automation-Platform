@@ -438,7 +438,8 @@ async def run_canonical_publish(
     scripture_context_audit = kwargs.get("scripture_context_audit")
     if (
         isinstance(scripture_context_audit, dict)
-        and scripture_context_audit.get("retrieval_gate") == "lightweight_web"
+        and scripture_context_audit.get("retrieval_gate")
+        in {"lightweight_web", "promoted_evidence"}
     ):
         raw_source_ids = scripture_context_audit.get("source_ids") or []
         source_ids = [
@@ -446,11 +447,12 @@ async def run_canonical_publish(
             for source_id in raw_source_ids
             if isinstance(source_id, str) and source_id.strip()
         ][:50]
+        retrieval_gate = str(scripture_context_audit.get("retrieval_gate"))
         trace.mark(
             "scripture_context",
             "observed",
-            retrieval_gate="lightweight_web",
-            verified=False,
+            retrieval_gate=retrieval_gate,
+            verified=scripture_context_audit.get("verified") is True,
             passage_reference=str(
                 scripture_context_audit.get("passage_reference") or ""
             )[:160],
