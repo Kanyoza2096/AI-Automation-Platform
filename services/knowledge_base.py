@@ -456,25 +456,55 @@ class KnowledgeBase:
     async def find_scripture_entries_by_references(
         self, references: List[str]
     ) -> List[KnowledgeEntry]:
-        """Find exact Scripture reference keys in this tenant's loaded index.
+        """Fetch exact Scripture references without requiring a full text index.
 
-        This deterministic metadata lookup complements TF-IDF search: a
-        multi-verse request must not depend on each verse independently
-        ranking inside a small semantic top_k window. Eligibility and
-        promotion are still checked by scripture_passage_evidence.
+        The targeted repository path is tenant-scoped and avoids the local
+        index's memory cost for large verse corpora. Small test adapters or
+        legacy repositories may still use the fully-scoped in-memory index.
+        Passage eligibility and promotion remain the responsibility of the
+        Scripture evidence validators.
         """
-        if self._index_dirty:
-            await self._rebuild_index()
-
         from services.scripture_passage_evidence import normalize_scripture_reference
 
-        reference_keys = {
-            normalize_scripture_reference(reference)
+        requested_references = list(dict.fromkeys(
+            str(reference or "").strip()
             for reference in references
             if str(reference or "").strip()
+        ))
+        reference_keys = {
+            normalize_scripture_reference(reference)
+            for reference in requested_references
         }
         if not reference_keys:
             return []
+
+        lookup = getattr(self.repo, "find_scripture_entries_by_references", None)
+        if callable(lookup):
+            loop = asyncio.get_running_loop()
+            entries = await loop.run_in_executor(
+                None,
+                lookup,
+                self.brand_id,
+                self.workspace_id,
+                requested_references,
+            )
+            return [
+                entry for entry in (entries or [])
+                if (
+                    str(getattr(entry, "workspace_id", "") or "") == str(self.workspace_id)
+                    and str(getattr(entry, "brand_id", "") or "") == str(self.brand_id)
+                    and str(getattr(entry, "doc_type", "") or "").casefold()
+                    == "bible_passage_text"
+                    and isinstance(getattr(entry, "metadata", None), dict)
+                    and entry.metadata.get("source_type") == "bible_passage_text"
+                    and normalize_scripture_reference(
+                        entry.metadata.get("scripture_reference")
+                    ) in reference_keys
+                )
+            ]
+
+        if self._index_dirty:
+            await self._rebuild_index()
 
         async with self._lock:
             return [

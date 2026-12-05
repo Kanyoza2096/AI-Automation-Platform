@@ -14,6 +14,15 @@ class FailingQuery:
     def eq(self, *_args, **_kwargs):
         return self
 
+    def gt(self, *_args, **_kwargs):
+        return self
+
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
     def upsert(self, *_args, **_kwargs):
         return self
 

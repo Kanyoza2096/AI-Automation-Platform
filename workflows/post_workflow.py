@@ -349,7 +349,15 @@ class KnowledgeContextStep(Step):
                 workspace_id=self._brand.workspace_id,
                 repository=self._repo,
             )
-            await kb.initialize()
+            # Exact-reference Scripture queries use a tenant-scoped database
+            # lookup and do not need the full local TF-IDF index. Build the
+            # index only for broad semantic discovery or non-New-Nature brands.
+            from services.scripture_passage_evidence import scripture_reference_from_topic
+            topic_has_scripture_reference = bool(
+                scripture_reference_from_topic(topic)
+            )
+            if not (is_new_nature and topic_has_scripture_reference):
+                await kb.initialize()
 
             # New Nature's WEB corpus is consumed through the existing
             # lightweight integrity gate. If unavailable, preserve the
@@ -366,6 +374,19 @@ class KnowledgeContextStep(Step):
                         brand_id=str(self._brand.id),
                     )
                 except Exception as exc:
+                    error_text = str(exc).lower()
+                    transient_markers = (
+                        "timeout", "timed out", "connection", "network",
+                        "could not be loaded", "supabase", "server disconnected",
+                        "temporarily", "http 429", "http 503", "status 429",
+                        "status 503", "rate limit",
+                    )
+                    if isinstance(exc, (TimeoutError, ConnectionError)) or any(
+                        marker in error_text for marker in transient_markers
+                    ):
+                        raise RuntimeError(
+                            "New Nature Scripture lookup infrastructure is temporarily unavailable"
+                        ) from exc
                     scripture_context = None
                     logger.info(
                         "PostWorkflow: no eligible lightweight WEB passage topic='%s'; "
@@ -392,14 +413,43 @@ class KnowledgeContextStep(Step):
                     )
                     return scripture_context["knowledge_evidence"]
 
-            is_bible_teaching = (
+            # New Nature's persisted profile deliberately remains
+            # "devotional"; its stable identity still requires the Bible
+            # retrieval path when the lightweight WEB lookup has no match.
+            is_bible_teaching = is_new_nature or (
                 str(getattr(self._brand, "style_category", "") or "").strip().lower()
                 == "bible_teaching"
             )
-            # The existing corpus is mostly devotional commentary. Search a
-            # wider bounded candidate set so a sparse, exact passage source is
-            # not crowded out by the legacy reflections.
-            results = await kb.search(topic, top_k=20 if is_bible_teaching else 3)
+            requested_topic_reference = (
+                scripture_reference_from_topic(topic) if is_bible_teaching else None
+            )
+            # Explicit citations are resolved by exact tenant-scoped repository
+            # lookup below. Avoid loading/searching the entire Scripture corpus
+            # just to find a known verse range.
+            if requested_topic_reference:
+                from services.scripture_passage_evidence import (
+                    scripture_verse_references,
+                )
+                exact_lookup = getattr(
+                    kb, "find_scripture_entries_by_references", None
+                )
+                if callable(exact_lookup):
+                    exact_entries = await exact_lookup([
+                        requested_topic_reference,
+                        *scripture_verse_references(requested_topic_reference),
+                    ])
+                    # The semantic search contract returns (entry, score)
+                    # pairs; exact repository retrieval returns entries.
+                    results = [(entry, 1.0) for entry in (exact_entries or [])]
+                else:
+                    # Compatibility for lightweight test adapters and older
+                    # repository implementations; production KnowledgeBase
+                    # uses the tenant-scoped exact repository lookup above.
+                    results = await kb.search(topic, top_k=20)
+            else:
+                results = await kb.search(
+                    topic, top_k=20 if is_bible_teaching else 3
+                )
             facts = []
             evidence = []
 
@@ -668,6 +718,34 @@ class KnowledgeContextStep(Step):
                 "continuing without trusted KB context",
                 self._brand.name, type(exc).__name__,
             )
+            if is_new_nature:
+                error_text = str(exc).lower()
+                transient_markers = (
+                    "timeout", "timed out", "connection", "network",
+                    "could not be loaded", "supabase", "server disconnected",
+                    "temporarily", "http 429", "http 503", "status 429",
+                    "status 503", "rate limit",
+                )
+                transient = (
+                    isinstance(exc, (TimeoutError, ConnectionError))
+                    or any(marker in error_text for marker in transient_markers)
+                )
+                raise StepFailure(
+                    message=(
+                        "New Nature Scripture retrieval is temporarily unavailable"
+                        if transient
+                        else "New Nature Scripture retrieval failed; refusing generic fallback"
+                    ),
+                    code=(
+                        "knowledge_context_transient_failure"
+                        if transient
+                        else "new_nature_scripture_context_unavailable"
+                    ),
+                    detail={
+                        "brand_id": getattr(self._brand, "id", None),
+                        "failure_type": type(exc).__name__,
+                    },
+                ) from exc
             context["knowledge_context"] = ""
             context["knowledge_evidence"] = []
             context["recent_posts"] = await self._load_recent_posts()

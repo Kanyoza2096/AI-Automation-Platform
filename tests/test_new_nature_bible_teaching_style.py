@@ -473,7 +473,9 @@ def test_bible_knowledge_context_aggregates_complete_range_from_exact_verse_look
             pass
 
         async def initialize(self):
-            return None
+            raise AssertionError(
+                "explicit Scripture references should not hydrate the full knowledge index"
+            )
 
         async def search(self, _topic, top_k=3):
             return []
@@ -674,7 +676,7 @@ def test_bible_knowledge_context_with_only_spurgeon_entries_does_not_unlock_expo
         name="New Nature in Christ Community",
         slug="new-nature-in-christ-community",
         workspace_id="workspace-new-nature",
-        style_category="bible_teaching",
+        style_category="devotional",
     )
     step = KnowledgeContextStep(brand, knowledge_repo=object())
 
@@ -1420,3 +1422,105 @@ def test_new_nature_scripture_search_ignores_weekly_scheduling_filler():
     assert _scripture_search_query_for_topic("prayer for peace this week") == "prayer for peace"
     assert _scripture_search_query_for_topic("daily prayer") == "prayer"
     assert _scripture_search_query_for_topic("faith for the week") == "faith"
+
+
+def test_persisted_new_nature_devotional_style_uses_scripture_retrieval_fallback(monkeypatch):
+    import asyncio
+    import services.knowledge_base as knowledge_base
+    from workflows.post_workflow import KnowledgeContextStep
+
+    secret = "test-scripture-snapshot-secret"
+    passage, _ = _promoted_scripture_entry(
+        reference="John 3:16",
+        content="For God so loved the world.",
+        source_id="publisher-source:kjv:john-3:16",
+    )
+    search_calls = []
+
+    class FallbackKnowledgeBase:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def initialize(self):
+            return None
+
+        async def find_scripture_entries_by_references(self, _references):
+            return []
+
+        async def search(self, topic, top_k=3, **_kwargs):
+            search_calls.append({"topic": topic, "top_k": top_k})
+            return [(passage, 0.9)]
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", FallbackKnowledgeBase)
+    monkeypatch.setenv("KDO_KB_SOURCE_SNAPSHOT_HMAC_SECRET", secret)
+    brand = _new_nature_brand(
+        style_category="devotional",
+        workspace_id="workspace-new-nature",
+    )
+    step = KnowledgeContextStep(brand, knowledge_repo=object())
+
+    async def no_recent_posts():
+        return []
+
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "God's faithfulness and love"}
+    evidence = asyncio.run(step.async_run(context))
+
+    assert search_calls
+    assert search_calls[-1] == {
+        "topic": "God's faithfulness and love", "top_k": 20
+    }
+    assert len(evidence) == 1
+    assert evidence[0]["source_id"] == "publisher-source:kjv:john-3:16"
+    assert (
+        "[source_id=publisher-source:kjv:john-3:16;verified=true]"
+        in context["knowledge_context"]
+    )
+
+
+def test_knowledge_base_exact_scripture_lookup_uses_repository_without_full_index():
+    import asyncio
+    from services.knowledge_base import KnowledgeBase
+
+    valid, _secret = _promoted_scripture_entry(
+        reference="John 3:16",
+        content="For God so loved the world.",
+        source_id="publisher-source:john-3:16",
+    )
+
+    class ExactRepository:
+        def __init__(self):
+            self.args = None
+
+        def find_scripture_entries_by_references(
+            self, brand_id, workspace_id, references
+        ):
+            self.args = (brand_id, workspace_id, references)
+            return [valid]
+
+        def find_by_brand(self, *_args):
+            raise AssertionError(
+                "exact Scripture reference lookup must not rebuild the full index"
+            )
+
+    repository = ExactRepository()
+
+    async def run():
+        kb = KnowledgeBase(
+            brand_id="brand-new-nature-test",
+            workspace_id="workspace-new-nature",
+            repository=repository,
+        )
+        return await kb.find_scripture_entries_by_references(
+            ["John 3:16", "John 3:14", "John 3:16"]
+        )
+
+    found = asyncio.run(run())
+    assert [entry.metadata["scripture_reference"] for entry in found] == [
+        "John 3:16"
+    ]
+    assert repository.args == (
+        "brand-new-nature-test",
+        "workspace-new-nature",
+        ["John 3:16", "John 3:14"],
+    )
