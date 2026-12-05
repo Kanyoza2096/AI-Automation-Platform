@@ -184,6 +184,7 @@ async def create_post(
     try:
         workspace_id = resolve_plugin_workspace(body.workspace_id)
         state = (body.state or "draft").lower()
+        _scripture_context_audit = None
 
         if state in ("publish", "published"):
             if not body.brand_id:
@@ -465,6 +466,7 @@ async def create_post(
                     decision_id=decision_id,
                     durable=True,
                     idempotency_key=body.idempotency_key,
+                    scripture_context_audit=_scripture_context_audit,
                 )
                 results.append(result)
 
