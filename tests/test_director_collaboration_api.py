@@ -72,7 +72,7 @@ def _build_app(monkeypatch):
     return app, runtime
 
 
-def test_challenge_route_records_assigned_engine_and_evidence(monkeypatch):
+def test_challenge_route_records_operator_attestation_not_engine_impersonation(monkeypatch):
     app, runtime = _build_app(monkeypatch)
     response = TestClient(app).post(
         "/missions/mission-a/orchestration/tasks/task-a/challenges",
@@ -90,11 +90,15 @@ def test_challenge_route_records_assigned_engine_and_evidence(monkeypatch):
 
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload["challenger_engine"] == "engine-a"
+    assert payload["challenger_engine"] is None
+    assert payload["challenger_actor_id"] == "trusted-operator"
+    assert payload["challenger_actor_type"] == "operator"
     assert payload["authority"] == "none"
     assert payload["execution_authority_changed"] is False
     call = next(kwargs for name, kwargs in runtime.calls if name == "raise_challenge")
-    assert call["actor_engine_id"] == "engine-a"
+    assert call["actor_engine_id"] is None
+    assert call["actor_id"] == "trusted-operator"
+    assert call["actor_type"] == "operator"
     assert call["evidence_refs"] == ["evidence-api-1"]
     assert call["task_id"] == "task-a"
 
@@ -132,7 +136,11 @@ def test_disagreement_route_records_structured_positions(monkeypatch):
     assert payload["authority"] == "none"
     call = next(kwargs for name, kwargs in runtime.calls if name == "detect_disagreement")
     assert call["positions"]["engine-b"]["position"] == "The source is stale."
-    assert call["detected_by_engine_id"] == "engine-a"
+    assert call["detected_by_engine_id"] is None
+    assert call["actor_type"] == "operator"
+    assert call["actor_id"] == "trusted-operator"
+    assert payload["detected_by"] == "trusted-operator"
+    assert payload["detected_by_type"] == "operator"
     assert call["task_id"] == "task-a"
 
 

@@ -130,6 +130,33 @@ def test_engine_challenge_rejects_unassigned_engine_and_duplicate_id():
         ))
 
 
+def test_operator_challenge_is_not_recorded_as_engine_attestation():
+    machine = MissionStateMachine()
+    current = _assigned(machine)
+    current = _advance(machine, current, _command(
+        "engine.challenge.raised",
+        actor_type="operator",
+        actor_id="operator-1",
+        task_id="task-a",
+        payload={
+            "challenge_id": "challenge-operator-1",
+            "claim_id": "claim-1",
+            "challenge": "The evidence needs independent review.",
+        },
+        evidence_refs=({"ref": "evidence-operator-1"},),
+    ))
+
+    challenge = current.state_snapshot["collaboration_challenges"][0]
+    assert challenge["challenger_engine"] is None
+    assert challenge["challenger_actor_id"] == "operator-1"
+    assert challenge["challenger_actor_type"] == "operator"
+    assert challenge["provenance"] == "operator_attested"
+    evidence = current.state_snapshot["evidence_refs"][-1]
+    assert evidence["source_engine"] == ""
+    assert evidence["source_actor_id"] == "operator-1"
+    assert evidence["source_actor_type"] == "operator"
+
+
 def test_task_challenge_limit_is_enforced():
     machine = MissionStateMachine()
     current = _assigned(machine)
@@ -164,6 +191,11 @@ def test_task_challenge_limit_is_enforced():
 def test_structured_disagreement_records_positions_and_resolution_provenance():
     machine = MissionStateMachine()
     current = _assigned(machine)
+    current.state_snapshot["pending_questions"]["question-engine-b"] = {
+        "task_id": "task-a",
+        "from_engine": "engine-a",
+        "to_engine": "engine-b",
+    }
 
     current = _advance(machine, current, _command(
         "engine.disagreement.detected",
@@ -194,6 +226,8 @@ def test_structured_disagreement_records_positions_and_resolution_provenance():
     assert record["detected_by"] == "engine-a"
     assert record["detected_by_type"] == "engine"
     assert record["provenance"] == "structured"
+    assert record["attestation_provenance"] == "engine_attested"
+    assert record["positions"]["engine-b"]["reported_by"] == "engine-a"
     assert record["status"] == "open"
     assert record["authority"] == "none"
     assert current.state_snapshot["unresolved_disagreements"] == ["disagreement-1"]
@@ -242,6 +276,49 @@ def test_legacy_disagreement_remains_accepted_with_explicit_unstructured_provena
     assert record["provenance"] == "legacy_unstructured"
     assert record["positions"] == {}
     assert current.state_snapshot["unresolved_disagreements"] == ["disagreement-legacy"]
+
+
+def test_structured_disagreement_rejects_unrelated_engine_position_and_missing_position_evidence():
+    machine = MissionStateMachine()
+    current = _assigned(machine)
+    payload = {
+        "disagreement_id": "disagreement-scope-1",
+        "summary": "Unrelated engine position.",
+        "claim_ids": ["claim-1"],
+        "positions": {
+            "engine-unrelated": {
+                "position": "An asserted position.",
+                "evidence_refs": ["evidence-unrelated"],
+            },
+        },
+    }
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="disagreement_position_engine_not_in_scope",
+    ):
+        machine.prepare(current, _command(
+            "engine.disagreement.detected",
+            actor_type="operator",
+            actor_id="operator-1",
+            task_id="task-a",
+            payload=payload,
+        ))
+
+    payload["disagreement_id"] = "disagreement-no-evidence"
+    payload["positions"] = {
+        "engine-a": {"position": "No supporting reference.", "evidence_refs": []}
+    }
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="disagreement_position_evidence_required",
+    ):
+        machine.prepare(current, _command(
+            "engine.disagreement.detected",
+            actor_type="operator",
+            actor_id="operator-1",
+            task_id="task-a",
+            payload=payload,
+        ))
 
 
 def test_structured_disagreement_rejects_duplicate_id_and_oversized_positions():

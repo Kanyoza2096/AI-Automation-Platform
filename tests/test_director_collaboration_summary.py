@@ -88,6 +88,7 @@ def test_summarize_collaboration_counts_provenance_and_limits():
     assert summary["challenges"]["open_count"] == 2
     assert summary["challenges"]["by_task"] == {"task-a": 1, "task-b": 1}
     assert summary["disagreements"]["unresolved_count"] == 2
+    assert summary["disagreements"]["structured_count"] == 1
     assert summary["disagreements"]["position_count"] == 2
     assert summary["disagreements"]["resolved_count"] == 1
     assert summary["agreement"]["classification"] == "disputed"
@@ -108,6 +109,30 @@ def test_summarize_collaboration_counts_provenance_and_limits():
     assert summary["loop_guard"]["max_rounds"] == 3
     assert summary["loop_guard"]["limits"]["max_challenges"] == 25
     assert summary["loop_guard"]["limits"]["max_evidence_references"] == 50
+
+
+def test_open_challenge_prevents_uncontested_agreement_classification():
+    summary = summarize_collaboration({
+        "evidence_refs": [{"ref": "e-1", "source_engine": "engine-a"}],
+        "collaboration_challenges": [
+            {
+                "challenge_id": "c-1",
+                "claim_id": "claim-1",
+                "challenger_engine": None,
+                "challenger_actor_id": "operator-1",
+                "challenger_actor_type": "operator",
+                "challenge": "Please verify the evidence.",
+                "evidence_refs": ["e-1"],
+                "status": "open",
+                "provenance": "operator_attested",
+            }
+        ],
+    })
+
+    assert summary["agreement"]["classification"] == "challenged"
+    assert summary["agreement"]["open_challenge_count"] == 1
+    assert summary["challenges"]["recent"][0]["challenger_actor_type"] == "operator"
+    assert summary["challenges"]["recent"][0]["challenge"] == "Please verify the evidence."
 
 
 def test_summarize_collaboration_handles_empty_state():

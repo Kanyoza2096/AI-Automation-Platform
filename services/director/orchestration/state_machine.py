@@ -156,6 +156,9 @@ class MissionStateMachine:
         source_engine: str,
         task_id: str | None,
         context: str,
+        source_actor_id: str | None = None,
+        source_actor_type: str | None = None,
+        asserted_source_engine: str | None = None,
     ) -> None:
         ref = str(ref or "").strip()
         if not ref:
@@ -167,12 +170,78 @@ class MissionStateMachine:
         }
         if (ref, task_id) in known or len(state["evidence_refs"]) >= 50:
             return
-        state["evidence_refs"].append({
+        item = {
             "ref": ref[:100],
             "source_engine": str(source_engine or "")[:128],
             "task_id": task_id,
             "context": context,
-        })
+        }
+        if source_actor_id:
+            item["source_actor_id"] = str(source_actor_id)[:128]
+        if source_actor_type:
+            item["source_actor_type"] = str(source_actor_type)[:32]
+        if asserted_source_engine:
+            item["asserted_source_engine"] = str(asserted_source_engine)[:128]
+        state["evidence_refs"].append(item)
+
+    @staticmethod
+    def _collaboration_engine_ids(
+        state: Mapping[str, Any], task_id: str | None
+    ) -> set[str]:
+        """Return engines known to have participated in this mission/task."""
+        engines: set[str] = set()
+
+        def in_scope(record_task_id: Any) -> bool:
+            return task_id is None or record_task_id == task_id
+
+        assignments = state.get("task_assignments")
+        if isinstance(assignments, Mapping):
+            for assigned_task_id, assignment in assignments.items():
+                if in_scope(assigned_task_id) and isinstance(assignment, Mapping):
+                    engine_id = str(assignment.get("engine_id") or "").strip()
+                    if engine_id:
+                        engines.add(engine_id)
+
+        for collection_name in ("pending_questions", "reconciled_questions"):
+            collection = state.get(collection_name)
+            if isinstance(collection, Mapping):
+                values = collection.values()
+            elif isinstance(collection, (list, tuple)):
+                values = collection
+            else:
+                values = ()
+            for item in values:
+                if not isinstance(item, Mapping) or not in_scope(item.get("task_id")):
+                    continue
+                for key in ("from_engine", "to_engine"):
+                    engine_id = str(item.get(key) or "").strip()
+                    if engine_id:
+                        engines.add(engine_id)
+
+        agents = state.get("agents")
+        if isinstance(agents, Mapping):
+            for agent in agents.values():
+                if not isinstance(agent, Mapping) or not in_scope(agent.get("task_id")):
+                    continue
+                engine_id = str(agent.get("engine_id") or "").strip()
+                if engine_id:
+                    engines.add(engine_id)
+
+        results = state.get("task_results")
+        if isinstance(results, Mapping):
+            for result_task_id, result in results.items():
+                if not in_scope(result_task_id) or not isinstance(result, Mapping):
+                    continue
+                engine_id = str(result.get("engine_id") or "").strip()
+                if engine_id:
+                    engines.add(engine_id)
+                for contribution in result.get("agent_contributions") or []:
+                    if not isinstance(contribution, Mapping):
+                        continue
+                    engine_id = str(contribution.get("engine_id") or "").strip()
+                    if engine_id:
+                        engines.add(engine_id)
+        return engines
 
     @staticmethod
     def _status_transition_allowed(current: str, target: str) -> bool:
@@ -1018,24 +1087,28 @@ class MissionStateMachine:
 
         elif event_type == "engine.challenge.raised":
             self._require_active(current.status)
-            if command.actor_type != "engine":
-                raise MissionTransitionRejected("engine_challenge_requires_engine_actor")
+            if command.actor_type not in {"engine", "operator"}:
+                raise MissionTransitionRejected("engine_challenge_actor_invalid")
+            if not str(command.actor_id or "").strip():
+                raise MissionTransitionRejected("challenge_actor_identity_required")
             challenge_id = self._require_text(payload, "challenge_id")
             claim_id = self._require_text(payload, "claim_id")
             challenge_text = self._require_text(payload, "challenge")
-            if command.task_id is not None:
-                if command.task_id not in assignments or assignments[command.task_id].get("engine_id") != command.actor_id:
+            if command.task_id is None or command.task_id not in task_ids:
+                raise MissionTransitionRejected("challenge_task_required")
+            if command.actor_type == "engine":
+                if assignments.get(command.task_id, {}).get("engine_id") != command.actor_id:
                     raise MissionTransitionRejected("challenge_engine_assignment_mismatch")
             challenges = state.setdefault("collaboration_challenges", [])
             if any(str(item.get("challenge_id") or "") == challenge_id for item in challenges):
                 raise MissionTransitionRejected("challenge_id_already_recorded")
             if len(challenges) >= 25:
                 raise MissionTransitionRejected("mission_challenge_limit_exceeded")
-            if command.task_id is not None and sum(
+            if sum(
                 1 for item in challenges if item.get("task_id") == command.task_id
             ) >= 5:
                 raise MissionTransitionRejected("task_challenge_limit_exceeded")
-            if sum(
+            if command.actor_type == "engine" and sum(
                 1 for item in challenges if item.get("challenger_engine") == command.actor_id
             ) >= 10:
                 raise MissionTransitionRejected("engine_challenge_limit_exceeded")
@@ -1047,27 +1120,32 @@ class MissionStateMachine:
                 self._record_evidence_ref(
                     state,
                     ref=ref,
-                    source_engine=command.actor_id,
+                    source_engine=command.actor_id if command.actor_type == "engine" else "",
+                    source_actor_id=command.actor_id,
+                    source_actor_type=command.actor_type,
                     task_id=command.task_id,
                     context="challenge",
                 )
                 if ref[:200] not in evidence_refs:
                     evidence_refs.append(ref[:200])
+            if not evidence_refs:
+                raise MissionTransitionRejected("challenge_evidence_required")
             challenges.append({
                 "challenge_id": challenge_id[:128],
                 "claim_id": claim_id[:128],
                 "task_id": command.task_id,
-                "challenger_engine": command.actor_id[:128],
+                "challenger_engine": command.actor_id[:128] if command.actor_type == "engine" else None,
+                "challenger_actor_id": command.actor_id[:128],
+                "challenger_actor_type": command.actor_type,
                 "challenge": challenge_text[:2000],
                 "evidence_refs": evidence_refs[:5],
                 "round": int(command.round_number),
                 "recorded_at": str(payload.get("recorded_at") or "")[:64],
-                "provenance": "engine_attested",
+                "provenance": "engine_attested" if command.actor_type == "engine" else "operator_attested",
                 "status": "open",
                 "authority": "none",
                 "side_effect_class": "advisory_only",
             })
-            del challenges[:-50]
             event_task_id = command.task_id
             next_status, next_phase = "running", "collaboration"
 
@@ -1120,10 +1198,17 @@ class MissionStateMachine:
 
         elif event_type == "engine.disagreement.detected":
             self._require_active(current.status)
-            if command.actor_type not in {"engine", "director"}:
+            if command.actor_type not in {"engine", "director", "operator"}:
                 raise MissionTransitionRejected("disagreement_detection_actor_invalid")
+            if not str(command.actor_id or "").strip():
+                raise MissionTransitionRejected("disagreement_detection_actor_identity_required")
             disagreement_id = self._require_text(payload, "disagreement_id")
             summary = self._require_text(payload, "summary")
+            if command.task_id is not None and command.task_id not in task_ids:
+                raise MissionTransitionRejected("disagreement_task_not_in_mission")
+            if command.actor_type == "engine" and command.task_id is not None:
+                if assignments.get(command.task_id, {}).get("engine_id") != command.actor_id:
+                    raise MissionTransitionRejected("disagreement_engine_assignment_mismatch")
             claim_ids_raw = payload.get("claim_ids") or []
             if not isinstance(claim_ids_raw, (list, tuple)):
                 raise MissionTransitionRejected("disagreement_claim_ids_invalid")
@@ -1142,10 +1227,19 @@ class MissionStateMachine:
                     raise MissionTransitionRejected("disagreement_positions_invalid")
                 if len(positions_raw) > 4:
                     raise MissionTransitionRejected("disagreement_position_limit_exceeded")
+                if not claim_ids:
+                    raise MissionTransitionRejected("disagreement_claim_ids_required")
+                if command.actor_type == "engine" and command.task_id is None:
+                    raise MissionTransitionRejected("structured_engine_disagreement_task_required")
+                known_engines = self._collaboration_engine_ids(state, command.task_id)
+                if command.actor_type == "engine" and command.actor_id not in positions_raw:
+                    raise MissionTransitionRejected("disagreement_engine_position_required")
                 for engine_id, position in positions_raw.items():
                     engine_key = str(engine_id or "").strip()
                     if not engine_key or not isinstance(position, Mapping):
                         raise MissionTransitionRejected("disagreement_position_invalid")
+                    if engine_key not in known_engines:
+                        raise MissionTransitionRejected("disagreement_position_engine_not_in_scope")
                     position_text = str(position.get("position") or "").strip()
                     if not position_text:
                         raise MissionTransitionRejected("disagreement_position_text_required")
@@ -1157,13 +1251,22 @@ class MissionStateMachine:
                         for ref in refs_raw
                         if str(ref).strip()
                     ]
+                    if not refs:
+                        raise MissionTransitionRejected("disagreement_position_evidence_required")
                     if len(refs) > 5:
                         raise MissionTransitionRejected("disagreement_position_evidence_limit_exceeded")
                     for ref in refs:
                         self._record_evidence_ref(
                             state,
                             ref=ref,
-                            source_engine=engine_key,
+                            source_engine=(
+                                engine_key
+                                if command.actor_type == "engine" and engine_key == command.actor_id
+                                else ""
+                            ),
+                            source_actor_id=command.actor_id,
+                            source_actor_type=command.actor_type,
+                            asserted_source_engine=engine_key,
                             task_id=command.task_id,
                             context="disagreement_position",
                         )
@@ -1172,6 +1275,8 @@ class MissionStateMachine:
                     positions[engine_key[:128]] = {
                         "position": position_text[:2000],
                         "evidence_refs": refs,
+                        "reported_by": command.actor_id[:128],
+                        "reported_by_type": command.actor_type,
                     }
             for item in command.evidence_refs:
                 ref = str(item.get("ref") or "").strip()
@@ -1180,7 +1285,9 @@ class MissionStateMachine:
                 self._record_evidence_ref(
                     state,
                     ref=ref,
-                    source_engine=command.actor_id,
+                    source_engine=command.actor_id if command.actor_type == "engine" else "",
+                    source_actor_id=command.actor_id,
+                    source_actor_type=command.actor_type,
                     task_id=command.task_id,
                     context="disagreement",
                 )
@@ -1209,6 +1316,9 @@ class MissionStateMachine:
                 "round": int(command.round_number),
                 "recorded_at": str(payload.get("recorded_at") or "")[:64],
                 "provenance": "structured" if positions else "legacy_unstructured",
+                "attestation_provenance": (
+                    f"{command.actor_type}_attested" if positions else "legacy_unstructured"
+                ),
                 "status": "open",
                 "authority": "none",
                 "side_effect_class": "advisory_only",
@@ -1220,6 +1330,8 @@ class MissionStateMachine:
         elif event_type == "engine.disagreement.resolved":
             if command.actor_type not in {"director", "operator"}:
                 raise MissionTransitionRejected("disagreement_resolution_requires_director_or_operator")
+            if not str(command.actor_id or "").strip():
+                raise MissionTransitionRejected("disagreement_resolution_actor_identity_required")
             disagreement_id = self._require_text(payload, "disagreement_id")
             resolution = self._require_text(payload, "resolution")
             if disagreement_id not in unresolved:

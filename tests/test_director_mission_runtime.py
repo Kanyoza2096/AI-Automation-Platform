@@ -2848,6 +2848,7 @@ async def test_runtime_records_challenge_and_structured_disagreement_provenance(
     assert disagreement["disagreement_id"] == "disagreement-runtime-1"
     assert disagreement["positions"]["meta_engine"]["position"] == "The source is stale."
     assert disagreement["provenance"] == "structured"
+    assert disagreement["attestation_provenance"] == "engine_attested"
     assert disagreement_snapshot.state_snapshot["unresolved_disagreements"] == [
         "disagreement-runtime-1"
     ]

@@ -283,7 +283,6 @@ class MissionDisagreementBody(BaseModel):
     claim_ids: list[str] = Field(..., min_length=1, max_length=5)
     positions: dict[str, MissionDisagreementPositionBody] = Field(...)
     evidence_refs: list[str] = Field(default_factory=list, max_length=8)
-    detected_by_engine_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
     round_number: int = Field(default=0, ge=0, le=3)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
@@ -2241,25 +2240,28 @@ def create_app(director: Director):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Record an engine-attested challenge against a claim."""
+        """Record a challenge with the authenticated human operator as its attestor."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to record a challenge")
         runtime = _get_mission_runtime()
         try:
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
             assignment = (snapshot.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
-            actor_engine_id = str(assignment.get("engine_id") or "")
-            if not actor_engine_id:
+            if not assignment.get("engine_id"):
                 raise HTTPException(409, "Mission task has no assigned source engine")
             updated = await runtime.raise_challenge(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 task_id=task_id,
-                actor_engine_id=actor_engine_id,
+                actor_type="operator",
+                actor_id=actor_id,
                 challenge_id=body.challenge_id,
                 claim_id=body.claim_id,
                 challenge=body.challenge,
@@ -2274,7 +2276,9 @@ def create_app(director: Director):
                 "task_id": task_id,
                 "challenge_id": body.challenge_id,
                 "claim_id": body.claim_id,
-                "challenger_engine": actor_engine_id,
+                "challenger_engine": None,
+                "challenger_actor_id": actor_id,
+                "challenger_actor_type": "operator",
                 "mission_version": updated.version,
                 "authority": "none",
                 "execution_authority_changed": False,
@@ -2295,15 +2299,15 @@ def create_app(director: Director):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Record a structured disagreement with per-engine positions and evidence."""
+        """Record a structured disagreement attested by the authenticated operator."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         if body.task_id:
             task = await _load_visible_task(body.task_id, request, mission_id=mission_id)
             _require_workspace_task_operator(task, request)
         actor_id = _trusted_actor(request, fallback="")
-        if not body.detected_by_engine_id and not actor_id:
-            raise HTTPException(403, "A trusted operator identity is required to record a disagreement")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to record a disagreement")
         runtime = _get_mission_runtime()
         try:
             updated = await runtime.detect_disagreement(
@@ -2321,10 +2325,10 @@ def create_app(director: Director):
                 },
                 evidence_refs=body.evidence_refs,
                 actor_id=actor_id,
+                actor_type="operator",
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
                 task_id=body.task_id,
-                detected_by_engine_id=body.detected_by_engine_id,
                 round_number=body.round_number,
             )
             return {
@@ -2332,7 +2336,8 @@ def create_app(director: Director):
                 "mission_id": mission_id,
                 "task_id": body.task_id,
                 "disagreement_id": body.disagreement_id,
-                "detected_by_engine_id": body.detected_by_engine_id,
+                "detected_by": actor_id,
+                "detected_by_type": "operator",
                 "mission_version": updated.version,
                 "authority": "none",
                 "execution_authority_changed": False,

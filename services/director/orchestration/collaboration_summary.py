@@ -27,7 +27,10 @@ def _challenge_view(item: Mapping[str, Any]) -> dict[str, Any]:
         "challenge_id": _text(item.get("challenge_id")),
         "claim_id": _text(item.get("claim_id")),
         "task_id": _text(item.get("task_id")) or None,
-        "challenger_engine": _text(item.get("challenger_engine")),
+        "challenger_engine": _text(item.get("challenger_engine")) or None,
+        "challenger_actor_id": _text(item.get("challenger_actor_id")),
+        "challenger_actor_type": _text(item.get("challenger_actor_type")),
+        "challenge": _text(item.get("challenge"))[:500],
         "status": _text(item.get("status")) or "open",
         "evidence_refs": [
             _text(ref) for ref in (item.get("evidence_refs") or []) if _text(ref)
@@ -39,6 +42,17 @@ def _challenge_view(item: Mapping[str, Any]) -> dict[str, Any]:
 
 def _disagreement_view(item: Mapping[str, Any]) -> dict[str, Any]:
     positions = _mapping(item.get("positions"))
+    position_views = {}
+    for engine_id, position in positions.items():
+        position = _mapping(position)
+        position_views[_text(engine_id)] = {
+            "position": _text(position.get("position"))[:500],
+            "evidence_refs": [
+                _text(ref) for ref in (position.get("evidence_refs") or []) if _text(ref)
+            ][:5],
+            "reported_by": _text(position.get("reported_by")),
+            "reported_by_type": _text(position.get("reported_by_type")),
+        }
     return {
         "disagreement_id": _text(item.get("disagreement_id")),
         "summary": _text(item.get("summary"))[:500],
@@ -46,11 +60,13 @@ def _disagreement_view(item: Mapping[str, Any]) -> dict[str, Any]:
         "claim_ids": [
             _text(claim) for claim in (item.get("claim_ids") or []) if _text(claim)
         ][:5],
+        "positions": position_views,
+        "position_engines": sorted(_text(engine) for engine in positions if _text(engine))[:4],
         "detected_by": _text(item.get("detected_by")),
         "detected_by_type": _text(item.get("detected_by_type")),
-        "position_engines": sorted(_text(engine) for engine in positions if _text(engine))[:4],
         "status": _text(item.get("status")) or "open",
         "provenance": _text(item.get("provenance")),
+        "attestation_provenance": _text(item.get("attestation_provenance")),
         "resolution_provenance": _text(item.get("resolution_provenance")),
     }
 
@@ -69,28 +85,23 @@ def summarize_collaboration(state: Mapping[str, Any] | None) -> dict[str, Any]:
     state = _mapping(state)
     pending_questions = _mapping(state.get("pending_questions"))
     reconciled_questions = [
-        item
-        for item in (state.get("reconciled_questions") or [])
+        item for item in (state.get("reconciled_questions") or [])
         if isinstance(item, Mapping)
     ]
     challenges = [
-        item
-        for item in (state.get("collaboration_challenges") or [])
+        item for item in (state.get("collaboration_challenges") or [])
         if isinstance(item, Mapping)
     ]
     disagreements = [
-        item
-        for item in (state.get("collaboration_disagreements") or [])
+        item for item in (state.get("collaboration_disagreements") or [])
         if isinstance(item, Mapping)
     ]
     resolved_disagreements = [
-        item
-        for item in (state.get("resolved_disagreements") or [])
+        item for item in (state.get("resolved_disagreements") or [])
         if isinstance(item, Mapping)
     ]
     evidence_refs = [
-        item
-        for item in (state.get("evidence_refs") or [])
+        item for item in (state.get("evidence_refs") or [])
         if isinstance(item, Mapping)
     ]
     unresolved_ids = [
@@ -103,6 +114,21 @@ def summarize_collaboration(state: Mapping[str, Any] | None) -> dict[str, Any]:
         for item in evidence_refs
         if _text(item.get("task_id"))
     }
+    open_challenge_count = sum(
+        1 for item in challenges if (_text(item.get("status")) or "open") == "open"
+    )
+    structured_disagreement_count = sum(
+        1 for item in disagreements
+        if _mapping(item.get("positions"))
+        and _text(item.get("provenance")) != "legacy_unstructured"
+    )
+
+    agreement_classification = (
+        "disputed" if unresolved_ids
+        else "challenged" if open_challenge_count
+        else "uncontested" if evidence_refs
+        else "unestablished"
+    )
 
     return {
         "authority": "none",
@@ -117,55 +143,36 @@ def summarize_collaboration(state: Mapping[str, Any] | None) -> dict[str, Any]:
         },
         "challenges": {
             "count": len(challenges),
-            "open_count": sum(
-                1 for item in challenges if (_text(item.get("status")) or "open") == "open"
-            ),
-            "by_task": _bounded_counter(
-                [_text(item.get("task_id")) for item in challenges]
-            ),
-            "by_engine": _bounded_counter(
-                [_text(item.get("challenger_engine")) for item in challenges]
-            ),
+            "open_count": open_challenge_count,
+            "by_task": _bounded_counter([_text(item.get("task_id")) for item in challenges]),
+            "by_engine": _bounded_counter([_text(item.get("challenger_engine")) for item in challenges]),
             "recent": [_challenge_view(item) for item in challenges[-5:]],
         },
         "disagreements": {
             "unresolved_count": len(unresolved_ids),
-            "structured_count": len(disagreements),
+            "structured_count": structured_disagreement_count,
             "resolved_count": len(resolved_disagreements),
             "open_ids": unresolved_ids[:10],
-            "position_count": sum(
-                len(_mapping(item.get("positions"))) for item in disagreements
-            ),
-            "by_detector": _bounded_counter(
-                [_text(item.get("detected_by")) for item in disagreements]
-            ),
+            "position_count": sum(len(_mapping(item.get("positions"))) for item in disagreements),
+            "by_detector": _bounded_counter([_text(item.get("detected_by")) for item in disagreements]),
             "recent": [_disagreement_view(item) for item in disagreements[-5:]],
-            "recent_resolutions": [
-                _resolution_view(item) for item in resolved_disagreements[-5:]
-            ],
+            "recent_resolutions": [_resolution_view(item) for item in resolved_disagreements[-5:]],
         },
         "agreement": {
-            "classification": (
-                "disputed"
-                if unresolved_ids
-                else "uncontested"
-                if evidence_refs
-                else "unestablished"
-            ),
+            "classification": agreement_classification,
             "open_disagreement_count": len(unresolved_ids),
+            "open_challenge_count": open_challenge_count,
             "evidence_reference_count": len(evidence_refs),
         },
         "contradictions": {
             "count": sum(
-                1
-                for item in disagreements
+                1 for item in disagreements
                 if len(_mapping(item.get("positions"))) >= 2
             ),
             "open_count": sum(
-                1
-                for item in disagreements
+                1 for item in disagreements
                 if len(_mapping(item.get("positions"))) >= 2
-                and _text(item.get("status")) != "resolved"
+                and (_text(item.get("status")) or "open") != "resolved"
             ),
         },
         "evidence_exchange": {
@@ -173,6 +180,9 @@ def summarize_collaboration(state: Mapping[str, Any] | None) -> dict[str, Any]:
             "task_count": len(evidence_tasks),
             "by_source_engine": _bounded_counter(
                 [_text(item.get("source_engine")) for item in evidence_refs]
+            ),
+            "by_source_actor": _bounded_counter(
+                [_text(item.get("source_actor_id")) for item in evidence_refs]
             ),
             "by_context": _bounded_counter(
                 [_text(item.get("context")) for item in evidence_refs]
@@ -184,17 +194,13 @@ def summarize_collaboration(state: Mapping[str, Any] | None) -> dict[str, Any]:
             "structured_challenges": sum(
                 1 for item in challenges if item.get("evidence_refs")
             ),
-            "structured_disagreements": sum(
-                1 for item in disagreements if _mapping(item.get("positions"))
-            ),
+            "structured_disagreements": structured_disagreement_count,
             "legacy_disagreements": sum(
-                1
-                for item in disagreements
+                1 for item in disagreements
                 if _text(item.get("provenance")) == "legacy_unstructured"
             ),
             "resolved_with_provenance": sum(
-                1
-                for item in resolved_disagreements
+                1 for item in resolved_disagreements
                 if _text(item.get("resolution_provenance"))
             ),
         },
