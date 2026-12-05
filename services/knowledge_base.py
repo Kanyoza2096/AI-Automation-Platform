@@ -347,7 +347,12 @@ class KnowledgeBase:
     # ── Search ────────────────────────────────────────────────────────
 
     async def search(
-        self, query: str, top_k: int = 5
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        doc_type: str | None = None,
+        exclude_retrieval_excluded: bool = False,
     ) -> List[Tuple[KnowledgeEntry, float]]:
         if self._index_dirty:
             await self._rebuild_index()
@@ -372,7 +377,20 @@ class KnowledgeBase:
             candidates = [
                 (self._entries[eid], self._doc_tokens[eid])
                 for eid in candidate_ids
-                if eid in self._entries and eid in self._doc_tokens
+                if (
+                    eid in self._entries
+                    and eid in self._doc_tokens
+                    and (
+                        doc_type is None
+                        or str(getattr(self._entries[eid], "doc_type", "") or "").casefold()
+                        == str(doc_type).casefold()
+                    )
+                    and not (
+                        exclude_retrieval_excluded
+                        and isinstance(getattr(self._entries[eid], "metadata", None), dict)
+                        and self._entries[eid].metadata.get("retrieval_excluded") is True
+                    )
+                )
             ]
 
             if not candidates:
@@ -434,6 +452,46 @@ class KnowledgeBase:
             self._search_count += 1
             results.sort(key=lambda x: x[1], reverse=True)
             return results[:top_k]
+
+    async def find_scripture_entries_by_references(
+        self, references: List[str]
+    ) -> List[KnowledgeEntry]:
+        """Find exact Scripture reference keys in this tenant's loaded index.
+
+        This deterministic metadata lookup complements TF-IDF search: a
+        multi-verse request must not depend on each verse independently
+        ranking inside a small semantic top_k window. Eligibility and
+        promotion are still checked by scripture_passage_evidence.
+        """
+        if self._index_dirty:
+            await self._rebuild_index()
+
+        from services.scripture_passage_evidence import normalize_scripture_reference
+
+        reference_keys = {
+            normalize_scripture_reference(reference)
+            for reference in references
+            if str(reference or "").strip()
+        }
+        if not reference_keys:
+            return []
+
+        async with self._lock:
+            return [
+                entry
+                for entry in self._entries.values()
+                if (
+                    str(getattr(entry, "workspace_id", "") or "") == str(self.workspace_id)
+                    and str(getattr(entry, "brand_id", "") or "") == str(self.brand_id)
+                    and str(getattr(entry, "doc_type", "") or "").casefold()
+                    == "bible_passage_text"
+                    and isinstance(getattr(entry, "metadata", None), dict)
+                    and entry.metadata.get("source_type") == "bible_passage_text"
+                    and normalize_scripture_reference(
+                        entry.metadata.get("scripture_reference")
+                    ) in reference_keys
+                )
+            ]
 
     # ── Topics ────────────────────────────────────────────────────────
 

@@ -257,12 +257,11 @@ class SelectTopicStep(Step):
 
 # ── 1b. Knowledge Context ─────────────────────────────────────────────
 class KnowledgeContextStep(Step):
-    """Retrieve trusted KB context without making legacy KB availability mandatory.
+    """Retrieve brand-scoped source context under each brand's existing gate.
 
-    Unverified passages are excluded from prompts and evidence. If the
-    repository is unavailable or retrieval fails, continue with empty
-    context; policy validation, independent semantic review, and the
-    claim-aware empirical evidence gate remain mandatory before publishing.
+    New Nature consumes its retained WEB corpus through the lightweight
+    integrity path without changing verified/approval/promotion state. Other
+    brands retain their existing retrieval rules.
     """
     name = "knowledge_context"
     continue_on_failure = False
@@ -321,7 +320,18 @@ class KnowledgeContextStep(Step):
                 code="content_topic_missing",
                 detail={"brand_id": getattr(self._brand, "id", None)},
             )
+        from services.new_nature_scripture_context import (
+            is_new_nature_bible_teaching_brand,
+        )
+        is_new_nature = is_new_nature_bible_teaching_brand(self._brand)
+
         if self._repo is None:
+            if is_new_nature:
+                raise StepFailure(
+                    message="New Nature Scripture retrieval is unavailable; refusing generic fallback",
+                    code="new_nature_scripture_context_unavailable",
+                    detail={"brand_id": getattr(self._brand, "id", None)},
+                )
             logger.warning(
                 "PostWorkflow: knowledge repository unavailable for brand='%s'; "
                 "continuing without trusted KB context",
@@ -340,6 +350,48 @@ class KnowledgeContextStep(Step):
                 repository=self._repo,
             )
             await kb.initialize()
+
+            # New Nature's WEB corpus is consumed through the existing
+            # lightweight integrity gate. If unavailable, preserve the
+            # promoted-evidence path below, but never fall back to no-source copy.
+            if is_new_nature:
+                from services.new_nature_scripture_context import (
+                    load_new_nature_scripture_context,
+                )
+                try:
+                    scripture_context = await load_new_nature_scripture_context(
+                        kb,
+                        topic=topic,
+                        workspace_id=str(self._brand.workspace_id),
+                        brand_id=str(self._brand.id),
+                    )
+                except Exception as exc:
+                    scripture_context = None
+                    logger.info(
+                        "PostWorkflow: no eligible lightweight WEB passage topic='%s'; "
+                        "checking existing promoted-source path (%s)",
+                        topic[:80], type(exc).__name__,
+                    )
+
+                if scripture_context is not None:
+                    context["knowledge_context"] = scripture_context["knowledge_context"]
+                    context["knowledge_evidence"] = scripture_context["knowledge_evidence"]
+                    context["scripture_context_status"] = {
+                        "retrieval_gate": "lightweight_web",
+                        "verified": False,
+                        "passage_reference": scripture_context["passage_reference"],
+                        "translation": scripture_context["translation"],
+                        "translation_version": scripture_context["translation_version"],
+                    }
+                    context["recent_posts"] = await self._load_recent_posts()
+                    logger.info(
+                        "PostWorkflow: New Nature WEB passage retrieved reference='%s' "
+                        "verses=%d verified=false gate=lightweight_web",
+                        scripture_context["passage_reference"],
+                        len(scripture_context["knowledge_evidence"]),
+                    )
+                    return scripture_context["knowledge_evidence"]
+
             is_bible_teaching = (
                 str(getattr(self._brand, "style_category", "") or "").strip().lower()
                 == "bible_teaching"
@@ -353,17 +405,154 @@ class KnowledgeContextStep(Step):
 
             if is_bible_teaching:
                 from services.scripture_passage_evidence import (
+                    collect_promoted_scripture_verse_range,
                     format_legacy_devotional_context,
                     format_scripture_passage_context,
                     is_legacy_devotional_commentary,
                     is_promoted_scripture_passage,
                     normalize_scripture_reference,
                     scripture_reference_from_topic,
+                    scripture_verse_references,
                 )
 
                 requested_reference = scripture_reference_from_topic(topic)
                 scripture_count = 0
                 commentary_count = 0
+                selected_scripture_ids: set[str] = set()
+                result_scores = {
+                    str(getattr(entry, "id", "")): score
+                    for entry, score in (results or [])
+                    if getattr(entry, "id", None) is not None
+                }
+
+                # Exact metadata lookup is tenant-scoped and avoids depending
+                # on vector ranking to return every verse in a requested range.
+                scripture_candidates = []
+                candidate_ids: set[str] = set()
+                if requested_reference:
+                    lookup_references = [requested_reference]
+                    lookup_references.extend(scripture_verse_references(requested_reference))
+                    lookup = getattr(kb, "find_scripture_entries_by_references", None)
+                    if callable(lookup):
+                        found = await lookup(list(dict.fromkeys(lookup_references)))
+                        for candidate in found or []:
+                            candidate_id = str(
+                                getattr(candidate, "id", "") or id(candidate)
+                            )
+                            if candidate_id not in candidate_ids:
+                                candidate_ids.add(candidate_id)
+                                scripture_candidates.append(candidate)
+
+                # Preserve compatibility with existing exact-passage records
+                # and test doubles that only expose semantic search.
+                for candidate, _score in (results or []):
+                    if (
+                        str(getattr(candidate, "doc_type", "") or "").casefold()
+                        != "bible_passage_text"
+                    ):
+                        continue
+                    candidate_id = str(
+                        getattr(candidate, "id", "") or id(candidate)
+                    )
+                    if candidate_id not in candidate_ids:
+                        candidate_ids.add(candidate_id)
+                        scripture_candidates.append(candidate)
+
+                if requested_reference:
+                    exact_matches = []
+                    requested_key = normalize_scripture_reference(requested_reference)
+                    for candidate in scripture_candidates:
+                        metadata = getattr(candidate, "metadata", None)
+                        if not isinstance(metadata, dict):
+                            continue
+                        stored_reference = str(
+                            metadata.get("scripture_reference") or ""
+                        ).strip()
+                        if normalize_scripture_reference(stored_reference) != requested_key:
+                            continue
+                        if is_promoted_scripture_passage(
+                            candidate,
+                            workspace_id=str(self._brand.workspace_id),
+                            brand_id=str(self._brand.id),
+                            requested_reference=requested_reference,
+                        ):
+                            exact_matches.append(candidate)
+
+                    if exact_matches:
+                        exact_matches.sort(
+                            key=lambda candidate: (
+                                -float(result_scores.get(str(getattr(candidate, "id", "")), -1))
+                                if isinstance(
+                                    result_scores.get(str(getattr(candidate, "id", ""))),
+                                    (int, float),
+                                )
+                                else 0.0,
+                                str(
+                                    (getattr(candidate, "metadata", {}) or {}).get(
+                                        "source_id", ""
+                                    )
+                                ),
+                            )
+                        )
+                        selected = exact_matches[0]
+                        metadata = selected.metadata
+                        text = str(getattr(selected, "content", "") or "").strip()
+                        facts.append(format_scripture_passage_context(selected))
+                        scripture_count = 1
+                        selected_id = str(getattr(selected, "id", "") or id(selected))
+                        selected_scripture_ids.add(selected_id)
+                        evidence.append({
+                            "source_id": str(metadata.get("source_id") or ""),
+                            "text": text,
+                            "metadata": metadata,
+                            "score": result_scores.get(str(getattr(selected, "id", ""))),
+                        })
+                    else:
+                        # Verse-by-verse aggregation is all-or-nothing. Each
+                        # verse has already passed the exact HMAC/review/rights
+                        # verifier, and the collector enforces one source and
+                        # translation/version across the complete same-chapter
+                        # range. A missing verse contributes no Scripture text.
+                        verified_verses = collect_promoted_scripture_verse_range(
+                            scripture_candidates,
+                            requested_reference=requested_reference,
+                            workspace_id=str(self._brand.workspace_id),
+                            brand_id=str(self._brand.id),
+                        )
+                        expected_verse_count = len(
+                            scripture_verse_references(requested_reference)
+                        )
+                        if verified_verses:
+                            first_metadata = verified_verses[0].metadata
+                            facts.append(
+                                f"[verified_passage_range={requested_reference};"
+                                f"individually_verified_verses={len(verified_verses)}/"
+                                f"{expected_verse_count};translation="
+                                f"{first_metadata.get('translation')};translation_version="
+                                f"{first_metadata.get('translation_version')}]"
+                            )
+                            scripture_count = len(verified_verses)
+                            for verse_entry in verified_verses:
+                                metadata = verse_entry.metadata
+                                text = str(
+                                    getattr(verse_entry, "content", "") or ""
+                                ).strip()
+                                facts.append(
+                                    format_scripture_passage_context(verse_entry)
+                                )
+                                verse_id = str(
+                                    getattr(verse_entry, "id", "") or id(verse_entry)
+                                )
+                                selected_scripture_ids.add(verse_id)
+                                evidence.append({
+                                    "source_id": str(metadata.get("source_id") or ""),
+                                    "text": text,
+                                    "metadata": metadata,
+                                    "score": result_scores.get(
+                                        str(getattr(verse_entry, "id", ""))
+                                    ),
+                                })
+
                 for entry, score in (results or []):
                     if scripture_count >= 4 and commentary_count >= 2:
                         break
@@ -373,16 +562,29 @@ class KnowledgeContextStep(Step):
                     metadata = getattr(entry, "metadata", None)
                     if not isinstance(metadata, dict):
                         metadata = {}
+                    entry_id = str(getattr(entry, "id", "") or id(entry))
+                    if entry_id in selected_scripture_ids:
+                        continue
 
-                    # Only an exact, already-promoted Scripture text record can
-                    # satisfy the detailed-exposition source gate. Approval is
-                    # verified against the existing review metadata and signed
-                    # server-captured source snapshot; this branch never approves.
+                    if requested_reference:
+                        # For an explicit citation, Scripture evidence is
+                        # accepted only by the exact/full-range path above.
+                        # The semantic loop is retained for matching legacy
+                        # devotional commentary only.
+                        if is_legacy_devotional_commentary(entry):
+                            legacy_reference = str(metadata.get("scripture") or "")
+                            if normalize_scripture_reference(
+                                legacy_reference
+                            ) != normalize_scripture_reference(requested_reference):
+                                continue
+                            facts.append(format_legacy_devotional_context(entry))
+                            commentary_count += 1
+                        continue
+
                     if is_promoted_scripture_passage(
                         entry,
                         workspace_id=str(self._brand.workspace_id),
                         brand_id=str(self._brand.id),
-                        requested_reference=requested_reference,
                     ):
                         facts.append(format_scripture_passage_context(entry))
                         scripture_count += 1
@@ -394,16 +596,9 @@ class KnowledgeContextStep(Step):
                         })
                         continue
 
-                    # Retain the legacy Spurgeon corpus as clearly labelled,
-                    # unverified devotional commentary. It can inspire a
-                    # reflection, but is never passed as Bible text/evidence.
+                    # Legacy Spurgeon records remain clearly-labelled,
+                    # unverified devotional commentary, never Scripture text.
                     if is_legacy_devotional_commentary(entry):
-                        legacy_reference = str(metadata.get("scripture") or "")
-                        if requested_reference and (
-                            normalize_scripture_reference(legacy_reference)
-                            != normalize_scripture_reference(requested_reference)
-                        ):
-                            continue
                         facts.append(format_legacy_devotional_context(entry))
                         commentary_count += 1
             else:
@@ -450,15 +645,20 @@ class KnowledgeContextStep(Step):
             )
             if evidence:
                 logger.info(
-                    "PostWorkflow: KB retrieved %d verified entries for topic='%s' brand='%s'",
+                    "PostWorkflow: KB retrieved %d eligible entries for topic='%s' brand='%s'",
                     len(evidence), topic[:60], self._brand.name,
                 )
             else:
                 logger.warning(
-                    "PostWorkflow: no verified KB evidence for topic='%s' brand='%s'; "
-                    "claim-aware semantic review remains mandatory",
+                    "PostWorkflow: no eligible KB evidence for topic='%s' brand='%s'",
                     topic[:60], self._brand.name,
                 )
+                if is_new_nature:
+                    raise StepFailure(
+                        message="New Nature has neither a complete lightweight WEB passage nor promoted Scripture evidence; refusing generic fallback",
+                        code="new_nature_scripture_context_unavailable",
+                        detail={"brand_id": self._brand.id, "topic": topic[:160]},
+                    )
             return evidence
         except StepFailure:
             raise

@@ -433,6 +433,33 @@ async def run_canonical_publish(
     t0 = datetime.now(timezone.utc)
     trace.mark("content", "ok", started=t0, caption_len=len(content["caption"]))
 
+    # Source provenance is observability metadata only. It does not grant
+    # approval, verification, publication authority, or bypass any gate.
+    scripture_context_audit = kwargs.get("scripture_context_audit")
+    if (
+        isinstance(scripture_context_audit, dict)
+        and scripture_context_audit.get("retrieval_gate")
+        in {"lightweight_web", "promoted_evidence"}
+    ):
+        raw_source_ids = scripture_context_audit.get("source_ids") or []
+        source_ids = [
+            str(source_id)[:240]
+            for source_id in raw_source_ids
+            if isinstance(source_id, str) and source_id.strip()
+        ][:50]
+        retrieval_gate = str(scripture_context_audit.get("retrieval_gate"))
+        trace.mark(
+            "scripture_context",
+            "observed",
+            retrieval_gate=retrieval_gate,
+            verified=scripture_context_audit.get("verified") is True,
+            passage_reference=str(
+                scripture_context_audit.get("passage_reference") or ""
+            )[:160],
+            translation=str(scripture_context_audit.get("translation") or "")[:100],
+            source_ids=source_ids,
+        )
+
     # ── Guardian ────────────────────────────────────────────────────────
     g = await _guardian_evaluate(ws, content, container)
     trace.mark(

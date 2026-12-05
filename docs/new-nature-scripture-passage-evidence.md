@@ -2,91 +2,157 @@
 
 ## Purpose
 
-New Nature in Christ Community is being redesigned as a balanced Facebook teaching and devotional page. Detailed passage explanation must be grounded in the biblical text and its context, not merely in a devotional reflection that cites a verse.
+New Nature in Christ Community is being configured as a balanced Facebook teaching and devotional page. Detailed passage explanation must be grounded in the biblical text and its context, not merely in a devotional reflection that cites a verse.
 
-The existing New Nature knowledge corpus contains 732 Spurgeon *Morning and Evening* reflections. Their current production metadata identifies `source=spurgeon_morneve`, while `source_type`, `verified`, translation, and canonical source URL are absent. These records remain devotional commentary. They are not reclassified as Bible translation text.
+This document distinguishes source rights, source provenance, database persistence, evidence review, promotion, retrieval, and publication. They are separate states and must not be conflated.
 
-## Selected initial translation
+## Selected translation and source rights
 
-The selected initial translation for New Nature in Christ Community is the **World English Bible (WEB)**. This records the editorial/source choice only; it does not certify a particular digital edition, source host, licence, territory, or permission to reproduce the text.
+The selected translation is the **World English Bible Classic (WEB)**, using the eBible.org HTML distribution `eng-web_html.zip`. Its source copyright notice identifies the text as the **2020 stable text edition**. The archive manifest reports that the HTML files were generated on **24 November 2026** from source files dated **24 November 2026**; that is the distribution-generation date, not a change to the stated 2020 text-edition label.
 
-For each future candidate, the exact WEB edition/revision and the actual source file or page must be identified in the passage metadata. The selected translation name must not be used as a substitute for a source URL, stable source ID, edition/version, or passage-level content hash.
+Source-rights references:
 
-**Rights remain on hold.** Public-domain or reuse claims must be checked against the exact WEB text edition and source distribution, including whether the claim covers the intended territories (including Malawi), online publication, storage, quotation, redistribution, and any attribution requirements. Exclude introductions, notes, commentary, formatting, and other supplemental material unless their rights are independently established. A submitter's rights_status and rights_basis remain assertions only; they do not change rights_review_status=not_reviewed.
+- Official eBible.org rights page: https://ebible.org/eng-web/copyright.htm
+- Source archive: https://ebible.org/Scriptures/eng-web_html.zip
+- Corroborating archived copy of the source notice: https://github.com/BibleNLP/ebible/blob/2bde52b4c2cfd7056cf4ed07c48969647df79744/metadata/licenses/eng-eng-web-copr.htm
 
-Until a responsible rights review has documented the applicable basis for the exact edition and intended use, do not fetch or import WEB text, persist passage candidates, or treat WEB as approved/promoted evidence. The existing evidence-review controls remain authoritative and disabled gates remain untouched.
+The source notice expressly states that the World English Bible is in the **public domain** and permits copying, publishing, distributing, redistributing, selling, quoting, posting online, reproducing, preaching, teaching from, and otherwise using the text. Its stated permission has no geographic restriction and expressly contemplates commercial and online uses.
 
-## Passage record shape
+The source notice also identifies **“World English Bible” as a trademark of eBible.org** and says that wording changed from the source text must not continue to be called the World English Bible. Therefore:
 
-A future passage-text knowledge entry uses:
+- Keep the Bible wording verbatim.
+- Identify the source accurately as World English Bible (WEB), 2020 stable text edition, eBible.org; do not imply KDO owns the translation or its name.
+- This assessment covers verse text only. It does not clear introductions, commentary, illustrations, formatting, site design, or other third-party material.
+- A source attribution is recommended for transparent provenance, although the cited public-domain statement does not make attribution a condition of reuse.
+
+**Determination:** the source's express public-domain dedication and permission statement establish a source-rights basis for KDO to store, retrieve, quote, teach from, and publish verbatim WEB verse text, including online and commercial contexts, subject to the trademark and no-altered-text conditions above. This is a documented source-rights assessment, not a legal opinion from Malawian counsel. Obtain local counsel if a formal Malawi-specific legal opinion is required.
+
+Suggested attribution:
+
+> Scripture quotations are from the World English Bible (WEB), 2020 stable text edition, eBible.org. The World English Bible is in the public domain.
+
+The source-rights conclusion does **not** itself create a trusted source snapshot, approve an evidence review, set `verified=true`, promote database entries, or authorize a post.
+
+## Canonical 66-book dataset and provenance
+
+Only the standard 66-book Protestant canon was selected: 39 Old Testament books and 27 New Testament books. Additional collection books and prefatory/supplemental material were excluded. The extract contains verse text only; footnotes, headings, and navigation were excluded. Five source-marked verse-number omissions remain omitted and were not reconstructed.
+
+Dataset validation:
+
+- 66 books and 1,189 chapters.
+- 31,103 verse-number records.
+- 31,098 populated verse texts and five source-marked omission placeholders.
+- The adapter's whole-dataset validator checks canonical book order, chapter count, unique references, strict verse ordering, edition identity, and source URL structure.
+
+Recorded checksums:
+
+| Artifact | SHA-256 | Size / scope |
+|---|---|---|
+| Source archive `eng-web_html.zip` | `0d26cb5c41cc53b928ff333b85635170c760beb14030ad7955ffb1d534a62d71` | Recorded in both retained `manifest.json` and `kdo_web66_adapter_validation_report.json` |
+| Derived `web_classic_66_verses.jsonl` | `12d6c06e67b98d93cc84544f38fef589c980584ed8a5ffc7782ad965f224614c` | 20,752,372 bytes; 31,103 lines |
+
+The source-archive digest is the value recorded in the retained manifest and validation report and previously checked during the archive preparation/import work. The original ZIP is not currently present among the accessible Library files for a fresh binary re-hash in this session; compare any newly obtained copy with the recorded digest before reprocessing. The derived JSONL checksum above was independently recomputed from the exact retained Library file during this acceptance pass.
+
+Each imported knowledge row retains its source archive name, source chapter filename, chapter-page URL, edition, dataset name/version, and per-passage content hash. The provenance repair also added these dataset-level identifiers to all 31,098 rows:
+
+- `source_archive_sha256`
+- `source_archive_url`
+- `source_dataset_file`
+- `source_dataset_sha256`
+- `source_dataset_size_bytes`
+- `source_html_generated_date`
+
+The same source archive and derived dataset checksum values are attached to each candidate row so the rows can be traced back to the prepared corpus without relying on an external filename alone.
+
+## Passage record shape and evidence qualification
+
+A Bible passage entry uses:
 
 - `doc_type=bible_passage_text`
 - `metadata.source_type=bible_passage_text`
-- `metadata.scripture_reference`: explicit book, chapter, and verse range.
-- `metadata.translation` and `metadata.translation_version`: named translation and edition/version.
-- `metadata.source_name`, `source_id`, and HTTPS `source_url`: stable source attribution.
-- `metadata.rights_status`: one of `public_domain`, `licensed`, or `permission_granted`.
-- `metadata.rights_basis`: a concrete explanation of the permitted edition, territory, licence or permission.
-- `metadata.passage_text_sha256`: SHA-256 of the exact passage text stored in `content`.
+- `metadata.scripture_reference`: explicit book, chapter, and verse.
+- `metadata.translation` and `metadata.translation_version`.
+- `metadata.source_name`, stable `source_id`, HTTPS `source_url`, source archive identity, and dataset checksums.
+- `metadata.rights_status=public_domain` and a concrete `metadata.rights_basis` derived from the source notice.
+- `metadata.passage_text_sha256`: SHA-256 of the exact text stored in `content`.
 
-Store only text that the organisation is entitled to reproduce. A public-domain statement about an underlying historical text does not automatically clear a modern electronic edition, formatting, annotations, or every jurisdiction. Do not assume that one translation's rights apply to another.
+The dataset adapter prepares one non-authoritative candidate per populated verse. It performs no network fetch, database write, trusted snapshot, review, approval, promotion, or publishing action. The production insert was a separate, explicitly authorized operation.
 
-## Promotion required before detailed exposition
+A passage qualifies for Scripture retrieval only when the existing governed evidence process has supplied all required fields and the server-side verifier confirms:
 
-The retrieval adapter `services/scripture_passage_evidence.py` deliberately requires more than a caller-supplied `verified=true` value. The record must also carry:
-
-- The database promotion fields `evidence_review_case_id`, `evidence_reviewed_by`, `evidence_reviewed_at`, and `evidence_content_sha256`, with the content hash matching the current passage.
-- A valid HMAC source snapshot created by trusted server-side ingestion for the same workspace, source ID, source URL, and trust class.
-- An explicit translation/version, source attribution, HTTPS source URL, and rights basis.
-- A matching passage reference when the requested topic specifies one.
 - Exact brand and workspace ownership.
+- Bible passage source type, explicit reference, translation, and edition.
+- HTTPS source identity, stable source ID, and acceptable rights status/basis.
+- Content hash agreement.
+- Evidence-review case ID, reviewer, and review timestamp.
+- Valid HMAC source-snapshot attestation for the same workspace, source ID, URL, trust class, and captured passage content.
 
-The helper is read-only. It does not create review cases, approve sources, write `verified`, promote entries, or change the existing knowledge evidence governance mode.
+A caller-supplied `verified=true` flag by itself is insufficient. The retrieval helper is read-only and never approves, verifies, signs, or promotes a row.
 
-## Existing corpus handling
+## Retrieval behaviour
 
-The 732 Spurgeon reflections are retained as `verified=false` devotional commentary in the Bible-teaching prompt context, clearly labelled with their original source, date/time and referenced Scripture. They are not included in the semantic evidence set and do not count toward the passage-source gate.
+The exact-reference lookup is tenant-scoped and independent of vector top-k ordering. A complete multi-verse passage can be retrieved in either of two ways:
 
-A detailed exposition is enabled only when an exact, promoted Bible passage record is retrieved. If only devotional commentary or an isolated reference is available, the prompt gate permits a limited devotional reflection and prohibits pretending that a full verse-by-verse explanation has been established.
+1. An exact whole-passage record independently passes the existing verifier; or
+2. A bounded same-chapter range of up to 50 verses is assembled all-or-nothing from individual verse records, each of which independently passes the verifier.
 
-## Current operational limitation
+Range aggregation requires complete verse coverage, distinct source IDs, and consistent book/chapter, translation/version, source name, rights status/basis, trust class, and source host. Missing, stale, forged, unpromoted, duplicate-ID, mixed-provenance, cross-chapter, or oversized requests return no aggregated Scripture evidence. The helper does not create or persist a synthetic passage record.
 
-The knowledge evidence system is configured in lightweight mode. In that mode the review/promotion write endpoints remain disabled; lightweight checks never approve evidence or set `verified=true`. This P1 change intentionally does not switch that mode, bypass it, or modify the P0 governance foundation.
+The promoted-evidence workflow preserves each verse's own reference and provenance and continues to require the strict verifier. New Nature also has a separate, brand-scoped lightweight WEB path for the 31,098 imported candidate rows: it checks exact archive/dataset digests, source ID and chapter locator, source URL, tenant binding, per-entry content hash, and the existing lightweight integrity report. It does not change verified=false, approval/publishing authority=false, rights_review_status=not_reviewed, trusted_source_capture_status=not_captured, or evidence_review_status=not_submitted. The resulting passage may be used for close reading of the supplied WEB wording and its immediate verse sequence, but it is never described as KDO-verified or promoted and cannot support unrelated historical, linguistic, numerical, or empirical claims.
 
-Therefore, this integration is ready to consume passage records once they have passed the existing source-review and promotion process, but it does not claim that any New Nature passage has already been imported or approved. No Bible text is added by this code change.
+## Existing Spurgeon corpus
 
-## Workspace and publishing boundaries
+The existing 732 Spurgeon *Morning and Evening* entries remain devotional commentary. They are not reclassified as Bible translation text and are not included in the verified Scripture evidence set.
 
-Passage retrieval uses the existing `KnowledgeBase` instance bound to the brand and workspace. A record from another brand/workspace is rejected. This change does not modify the brand status, posting schedule, Facebook connection, publishing switch, or Action Kernel path. It does not create, preview, or publish a test post.
+When a matching reflection is available, it remains labelled as unverified devotional commentary with its source and referenced Scripture. It is never treated as the biblical text. The New Nature detailed teaching path does not use commentary as a substitute for a missing WEB passage; commentary-only retrieval fails closed rather than generating a generic Scripture post.
 
+## Current production database state — 2026-12-05
 
-## Non-authoritative Scripture intake boundary
+The authorized New Nature WEB dataset is present in the KDO production database under workspace `ws-e6eb6528d5b9` and brand `brand-f762c6f893b1`.
 
-`services/scripture_passage_intake.py` prepares a passage candidate from a
-caller-supplied record without interacting with the knowledge repository or any
-review/promotion endpoint. Workspace and brand IDs are supplied separately by
-trusted server-side context; they are not accepted from the candidate payload.
-The intake contract requires an explicit book/chapter/verse reference, named
-translation and edition, passage text, stable source identity, HTTPS source
-locator, and a rights assertion with a specific basis.
+The post-import provenance update affected exactly **31,098** rows and did not change governance status:
 
-A successful intake result is **not evidence approval**. In particular:
+| State | Rows |
+|---|---:|
+| Imported candidate verse records | 31,098 |
+| Distinct stable source IDs | 31,098 |
+| Archive checksum attached | 31,098 |
+| Derived dataset checksum attached | 31,098 |
+| Still unverified | 31,098 |
+| Rights review status still `not_reviewed` | 31,098 |
+| Trusted source capture still `not_captured` | 31,098 |
+| Evidence review still `not_submitted` | 31,098 |
+| Verified / promoted | 0 |
 
-- The rights statement is marked `rights_review_status=not_reviewed`; it is a
-  submitter assertion, not a legal conclusion or permission grant.
-- The source is marked `trusted_source_capture_status=not_captured`; the URL
-  has not been fetched or authenticated.
-- Review is marked `evidence_review_status=not_submitted`.
-- `verified`, `approval_granted`, and
-  `publishing_evidence_authorized` are explicitly false.
-- The result records `persisted=false`, `snapshot_signed=false`,
-  `approved=false`, and `promoted=false`.
-- Unknown payload fields are rejected, including caller-supplied governance,
-  attestation, approval, and promotion fields.
+The earlier content-integrity audit also found 31,098 non-empty passages with matching per-passage hashes, covering all 66 books and 1,189 book/chapter pairs. Lightweight integrity checks are not evidence approval and do not establish trust.
 
-This is a deterministic candidate-preparation contract only. It does not fetch
-external URLs, sign snapshots, write Supabase rows, call the review service,
-create migrations, enqueue work, or activate a pipeline gate. A candidate
-cannot qualify for passage retrieval until the existing independently governed
-evidence process has legitimately produced the required provenance and
-promotion record. No gate is enabled by this intake implementation.
+The `rights_status=public_domain` field records the source-rights basis. The separate workflow field `rights_review_status=not_reviewed` remains unchanged because trusted source capture and the governed evidence-review process have not run.
+
+## New Nature teaching and workflow boundaries
+
+The production brand row continues to store `style_category=devotional`; no brand-setting mutation was made. PromptBuilder applies the balanced Bible-teaching registry guide at runtime when it sees the exact New Nature name/slug, and the registry merges the existing custom brand guidance. Other brands continue to obey their explicit style selector. Single-verse topics are expanded to a complete five-verse context window where possible, with a complete three-verse window as a fallback; an incomplete window is not presented as context. For New Nature, both the scheduled workflow and the manual AI-generation route now use the same KnowledgeContextStep and receives the recent eight New Nature posts as untrusted anti-repetition context. The route first tries the lightweight WEB corpus and, where available, falls back only to genuinely promoted Scripture evidence through the unchanged strict verifier. If neither source path yields a complete passage, generation stops; it does not fall back to generic encouragement. The prompt can explain the actual supplied WEB passage in detail while explicitly preserving its unverified/unpromoted state, distinguishes textual observation from interpretation and application, avoids unsupported background claims, and ends declaratively rather than with a question. Existing brand-specific anti-repetition guidance is preserved.
+
+The workflow tests cover:
+
+- A valid promoted passage with signed source snapshot.
+- Rejection of a verified flag without the required attestation and review fields.
+- Rejection of cross-workspace and wrong-brand records.
+- Complete versus incomplete multi-verse ranges.
+- Mixed edition and trust-class rejection.
+- Tenant-scoped exact Scripture lookup.
+- End-to-end `KnowledgeContextStep` construction of a complete passage range.
+- Spurgeon commentary remaining `verified=false` and labelled as commentary.
+- Retrieval-excluded Spurgeon entries remaining out of context.
+- Lightweight WEB entry eligibility, provenance/hash checks, complete-range assembly, and rejection of mixed or incomplete ranges.
+- New Nature scheduled and manual routes sharing the same Scripture context step.
+- Commentary-only or source-missing New Nature context failing closed.
+- Lightweight WEB prompt instructions allowing close reading without claiming KDO verification.
+- Other brands retaining their existing retrieval and prompt gates.
+
+PR #539 (offline 66-book adapter) and PR #540 (governed exact/range retrieval) are merged. The five hosted workflows for the range-retrieval head completed successfully: Prompt Builder Workspace Scope Tests, Knowledge Indexing Regression Tests, Backend GitHub Connector Contract CI, Post Workflow Evidence Gate Tests, and Verified Evidence Prompt Context Tests.
+
+## Governance and publishing boundaries
+
+The evidence system remains in lightweight mode. Full review, trusted-source capture, and promotion write paths remain unavailable while that mode is configured. This work does not switch the mode, modify HMAC secrets or trusted-domain configuration, bypass a review, activate a disabled gate, change brand status or schedules, deploy services, or publish a test post.
+
+**Current acceptance position:** source-rights basis and dataset provenance are documented; candidate rows are imported and checksummed; the New Nature-only lightweight retrieval path can use the retained WEB text for passage-level close reading without changing any governance state. The corpus is **still not KDO-verified, evidence-reviewed, approved, or promoted** and must never be described that way. The strict promoted-evidence verifier remains unchanged for other brands and for promoted New Nature sources. This code change does not activate the full evidence-review gate, deploy services, alter publishing settings, or publish a test post.
