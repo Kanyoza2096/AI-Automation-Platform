@@ -14,10 +14,11 @@ def make_task(criteria, status=Status.COMPLETED):
     )
 
 
-def make_observation(metrics, *, age_seconds=0, status=Health.NOMINAL):
+def make_observation(metrics, *, age_seconds=0, status=Health.NOMINAL, workspace_id=None):
     return Observation(
         source="test-authoritative-observer", sector=Sector.BRANDS, status=status,
         metrics=metrics, timestamp=datetime.now(timezone.utc) - timedelta(seconds=age_seconds),
+        workspace_id=workspace_id,
     )
 
 
@@ -297,7 +298,9 @@ def test_platform_verification_api_enforces_platform_scope_and_task_ownership(mo
     assert hidden_workspace_task.status_code == 404
 
     # Workspace verification remains available for the matching tenant task.
-    director.observations["event_bus"] = make_observation({}, status=Health.NOMINAL)
+    director.observations["event_bus"] = make_observation(
+        {}, status=Health.NOMINAL, workspace_id="workspace-test",
+    )
     tenant_verified = tenant_client.post(
         f"/tasks/{workspace_task.id}/verify-outcome", headers=headers,
     )

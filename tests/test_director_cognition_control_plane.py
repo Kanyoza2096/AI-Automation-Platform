@@ -21,6 +21,7 @@ from services.director.cognition import (
     UtilityModel,
     build_world_model,
 )
+from services.director.cognition.forecast import ForecastReport
 from services.director.models import (
     Authority,
     Goal,
@@ -358,6 +359,7 @@ def test_decision_memory_replaces_pending_decision_with_outcome():
         risk="low",
         authority="auto",
         goal_ids=(),
+        scope_type="platform",
     )
     trace = SimpleNamespace(
         trace_id="trace-1",
@@ -598,11 +600,26 @@ def test_cognition_defaults_to_shadow_even_when_calibration_is_ready(monkeypatch
     assert cycle.suppressed_task_ids == ()
 
 
-def test_director_adaptive_mode_becomes_authoritative_when_calibration_is_ready():
+def test_director_adaptive_mode_becomes_authoritative_when_calibration_and_forecast_are_ready(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_ADAPTIVE_PROMOTION_CYCLES", "1")
     director = Director(supabase_client=None)
     director.cognition.set_mode("adaptive")
     for index in range(60):
         director.cognition.calibrator.record(0.8, success=index % 5 != 0)
+    ready_forecast = ForecastReport(
+        horizon=3,
+        health_samples=5,
+        current_health=80.0,
+        predicted_health=80.0,
+        trend=0.0,
+        direction="stable",
+        health_risk=0.1,
+        confidence=0.8,
+        health_last_observed_at=datetime.now(timezone.utc).isoformat(),
+    )
+    monkeypatch.setattr(
+        director.cognition, "observe_forecast", lambda *args, **kwargs: ready_forecast,
+    )
     director.observations["content-engine"] = _observation(
         metrics={"director_signals": [{
             "capability": "optimize_content_schedule",
