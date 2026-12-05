@@ -8,10 +8,20 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from .store import MissionEventWrite, MissionRuntimeStore
+
+
+def _is_finite_non_negative_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value)) and value >= 0
+    except (OverflowError, TypeError, ValueError):
+        return False
 
 
 TERMINAL_STATUSES = {"completed", "partial", "failed", "cancelled"}
@@ -97,12 +107,8 @@ class MissionStateMachine:
                       max_reasoning_rounds: int = 3) -> dict[str, Any]:
         if not 1 <= int(max_reasoning_rounds) <= 10:
             raise ValueError("max_reasoning_rounds_out_of_range")
-        if max_cost_usd is not None and (
-            isinstance(max_cost_usd, bool)
-            or not isinstance(max_cost_usd, (int, float))
-            or max_cost_usd < 0
-        ):
-            raise ValueError("max_cost_usd_must_be_non_negative_number")
+        if max_cost_usd is not None and not _is_finite_non_negative_number(max_cost_usd):
+            raise ValueError("max_cost_usd_must_be_finite_non_negative_number")
         return {
             "task_ids": list(task_ids),
             "task_status": {str(task_id): "approval_required" for task_id in task_ids},
@@ -167,13 +173,13 @@ class MissionStateMachine:
         """Preflight a provider call before dispatch; daily workspace limits still apply."""
         if isinstance(estimated_tokens, bool) or isinstance(estimated_provider_calls, bool) or estimated_tokens < 0 or estimated_provider_calls < 0:
             raise MissionTransitionRejected("provider_estimate_must_be_nonnegative")
-        if (
-            isinstance(estimated_cost_usd, bool)
-            or not isinstance(estimated_cost_usd, (int, float))
-            or estimated_cost_usd < 0
-        ):
-            raise MissionTransitionRejected("provider_cost_estimate_must_be_nonnegative")
+        if not _is_finite_non_negative_number(estimated_cost_usd):
+            raise MissionTransitionRejected("provider_cost_estimate_must_be_finite_non_negative")
         budget = dict((current.state_snapshot or {}).get("budget") or {})
+        if not _is_finite_non_negative_number(budget.get("cost_usd", 0.0)):
+            raise MissionTransitionRejected("mission_cost_budget_invalid")
+        if budget.get("max_cost_usd") is not None and not _is_finite_non_negative_number(budget.get("max_cost_usd")):
+            raise MissionTransitionRejected("mission_cost_budget_invalid")
         if budget.get("exhausted"):
             raise MissionTransitionRejected("mission_budget_exhausted")
         if current.status not in {"admitted", "queued", "running"}:
@@ -704,12 +710,12 @@ class MissionStateMachine:
             if int(budget.get("provider_calls", 0)) + provider_calls > int(budget.get("max_provider_calls") or 10**12):
                 raise MissionTransitionRejected("mission_provider_call_budget_would_be_exceeded")
             cost_usd = payload.get("cost_usd", 0.0)
-            if (
-                isinstance(cost_usd, bool)
-                or not isinstance(cost_usd, (int, float))
-                or cost_usd < 0
-            ):
+            if not _is_finite_non_negative_number(cost_usd):
                 raise MissionTransitionRejected("provider_cost_invalid")
+            if not _is_finite_non_negative_number(budget.get("cost_usd", 0.0)):
+                raise MissionTransitionRejected("mission_cost_budget_invalid")
+            if budget.get("max_cost_usd") is not None and not _is_finite_non_negative_number(budget.get("max_cost_usd")):
+                raise MissionTransitionRejected("mission_cost_budget_invalid")
             if budget.get("max_cost_usd") is not None and (
                 float(budget.get("cost_usd", 0.0)) + float(cost_usd)
                 > float(budget["max_cost_usd"])
@@ -982,12 +988,12 @@ class MissionStateMachine:
             cost_usd = payload.get("cost_usd", 0.0)
             if isinstance(usage, bool) or not isinstance(usage, int) or usage < 0 or isinstance(calls, bool) or not isinstance(calls, int) or calls < 0:
                 raise MissionTransitionRejected("provider_usage_invalid")
-            if (
-                isinstance(cost_usd, bool)
-                or not isinstance(cost_usd, (int, float))
-                or cost_usd < 0
-            ):
+            if not _is_finite_non_negative_number(cost_usd):
                 raise MissionTransitionRejected("provider_cost_invalid")
+            if not _is_finite_non_negative_number(budget.get("cost_usd", 0.0)):
+                raise MissionTransitionRejected("mission_cost_budget_invalid")
+            if budget.get("max_cost_usd") is not None and not _is_finite_non_negative_number(budget.get("max_cost_usd")):
+                raise MissionTransitionRejected("mission_cost_budget_invalid")
             budget["tokens_used"] = int(budget["tokens_used"]) + usage
             budget["provider_calls"] = int(budget["provider_calls"]) + calls
             budget["cost_usd"] = float(budget.get("cost_usd", 0.0)) + float(cost_usd)
@@ -1099,12 +1105,12 @@ class MissionStateMachine:
                 or isinstance(calls, bool) or not isinstance(calls, int) or not 1 <= calls <= 12
             ):
                 raise MissionTransitionRejected("provider_usage_invalid")
-            if (
-                isinstance(cost_usd, bool)
-                or not isinstance(cost_usd, (int, float))
-                or cost_usd < 0
-            ):
+            if not _is_finite_non_negative_number(cost_usd):
                 raise MissionTransitionRejected("provider_cost_invalid")
+            if not _is_finite_non_negative_number(budget.get("cost_usd", 0.0)):
+                raise MissionTransitionRejected("mission_cost_budget_invalid")
+            if budget.get("max_cost_usd") is not None and not _is_finite_non_negative_number(budget.get("max_cost_usd")):
+                raise MissionTransitionRejected("mission_cost_budget_invalid")
             budget["tokens_used"] = int(budget["tokens_used"]) + usage
             budget["provider_calls"] = int(budget["provider_calls"]) + calls
             budget["cost_usd"] = float(budget.get("cost_usd", 0.0)) + float(cost_usd)

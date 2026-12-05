@@ -808,7 +808,7 @@ def create_app(director: Director):
                     await runtime.assess_mission_health(
                         mission_id=mission_id,
                         workspace_id=workspace_id,
-                        expected_version=None,
+                        expected_version=snapshot.version,
                         stale_after_seconds=stale_after_seconds,
                     )
                 ).to_dict()

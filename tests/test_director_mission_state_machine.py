@@ -212,6 +212,40 @@ def test_engine_question_reconciliation_is_operator_only_and_clears_pending():
     assert reconciled["answer"] == "The operator verified the source externally."
 
 
+@pytest.mark.parametrize("invalid_cost", [float("nan"), float("inf"), float("-inf")])
+def test_mission_cost_budget_rejects_non_finite_values(invalid_cost):
+    machine = MissionStateMachine()
+
+    with pytest.raises(ValueError, match="max_cost_usd_must_be_finite_non_negative_number"):
+        MissionStateMachine.initial_state(["task-a"], max_cost_usd=invalid_cost)
+
+    current = _snapshot()
+    with pytest.raises(MissionTransitionRejected, match="provider_cost_estimate_must_be_finite_non_negative"):
+        machine.ensure_budget_available(current, estimated_cost_usd=invalid_cost)
+
+    with pytest.raises(MissionTransitionRejected, match="provider_cost_invalid"):
+        machine.prepare(current, _command(
+            "engine.call.completed",
+            actor_type="system",
+            actor_id="llm_gateway",
+            payload={
+                "usage_tokens": 1,
+                "provider_calls": 1,
+                "cost_usd": invalid_cost,
+            },
+        ))
+
+
+def test_corrupt_non_finite_persisted_mission_cost_budget_fails_closed():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"])
+    state["budget"]["max_cost_usd"] = float("nan")
+    current = _snapshot(state=state)
+
+    with pytest.raises(MissionTransitionRejected, match="mission_cost_budget_invalid"):
+        machine.ensure_budget_available(current, estimated_cost_usd=0.01)
+
+
 def test_mission_budget_preflight_and_usage_pause_are_enforced():
     machine = MissionStateMachine()
     current = _snapshot()
@@ -625,5 +659,5 @@ def test_engine_call_usage_records_cost_and_exhausts_budget():
 
 
 def test_mission_cost_budget_rejects_negative_initial_limit():
-    with pytest.raises(ValueError, match="max_cost_usd_must_be_non_negative_number"):
+    with pytest.raises(ValueError, match="max_cost_usd_must_be_.*non_negative_number"):
         MissionStateMachine.initial_state(["task-a"], max_cost_usd=-0.01)
