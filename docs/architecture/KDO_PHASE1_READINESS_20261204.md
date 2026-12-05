@@ -28,14 +28,14 @@ The source snapshot used for this audit predates the current pull-request review
 following distinctions keep the original audit historically accurate while recording
 new candidate implementation work:
 
-- PR #535 now proposes a read-only workspace mission-health API, a Director execution
-  governance router, and explicit Action Kernel routing. Its current head is still an
-  unmerged PR, not staging or live runtime evidence. Review identified receipt handling
-  and a completion-version race; the PR branch is being corrected and must pass its
-  new focused tests before merge.
-- The mission-health route exists in PR #535, so the original statement in §1 that
-  mission health is not exposed is superseded at candidate-source level. It is not yet
-  available from the staging/live backend.
+- PR #535 was merged into `staging` as merge commit
+  `7cac5e547d4f600c880e04d379750c0b9793741c`. It adds the read-only workspace
+  mission-health API, explicit Director execution-governance routing, a separately
+  bound Action Kernel handler, mandatory receipt handling and version-bound
+  health-gated completion.
+- The five required workflows on the final PR head completed successfully. This is
+  repository/CI evidence only. The merge is not proof that the commit is deployed or
+  that the live route has been exercised; Render deployment remains to be verified.
 - PR #535's governance router is not equivalent to completed Phase 6 governance.
   Admission authority, permission/revocation coverage, and runtime proof remain
   separate acceptance items. Do not mark the Phase 1 governance boundary complete
@@ -82,8 +82,8 @@ Phase 1 verdict: **PARTIAL — do not mark the gate PASSED.**
 | 5 | Restart persistence / reconciliation | **PARTIAL** | Persistence: `director_missions`/`director_mission_events`/`director_tasks`; canonical graph projection `Director.canonical_mission_graph` + `GET /missions/graph` (PR #517, `fb4e07c`); on-demand hydration `Director.hydrate_task` and `_load_visible_task`; startup `_restore_tasks` (platform-scoped by design); worker-wave reconciliation `runtime.py::reconcile_worker_wave` / `reconcile_stale_worker_waves` wired to `POST .../worker-waves/{wave_id}/reconcile` and `.../reconcile-stale` | `tests/test_director_mission_graph.py::test_canonical_mission_graph_reads_persisted_workspace_tasks_after_restart`, `::test_startup_restore_rebuilds_persisted_mission_graph`, `::test_restore_flags_in_flight_task_to_prevent_duplicate_side_effect`; `tests/director/test_mission_task_restart_hydration_contract.py`; `tests/test_director_worker_wave_reconciliation_store.py`; `tests/test_director_worker_wave_reconciliation_api.py`; `tests/test_director_worker_wave_batch_reconciliation.py` — passed | No live restart acceptance. Migration 194 applied status is not confirmed in `KDO_ENGINEERING_STATE.md` (only 191–193 and 203–204 are recorded). Latest backend commits not confirmed deployed. |
 | 6 | Idempotency / duplicate-execution control | **PASS** | Per-mission unique `idempotency_key` + `request_fingerprint` conflict detection and version CAS in `migrations/176...sql`; `MissionStateMachine.commit_with_replay` refuses a replayed `task.started`; `runtime.py::execute_approved_task` pre-checks prior start and relies on atomic `task.started` claim; `execute_agent` replay returns persisted contribution with fingerprint equality; `worker_loop` replay returns stored wave results without redispatch | `tests/test_director_mission_state_machine.py::test_replayed_task_start_claim_is_rejected_before_adapter_dispatch`; `tests/test_director_mission_runtime.py::test_concurrent_native_execution_dispatches_engine_only_once`, `::test_registered_swarm_agent_replays_persisted_contribution_without_dispatch`, `::test_engine_question_and_answer_replays_do_not_invoke_adapters_again`; `tests/test_director_governed_worker_loop.py::test_worker_loop_replay_never_redispatches_agents`, `::test_worker_loop_replay_returns_persisted_results` — passed | The SQL uniqueness/CAS path is not exercised in this audit; relies on migration 176 being applied (recorded as applied). |
 | 7 | Traceability / correlation IDs | **PASS** | `director_mission_events` requires `correlation_id` (1–128), `idempotency_key`, `request_fingerprint`, `sequence_number` with unique `(mission_id, sequence_number)` and `(mission_id, idempotency_key)`; actor/recipient/task/message/thread fields; `runtime.py::timeline`; `mission_health.py` emits `evidence_event_ids` | `tests/test_director_mission_health.py` (30 tests); `tests/test_director_auth_boundary.py::test_native_mission_timeline_uses_trusted_workspace_and_read_only_access` — passed | Timeline route exists; no live mission timeline has been captured. |
-| 8 | Governed execution boundary | **PARTIAL** | `contracts.py` enforces advisory engine contribution authority; PR #535 adds candidate `services/director/governance.py`, explicit Action Kernel handler routing, and receipt checks, but remains unmerged | Existing advisory/auth-boundary tests passed; PR #535's revised focused tests must pass before merge | Full Phase 6 governance (admission authority, permissions, revocation, recommendation-vs-admission) remains **NOT ESTABLISHED**. Candidate implementation is not staging/live evidence; production flag values were not read. |
-| 9 | Mission state derived from task outcomes, not optimistic assumptions | **PARTIAL** | `state_machine.py` `mission.completed` requires every task `verified`, no unresolved collaboration, no active agents; `mission_health.py` returns `UNESTABLISHED` on conflicting terminal events, missing assignment/result evidence, or incomplete history | `tests/test_director_mission_health.py::test_completed_mission_with_unverified_task_is_unestablished`, `::test_conflicting_terminal_event_and_canonical_status_is_unestablished`, `::test_missing_verified_event_prevents_healthy`; `tests/test_director_mission_lifecycle_api.py::test_complete_mission_rejects_unverified_task_outcomes` — passed | Completion is operator-initiated; nothing auto-transitions the mission when the last task is verified. PR #535 adds a candidate health API and mandatory health-gated completion, but it is unmerged and not available to Mission Control/live runtime. |
+| 8 | Governed execution boundary | **PARTIAL** | `contracts.py` enforces advisory engine contribution authority; merged PR #535 adds `services/director/governance.py`, explicit Action Kernel handler routing, separate Action Kernel handler binding and receipt checks | Five required workflows on PR #535's final head passed, including Director Swarm and Persistent Director Supervision focused suites | Full Phase 6 governance (admission authority, permissions, revocation, recommendation-vs-admission) remains **NOT ESTABLISHED**. The merged code is not live deployment evidence; production flag values were not read. |
+| 9 | Mission state derived from task outcomes, not optimistic assumptions | **PARTIAL** | `state_machine.py` `mission.completed` requires every task `verified`, no unresolved collaboration, no active agents; `mission_health.py` returns `UNESTABLISHED` on conflicting terminal events, missing assignment/result evidence, or incomplete history; merged PR #535 exposes a read-only, version-bound health projection and mandatory health-gated completion route | `tests/test_director_mission_health.py`, the health API tests and runtime version-race regression are covered by the merged PR #535 workflows | Completion remains operator-initiated. The merged route and health assessment are not yet confirmed deployed or exercised against a live workspace mission. |
 
 ---
 
@@ -198,10 +198,10 @@ python -m pytest \
 
 ### P2 — Observability and truthfulness (retires R3, R4)
 
-6. After PR #535 is merged and deployed, verify its operator-read
-   `GET /missions/{id}/health` route against live workspace missions
-   (HEALTHY / DEGRADED / FAILED / UNESTABLISHED), including the conflict cases
-   already covered by `tests/test_director_mission_health.py`.
+6. Confirm merge commit `7cac5e547d4f600c880e04d379750c0b9793741c` is deployed,
+   then verify its operator-read `GET /missions/{id}/health` route against live
+   workspace missions (HEALTHY / DEGRADED / FAILED / UNESTABLISHED), including the
+   conflict cases already covered by `tests/test_director_mission_health.py`.
 7. Decide and document mission completion semantics: either auto-complete on last
    verification (feature-flagged) or explicitly accept operator-initiated completion.
 
