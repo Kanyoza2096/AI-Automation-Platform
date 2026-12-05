@@ -32,6 +32,7 @@ class FakeStore:
         self.account = {
             "id": ACCOUNT,
             "owner_id": OWNER,
+            "workspace_id": WORKSPACE,
             "status": "connected",
             "auto_cleanup_enabled": True,
             "scopes": [MODIFY_SCOPE],
