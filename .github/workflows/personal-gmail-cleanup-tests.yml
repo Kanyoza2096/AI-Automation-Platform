@@ -10,6 +10,8 @@ on:
       - "routes/email_triage_routes.py"
       - "migrations/206_personal_gmail_email_triage.sql"
       - "migrations/207_personal_gmail_safe_auto_cleanup.sql"
+      - "tests/test_email_prefilter.py"
+      - "tests/test_email_prefilter_engine.py"
       - "tests/test_personal_gmail_email_triage.py"
       - "tests/test_email_cleanup_policy.py"
       - "tests/test_email_triage_actions.py"
@@ -75,6 +77,8 @@ jobs:
       - name: Run personal Gmail policy and action tests
         run: |
           python -m pytest -q \
+            tests/test_email_prefilter.py \
+            tests/test_email_prefilter_engine.py \
             tests/test_personal_gmail_email_triage.py \
             tests/test_email_cleanup_policy.py \
             tests/test_email_triage_actions.py \
