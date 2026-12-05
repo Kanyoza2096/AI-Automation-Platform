@@ -574,20 +574,23 @@ class DeadLetterQueue:
 
     def ack(self, entry_id) -> bool:
         removed = False
-        entry_id_str = str(entry_id)
+        entry = entry_id if isinstance(entry_id, dict) else None
+        resolved_id = entry.get("id") if entry is not None else entry_id
+        entry_id_str = str(resolved_id)
         with self._lock:
             if self.supabase:
                 try:
                     query = (
                         self.supabase.table("dead_letter_queue")
                         .delete()
-                        .eq("id", entry_id)
+                        .eq("id", resolved_id)
                     )
                     # A claimed worker may only acknowledge its own lease.
                     # Legacy/non-claimed callers retain the original ID delete.
-                    token = None
-                    if isinstance(entry_id, dict):
-                        token = self._extract_meta(entry_id).get("claim_token")
+                    token = (
+                        self._extract_meta(entry).get("claim_token")
+                        if entry is not None else None
+                    )
                     if token:
                         query = query.eq("payload->>claim_token", str(token))
                     result = query.select("id").execute()
@@ -1260,7 +1263,7 @@ class BrandScheduler:
                         if manual_status in {
                             JobStatus.PUBLISHED.value, JobStatus.FAILED.value,
                         }:
-                            self._dead_letter_queue.ack(entry.get("id"))
+                            self._dead_letter_queue.ack(entry)
                         else:
                             self._dead_letter_queue.defer(
                                 entry, f"manual job is currently {manual_status}", delay_seconds=300
@@ -1270,7 +1273,7 @@ class BrandScheduler:
                         source="dead_letter_retry", existing_job=manual_job,
                     )
                     if accepted:
-                        self._dead_letter_queue.ack(entry.get("id"))
+                        self._dead_letter_queue.ack(entry)
                     else:
                         self._dead_letter_queue.reschedule(
                             entry, "manual DLQ workflow was not accepted"
@@ -1316,7 +1319,7 @@ class BrandScheduler:
                         source="dead_letter_retry",
                     )
                     if slot_signal == "SLOT_TERMINAL":
-                        self._dead_letter_queue.ack(entry.get("id"))
+                        self._dead_letter_queue.ack(entry)
                         logger.info(
                             "[%s] Dead letter entry %s resolved by terminal slot; acked",
                             self.brand.name, entry.get("id"),
@@ -1331,7 +1334,7 @@ class BrandScheduler:
                     scheduled_caption=meta.get("scheduled_caption"),
                 )
                 if accepted:
-                    self._dead_letter_queue.ack(entry.get("id"))
+                    self._dead_letter_queue.ack(entry)
                 else:
                     self._dead_letter_queue.reschedule(
                         entry, "scheduled DLQ workflow was not accepted"
