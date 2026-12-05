@@ -19,7 +19,7 @@ def _new_nature_brand(**overrides):
         "tone": "warm",
         "language": "en",
         "audience_description": "Christian community seeking Scripture understanding",
-        "style_category": "bible_teaching",
+        "style_category": "devotional",
         "custom_style_guide": (
             "ANTI-REPETITION: vary passages and avoid repeating the same central claim."
         ),
@@ -35,6 +35,7 @@ def test_bible_teaching_registry_extends_existing_brand_guide():
     brand = _new_nature_brand()
     guide, source = StyleRegistry().resolve_for_brand(brand)
 
+    assert StyleRegistry().infer_style_for(brand) == "bible_teaching"
     assert source == "registry:bible_teaching+custom"
     assert "BALANCED BIBLE TEACHING AND DEVOTIONAL REFLECTION" in guide
     assert "ANTI-REPETITION" in guide
@@ -1147,8 +1148,17 @@ def test_lightweight_web_scripture_path_is_limited_to_new_nature_identity():
             slug="another-christian-community",
         )
     )
-    assert not is_new_nature_bible_teaching_brand(
+    # The production brand keeps its persisted "devotional" selector;
+    # the exact stable identity still receives the Bible-teaching runtime path.
+    assert is_new_nature_bible_teaching_brand(
         _new_nature_brand(style_category="devotional")
+    )
+    assert not is_new_nature_bible_teaching_brand(
+        _new_nature_brand(
+            name="Another Christian Brand",
+            slug="another-christian-brand",
+            style_category="bible_teaching",
+        )
     )
 
 
