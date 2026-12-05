@@ -1190,3 +1190,26 @@ def test_manual_posts_generation_routes_new_nature_through_shared_scripture_cont
     assert "knowledge_context=_knowledge_context.get(\"knowledge_context\")" in route
     assert "base_prompt=_base_prompt" in route
     assert "scripture_context_audit=_scripture_context_audit" in route
+    assert 'str(body.brand_id or "") == "brand-f762c6f893b1"' in route
+    assert 'str(workspace_id or "") == "ws-e6eb6528d5b9"' in route
+    assert "_brand_obj is None" in route
+
+
+def test_new_nature_workflow_without_repository_fails_closed():
+    import asyncio
+    import pytest
+    from workflows.post_workflow import KnowledgeContextStep, StepFailure
+
+    brand = SimpleNamespace(
+        id="brand-new-nature-test",
+        name="New Nature in Christ Community",
+        slug="new-nature-in-christ-community",
+        workspace_id="workspace-new-nature",
+        style_category="bible_teaching",
+    )
+    step = KnowledgeContextStep(brand, knowledge_repo=None)
+
+    with pytest.raises(StepFailure) as raised:
+        asyncio.run(step.async_run({"topic": "rest in God's presence"}))
+
+    assert raised.value.code == "new_nature_scripture_context_unavailable"
