@@ -1571,13 +1571,13 @@ def create_app(director: Director):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Record an engine-to-engine handoff request without transferring authority.
+        """Record an operator-mediated request to transfer task ownership.
 
-        The requesting owner is derived from the persisted assignment, never from
-        caller-supplied engine identity. A request only marks a pending handoff;
-        the recipient must accept before ownership changes, and acceptance
-        returns the task to ``approval_required`` for a fresh governed approval.
-        This route never invokes an engine or external action.
+        The authenticated workspace operator is the journal actor. The source
+        engine is derived from the persisted assignment, and the recipient is
+        validated against the registered adapter. This route does not represent
+        independent engine authentication and never invokes an adapter/action.
+        Acceptance requires another operator action and fresh task approval.
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
@@ -1643,11 +1643,13 @@ def create_app(director: Director):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Accept a pending handoff as the persisted recipient engine.
+        """Record operator acceptance of a pending engine ownership transfer.
 
-        The accepting engine identity is derived from the pending handoff, not
-        from the caller. Acceptance reassigns ownership and returns the task to
-        ``approval_required``; it never invokes an engine or external action.
+        The recipient is derived from the pending handoff, not from request
+        input. The authenticated workspace operator is the journal actor;
+        the recipient engine is recorded separately, not authenticated as
+        an independent caller. Ownership changes only after this operator
+        action, and the task returns to ``approval_required``.
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
