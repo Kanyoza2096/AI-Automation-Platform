@@ -1280,6 +1280,15 @@ class BrandScheduler:
                         )
                     continue
 
+                if source_kind != "manual" and (
+                    today_date is None or hour_int is None
+                ):
+                    self._dead_letter_queue.resolve(
+                        entry,
+                        "scheduled DLQ entry is missing its original date/hour slot metadata",
+                    )
+                    continue
+
                 if today_date is not None and hour_int is not None and self._job_service:
                     # Do not let legacy DLQ entries create a fresh slot before
                     # the normal workflow gate gets a chance to inspect cooldown.
