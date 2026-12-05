@@ -101,7 +101,7 @@ class EmailTriageStore:
         try:
             result = (
                 self.client.table("email_triage_accounts")
-                .select("id,email,display_name,status,scopes,token_expires_at,created_at,last_triaged_at,auto_cleanup_enabled,last_cleanup_at,cleanup_min_age_days")
+                .select("id,email,display_name,status,scopes,token_expires_at,created_at,last_triaged_at,auto_cleanup_enabled,last_cleanup_at,cleanup_min_age_days,cleanup_page_token")
                 .eq("owner_id", owner_id).order("created_at", desc=True).execute()
             )
             return [dict(row) for row in (result.data or []) if isinstance(row, dict)]
@@ -208,6 +208,17 @@ class EmailTriageStore:
             return [dict(row) for row in (result.data or []) if isinstance(row, dict)]
         except Exception:
             raise EmailTriageError("email_cleanup_account_list_failed") from None
+
+    def set_cleanup_page_token(
+        self, owner_id: str, account_id: str, page_token: str | None
+    ) -> None:
+        try:
+            self.client.table("email_triage_accounts").update({
+                "cleanup_page_token": page_token,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }).eq("owner_id", owner_id).eq("id", account_id).execute()
+        except Exception:
+            raise EmailTriageError("email_cleanup_cursor_persistence_failed") from None
 
     def claim_cleanup_lease(
         self, owner_id: str, account_id: str, lease_token: str, *, lease_seconds: int = 600
@@ -493,138 +504,174 @@ class EmailTriageEngine:
                 token_expires_at=expires_at.isoformat(),
             )
 
-        stubs = await self.gmail.list_cleanup_candidates(access_token, max_results=max_messages)
         stats: dict[str, Any] = {
-            "enabled": True, "scanned": len(stubs), "eligible": 0,
+            "enabled": True, "scanned": 0, "eligible": 0,
             "prefiltered": 0, "llm_calls": 0, "trashed": 0,
             "skipped": 0, "already_processed": 0,
             "failed": 0, "reconciliation_required": 0,
+            "pages_scanned": 0,
         }
         kernel = None
         min_age_days = int(account.get("cleanup_min_age_days") or 30)
+        page_token = str(account.get("cleanup_page_token") or "") or None
+        max_messages = max(1, min(int(max_messages), 20))
+        page_size = min(max_messages, 10)
+        max_pages_per_cycle = 10
+        processed_this_cycle = 0
 
-        for stub in stubs:
-            message_id = str(stub.get("id") or "")
-            if not message_id:
-                continue
-            existing = self.store.get_cleanup_action(owner_id, account_id, message_id)
-            if existing and existing.get("status") in {
-                "trashed", "restored", "pending", "reconciliation_required", "skipped", "failed"
-            }:
-                stats["already_processed"] += 1
-                continue
-
-            message = await self.gmail.get_message(access_token, message_id)
-            parsed = self.gmail.parse_message(message)
-            candidate = assess_cleanup_candidate(
-                message, parsed, min_age_days=min_age_days
-            )
-            base_row = {
-                "owner_id": owner_id,
-                "workspace_id": workspace_id,
-                "account_id": account_id,
-                "gmail_message_id": parsed["message_id"] or message_id,
-                "thread_id": parsed["thread_id"] or None,
-                "sender": parsed["sender"][:500],
-                "subject": parsed["subject"][:500],
-                "confidence": 0.0,
-                "reason": candidate.reason[:500],
-                "processed_at": datetime.now(timezone.utc).isoformat(),
-            }
-            if not candidate.eligible_for_llm:
-                self.store.save_cleanup_action({
-                    **base_row, "category": "PROTECTED", "status": "skipped",
-                })
-                stats["skipped"] += 1
-                continue
-
-            stats["eligible"] += 1
-            if candidate.deterministic_ignore:
-                category = "IGNORE"
-                confidence = candidate.confidence
-                reason = candidate.reason
-                classification_status = "classified"
-                stats["prefiltered"] += 1
-            else:
-                stats["llm_calls"] += 1
-                category, confidence, reason, classification_status = await self._classify(
-                    workspace_id=workspace_id,
-                    sender=parsed["sender"],
-                    subject=parsed["subject"],
-                    body=parsed["body"],
+        while stats["pages_scanned"] < max_pages_per_cycle and processed_this_cycle < max_messages:
+            try:
+                page = await self.gmail.list_cleanup_candidates(
+                    access_token, max_results=page_size, page_token=page_token
                 )
+            except GmailClientError:
+                # A stale Gmail page token is never allowed to block a mailbox
+                # forever. Clear it and retry from the first page next cycle.
+                if page_token:
+                    self.store.set_cleanup_page_token(owner_id, account_id, None)
+                raise
 
-            if (
-                classification_status != "classified"
-                or category != "IGNORE"
-                or confidence < 0.98
-            ):
-                safe_category = category if category in {
-                    "URGENT", "REPLY_NEEDED", "FYI", "IGNORE", "NEEDS_REVIEW"
-                } else "NEEDS_REVIEW"
-                self.store.save_cleanup_action({
+            stubs = page.get("messages") or []
+            next_page_token = str(page.get("next_page_token") or "") or None
+            stats["scanned"] += len(stubs)
+
+            for stub in stubs:
+                message_id = str(stub.get("id") or "")
+                if not message_id:
+                    continue
+                existing = self.store.get_cleanup_action(owner_id, account_id, message_id)
+                if existing and existing.get("status") in {
+                    "trashed", "restored", "pending", "reconciliation_required", "skipped", "failed"
+                }:
+                    stats["already_processed"] += 1
+                    continue
+
+                processed_this_cycle += 1
+                message = await self.gmail.get_message(access_token, message_id)
+                parsed = self.gmail.parse_message(message)
+                candidate = assess_cleanup_candidate(
+                    message, parsed, min_age_days=min_age_days
+                )
+                base_row = {
+                    "owner_id": owner_id,
+                    "workspace_id": workspace_id,
+                    "account_id": account_id,
+                    "gmail_message_id": parsed["message_id"] or message_id,
+                    "thread_id": parsed["thread_id"] or None,
+                    "sender": parsed["sender"][:500],
+                    "subject": parsed["subject"][:500],
+                    "confidence": 0.0,
+                    "reason": candidate.reason[:500],
+                    "processed_at": datetime.now(timezone.utc).isoformat(),
+                }
+                if not candidate.eligible_for_llm:
+                    self.store.save_cleanup_action({
+                        **base_row, "category": "PROTECTED", "status": "skipped",
+                    })
+                    stats["skipped"] += 1
+                    continue
+
+                stats["eligible"] += 1
+                if candidate.deterministic_ignore:
+                    category = "IGNORE"
+                    confidence = candidate.confidence
+                    reason = candidate.reason
+                    classification_status = "classified"
+                    stats["prefiltered"] += 1
+                else:
+                    stats["llm_calls"] += 1
+                    category, confidence, reason, classification_status = await self._classify(
+                        workspace_id=workspace_id,
+                        sender=parsed["sender"],
+                        subject=parsed["subject"],
+                        body=parsed["body"],
+                    )
+
+                if (
+                    classification_status != "classified"
+                    or category != "IGNORE"
+                    or confidence < 0.98
+                ):
+                    safe_category = category if category in {
+                        "URGENT", "REPLY_NEEDED", "FYI", "IGNORE", "NEEDS_REVIEW"
+                    } else "NEEDS_REVIEW"
+                    self.store.save_cleanup_action({
+                        **base_row,
+                        "category": safe_category,
+                        "confidence": max(0.0, min(float(confidence), 1.0)),
+                        "reason": (reason or "below_auto_trash_threshold")[:500],
+                        "status": "skipped",
+                    })
+                    stats["skipped"] += 1
+                    continue
+
+                pending_row = {
                     **base_row,
-                    "category": safe_category,
-                    "confidence": max(0.0, min(float(confidence), 1.0)),
-                    "reason": (reason or "below_auto_trash_threshold")[:500],
-                    "status": "skipped",
-                })
-                stats["skipped"] += 1
-                continue
+                    "category": "IGNORE",
+                    "confidence": confidence,
+                    "reason": reason[:500],
+                    "status": "pending",
+                }
+                self.store.save_cleanup_action(pending_row)
 
-            pending_row = {
-                **base_row,
-                "category": "IGNORE",
-                "confidence": confidence,
-                "reason": reason[:500],
-                "status": "pending",
-            }
-            self.store.save_cleanup_action(pending_row)
+                if kernel is None:
+                    try:
+                        from services.action_kernel import build_default_action_kernel
+                        from services.email_triage_actions import register_personal_gmail_actions
+                        kernel = build_default_action_kernel(self.store.client, allow_in_memory=False)
+                        register_personal_gmail_actions(kernel, store=self.store, gmail=self.gmail)
+                    except Exception:
+                        self.store.update_cleanup_action_status(
+                            owner_id, account_id, message_id, status="failed"
+                        )
+                        raise EmailTriageError("email_cleanup_action_kernel_unavailable") from None
 
-            if kernel is None:
                 try:
-                    from services.action_kernel import build_default_action_kernel
-                    from services.email_triage_actions import register_personal_gmail_actions
-                    kernel = build_default_action_kernel(self.store.client, allow_in_memory=False)
-                    register_personal_gmail_actions(kernel, store=self.store, gmail=self.gmail)
+                    action_result = await kernel.execute(
+                        workspace_id=workspace_id,
+                        action_type="personal_gmail.trash_message",
+                        parameters={
+                            "owner_id": owner_id,
+                            "account_id": account_id,
+                            "message_id": message_id,
+                        },
+                        risk_level="low",
+                        idempotency_key=f"personal-gmail-trash:{account_id}:{message_id}",
+                        source="email_triage_auto_cleanup",
+                        metadata={
+                            "cleanup_policy": "old_promotions_high_confidence_v1",
+                            "classification_source": "deterministic" if candidate.deterministic_ignore else "llm",
+                            "classification_confidence": confidence,
+                        },
+                    )
                 except Exception:
                     self.store.update_cleanup_action_status(
-                        owner_id, account_id, message_id, status="failed"
+                        owner_id, account_id, message_id, status="reconciliation_required"
                     )
-                    raise EmailTriageError("email_cleanup_action_kernel_unavailable") from None
+                    stats["reconciliation_required"] += 1
+                    continue
 
-            action_result = await kernel.execute(
-                workspace_id=workspace_id,
-                action_type="personal_gmail.trash_message",
-                parameters={
-                    "owner_id": owner_id,
-                    "account_id": account_id,
-                    "message_id": message_id,
-                },
-                risk_level="low",
-                idempotency_key=f"personal-gmail-trash:{account_id}:{message_id}",
-                source="email_triage_auto_cleanup",
-                metadata={
-                    "cleanup_policy": "old_promotions_high_confidence_v1",
-                    "classification_source": "deterministic" if candidate.deterministic_ignore else "llm",
-                    "classification_confidence": confidence,
-                },
-            )
-            action_status = str(action_result.get("status") or "")
-            if action_status == "succeeded":
-                final_status = "trashed"
-                stats["trashed"] += 1
-            elif action_status in {"uncertain", "reconciliation_required", "in_progress"}:
-                final_status = "reconciliation_required"
-                stats["reconciliation_required"] += 1
-            else:
-                final_status = "failed"
-                stats["failed"] += 1
-            self.store.update_cleanup_action_status(
-                owner_id, account_id, message_id,
-                status=final_status,
-                action_intent_id=str(action_result.get("intent_id") or "") or None,
-            )
+                action_status = str(action_result.get("status") or "")
+                if action_status == "succeeded":
+                    final_status = "trashed"
+                    stats["trashed"] += 1
+                elif action_status in {"uncertain", "reconciliation_required", "in_progress"}:
+                    final_status = "reconciliation_required"
+                    stats["reconciliation_required"] += 1
+                else:
+                    final_status = "failed"
+                    stats["failed"] += 1
+                self.store.update_cleanup_action_status(
+                    owner_id, account_id, message_id,
+                    status=final_status,
+                    action_intent_id=str(action_result.get("intent_id") or "") or None,
+                )
+
+            self.store.set_cleanup_page_token(owner_id, account_id, next_page_token)
+            page_token = next_page_token
+            stats["pages_scanned"] += 1
+            if not page_token:
+                break
 
         self.store.touch_cleanup_account(owner_id, account_id)
         return stats
