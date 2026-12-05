@@ -417,11 +417,11 @@ def _stageable_health_plan():
     }
 
 
-def _grant_stage_approvals(
+async def _grant_stage_approvals(
     director, *, workspace_id="workspace-a", plan_id="plan-health-1"
 ):
     for scope in ("strategic_plan_approval", "mission_admission"):
-        director.grant_admission_approval(
+        await director.grant_admission_approval(
             scope=scope,
             workspace_id=workspace_id,
             subject_id=plan_id,
@@ -442,7 +442,7 @@ async def test_strategic_mission_admission_stages_workspace_tasks_without_execut
     async def verified(plan, max_age_seconds=300):
         return {"verdict": "verified_for_governance_review"}
     monkeypatch.setattr(director, "verify_strategic_plan", verified)
-    _grant_stage_approvals(director)
+    await _grant_stage_approvals(director)
 
     result = await director.stage_strategic_mission(
         plan_id="plan-health-1", workspace_id="workspace-a",
@@ -544,7 +544,7 @@ async def test_strategic_mission_admission_requires_active_scoped_approvals(monk
     result = await stage("operator-request-admitted")
     assert result["status"] == "staged_for_approval"
 
-    director.revoke_admission_approval(
+    await director.revoke_admission_approval(
         approval_id=mission_approval["approval_id"],
         revoked_by="operator-2",
         reason="scope changed",
@@ -552,7 +552,7 @@ async def test_strategic_mission_admission_requires_active_scoped_approvals(monk
     with pytest.raises(AdmissionDenied, match="mission_admission_approval_required:approval_revoked"):
         await stage("operator-request-after-revocation")
 
-    events = director.admission_audit_events(workspace_id="workspace-a")
+    events = await director.admission_audit_events(workspace_id="workspace-a")
     assert any(
         event["event"] == "admission.checked"
         and event["scope"] == "mission_admission"
@@ -573,7 +573,7 @@ async def test_strategic_mission_admission_is_workspace_scoped(monkeypatch):
     async def verified(plan, max_age_seconds=300):
         return {"verdict": "verified_for_governance_review"}
     monkeypatch.setattr(director, "verify_strategic_plan", verified)
-    _grant_stage_approvals(director, workspace_id="workspace-a")
+    await _grant_stage_approvals(director, workspace_id="workspace-a")
 
     with pytest.raises(AdmissionDenied, match="strategic_plan_approval_required:approval_missing"):
         await director.stage_strategic_mission(
