@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 HEADERS = {"Authorization": "Bearer valid-user-session"}
 
 
-def _build_app(monkeypatch, *, workspace_id="ws-1"):
+def _build_app(monkeypatch, *, workspace_id="ws-1", principal_type="human", auth_method="supabase_jwt"):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
     from services.director import Director, create_app
 
@@ -19,8 +19,8 @@ def _build_app(monkeypatch, *, workspace_id="ws-1"):
             principal_id="operator-1",
             role="owner",
             species_privileges=False,
-            principal_type="human",
-            auth_method="supabase_jwt",
+            principal_type=principal_type,
+            auth_method=auth_method,
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -175,3 +175,26 @@ def test_admission_approval_api_rejects_plans_without_requester_provenance(monke
 
     assert response.status_code == 409
     assert "requester identity is unavailable" in response.json()["detail"]
+
+
+def test_admission_approval_api_rejects_machine_actor(monkeypatch):
+    app, director = _build_app(
+        monkeypatch, principal_type="machine", auth_method="python_service"
+    )
+
+    async def load_plan(plan_id):
+        return {"plan_id": plan_id, "created_by": "requester-2"}
+
+    monkeypatch.setattr(director, "load_strategic_plan", load_plan)
+    response = TestClient(app).post(
+        "/admission/approvals",
+        headers=HEADERS,
+        json={
+            "scope": "mission_admission",
+            "subject_id": "plan-1",
+            "reason": "machine must not approve",
+        },
+    )
+
+    assert response.status_code == 403
+    assert "trusted human actor" in response.json()["detail"]
