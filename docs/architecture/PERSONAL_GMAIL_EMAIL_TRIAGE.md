@@ -25,14 +25,14 @@ The first release supports multiple personal Gmail accounts owned by one authent
 The recurring cleanup task reuses the existing FastAPI application lifecycle and is independent of the default-off Persistent Director supervisor hook. It does not enable that hook or add a separate paid worker.
 
 - The process checks the database for connected accounts whose owner has explicitly enabled automatic cleanup. The database flag defaults to false; merely linking an account does not enable cleanup.
-- A database-backed, per-account lease prevents overlapping cleanup cycles across app instances.
+- A database-backed, per-account lease prevents overlapping cleanup cycles across app instances. A persisted Gmail page cursor lets later cycles continue through larger mailboxes without being stuck on the first page.
 - The default polling interval is 15 minutes (bounded from 5 minutes to 1 hour) and the loop processes at most 10 accounts and 10 messages per account in one cycle.
 - The Gmail search is restricted to messages in the Promotions category at least 30 days old, excluding starred, important, spam and already-trashed mail.
 - A second local gate checks the full message labels and age. Starred, important, sent and draft messages are protected. Missing date/labels or content signals involving security, authentication, money, invoices, receipts, orders, delivery, travel, banking, insurance, health, legal, education or employment are also protected.
 - Only an old Promotions newsletter with a substantial body and an unsubscribe footer is deterministically classified as an IGNORE candidate. Other old Promotions mail is sent to the shared LLM gateway.
 - Only a valid IGNORE classification with confidence at least 0.98 is eligible for automatic Trash. All other categories, unavailable classifiers and uncertain output are left untouched.
 - The candidate is written to a pending cleanup audit row before the mailbox mutation. The action handler rechecks account ownership, current cleanup-enabled policy, Gmail scope and pending audit state.
-- Gmail Trash is reversible. KDO does not permanently delete messages and does not empty Gmail Trash.
+- Gmail Trash is reversible. Moving mail to Trash may not immediately reduce Google-reported storage. KDO does not permanently delete messages and does not empty Gmail Trash.
 - Each action goes through KDO's Action Kernel and durable external-action receipt path. Unknown outcomes are recorded as reconciliation_required and are not blindly retried.
 - Each account's cleanup policy can be paused at any time. The cleanup history records classification reason, confidence, action status and timestamps. The owner can restore a message moved by KDO while it remains in Gmail Trash.
 
