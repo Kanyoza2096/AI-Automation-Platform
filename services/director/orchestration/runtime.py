@@ -1771,6 +1771,183 @@ class MissionOrchestrationRuntime:
             evidence_refs=evidence_refs,
         )
 
+    async def raise_challenge(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        actor_engine_id: str,
+        challenge_id: str,
+        claim_id: str,
+        challenge: str,
+        evidence_refs: Sequence[str],
+        idempotency_key: str,
+        correlation_id: str,
+        round_number: int = 0,
+    ) -> MissionRuntimeSnapshot:
+        """Record an engine-attested challenge against a claim.
+
+        The challenge is advisory: it preserves the challenger, claim, task and
+        evidence provenance, and never changes execution authority.
+        """
+        challenge_id = str(challenge_id or "").strip()
+        claim_id = str(claim_id or "").strip()
+        challenge = str(challenge or "").strip()
+        if not challenge_id or len(challenge_id) > 128:
+            raise MissionTransitionRejected("challenge_id_invalid")
+        if not claim_id or len(claim_id) > 128:
+            raise MissionTransitionRejected("challenge_claim_id_invalid")
+        if not challenge or len(challenge) > 2000:
+            raise MissionTransitionRejected("challenge_text_invalid")
+        refs = [
+            {"ref": str(ref).strip()[:200]}
+            for ref in evidence_refs
+            if str(ref).strip()
+        ][:5]
+        if not refs:
+            raise MissionTransitionRejected("challenge_evidence_required")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        assignment = (current.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
+        if assignment.get("engine_id") != actor_engine_id:
+            raise MissionTransitionRejected("challenge_engine_assignment_mismatch")
+        return await self._commit(
+            current,
+            event_type="engine.challenge.raised",
+            idempotency_key=idempotency_key,
+            actor_type="engine",
+            actor_id=actor_engine_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            message_id=challenge_id,
+            thread_id=f"task:{task_id}",
+            round_number=round_number,
+            payload={
+                "challenge_id": challenge_id,
+                "claim_id": claim_id,
+                "challenge": challenge,
+                "evidence_refs": [item["ref"] for item in refs],
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+                "provenance": "engine_attested",
+            },
+            evidence_refs=refs,
+        )
+
+    async def detect_disagreement(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        disagreement_id: str,
+        summary: str,
+        claim_ids: Sequence[str],
+        positions: Mapping[str, Mapping[str, Any]],
+        evidence_refs: Sequence[str],
+        actor_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+        task_id: str | None = None,
+        detected_by_engine_id: str | None = None,
+        round_number: int = 0,
+    ) -> MissionRuntimeSnapshot:
+        """Record a structured disagreement with per-engine positions and evidence.
+
+        The disagreement is advisory and must carry at least one evidence
+        reference, either at the disagreement level or on a position.
+        """
+        disagreement_id = str(disagreement_id or "").strip()
+        summary = str(summary or "").strip()
+        if not disagreement_id or len(disagreement_id) > 128:
+            raise MissionTransitionRejected("disagreement_id_invalid")
+        if not summary or len(summary) > 2000:
+            raise MissionTransitionRejected("disagreement_summary_invalid")
+        normalized_claims = [
+            str(item).strip()[:128]
+            for item in claim_ids
+            if str(item).strip()
+        ]
+        if not normalized_claims:
+            raise MissionTransitionRejected("disagreement_claim_ids_required")
+        if len(normalized_claims) > 5:
+            raise MissionTransitionRejected("disagreement_claim_limit_exceeded")
+        if not isinstance(positions, Mapping) or not positions:
+            raise MissionTransitionRejected("disagreement_positions_required")
+        if len(positions) > 4:
+            raise MissionTransitionRejected("disagreement_position_limit_exceeded")
+        normalized_positions: dict[str, dict[str, Any]] = {}
+        for engine_id, position in positions.items():
+            engine_key = str(engine_id or "").strip()
+            if not engine_key or not isinstance(position, Mapping):
+                raise MissionTransitionRejected("disagreement_position_invalid")
+            position_text = str(position.get("position") or "").strip()
+            if not position_text:
+                raise MissionTransitionRejected("disagreement_position_text_required")
+            refs_raw = position.get("evidence_refs") or []
+            if not isinstance(refs_raw, (list, tuple)):
+                raise MissionTransitionRejected("disagreement_position_evidence_invalid")
+            refs = [
+                str(ref).strip()[:200]
+                for ref in refs_raw
+                if str(ref).strip()
+            ]
+            if len(refs) > 5:
+                raise MissionTransitionRejected("disagreement_position_evidence_limit_exceeded")
+            normalized_positions[engine_key[:128]] = {
+                "position": position_text[:2000],
+                "evidence_refs": refs,
+            }
+        refs = [
+            {"ref": str(ref).strip()[:200]}
+            for ref in evidence_refs
+            if str(ref).strip()
+        ][:8]
+        if not refs and not any(
+            item["evidence_refs"] for item in normalized_positions.values()
+        ):
+            raise MissionTransitionRejected("disagreement_evidence_required")
+
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        if detected_by_engine_id:
+            if not task_id:
+                raise MissionTransitionRejected("disagreement_engine_requires_task_scope")
+            if task_id not in current.task_ids:
+                raise MissionTransitionRejected("disagreement_task_not_in_mission")
+            assignment = (current.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
+            if assignment.get("engine_id") != detected_by_engine_id:
+                raise MissionTransitionRejected("disagreement_engine_assignment_mismatch")
+            actor_type = "engine"
+            actor_id = detected_by_engine_id
+        else:
+            actor_type = "director"
+            actor_id = str(actor_id or "").strip()
+            if not actor_id:
+                raise MissionTransitionRejected("disagreement_actor_identity_required")
+        if task_id is not None and task_id not in current.task_ids:
+            raise MissionTransitionRejected("disagreement_task_not_in_mission")
+
+        return await self._commit(
+            current,
+            event_type="engine.disagreement.detected",
+            idempotency_key=idempotency_key,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            message_id=disagreement_id,
+            thread_id=f"disagreement:{disagreement_id}",
+            round_number=round_number,
+            payload={
+                "disagreement_id": disagreement_id,
+                "summary": summary,
+                "claim_ids": normalized_claims,
+                "positions": normalized_positions,
+                "evidence_refs": [item["ref"] for item in refs],
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+                "provenance": "structured",
+            },
+            evidence_refs=refs,
+        )
+
     async def ask_engine(
         self,
         *,
@@ -2179,7 +2356,12 @@ class MissionOrchestrationRuntime:
             actor_type=actor_type,
             actor_id=actor_id,
             correlation_id=correlation_id,
-            payload={"disagreement_id": disagreement_id, "resolution": resolution[:4000]},
+            payload={
+                "disagreement_id": disagreement_id,
+                "resolution": resolution[:4000],
+                "resolved_at": datetime.now(timezone.utc).isoformat(),
+                "resolution_provenance": "operator_or_director_attested",
+            },
         )
 
     async def finalize_advisory_mission(

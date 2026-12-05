@@ -2790,3 +2790,131 @@ async def test_mission_completion_rejects_snapshot_change_after_health_assessmen
             correlation_id="corr-completion-race",
         )
     assert commits == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_records_challenge_and_structured_disagreement_provenance():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "Independent review supports the finding.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    challenge_snapshot = await runtime.raise_challenge(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        actor_engine_id="content_intelligence",
+        challenge_id="challenge-runtime-1",
+        claim_id="claim-runtime-1",
+        challenge="The cited source is stale.",
+        evidence_refs=["evidence-challenge-1"],
+        idempotency_key="challenge-runtime-event-1",
+        correlation_id="corr-runtime-collaboration",
+        round_number=1,
+    )
+    challenge = challenge_snapshot.state_snapshot["collaboration_challenges"][-1]
+    assert challenge["challenge_id"] == "challenge-runtime-1"
+    assert challenge["challenger_engine"] == "content_intelligence"
+    assert challenge["evidence_refs"] == ["evidence-challenge-1"]
+    assert challenge["provenance"] == "engine_attested"
+    assert challenge["authority"] == "none"
+
+    disagreement_snapshot = await runtime.detect_disagreement(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        disagreement_id="disagreement-runtime-1",
+        summary="The engines disagree on source quality.",
+        claim_ids=["claim-runtime-1"],
+        positions={
+            "content_intelligence": {
+                "position": "The source is current.",
+                "evidence_refs": ["evidence-a"],
+            },
+            "meta_engine": {
+                "position": "The source is stale.",
+                "evidence_refs": ["evidence-b"],
+            },
+        },
+        evidence_refs=[],
+        actor_id="",
+        detected_by_engine_id="content_intelligence",
+        task_id=store.task_id,
+        idempotency_key="disagreement-runtime-event-1",
+        correlation_id="corr-runtime-collaboration",
+        round_number=1,
+    )
+    disagreement = disagreement_snapshot.state_snapshot["collaboration_disagreements"][-1]
+    assert disagreement["disagreement_id"] == "disagreement-runtime-1"
+    assert disagreement["positions"]["meta_engine"]["position"] == "The source is stale."
+    assert disagreement["provenance"] == "structured"
+    assert disagreement_snapshot.state_snapshot["unresolved_disagreements"] == [
+        "disagreement-runtime-1"
+    ]
+
+    resolved = await runtime.resolve_disagreement(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        disagreement_id="disagreement-runtime-1",
+        resolution="The newer evidence wins.",
+        actor_id="operator-1",
+        actor_type="operator",
+        idempotency_key="disagreement-runtime-resolve-1",
+        correlation_id="corr-runtime-collaboration",
+    )
+    assert resolved.state_snapshot["unresolved_disagreements"] == []
+    resolution = resolved.state_snapshot["resolved_disagreements"][-1]
+    assert resolution["resolved_by"] == "operator-1"
+    assert resolution["resolution_provenance"] == "operator_or_director_attested"
+
+
+@pytest.mark.asyncio
+async def test_runtime_rejects_challenge_from_unassigned_engine():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "Independent review supports the finding.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    with pytest.raises(MissionTransitionRejected, match="challenge_engine_assignment_mismatch"):
+        await runtime.raise_challenge(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            actor_engine_id="meta_engine",
+            challenge_id="challenge-runtime-2",
+            claim_id="claim-runtime-2",
+            challenge="Wrong engine challenge.",
+            evidence_refs=["evidence-challenge-2"],
+            idempotency_key="challenge-runtime-event-2",
+            correlation_id="corr-runtime-collaboration",
+        )
+
+
+@pytest.mark.asyncio
+async def test_runtime_requires_evidence_for_structured_disagreement():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "Independent review supports the finding.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    with pytest.raises(MissionTransitionRejected, match="disagreement_evidence_required"):
+        await runtime.detect_disagreement(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            disagreement_id="disagreement-runtime-2",
+            summary="Evidence-free disagreement.",
+            claim_ids=["claim-runtime-2"],
+            positions={
+                "content_intelligence": {
+                    "position": "A",
+                    "evidence_refs": [],
+                },
+            },
+            evidence_refs=[],
+            actor_id="operator-1",
+            task_id=store.task_id,
+            idempotency_key="disagreement-runtime-event-2",
+            correlation_id="corr-runtime-collaboration",
+        )
