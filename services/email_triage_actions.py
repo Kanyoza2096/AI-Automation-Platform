@@ -18,10 +18,14 @@ MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
 def register_personal_gmail_actions(kernel: Any, *, store: Any, gmail: GmailClient) -> tuple[str, ...]:
     from services.action_kernel import ActionContract
 
-    async def _access_token(owner_id: str, account_id: str, *, require_cleanup: bool) -> tuple[dict[str, Any], str]:
+    async def _access_token(
+        owner_id: str, account_id: str, *, require_cleanup: bool, expected_workspace_id: str
+    ) -> tuple[dict[str, Any], str]:
         account = store.get_account(owner_id, account_id)
         if not account or account.get("status") != "connected":
             raise RuntimeError("personal_gmail_account_not_connected")
+        if not expected_workspace_id or str(account.get("workspace_id") or "") != expected_workspace_id:
+            raise RuntimeError("personal_gmail_account_workspace_mismatch")
         scopes = set(account.get("scopes") or [])
         if MODIFY_SCOPE not in scopes:
             raise RuntimeError("gmail_modify_scope_required")
@@ -57,9 +61,13 @@ def register_personal_gmail_actions(kernel: Any, *, store: Any, gmail: GmailClie
         message_id = str(parameters.get("message_id") or "")
         if not owner_id or not account_id or not message_id:
             raise RuntimeError("personal_gmail_trash_parameters_invalid")
-        _, access_token = await _access_token(owner_id, account_id, require_cleanup=True)
+        workspace_id = str(getattr(_intent, "workspace_id", "") or "")
+        _, access_token = await _access_token(
+            owner_id, account_id, require_cleanup=True,
+            expected_workspace_id=workspace_id,
+        )
         audit = store.get_cleanup_action(owner_id, account_id, message_id)
-        if not audit or audit.get("status") != "pending":
+        if not audit or audit.get("status") != "pending" or str(audit.get("workspace_id") or "") != workspace_id:
             raise RuntimeError("personal_gmail_cleanup_audit_not_pending")
         result = await gmail.trash_message(access_token, message_id)
         if str(result.get("id") or "") != message_id:
@@ -75,9 +83,13 @@ def register_personal_gmail_actions(kernel: Any, *, store: Any, gmail: GmailClie
         message_id = str(parameters.get("message_id") or "")
         if not owner_id or not account_id or not message_id:
             raise RuntimeError("personal_gmail_restore_parameters_invalid")
-        _, access_token = await _access_token(owner_id, account_id, require_cleanup=False)
+        workspace_id = str(getattr(_intent, "workspace_id", "") or "")
+        _, access_token = await _access_token(
+            owner_id, account_id, require_cleanup=False,
+            expected_workspace_id=workspace_id,
+        )
         audit = store.get_cleanup_action(owner_id, account_id, message_id)
-        if not audit or audit.get("status") != "trashed":
+        if not audit or audit.get("status") != "trashed" or str(audit.get("workspace_id") or "") != workspace_id:
             raise RuntimeError("personal_gmail_restore_not_available")
         result = await gmail.untrash_message(access_token, message_id)
         if str(result.get("id") or "") != message_id:
