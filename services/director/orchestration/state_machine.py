@@ -408,6 +408,9 @@ class MissionStateMachine:
                     ][:3],
                     "confidence": float(confidence) if confidence is not None else None,
                     "completed_at": str(payload.get("completed_at") or "")[:64],
+                    "agent_contributions": list(
+                        (task_results.get(task_id) or {}).get("agent_contributions") or []
+                    ),
                 }
                 next_phase = "synthesis"
             elif event_type in {"task.failed", "task.blocked"}:
@@ -417,6 +420,9 @@ class MissionStateMachine:
                     "capability": assignments[task_id]["capability"],
                     "status": task_status[task_id],
                     "reason": str(payload.get("reason") or "")[:1000],
+                    "agent_contributions": list(
+                        (task_results.get(task_id) or {}).get("agent_contributions") or []
+                    ),
                 }
 
         elif event_type == "task.verified":
@@ -744,6 +750,26 @@ class MissionStateMachine:
             }
             # The shared provider-usage accounting block below charges this event once.
             event_task_id = str(agent["task_id"])
+            task_result = task_results.setdefault(event_task_id, {})
+            contributions = task_result.setdefault("agent_contributions", [])
+            # Match the mission-wide lifetime agent cap. Agents may run in
+            # sequential waves, so the per-task active-agent cap is not a
+            # valid lifetime contribution limit.
+            if len(contributions) >= 8:
+                raise MissionTransitionRejected("task_agent_contribution_limit_exceeded")
+            contributions.append({
+                "agent_id": agent_id,
+                "engine_id": command.actor_id,
+                "capability": agent.get("capability"),
+                "status": contribution_status,
+                "summary": summary[:500],
+                "evidence_refs": [
+                    item["ref"] for item in agent["contribution"]["evidence"]
+                ][:3],
+                "recorded_at": str(payload.get("recorded_at") or "")[:64],
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+            })
             next_status, next_phase = "running", "collaboration"
 
         elif event_type == "engine.question.asked":
