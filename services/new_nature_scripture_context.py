@@ -319,21 +319,8 @@ async def load_new_nature_scripture_context(
         scripture_verse_references,
     )
 
-    try:
-        results = await knowledge_base.search(
-            topic,
-            top_k=40,
-            doc_type="bible_passage_text",
-            exclude_retrieval_excluded=True,
-        )
-    except TypeError:
-        # Compatibility with small repository test doubles and older adapters.
-        results = await knowledge_base.search(topic, top_k=40)
-    scores = {
-        str(getattr(entry, "id", "")): score
-        for entry, score in (results or [])
-        if getattr(entry, "id", None) is not None
-    }
+    results: list[Any] = []
+    scores: dict[str, Any] = {}
 
     async def find_entries(references: list[str]) -> list[Any]:
         lookup = getattr(knowledge_base, "find_scripture_entries_by_references", None)
@@ -412,6 +399,24 @@ async def load_new_nature_scripture_context(
                 f"No complete lightweight WEB context passage was found for {requested_reference}"
             )
     else:
+        # Only run broad semantic search when the topic has no explicit
+        # Scripture reference. Explicit references use exact verse retrieval.
+        try:
+            results = await knowledge_base.search(
+                topic,
+                top_k=40,
+                doc_type="bible_passage_text",
+                exclude_retrieval_excluded=True,
+            )
+        except TypeError:
+            # Compatibility with small repository test doubles and older adapters.
+            results = await knowledge_base.search(topic, top_k=40)
+        scores = {
+            str(getattr(entry, "id", "")): score
+            for entry, score in (results or [])
+            if getattr(entry, "id", None) is not None
+        }
+
         eligible_seeds = []
         for entry, score in (results or []):
             if not is_lightweight_web_scripture_passage(
