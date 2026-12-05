@@ -1636,22 +1636,25 @@ class MissionOrchestrationRuntime:
         mission_id: str,
         workspace_id: str,
         task_id: str,
+        operator_id: str,
         actor_engine_id: str,
         to_engine_id: str,
         reason: str,
         idempotency_key: str,
         correlation_id: str,
     ) -> MissionRuntimeSnapshot:
-        """Record an engine-to-engine ownership handoff request.
+        """Record a workspace operator's request to transfer engine ownership.
 
-        The current owner must be the assigned engine and the recipient must be a
-        registered engine that supports the task capability. The request only
-        marks a pending handoff; ownership moves when the recipient accepts, and
-        the accepted task returns to ``approval_required`` so execution needs a
-        fresh operator approval. No adapter is invoked here.
+        The authenticated human operator is the journal actor; the source and
+        recipient engine identities are recorded separately. The request only
+        marks a pending handoff; acceptance remains a separate operator action,
+        and transferred work requires fresh operator approval. No adapter runs.
         """
+        operator_id = str(operator_id or "").strip()
         actor_engine_id = str(actor_engine_id or "").strip()
         to_engine_id = str(to_engine_id or "").strip()
+        if not operator_id:
+            raise MissionTransitionRejected("handoff_operator_identity_required")
         if not actor_engine_id or not to_engine_id:
             raise MissionTransitionRejected("handoff_engine_identity_required")
         if actor_engine_id == to_engine_id:
@@ -1672,8 +1675,10 @@ class MissionOrchestrationRuntime:
         if prior is not None:
             prior_payload = prior.get("payload") or {}
             if (
-                prior.get("actor_id") != actor_engine_id
+                prior.get("actor_type") != "operator"
+                or prior.get("actor_id") != operator_id
                 or prior.get("recipient_id") != to_engine_id
+                or str(prior_payload.get("from_engine") or "") != actor_engine_id
                 or str(prior_payload.get("reason") or "") != reason[:1000]
             ):
                 raise MissionRuntimeConflict("handoff_idempotency_key_already_used")
@@ -1700,13 +1705,17 @@ class MissionOrchestrationRuntime:
             current,
             event_type="task.handoff.requested",
             idempotency_key=idempotency_key,
-            actor_type="engine",
-            actor_id=actor_engine_id,
+            actor_type="operator",
+            actor_id=operator_id,
             correlation_id=correlation_id,
             task_id=task_id,
             recipient_type="engine",
             recipient_id=to_engine_id,
-            payload={"to_engine": to_engine_id, "reason": reason[:1000]},
+            payload={
+                "from_engine": actor_engine_id,
+                "to_engine": to_engine_id,
+                "reason": reason[:1000],
+            },
         )
 
     async def accept_handoff(
@@ -1715,17 +1724,21 @@ class MissionOrchestrationRuntime:
         mission_id: str,
         workspace_id: str,
         task_id: str,
+        operator_id: str,
         actor_engine_id: str,
         idempotency_key: str,
         correlation_id: str,
     ) -> MissionRuntimeSnapshot:
-        """Accept a pending handoff as the named recipient engine.
+        """Record operator acceptance of a pending engine ownership transfer.
 
-        Ownership is reassigned to the accepting engine and the canonical task
-        returns to ``approval_required``, so the transfer cannot execute work
-        without a new governed approval. No adapter is invoked here.
+        The authenticated human is the journal actor and the recipient engine is
+        separately recorded. Ownership changes only after this operator action;
+        the task returns to ``approval_required`` and no adapter is invoked.
         """
+        operator_id = str(operator_id or "").strip()
         actor_engine_id = str(actor_engine_id or "").strip()
+        if not operator_id:
+            raise MissionTransitionRejected("handoff_operator_identity_required")
         if not actor_engine_id:
             raise MissionTransitionRejected("handoff_engine_identity_required")
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
@@ -1738,7 +1751,12 @@ class MissionOrchestrationRuntime:
             task_id=task_id,
         )
         if prior is not None:
-            if prior.get("actor_id") != actor_engine_id:
+            if (
+                prior.get("actor_type") != "operator"
+                or prior.get("actor_id") != operator_id
+                or prior.get("recipient_id") != actor_engine_id
+                or str((prior.get("payload") or {}).get("engine_id") or "") != actor_engine_id
+            ):
                 raise MissionRuntimeConflict("handoff_idempotency_key_already_used")
             return current
         state = dict(current.state_snapshot or {})
@@ -1759,10 +1777,12 @@ class MissionOrchestrationRuntime:
             current,
             event_type="task.handoff.accepted",
             idempotency_key=idempotency_key,
-            actor_type="engine",
-            actor_id=actor_engine_id,
+            actor_type="operator",
+            actor_id=operator_id,
             correlation_id=correlation_id,
             task_id=task_id,
+            recipient_type="engine",
+            recipient_id=actor_engine_id,
             payload={"engine_id": actor_engine_id},
         )
 
