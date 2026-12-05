@@ -425,7 +425,7 @@ def test_proposal_scheduler_does_not_claim_success_without_canonical_receipt_ids
     # was lost. Hold the task as unknown; do not make it ordinarily re-approvable.
     assert result.status == Status.FLAGGED
     assert result.error == "governed_handoff_outcome_unknown:missing_canonical_receipt"
-    assert result.result["status"] == "unknown"
+    assert result.result["status"] == "outcome_unknown"
 
 
 def test_proposal_capability_has_explicit_governed_handoff_slot():
