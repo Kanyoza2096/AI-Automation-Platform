@@ -14,7 +14,7 @@ def make_task(director, capability, description="idempotency regression"):
 def test_completed_task_is_not_executed_again():
     director = Director(supabase_client=None)
     calls = []
-    capability = next(iter(director.capabilities.values()))
+    capability = director.capabilities["quarantine_security_issue"]
     capability.handler = lambda params: calls.append(params) or {"ok": True}
     task = make_task(director, capability)
     task.status = Status.COMPLETED
@@ -26,7 +26,7 @@ def test_completed_task_is_not_executed_again():
 def test_approval_required_task_is_not_replayed_without_explicit_reset():
     director = Director(supabase_client=None)
     calls = []
-    capability = next(iter(director.capabilities.values()))
+    capability = director.capabilities["quarantine_security_issue"]
     capability.handler = lambda params: calls.append(params) or {"ok": True}
     task = make_task(director, capability)
     task.status = Status.APPROVAL
@@ -39,7 +39,7 @@ def test_concurrent_duplicate_execution_invokes_handler_once():
     async def scenario():
         director = Director(supabase_client=None)
         calls, entered, release = [], asyncio.Event(), asyncio.Event()
-        capability = next(iter(director.capabilities.values()))
+        capability = director.capabilities["quarantine_security_issue"]
         async def handler(params):
             calls.append(params); entered.set(); await release.wait(); return {"ok": True}
         capability.handler = handler
@@ -57,7 +57,7 @@ def test_concurrent_duplicate_execution_invokes_handler_once():
 def test_execution_is_not_started_when_in_flight_state_cannot_be_saved():
     director = Director(supabase_client=None)
     calls = []
-    capability = next(iter(director.capabilities.values()))
+    capability = director.capabilities["quarantine_security_issue"]
     capability.handler = lambda params: calls.append(params) or {"ok": True}
     task = make_task(director, capability, "persistence gate")
     async def fail_save(_task): return False
@@ -71,7 +71,7 @@ def test_execution_is_not_started_when_in_flight_state_cannot_be_saved():
 def test_governed_handoff_is_not_called_when_in_flight_state_cannot_be_saved():
     from services.director.models import Proposal, ProposalStatus, Risk
     director = Director(supabase_client=None)
-    capability = next(iter(director.capabilities.values()))
+    capability = director.capabilities["quarantine_security_issue"]
     proposal = Proposal(
         id="persist-before-handoff", workspace_id="ws-test", sector=capability.sector,
         title="persistence gate", rationale="test", capability=capability.name,
@@ -96,7 +96,7 @@ def test_approved_proposal_uses_governed_handoff_and_never_legacy_handler():
     from services.director.models import Proposal, ProposalStatus, Risk
 
     director = Director(supabase_client=None)
-    capability = director.capabilities["optimize_content_schedule"]
+    capability = director.capabilities["quarantine_security_issue"]
     legacy_calls, handoff_calls = [], []
     capability.handler = lambda params: legacy_calls.append(params) or {"ok": True}
     async def handoff(**kwargs):

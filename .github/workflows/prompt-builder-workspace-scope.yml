@@ -5,9 +5,14 @@ on:
     paths:
       - "services/prompt_builder.py"
       - "services/knowledge_base.py"
+      - "services/content_engine.py"
+      - "domain/content/topic_selector.py"
+      - "config/content_styles.yaml"
+      - "config/brand_topic_presets.yaml"
       - "models/brand.py"
       - "tests/test_prompt_builder_workspace_scope.py"
       - "tests/test_prompt_builder_kdo_contract.py"
+      - "tests/test_new_nature_bible_teaching_style.py"
       - ".github/workflows/prompt-builder-workspace-scope.yml"
   workflow_dispatch:
 
@@ -41,4 +46,8 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install "pytest>=8,<9"
       - name: Run synthetic workspace isolation tests
-        run: python -m pytest -q tests/test_prompt_builder_workspace_scope.py tests/test_prompt_builder_kdo_contract.py
+        run: >-
+          python -m pytest -q
+          tests/test_prompt_builder_workspace_scope.py
+          tests/test_prompt_builder_kdo_contract.py
+          tests/test_new_nature_bible_teaching_style.py

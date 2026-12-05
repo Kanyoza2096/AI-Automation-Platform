@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from services.director import Director
@@ -336,5 +336,54 @@ def test_director_restore_seeds_authority_state_from_latest_trace():
             director.cognition.last_meta.decision_confidence
             == cycle.trace.meta["decision_confidence"]
         )
+
+    asyncio.run(scenario())
+
+
+def test_director_restore_rehydrates_deduplicated_forecast_history_from_traces():
+    async def scenario():
+        engine = DirectorCognitionEngine(mode="adaptive")
+        store = InMemoryStore()
+        base = datetime(2026, 12, 4, 19, 0, tzinfo=timezone.utc)
+        latest_trace = None
+
+        for index, score in enumerate((90.0, 91.0, 92.0)):
+            stamp = base + timedelta(minutes=index)
+            cycle = engine.build_cycle(
+                tasks=[_task(f"forecast-restore-{index}")],
+                observations={},
+                health={"score": score, "status": "nominal"},
+                now=stamp,
+            )
+            latest_trace = cycle.trace
+            assert await store.save_decision_trace(cycle.trace.to_dict()) is True
+
+        # A manual assessment can persist another trace for the same latest
+        # observation. It must not increase the restored health sample count.
+        duplicate = latest_trace.to_dict()
+        duplicate["trace_id"] = "trace_manual_forecast_duplicate"
+        duplicate["created_at"] = (base + timedelta(minutes=4)).isoformat()
+        duplicate["assessment_metadata"] = {
+            "trigger": "manual_platform_operator",
+            "execution_authority": False,
+        }
+        assert await store.save_decision_trace(duplicate) is True
+
+        director = Director(supabase_client=None)
+        director.store = store
+        summary = await director._restore_cognition()
+
+        report = director.cognition.forecaster.forecast()
+
+        assert summary["traces_restored"] == 4
+        assert summary["forecast_samples_restored"] == 3
+        assert report.health_samples == 3
+        assert report.current_health == 92.0
+        assert report.health_last_observed_at == (
+            base + timedelta(minutes=2)
+        ).isoformat()
+        assert [point[1] for point in director.cognition.forecaster.health_history] == [
+            90.0, 91.0, 92.0,
+        ]
 
     asyncio.run(scenario())

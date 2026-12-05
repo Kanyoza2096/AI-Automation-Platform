@@ -1,0 +1,47 @@
+version: 1
+brands:
+  new-nature-in-christ-community:
+    style_category: bible_teaching
+    categories:
+      Scripture Explained:
+        - "John 3:1-8 — Jesus explains the new birth to Nicodemus"
+        - "Galatians 2:15-21 — justification by faith and life in Christ"
+        - "Ephesians 2:1-10 — grace, faith and good works"
+        - "Romans 8:1-17 — life in the Spirit"
+        - "Matthew 5:1-12 — the Beatitudes in their teaching context"
+        - "John 15:1-11 — abiding in Christ"
+        - "Luke 15:11-32 — the father and his two sons"
+        - "Genesis 12:1-9 — the call of Abram"
+        - "Psalm 23 — the Lord as shepherd"
+        - "James 1:2-8 — trials, endurance and wisdom"
+        - "Romans 12:1-8 — the living sacrifice and gifts"
+        - "1 Corinthians 13 — the meaning of Christian love"
+      Bible Chapter Studies:
+        - "John 1 — the Word, life and light"
+        - "Mark 4 — Jesus' parables and the kingdom of God"
+        - "Romans 5 — peace with God and the work of grace"
+        - "Ephesians 1 — spiritual blessings in Christ"
+        - "Philippians 2 — the humility and example of Christ"
+        - "Colossians 3 — setting the mind on things above"
+        - "Psalm 1 — the two ways of life"
+        - "Isaiah 53 — the suffering servant in context"
+        - "Hebrews 11 — the examples and nature of faith"
+        - "Acts 2 — Pentecost and the formation of the early church"
+      Difficult Passages:
+        - "James 2:14-26 — faith and works"
+        - "Romans 9:14-24 — mercy, sovereignty and human responsibility"
+        - "Matthew 24:1-31 — Jesus' teaching about the coming events"
+        - "Hebrews 6:4-12 — warning, assurance and perseverance"
+        - "1 Peter 3:18-22 — Christ's proclamation and the spirits in prison"
+        - "1 Corinthians 11:2-16 — worship, custom and interpretation"
+        - "1 Timothy 2:8-15 — prayer, teaching and differing interpretations"
+        - "Revelation 20:1-10 — the millennium and major Christian views"
+      Biblical Themes:
+        - "Grace across the New Testament"
+        - "Faith and works across the biblical story"
+        - "Repentance, forgiveness and reconciliation"
+        - "The kingdom of God in the teaching of Jesus"
+        - "Covenant promises and their development in Scripture"
+        - "Wisdom in Proverbs, Job and Ecclesiastes"
+        - "The Holy Spirit in Acts and Paul's letters"
+        - "Lament, suffering and Christian hope"

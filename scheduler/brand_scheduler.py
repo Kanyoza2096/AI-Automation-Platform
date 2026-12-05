@@ -193,13 +193,17 @@ def _run_awaitable_sync(maybe_awaitable):
 
 
 class DeadLetterQueue:
-    """Stores failed publishes for later retry/manual review.
+    """Durable publish-failure queue with lease-based claims and bounded retries.
 
-    v4.1 (2026-10-02) — SCHEMA ALIGNMENT:
-      Live dead_letter_queue table columns are:
-        id, kind, payload, error, workspace_id, created_at
-      brand_id, retry_count, and next_retry_at live inside payload.
+    The production table schema remains unchanged: id, kind, payload, error,
+    workspace_id, created_at. Claim ownership and retry lifecycle metadata are
+    stored inside the existing JSONB payload.
     """
+
+    MAX_RETRY_ATTEMPTS = 5
+    BASE_RETRY_SECONDS = 6 * 60 * 60
+    MAX_RETRY_SECONDS = 72 * 60 * 60
+    CLAIM_LEASE_SECONDS = 30 * 60
 
     def __init__(
         self,
@@ -214,25 +218,161 @@ class DeadLetterQueue:
 
     @staticmethod
     def _extract_meta(entry: dict) -> dict:
-        meta = dict(entry.get("payload") or {})
-        if "retry_count" not in meta and "retry_count" in entry:
-            meta["retry_count"] = entry["retry_count"]
-        if "next_retry_at" not in meta and "next_retry_at" in entry:
-            meta["next_retry_at"] = entry["next_retry_at"]
-        if "brand_id" not in meta and "brand_id" in entry:
-            meta["brand_id"] = entry["brand_id"]
+        payload = entry.get("payload")
+        meta = dict(payload) if isinstance(payload, dict) else {}
+        for key in ("retry_count", "next_retry_at", "brand_id"):
+            if key not in meta and key in entry:
+                meta[key] = entry[key]
         return meta
+
+    @staticmethod
+    def _parse_utc(value: Any) -> Optional[datetime]:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _is_ready(entry: dict, now: datetime) -> bool:
         meta = DeadLetterQueue._extract_meta(entry)
-        raw = meta.get("next_retry_at")
-        if not raw:
+        if meta.get("retry_exhausted") is True or meta.get("terminal_at"):
+            return False
+
+        claimed_until = meta.get("claim_expires_at")
+        if claimed_until:
+            expiry = DeadLetterQueue._parse_utc(claimed_until)
+            # A malformed lease is not safe to steal; leave it for inspection.
+            if expiry is None or expiry > now:
+                return False
+
+        retry_at = meta.get("next_retry_at")
+        if not retry_at:
             return True
-        try:
-            return datetime.fromisoformat(str(raw)) <= now
-        except Exception:
-            return True
+        due_at = DeadLetterQueue._parse_utc(retry_at)
+        # Fail closed on malformed retry timestamps rather than retrying early.
+        return due_at is not None and due_at <= now
+
+    def _claim_supabase_entry(self, entry: dict, now: datetime) -> Optional[dict]:
+        entry_id = entry.get("id")
+        if entry_id is None or not self._is_ready(entry, now):
+            return None
+        old_payload = entry.get("payload")
+        old_payload = dict(old_payload) if isinstance(old_payload, dict) else {}
+        old_meta = self._extract_meta(entry)
+
+        claimed_payload = dict(old_payload)
+        token = uuid.uuid4().hex
+        claimed_payload["claim_token"] = token
+        claimed_payload["claim_expires_at"] = (
+            now + timedelta(seconds=self.CLAIM_LEASE_SECONDS)
+        ).isoformat()
+
+        query = (
+            self.supabase.table("dead_letter_queue")
+            .update({"payload": claimed_payload})
+            .eq("id", entry_id)
+        )
+        # Compare-and-swap the previous claim token. Exactly one worker can
+        # replace a null/expired token with its own lease.
+        old_token = old_meta.get("claim_token")
+        if old_token:
+            query = query.eq("payload->>claim_token", str(old_token))
+        else:
+            query = query.is_("payload->>claim_token", "null")
+
+        result = query.select("*").execute()
+        rows = getattr(result, "data", None) or []
+        return dict(rows[0]) if rows else None
+
+    def _claim_local_entry(self, entry: dict, now: datetime) -> Optional[dict]:
+        if not self._is_ready(entry, now):
+            return None
+        claimed = dict(entry)
+        payload = self._extract_meta(entry)
+        payload["claim_token"] = uuid.uuid4().hex
+        payload["claim_expires_at"] = (
+            now + timedelta(seconds=self.CLAIM_LEASE_SECONDS)
+        ).isoformat()
+        claimed["payload"] = payload
+        return claimed
+
+    def _update_claimed_entry(
+        self,
+        entry: dict,
+        payload: dict,
+        *,
+        error: Optional[str] = None,
+    ) -> bool:
+        entry_id = entry.get("id")
+        if entry_id is None:
+            return False
+        current_meta = self._extract_meta(entry)
+        claim_token = current_meta.get("claim_token")
+        updates: dict[str, Any] = {"payload": dict(payload)}
+        if error is not None:
+            updates["error"] = error
+        updated = False
+
+        with self._lock:
+            if self.supabase:
+                try:
+                    query = (
+                        self.supabase.table("dead_letter_queue")
+                        .update(updates)
+                        .eq("id", entry_id)
+                    )
+                    if claim_token:
+                        query = query.eq(
+                            "payload->>claim_token", str(claim_token)
+                        )
+                    else:
+                        query = query.is_("payload->>claim_token", "null")
+                    result = query.select("id").execute()
+                    updated = bool(getattr(result, "data", None))
+                except Exception as exc:
+                    logger.warning(
+                        "DLQ update failed for entry %s: %s", entry_id, exc
+                    )
+
+            if os.path.exists(self.file_path):
+                try:
+                    with open(self.file_path, "r") as handle:
+                        existing = json.load(handle)
+                    changed = False
+                    for index, item in enumerate(existing):
+                        if str(item.get("id")) != str(entry_id):
+                            continue
+                        item_meta = self._extract_meta(item)
+                        if claim_token and item_meta.get("claim_token") != claim_token:
+                            continue
+                        existing[index] = {**item, **updates}
+                        changed = True
+                        break
+                    if changed:
+                        with open(self.file_path, "w") as handle:
+                            json.dump(existing, handle, indent=2, default=str)
+                        updated = True
+                except Exception as exc:
+                    logger.warning(
+                        "DLQ file update failed for entry %s: %s", entry_id, exc
+                    )
+
+            new_queue = deque(maxlen=self._memory_queue.maxlen)
+            for item in self._memory_queue:
+                if str(item.get("id")) == str(entry_id):
+                    item_meta = self._extract_meta(item)
+                    if not claim_token or item_meta.get("claim_token") == claim_token:
+                        new_queue.append({**item, **updates})
+                        updated = True
+                        continue
+                new_queue.append(item)
+            self._memory_queue = new_queue
+        return updated
 
     def push(
         self,
@@ -243,30 +383,29 @@ class DeadLetterQueue:
         *,
         workspace_id: Optional[str] = None,
     ) -> None:
-        next_retry_at = (
-            datetime.now(timezone.utc) + timedelta(hours=6)
-        ).isoformat()
-
         original_payload = dict(payload or {})
         payload_with_meta = dict(original_payload)
         payload_with_meta["brand_id"] = brand_id
-        payload_with_meta["retry_count"] = retry_count
-        payload_with_meta["next_retry_at"] = next_retry_at
+        payload_with_meta["retry_count"] = max(0, int(retry_count))
+        payload_with_meta["next_retry_at"] = (
+            datetime.now(timezone.utc) + timedelta(seconds=self.BASE_RETRY_SECONDS)
+        ).isoformat()
+        payload_with_meta.pop("claim_token", None)
+        payload_with_meta.pop("claim_expires_at", None)
+        payload_with_meta.pop("retry_exhausted", None)
+        payload_with_meta.pop("terminal_at", None)
 
         resolved_workspace = (
             workspace_id
             or original_payload.get("workspace_id")
-            or payload_with_meta.get("workspace_id")
             or ""
         )
-
         db_entry = {
             "kind": "publish_failure",
             "workspace_id": resolved_workspace,
             "payload": payload_with_meta,
             "error": error,
         }
-
         flat_entry = {
             **db_entry,
             "id": uuid.uuid4().hex,
@@ -280,118 +419,270 @@ class DeadLetterQueue:
                     return
                 except Exception as exc:
                     logger.warning(
-                        "DLQ supabase insert failed, falling back to file: %s",
-                        exc,
+                        "DLQ Supabase insert failed, falling back to file: %s", exc
                     )
 
             try:
                 existing = []
                 if os.path.exists(self.file_path):
-                    with open(self.file_path, "r") as f:
-                        existing = json.load(f)
+                    with open(self.file_path, "r") as handle:
+                        existing = json.load(handle)
                 existing.append(flat_entry)
-                with open(self.file_path, "w") as f:
-                    json.dump(existing, f, indent=2, default=str)
+                with open(self.file_path, "w") as handle:
+                    json.dump(existing, handle, indent=2, default=str)
                 return
             except Exception as exc:
                 logger.warning("DLQ file write failed, falling back to memory: %s", exc)
 
             self._memory_queue.append(flat_entry)
 
-    def pop_retryable(self, limit: int = 10) -> List[dict]:
+    def pop_retryable(
+        self,
+        limit: int = 10,
+        *,
+        brand_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        """Claim due entries for exactly one tenant brand and workspace."""
+        if not brand_id or not str(brand_id).strip():
+            logger.error("DLQ retrieval refused without a brand_id")
+            return []
+        if not workspace_id or not str(workspace_id).strip():
+            logger.error("DLQ retrieval refused without a workspace_id")
+            return []
         now = datetime.now(timezone.utc)
         retryable: List[dict] = []
-        seen_ids: set = set()
+        seen_ids: set[str] = set()
 
-        def _try_add(entry: dict) -> None:
-            if len(retryable) >= limit:
+        def add_claimed(entry: Optional[dict]) -> None:
+            if not entry or len(retryable) >= limit:
                 return
-            entry_id = entry.get("id")
-            if entry_id is not None and entry_id in seen_ids:
+            entry_id = str(entry.get("id"))
+            if entry_id in seen_ids:
                 return
-            if not self._is_ready(entry, now):
-                return
-            if entry_id is not None:
-                seen_ids.add(entry_id)
+            seen_ids.add(entry_id)
             retryable.append(entry)
 
         with self._lock:
             if self.supabase:
                 try:
-                    result = (
-                        self.supabase.table("dead_letter_queue")
-                        .select("*")
-                        .eq("kind", "publish_failure")
-                        .limit(limit * 3)
-                        .execute()
-                    )
-                    for row in (result.data or []):
-                        _try_add(dict(row))
-                        if len(retryable) >= limit:
+                    # Page a bounded window instead of repeatedly inspecting
+                    # only the oldest rows. Old delayed entries must not starve
+                    # newer entries that are already due.
+                    page_size = 500
+                    max_scan_rows = 5000
+                    scanned = 0
+                    last_id = None
+                    while scanned < max_scan_rows and len(retryable) < limit:
+                        query = (
+                            self.supabase.table("dead_letter_queue")
+                            .select("*")
+                            .eq("kind", "publish_failure")
+                        )
+                        query = (
+                            query
+                            .eq("payload->>brand_id", str(brand_id))
+                            .eq("workspace_id", str(workspace_id))
+                            .order("id", desc=False)
+                            .limit(page_size)
+                        )
+                        if last_id is not None:
+                            query = query.gt("id", last_id)
+                        result = query.execute()
+                        rows = result.data or []
+                        if not rows:
+                            break
+                        for row in rows:
+                            if len(retryable) >= limit:
+                                break
+                            row_meta = self._extract_meta(dict(row))
+                            if brand_id and str(row_meta.get("brand_id") or "") != str(brand_id):
+                                continue
+                            if workspace_id and str(row.get("workspace_id") or "") != str(workspace_id):
+                                continue
+                            if self._is_ready(dict(row), now):
+                                try:
+                                    add_claimed(
+                                        self._claim_supabase_entry(dict(row), now)
+                                    )
+                                except Exception as exc:
+                                    logger.warning(
+                                        "DLQ claim failed for entry %s: %s",
+                                        row.get("id"), exc,
+                                    )
+                        scanned += len(rows)
+                        next_id = rows[-1].get("id")
+                        if next_id is None or (
+                            last_id is not None and next_id <= last_id
+                        ):
+                            logger.error(
+                                "DLQ pagination did not advance; stopping bounded scan"
+                            )
+                            break
+                        last_id = next_id
+                        if len(rows) < page_size:
                             break
                 except Exception as exc:
-                    logger.warning("DLQ supabase read failed: %s", exc)
+                    logger.warning("DLQ Supabase read failed: %s", exc)
 
             if len(retryable) < limit and os.path.exists(self.file_path):
                 try:
-                    with open(self.file_path, "r") as f:
-                        existing = json.load(f)
-                    for entry in existing:
-                        _try_add(entry)
+                    with open(self.file_path, "r") as handle:
+                        existing = json.load(handle)
+                    changed = False
+                    for index, item in enumerate(existing):
                         if len(retryable) >= limit:
                             break
+                        if str(item.get("id")) in seen_ids:
+                            continue
+                        item_meta = self._extract_meta(dict(item))
+                        if brand_id and str(item_meta.get("brand_id") or "") != str(brand_id):
+                            continue
+                        if workspace_id and str(item.get("workspace_id") or "") != str(workspace_id):
+                            continue
+                        claimed = self._claim_local_entry(dict(item), now)
+                        if claimed:
+                            existing[index] = claimed
+                            changed = True
+                            add_claimed(claimed)
+                    if changed:
+                        with open(self.file_path, "w") as handle:
+                            json.dump(existing, handle, indent=2, default=str)
                 except Exception as exc:
-                    logger.warning("DLQ file read failed: %s", exc)
+                    logger.warning("DLQ file read/claim failed: %s", exc)
 
             if len(retryable) < limit:
-                for entry in list(self._memory_queue):
-                    _try_add(entry)
-                    if len(retryable) >= limit:
-                        break
+                new_queue = deque(maxlen=self._memory_queue.maxlen)
+                for item in self._memory_queue:
+                    if len(retryable) >= limit or str(item.get("id")) in seen_ids:
+                        new_queue.append(item)
+                        continue
+                    item_meta = self._extract_meta(dict(item))
+                    if brand_id and str(item_meta.get("brand_id") or "") != str(brand_id):
+                        new_queue.append(item)
+                        continue
+                    if workspace_id and str(item.get("workspace_id") or "") != str(workspace_id):
+                        new_queue.append(item)
+                        continue
+                    claimed = self._claim_local_entry(dict(item), now)
+                    if claimed:
+                        new_queue.append(claimed)
+                        add_claimed(claimed)
+                    else:
+                        new_queue.append(item)
+                self._memory_queue = new_queue
 
         return retryable
 
+    def defer(
+        self,
+        entry: dict,
+        reason: str,
+        *,
+        delay_seconds: int = 300,
+    ) -> bool:
+        """Release a claimed row for a later retry without consuming an attempt."""
+        payload = self._extract_meta(entry)
+        payload.pop("claim_token", None)
+        payload.pop("claim_expires_at", None)
+        payload["last_defer_reason"] = str(reason)[:500]
+        payload["next_retry_at"] = (
+            datetime.now(timezone.utc) + timedelta(seconds=max(1, delay_seconds))
+        ).isoformat()
+        return self._update_claimed_entry(entry, payload, error=str(reason))
+
+    def reschedule(
+        self,
+        entry: dict,
+        reason: str,
+        *,
+        delay_seconds: Optional[int] = None,
+    ) -> bool:
+        """Record one failed recovery attempt with capped exponential backoff."""
+        payload = self._extract_meta(entry)
+        attempts = max(0, int(payload.get("retry_count", 0) or 0)) + 1
+        payload["retry_count"] = attempts
+        payload.pop("claim_token", None)
+        payload.pop("claim_expires_at", None)
+        payload["last_retry_error"] = str(reason)[:500]
+
+        if attempts >= self.MAX_RETRY_ATTEMPTS:
+            payload["retry_exhausted"] = True
+            payload["terminal_at"] = datetime.now(timezone.utc).isoformat()
+            payload["terminal_reason"] = "dead_letter_retry_limit_reached"
+            payload.pop("next_retry_at", None)
+        else:
+            delay = delay_seconds
+            if delay is None:
+                delay = min(
+                    self.BASE_RETRY_SECONDS * (2 ** max(0, attempts - 1)),
+                    self.MAX_RETRY_SECONDS,
+                )
+            payload["next_retry_at"] = (
+                datetime.now(timezone.utc) + timedelta(seconds=max(1, delay))
+            ).isoformat()
+        return self._update_claimed_entry(entry, payload, error=str(reason))
+
+    def resolve(self, entry: dict, reason: str) -> bool:
+        """Keep a terminal audit record but make it ineligible for automatic retry."""
+        payload = self._extract_meta(entry)
+        payload.pop("claim_token", None)
+        payload.pop("claim_expires_at", None)
+        payload.pop("next_retry_at", None)
+        payload["retry_exhausted"] = True
+        payload["terminal_at"] = datetime.now(timezone.utc).isoformat()
+        payload["terminal_reason"] = str(reason)[:500]
+        return self._update_claimed_entry(entry, payload, error=str(reason))
+
     def ack(self, entry_id) -> bool:
         removed = False
-        entry_id_str = str(entry_id)
-
+        entry = entry_id if isinstance(entry_id, dict) else None
+        resolved_id = entry.get("id") if entry is not None else entry_id
+        entry_id_str = str(resolved_id)
         with self._lock:
             if self.supabase:
                 try:
-                    result = (
+                    query = (
                         self.supabase.table("dead_letter_queue")
                         .delete()
-                        .eq("id", entry_id)
-                        .execute()
+                        .eq("id", resolved_id)
                     )
+                    # A claimed worker may only acknowledge its own lease.
+                    # Legacy/non-claimed callers retain the original ID delete.
+                    token = (
+                        self._extract_meta(entry).get("claim_token")
+                        if entry is not None else None
+                    )
+                    if token:
+                        query = query.eq("payload->>claim_token", str(token))
+                    result = query.select("id").execute()
                     if getattr(result, "data", None):
                         removed = True
                 except Exception as exc:
-                    logger.warning("DLQ supabase delete failed: %s", exc)
+                    logger.warning("DLQ Supabase delete failed: %s", exc)
 
             if os.path.exists(self.file_path):
                 try:
-                    with open(self.file_path, "r") as f:
-                        existing = json.load(f)
+                    with open(self.file_path, "r") as handle:
+                        existing = json.load(handle)
                     remaining = [
-                        e for e in existing
-                        if str(e.get("id")) != entry_id_str
+                        item for item in existing
+                        if str(item.get("id")) != entry_id_str
                     ]
                     if len(remaining) != len(existing):
+                        with open(self.file_path, "w") as handle:
+                            json.dump(remaining, handle, indent=2, default=str)
                         removed = True
-                        with open(self.file_path, "w") as f:
-                            json.dump(remaining, f, indent=2, default=str)
                 except Exception as exc:
                     logger.warning("DLQ file ack failed: %s", exc)
 
             before = len(self._memory_queue)
             self._memory_queue = deque(
-                (e for e in self._memory_queue if str(e.get("id")) != entry_id_str),
+                (item for item in self._memory_queue if str(item.get("id")) != entry_id_str),
                 maxlen=self._memory_queue.maxlen,
             )
             if len(self._memory_queue) != before:
                 removed = True
-
         return removed
 
     def get_count(self) -> int:
@@ -407,13 +698,13 @@ class DeadLetterQueue:
                 if count is not None:
                     return int(count)
             except Exception as exc:
-                logger.debug("DLQ count via supabase failed: %s", exc)
+                logger.debug("DLQ count via Supabase failed: %s", exc)
 
         count = len(self._memory_queue)
         if os.path.exists(self.file_path):
             try:
-                with open(self.file_path, "r") as f:
-                    count += len(json.load(f))
+                with open(self.file_path, "r") as handle:
+                    count += len(json.load(handle))
             except Exception:
                 pass
         return count
@@ -590,6 +881,9 @@ _DETERMINISTIC_WORKFLOW_FAILURE_CODES = {
     "AI_VALIDATION_ERROR",
     "content_validation_failed",
     "editorial_quality_gate_rejected",
+    # A verified/promoted source or eligible lightweight passage is a
+    # content prerequisite, not a transient provider/database outage.
+    "new_nature_scripture_context_unavailable",
 }
 
 
@@ -979,7 +1273,11 @@ class BrandScheduler:
         `hour` to an int) before passing it to _trigger_workflow, which
         calls `today.isoformat()`.
         """
-        retryable = self._dead_letter_queue.pop_retryable(limit=3)
+        retryable = self._dead_letter_queue.pop_retryable(
+            limit=3,
+            brand_id=str(self.brand.id),
+            workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
+        )
         for entry in retryable:
             self._metrics.retry_attempts_total += 1
             logger.info(
@@ -995,23 +1293,83 @@ class BrandScheduler:
                 # If the slot has already resolved, ack the DLQ entry
                 # without retrying. This prevents re-publishing a
                 # PUBLISHED slot and re-failing a terminal-FAILED slot.
+                source_kind = str(meta.get("source") or "scheduled").strip().lower()
                 manual_job_id = meta.get("automation_job_id")
-                if manual_job_id and self._job_service:
-                    manual_job = _job_call(self._job_service, "find_by_id", str(manual_job_id))
-                    if not manual_job or str(getattr(manual_job, "brand_id", "")) != str(self.brand.id) or str(getattr(manual_job, "workspace_id", "")) != str(getattr(self.brand, "workspace_id", "")):
-                        self._dead_letter_queue.ack(entry.get("id"))
+                if source_kind == "manual" and manual_job_id and self._job_service:
+                    manual_job = _job_call(
+                        self._job_service, "find_by_id", str(manual_job_id)
+                    )
+                    if not manual_job:
+                        # A bounded sweep may have moved the terminal job out
+                        # of the live table. Consult its immutable archive before
+                        # deciding whether this DLQ item is still recoverable.
+                        archive_lookup = getattr(
+                            self._job_service, "find_archived_by_job_id", None
+                        )
+                        archived = (
+                            _job_call(
+                                self._job_service,
+                                "find_archived_by_job_id",
+                                str(manual_job_id),
+                                brand_id=str(self.brand.id),
+                                workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
+                            )
+                            if callable(archive_lookup) else None
+                        )
+                        if archived:
+                            self._dead_letter_queue.ack(entry)
+                        else:
+                            self._dead_letter_queue.reschedule(
+                                entry,
+                                "manual automation job is absent from both the live table and recovery archive",
+                            )
                         continue
-                    manual_status = getattr(getattr(manual_job, "status", None), "value", getattr(manual_job, "status", None))
+                    if (
+                        str(getattr(manual_job, "brand_id", "")) != str(self.brand.id)
+                        or str(getattr(manual_job, "workspace_id", ""))
+                        != str(getattr(self.brand, "workspace_id", ""))
+                    ):
+                        self._dead_letter_queue.resolve(
+                            entry, "manual job scope did not match this brand/workspace"
+                        )
+                        continue
+                    manual_status = getattr(
+                        getattr(manual_job, "status", None),
+                        "value",
+                        getattr(manual_job, "status", None),
+                    )
                     if manual_status == JobStatus.RETRY_PENDING.value:
-                        manual_job = _job_call(self._job_service, "reset_to_pending", manual_job.job_id)
+                        manual_job = _job_call(
+                            self._job_service, "reset_to_pending", manual_job.job_id
+                        )
                     elif manual_status != JobStatus.QUEUED.value:
-                        self._dead_letter_queue.ack(entry.get("id"))
+                        if manual_status in {
+                            JobStatus.PUBLISHED.value, JobStatus.FAILED.value,
+                        }:
+                            self._dead_letter_queue.ack(entry)
+                        else:
+                            self._dead_letter_queue.defer(
+                                entry, f"manual job is currently {manual_status}", delay_seconds=300
+                            )
                         continue
                     accepted = bool(manual_job) and self._trigger_workflow(
-                        source="manual", existing_job=manual_job,
+                        source="dead_letter_retry", existing_job=manual_job,
                     )
                     if accepted:
-                        self._dead_letter_queue.ack(entry.get("id"))
+                        self._dead_letter_queue.ack(entry)
+                    else:
+                        self._dead_letter_queue.reschedule(
+                            entry, "manual DLQ workflow was not accepted"
+                        )
+                    continue
+
+                if source_kind != "manual" and (
+                    today_date is None or hour_int is None
+                ):
+                    self._dead_letter_queue.resolve(
+                        entry,
+                        "scheduled DLQ entry is missing its original date/hour slot metadata",
+                    )
                     continue
 
                 if today_date is not None and hour_int is not None and self._job_service:
@@ -1030,11 +1388,16 @@ class BrandScheduler:
                             "[%s] Provider cooldown lookup failed during DLQ recovery; retaining entry without retry: %s",
                             self.brand.name, gate_error,
                         )
+                        self._dead_letter_queue.defer(
+                            entry, "provider cooldown lookup failed", delay_seconds=300
+                        )
                         continue
                     if cooldown_active:
-                        self._dead_letter_queue.ack(entry.get("id"))
+                        self._dead_letter_queue.defer(
+                            entry, "provider cooldown is active", delay_seconds=1800
+                        )
                         logger.info(
-                            "[%s] Acknowledged stale DLQ retry during active provider cooldown; failed-job evidence remains durable",
+                            "[%s] Deferred DLQ retry during active provider cooldown",
                             self.brand.name,
                         )
                         continue
@@ -1048,7 +1411,7 @@ class BrandScheduler:
                         source="dead_letter_retry",
                     )
                     if slot_signal == "SLOT_TERMINAL":
-                        self._dead_letter_queue.ack(entry.get("id"))
+                        self._dead_letter_queue.ack(entry)
                         logger.info(
                             "[%s] Dead letter entry %s resolved by terminal slot; acked",
                             self.brand.name, entry.get("id"),
@@ -1063,10 +1426,13 @@ class BrandScheduler:
                     scheduled_caption=meta.get("scheduled_caption"),
                 )
                 if accepted:
-                    self._dead_letter_queue.ack(entry.get("id"))
+                    self._dead_letter_queue.ack(entry)
                 else:
+                    self._dead_letter_queue.reschedule(
+                        entry, "scheduled DLQ workflow was not accepted"
+                    )
                     logger.warning(
-                        "[%s] Dead letter entry %s not accepted; retaining for retry",
+                        "[%s] Dead letter entry %s was not accepted; rescheduled with bounded backoff",
                         self.brand.name, entry.get("id"),
                     )
             except Exception as e:
@@ -1074,14 +1440,7 @@ class BrandScheduler:
                     "[%s] Dead letter retry failed: %s — re-queueing",
                     self.brand.name, e,
                 )
-                meta = self._dead_letter_queue._extract_meta(entry)
-                self._dead_letter_queue.push(
-                    brand_id=self.brand.id,
-                    error=str(e),
-                    payload=meta,
-                    retry_count=int(meta.get("retry_count", 0)) + 1,
-                    workspace_id=getattr(self.brand, "workspace_id", None),
-                )
+                self._dead_letter_queue.reschedule(entry, str(e))
 
     def _process_queued_automation_jobs(self, limit: int = 50) -> int:
         """Drain due, brand-scoped scheduled jobs returned to QUEUED.
@@ -1368,6 +1727,27 @@ class BrandScheduler:
             return None, f"{brand_id}-{slot_date}-{slot_hour:02d}-content"
 
         idempotency_key = f"{brand_id}-{slot_date}-{slot_hour:02d}-content"
+
+        # The failed-job sweep removes terminal rows from automation_jobs but
+        # retains their idempotency keys in the recovery archive. Consult that
+        # durable record before attempting to recreate a terminal slot.
+        archive_lookup = getattr(
+            self._job_service, "find_archived_by_idempotency_key", None
+        )
+        if source == "dead_letter_retry" and callable(archive_lookup):
+            archived = _job_call(
+                self._job_service,
+                "find_archived_by_idempotency_key",
+                idempotency_key,
+                brand_id=str(brand_id),
+                workspace_id=str(workspace_id),
+            )
+            if archived:
+                logger.info(
+                    "[%s] job=%s — slot was previously archived; treating as terminal",
+                    self.brand.name, job_id,
+                )
+                return None, "SLOT_TERMINAL"
 
         existing = _job_call(
             self._job_service, "find_by_idempotency_key", idempotency_key,
@@ -1942,7 +2322,7 @@ class BrandScheduler:
                 self._posts_failed += 1
                 self._metrics.record_publish_failure(duration_ms)
 
-                if retryable:
+                if retryable and source != "dead_letter_retry":
                     self._dead_letter_queue.push(
                         brand_id=self.brand.id,
                         error=f"Steps failed: {failed}",
@@ -1994,7 +2374,7 @@ class BrandScheduler:
             self._posts_failed += 1
             self._metrics.record_publish_failure(duration_ms)
 
-            if not provider_outage:
+            if not provider_outage and source != "dead_letter_retry":
                 self._dead_letter_queue.push(
                     brand_id=self.brand.id,
                     error=str(e),

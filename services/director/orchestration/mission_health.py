@@ -47,6 +47,21 @@ class MissionHealthAssessment:
     automatic_retry_permitted: bool = False
     execution_authority_granted: bool = False
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "classification": self.classification,
+            "mission_id": self.mission_id,
+            "scope_type": self.scope_type,
+            "workspace_id": self.workspace_id,
+            "mission_version": int(self.mission_version),
+            "reason_codes": list(self.reason_codes),
+            "evidence_event_ids": list(self.evidence_event_ids),
+            "task_counts": {key: int(value) for key, value in self.task_counts},
+            "read_only": bool(self.read_only),
+            "automatic_retry_permitted": bool(self.automatic_retry_permitted),
+            "execution_authority_granted": bool(self.execution_authority_granted),
+        }
+
 
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
@@ -185,7 +200,8 @@ def assess_mission_health(
         task_id = _text(event.get("task_id"))
         event_type = _text(event.get("event_type"))
         if task_id in statuses and event_type in {
-            "task.completed", "task.failed", "task.blocked", "task.verified", "task.cancelled"
+            "task.completed", "task.failed", "task.blocked", "task.verified",
+            "task.advisory.verified", "task.cancelled"
         }:
             latest = latest_terminal_by_task.get(task_id)
             current_sequence = event.get("sequence_number")
@@ -197,16 +213,16 @@ def assess_mission_health(
             ):
                 latest_terminal_by_task[task_id] = event
 
-    expected_terminal_event = {
-        "completed": "task.completed",
-        "verified": "task.verified",
-        "failed": "task.failed",
-        "blocked": "task.blocked",
-        "cancelled": "task.cancelled",
+    expected_terminal_events = {
+        "completed": {"task.completed"},
+        "verified": {"task.verified", "task.advisory.verified"},
+        "failed": {"task.failed"},
+        "blocked": {"task.blocked"},
+        "cancelled": {"task.cancelled"},
     }
     for task_id, terminal in latest_terminal_by_task.items():
-        expected_event = expected_terminal_event.get(statuses[task_id])
-        if expected_event and terminal.get("event_type") != expected_event:
+        expected_events = expected_terminal_events.get(statuses[task_id])
+        if expected_events and terminal.get("event_type") not in expected_events:
             reasons.append("canonical_task_status_conflicts_with_terminal_event")
             return result(UNESTABLISHED)
 
@@ -218,10 +234,26 @@ def assess_mission_health(
     verified_event_tasks = {
         _text(event.get("task_id"))
         for event in events
-        if event.get("event_type") == "task.verified"
+        if event.get("event_type") in {"task.verified", "task.advisory.verified"}
         and _text(event.get("task_id"))
         and _text(event.get("event_id") or event.get("id"))
     }
+    advisory_verified_tasks = {
+        _text(event.get("task_id"))
+        for event in events
+        if event.get("event_type") == "task.advisory.verified"
+        and _text(event.get("task_id"))
+        and _text(event.get("event_id") or event.get("id"))
+    }
+    for task_id in advisory_verified_tasks:
+        task_result = _mapping(task_results.get(task_id))
+        if (
+            task_result.get("advisory") is not True
+            or _text(task_result.get("authority")) != "none"
+            or _text(task_result.get("verification_provenance")) != "operator_attested_advisory"
+        ):
+            reasons.append("advisory_verification_missing_authority_boundary")
+            return result(UNESTABLISHED)
     if all_verified:
         for task_id in task_ids:
             assignment = _mapping(assignments.get(task_id))
@@ -352,13 +384,13 @@ def assess_mission_health(
         reasons.append("canonical_mission_failed")
         return result(FAILED)
 
-    if mission_status == "completed" and all_verified:
+    if mission_status in {"completed", "running", "awaiting_review"} and all_verified:
         if (
             _mapping(state.get("pending_handoffs"))
             or _mapping(state.get("pending_questions"))
             or bool(state.get("unresolved_disagreements"))
         ):
-            reasons.append("completed_mission_has_unresolved_collaboration")
+            reasons.append("mission_has_unresolved_collaboration")
             return result(UNESTABLISHED)
         active_agents = [
             agent for agent in _mapping(state.get("agents")).values()

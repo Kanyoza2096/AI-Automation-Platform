@@ -286,6 +286,8 @@ class DirectorCognitionEngine:
         task_universe: Optional[Mapping[str, Task]] = None,
         forecast: Optional[ForecastReport] = None,
         now: Optional[datetime] = None,
+        advance_authority_hysteresis: bool = True,
+        record_runtime_state: bool = True,
     ) -> CognitionCycle:
         non_platform_tasks = [
             task for task in tasks
@@ -310,8 +312,11 @@ class DirectorCognitionEngine:
         current = now or datetime.now(timezone.utc)
         world = world_model or self.build_world_model(observations, health, now=current)
         if forecast is None:
-            forecast = self.observe_forecast(world, health, now=current)
-        else:
+            if record_runtime_state:
+                forecast = self.observe_forecast(world, health, now=current)
+            else:
+                forecast = self.forecaster.forecast(horizon=3)
+        elif record_runtime_state:
             self.last_forecast = forecast
         gaps = tuple(goal_gaps) if goal_gaps is not None else self.detect_goal_gaps(
             goals, world, forecast_model=self.forecaster,
@@ -319,7 +324,8 @@ class DirectorCognitionEngine:
         calibration = self.calibrator.evaluate()
         scoped_calibration = self.scoped_calibrator.summary()
         attribution = self.attributor.analyze(self.memory.records)
-        self.last_attribution = attribution
+        if record_runtime_state:
+            self.last_attribution = attribution
         learned_weights = self.weight_learner.snapshot()
         cycle_utility_model = UtilityModel(self.weight_learner.weights())
         authority = self.authority_governor.decide(
@@ -327,6 +333,7 @@ class DirectorCognitionEngine:
             calibration,
             prior_meta=self.last_meta,
             forecast=forecast,
+            advance_hysteresis=advance_authority_hysteresis,
         )
         authoritative = authority.authoritative
         priority_fn = base_priority_fn or self._default_priority
@@ -474,8 +481,9 @@ class DirectorCognitionEngine:
             forecast_risk=forecast.health_risk,
             exploration_bonus=exploration["total_bonus"],
         )
-        self.last_plan = plan_report
-        self.last_meta = meta
+        if record_runtime_state:
+            self.last_plan = plan_report
+            self.last_meta = meta
 
         trace = DecisionTrace(
             trace_id="trace_" + uuid.uuid4().hex[:16],
@@ -517,7 +525,8 @@ class DirectorCognitionEngine:
             learned_weights=learned_weights.to_dict(),
             exploration=exploration,
         )
-        self.last_pending_records = self.memory.record_trace(trace)
+        if record_runtime_state:
+            self.last_pending_records = self.memory.record_trace(trace)
         cycle = CognitionCycle(
             trace=trace,
             world_model=world,
@@ -537,7 +546,8 @@ class DirectorCognitionEngine:
             learned_weights=learned_weights.to_dict(),
             exploration=exploration,
         )
-        self.last_cycle = cycle
+        if record_runtime_state:
+            self.last_cycle = cycle
         return cycle
 
     def _candidate_for_task(
@@ -778,7 +788,10 @@ class DirectorCognitionEngine:
 
     @staticmethod
     def _evidence_state(world: WorldModel) -> str:
-        if not world.entities:
+        if not any(
+            entity.readiness_scope == "required"
+            for entity in world.entities.values()
+        ):
             return "unknown"
         if world.conflicts or world.stale_entities or world.unknown_entities:
             return "partial"
@@ -791,10 +804,16 @@ class DirectorCognitionEngine:
         evidence_state: str,
     ) -> Dict[str, Any]:
         accepted, rejected = _signal_counts(engine_signals)
+        operational_entities = [
+            entity for entity in world.entities.values()
+            if entity.readiness_scope == "required"
+        ]
         return {
-            "observation_count": len(world.entities),
+            "observation_count": len(operational_entities),
+            "non_blocking_observer_count": len(world.non_blocking_entities),
+            "non_blocking_unknown_observers": len(world.non_blocking_unknown_entities),
             "fresh_observers": sum(
-                1 for entity in world.entities.values() if entity.freshness == "fresh"
+                1 for entity in operational_entities if entity.freshness == "fresh"
             ),
             "stale_observers": len(world.stale_entities),
             "unknown_observers": len(world.unknown_entities),

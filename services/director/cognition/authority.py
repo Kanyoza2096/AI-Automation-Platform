@@ -151,6 +151,7 @@ class AuthorityGovernor:
         *,
         prior_meta: Optional[DecisionQualityReport] = None,
         forecast: Optional[ForecastReport] = None,
+        advance_hysteresis: bool = True,
     ) -> AuthorityDecision:
         mode = self._normalize_mode(configured_mode)
         readiness = str(calibration.readiness)
@@ -222,6 +223,7 @@ class AuthorityGovernor:
             reason: Optional[str],
             rationale: str,
             operator_override: bool = False,
+            promotion_streak: Optional[int] = None,
         ) -> AuthorityDecision:
             return AuthorityDecision(
                 configured_mode=mode,
@@ -235,7 +237,9 @@ class AuthorityGovernor:
                 forecast_ready=forecast_ready,
                 forecast_samples=forecast_samples,
                 forecast_confidence=forecast_confidence,
-                promotion_streak=self._ready_streak,
+                promotion_streak=(
+                    self._ready_streak if promotion_streak is None else promotion_streak
+                ),
                 required_promotion_cycles=self.required_promotion_cycles,
                 demotion_reason=reason,
                 operator_override=operator_override,
@@ -243,7 +247,8 @@ class AuthorityGovernor:
             )
 
         if mode == "off":
-            self._ready_streak = 0
+            if advance_hysteresis:
+                self._ready_streak = 0
             return decision(
                 effective_mode="observe",
                 authoritative=False,
@@ -251,7 +256,8 @@ class AuthorityGovernor:
                 rationale="Cognition is observing only; utility ranking is not applied.",
             )
         if mode == "shadow":
-            self._ready_streak = 0
+            if advance_hysteresis:
+                self._ready_streak = 0
             return decision(
                 effective_mode="advise",
                 authoritative=False,
@@ -259,7 +265,8 @@ class AuthorityGovernor:
                 rationale="Operator selected shadow mode; utility ranking remains advisory.",
             )
         if mode == "enforce":
-            self._ready_streak = 0
+            if advance_hysteresis:
+                self._ready_streak = 0
             return decision(
                 effective_mode="enforce",
                 authoritative=True,
@@ -269,7 +276,8 @@ class AuthorityGovernor:
             )
 
         if readiness != "ready":
-            self._ready_streak = 0
+            if advance_hysteresis:
+                self._ready_streak = 0
             return decision(
                 effective_mode="advise",
                 authoritative=False,
@@ -280,7 +288,8 @@ class AuthorityGovernor:
                 ),
             )
         if not forecast_ready:
-            self._ready_streak = 0
+            if advance_hysteresis:
+                self._ready_streak = 0
             return decision(
                 effective_mode="advise",
                 authoritative=False,
@@ -294,7 +303,8 @@ class AuthorityGovernor:
             prior_confidence is not None
             and prior_confidence < self.min_decision_confidence
         ):
-            self._ready_streak = 0
+            if advance_hysteresis:
+                self._ready_streak = 0
             return decision(
                 effective_mode="advise",
                 authoritative=False,
@@ -305,7 +315,8 @@ class AuthorityGovernor:
                 ),
             )
         if forecast_risk > self.max_forecast_risk:
-            self._ready_streak = 0
+            if advance_hysteresis:
+                self._ready_streak = 0
             return decision(
                 effective_mode="advise",
                 authoritative=False,
@@ -314,6 +325,19 @@ class AuthorityGovernor:
                     f"Forecast health risk {forecast_risk:.3f} exceeds the adaptive "
                     f"ceiling {self.max_forecast_risk:.3f}; demoting to advisory."
                 ),
+            )
+
+        if not advance_hysteresis:
+            return decision(
+                effective_mode="advise",
+                authoritative=False,
+                reason="assessment_only_does_not_advance_hysteresis",
+                rationale=(
+                    "This diagnostic assessment reports adaptive readiness without "
+                    "advancing or resetting the promotion streak; only governed runtime "
+                    "cycles count toward promotion."
+                ),
+                promotion_streak=self._ready_streak,
             )
 
         self._ready_streak += 1

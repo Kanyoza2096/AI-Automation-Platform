@@ -52,6 +52,7 @@ from .models import (
     Capability,
     Decision,
     DirectorSignal,
+    ExecutionGovernanceMode,
     Goal,
     Health,
     LearningSignal,
@@ -67,6 +68,7 @@ from .models import (
     Task,
 )
 from .stores import AsyncSupabaseStore, InMemoryStore
+from .admission import AdmissionAuthority, AdmissionDenied
 from .analysis import (
     AdaptiveThresholds,
     CascadingFailurePredictor,
@@ -87,6 +89,7 @@ from .proposals import (
 )
 from .planning import build_strategic_plan
 from .plan_verifier import verify_strategic_plan as verify_plan_contract
+from .governance import GovernedExecutionRouter
 from .cognition import (
     COGNITION_MODES,
     DecisionEvaluator,
@@ -127,7 +130,12 @@ def _verify_restart(
     pre_state: dict,
     post_state: dict,
 ) -> Optional[bool]:
-    """Return True/False only with comparable evidence; None means unknown."""
+    """Verify a fresh, newer health observation shows actual recovery.
+
+    A handler acknowledgement is not proof of recovery. The post-action
+    observation must be newer than the pre-action baseline and both must be
+    fresh. Unchanged health is ineffective; missing/stale evidence is unknown.
+    """
     service_name = str(task_params.get("service_name") or "").strip()
     if not service_name:
         return None
@@ -135,19 +143,46 @@ def _verify_restart(
     post = post_state.get(service_name)
     if not isinstance(pre, dict) or not isinstance(post, dict):
         return None
+
+    def observed_at(snapshot: dict) -> Optional[datetime]:
+        raw = snapshot.get("observed_at")
+        if not raw:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    pre_at = observed_at(pre)
+    post_at = observed_at(post)
+    if pre_at is None or post_at is None or post_at <= pre_at:
+        return None
+
+    current = datetime.now(timezone.utc)
+    for stamp in (pre_at, post_at):
+        age_seconds = (current - stamp).total_seconds()
+        if age_seconds < -30 or age_seconds > 300:
+            return None
+
     pre_status = str(pre.get("status") or "").lower()
     post_status = str(post.get("status") or "").lower()
     known = {"nominal", "healthy", "ok", "degraded", "critical", "offline"}
     if pre_status not in known or post_status not in known:
         return None
+
     healthy = ("nominal", "healthy", "ok")
     if pre_status in healthy:
-        return post_status in healthy
+        # A restart requested for an already healthy service is not a
+        # successful recovery outcome, even when the service stays healthy.
+        return False
     if pre_status in ("critical", "offline"):
         return post_status in (*healthy, "degraded")
     if pre_status == "degraded":
-        return post_status in (*healthy, "degraded")
-    return False
+        return post_status in healthy
+    return None
 
 
 def _authoritative_resource_state(
@@ -455,6 +490,8 @@ class Director:
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
+        self.execution_router = GovernedExecutionRouter()
+        self.admission_authority = AdmissionAuthority()
         log.info("Director storage: %s", "Supabase" if supabase_client else "In-Memory")
 
         self.interval = max(10, interval)
@@ -471,6 +508,7 @@ class Director:
         self._execution_semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_EXECUTIONS)
         self._executing: set = set()
         self._lock = asyncio.Lock()
+        self._dependency_lock = asyncio.Lock()
 
         self.observers: Dict[str, FunctionObserver] = {}
         self.engine_discovery_report: dict = {
@@ -499,6 +537,7 @@ class Director:
         self.decision_traces: deque = deque(maxlen=200)
         self.last_decision_trace = None
         self.last_cognition_cycle = None
+        self._last_manual_cognition_assessment_monotonic = 0.0
         self.observations: Dict[str, Observation] = {}
         self.briefings: deque = deque(maxlen=200)
         self._alert_history: deque = deque(maxlen=500)
@@ -1072,9 +1111,17 @@ class Director:
             from .orchestration.store import MissionRuntimeStore
             from .orchestration.registry_factory import build_default_adapter_registry
 
+            def _resolve_capability_mode(capability_name: str) -> str | None:
+                capability = self.capabilities.get(capability_name)
+                if capability is None:
+                    return None
+                mode = getattr(capability, "governance_mode", None)
+                return str(getattr(mode, "value", mode) or "")
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(self.store),
                 adapters=build_default_adapter_registry(director_store=self.store),
+                advisory_capability_resolver=_resolve_capability_mode,
             )
         except Exception as exc:
             self._mission_approval_reconciliation_pending.update(task.id for task in candidates)
@@ -1143,6 +1190,105 @@ class Director:
                 trace.created_at.isoformat() if trace is not None else None
             ),
             "calibration": self.cognition.calibrator.evaluate().to_dict(),
+        }
+
+    async def assess_cognition(self, *, actor: str = "platform-operator") -> dict:
+        """Build one platform-scoped cognition trace without creating or dispatching work.
+
+        This operator-triggered path deliberately bypasses decide(): it reuses
+        current platform observations, supplies an empty task set, and never
+        calls task creation, mission admission, worker dispatch, or Action Kernel.
+        """
+        current = time.monotonic()
+        cooldown_seconds = 10.0
+        elapsed = current - self._last_manual_cognition_assessment_monotonic
+        if self._last_manual_cognition_assessment_monotonic and elapsed < cooldown_seconds:
+            raise RuntimeError("cognition_assessment_rate_limited")
+
+        observations = self._platform_observations()
+        health = self.health(observations=observations)
+        world_model = self.cognition.build_world_model(observations, health)
+        # Manual diagnostics read existing forecast history only. They must not
+        # append duplicate observations or change future runtime readiness gates.
+        forecast = self.cognition.forecaster.forecast(horizon=3)
+        goal_gaps = self.cognition.detect_goal_gaps(
+            self.goals, world_model, forecast_model=self.cognition.forecaster,
+        )
+        cycle = self.cognition.build_cycle(
+            tasks=(),
+            observations=observations,
+            health=health,
+            engine_signals=[],
+            base_priority_fn=self._priority,
+            target_resolver=self._extract_target,
+            goals=self.goals,
+            world_model=world_model,
+            goal_gaps=goal_gaps,
+            task_universe={},
+            forecast=forecast,
+            advance_authority_hysteresis=False,
+            record_runtime_state=False,
+        )
+
+        assessment_metadata = {
+            "trigger": "manual_platform_operator",
+            "actor": str(actor or "platform-operator")[:100],
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+            "scope_type": "platform",
+            "execution_authority": False,
+        }
+        persisted_trace = cycle.trace.to_dict()
+        persisted_trace["assessment_metadata"] = dict(assessment_metadata)
+        persisted_trace["scope_type"] = "platform"
+        persisted_trace["workspace_id"] = None
+        save_trace = getattr(self.store, "save_decision_trace", None)
+        if not callable(save_trace):
+            raise RuntimeError("cognition_assessment_persistence_unavailable")
+        saved = await save_trace(persisted_trace)
+        if saved is not True:
+            raise RuntimeError("cognition_assessment_persistence_failed")
+
+        self.last_cognition_cycle = cycle
+        self.last_decision_trace = cycle.trace
+        self.decision_traces.append(cycle.trace)
+        _publish_event("director_decision_trace", cycle.trace.to_summary())
+        _publish_event("director_cognition_cycle", {
+            "mode": cycle.mode,
+            "authoritative": cycle.authoritative,
+            "authority": cycle.authority.to_dict() if cycle.authority else {},
+            "world_model": cycle.world_model.to_dict(),
+            "calibration": cycle.calibration.to_dict(),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "admitted_task_count": 0,
+            "suppressed_task_count": 0,
+            "forecast": cycle.forecast.to_dict() if cycle.forecast else {},
+            "plan": cycle.plan.to_dict() if cycle.plan else {},
+            "meta": cycle.meta.to_dict() if cycle.meta else {},
+            "assessment_only": True,
+        })
+        _publish_event("director_cognition_assessment_requested", {
+            **assessment_metadata,
+            "trace_id": cycle.trace.trace_id,
+            "assessment_only": True,
+            "dispatch_performed": False,
+        })
+        self._last_manual_cognition_assessment_monotonic = time.monotonic()
+
+        return {
+            "assessment_only": True,
+            "execution_authority": False,
+            "requested_by": assessment_metadata["actor"],
+            "requested_at": assessment_metadata["requested_at"],
+            "task_creation_performed": False,
+            "dispatch_performed": False,
+            "action_kernel_invoked": False,
+            "task_candidate_count": sum(
+                1 for candidate in cycle.trace.candidates
+                if getattr(candidate, "kind", "") == "task"
+            ),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "trace": cycle.trace.to_summary(),
+            "authority": self.cognition_authority_state(),
         }
 
     async def set_cognition_mode(
@@ -1290,6 +1436,27 @@ class Director:
         summary["memory_records_restored"] = loaded.get("memory_records", 0)
         summary["calibration_samples_restored"] = loaded.get("calibration_samples", 0)
         summary["learned_weight_samples_restored"] = loaded.get("learned_weight_samples", 0)
+
+        # load_memory resets process-local cognition state. Rebuild only the
+        # health observations explicitly represented by persisted platform
+        # traces; do not count repeated manual assessments as new samples.
+        forecast_samples = []
+        for trace in reversed(self.decision_traces):
+            forecast = trace.forecast if isinstance(trace.forecast, dict) else {}
+            world_model = (
+                trace.world_model if isinstance(trace.world_model, dict) else {}
+            )
+            health_score = forecast.get("current_health")
+            if health_score is None:
+                health_score = world_model.get("health_score")
+            forecast_samples.append({
+                "observed_at": forecast.get("health_last_observed_at"),
+                "health_score": health_score,
+                "sectors": world_model.get("sectors"),
+            })
+        summary["forecast_samples_restored"] = (
+            self.cognition.forecaster.restore_health_history(forecast_samples)
+        )
 
         try:
             mode_state = await self.store.get_runtime_state("cognition_mode")
@@ -2031,12 +2198,15 @@ class Director:
         plan = self.strategic_plans.get(str(plan_id))
         return dict(plan) if plan is not None else None
 
-    async def create_strategic_plan(self, objective: dict, planner=None) -> dict:
+    async def create_strategic_plan(
+        self, objective: dict, planner=None, *, created_by: str = "",
+    ) -> dict:
         """Create and persist a validated advisory plan; never execute it."""
         await self.refresh_platform_state_context()
         plan = await asyncio.to_thread(self.plan_objective, objective, planner)
         if plan.get("status") == "unavailable":
             return plan
+        plan["created_by"] = str(created_by or "").strip()[:128]
         plan["revision_version"] = 0
         saved = await self.store.save_strategic_plan(plan)
         if not saved:
@@ -2142,6 +2312,7 @@ class Director:
         if generated_plan_id:
             self.strategic_plans.pop(str(generated_plan_id), None)
         revised["plan_id"] = plan_id
+        revised["created_by"] = actor
         revised["status"] = "proposed"
         revised["authority"] = "none"
         revised["advisory_only"] = True
@@ -2157,6 +2328,16 @@ class Director:
             "previous_source_context_fingerprint": expected,
             "source_context_fingerprint": revised["source_context_fingerprint"],
         }])[-20:]
+
+        # Revoke prior approvals before publishing the revised plan. If
+        # revocation cannot be persisted, fail closed and do not revise.
+        for scope in ("strategic_plan_approval", "mission_admission"):
+            await self.revoke_admission_subject(
+                scope=scope,
+                subject_id=plan_id,
+                revoked_by=actor,
+                reason="strategic_plan_revised",
+            )
 
         saved = await self.store.update_strategic_plan(
             revised,
@@ -2190,6 +2371,160 @@ class Director:
             raise ValueError("limit must be between 1 and 100")
         return await self.store.list_strategic_plans(limit=limit)
 
+    async def grant_admission_approval(
+        self,
+        *,
+        scope: str,
+        workspace_id: str,
+        subject_id: str,
+        requested_by: str,
+        approved_by: str,
+        reason: str,
+        ttl_seconds: int = 3600,
+        now: datetime | None = None,
+    ) -> dict:
+        """Grant an approval, persisting it before acknowledging success."""
+        if self.store.durable:
+            candidate = AdmissionAuthority().approve(
+                scope=scope,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
+                requested_by=requested_by,
+                approved_by=approved_by,
+                reason=reason,
+                ttl_seconds=ttl_seconds,
+                now=now,
+            )
+            return await self.store.save_director_admission_approval(candidate.to_dict())
+        return self.admission_authority.approve(
+            scope=scope,
+            workspace_id=workspace_id,
+            subject_id=subject_id,
+            requested_by=requested_by,
+            approved_by=approved_by,
+            reason=reason,
+            ttl_seconds=ttl_seconds,
+            now=now,
+        ).to_dict()
+
+    async def revoke_admission_approval(
+        self,
+        *,
+        approval_id: str,
+        workspace_id: str,
+        revoked_by: str,
+        reason: str,
+        now: datetime | None = None,
+    ) -> dict:
+        """Revoke only an approval belonging to the caller's workspace."""
+        try:
+            uuid.UUID(str(approval_id))
+        except (TypeError, ValueError, AttributeError):
+            raise AdmissionDenied("approval_not_found")
+        if self.store.durable:
+            record = await self.store.revoke_director_admission_approval(
+                approval_id=approval_id,
+                workspace_id=workspace_id,
+                revoked_by=revoked_by,
+                reason=reason,
+            )
+            if record is None:
+                raise AdmissionDenied("approval_not_found")
+            return record
+        current = self.admission_authority.get(approval_id)
+        if current is None or current.workspace_id != workspace_id:
+            raise AdmissionDenied("approval_not_found")
+        return self.admission_authority.revoke(
+            approval_id=approval_id,
+            revoked_by=revoked_by,
+            reason=reason,
+            now=now,
+        ).to_dict()
+
+    async def check_admission_approval(
+        self,
+        *,
+        scope: str,
+        workspace_id: str,
+        subject_id: str,
+        now: datetime | None = None,
+        audit: bool = True,
+    ) -> dict:
+        if self.store.durable:
+            # The database function uses its clock and records each decision
+            # in the same transaction.
+            return await self.store.check_director_admission_approval(
+                scope=scope,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
+            )
+        decision = self.admission_authority.check(
+            scope=scope,
+            workspace_id=workspace_id,
+            subject_id=subject_id,
+            now=now,
+            audit=audit,
+        )
+        return decision.to_dict()
+
+    async def active_admission_approvals(
+        self,
+        *,
+        now: datetime | None = None,
+        workspace_id: str | None = None,
+    ) -> list[dict]:
+        if self.store.durable:
+            if not workspace_id:
+                raise ValueError("workspace_id_required_for_admission_listing")
+            return await self.store.list_director_admission_approvals(
+                workspace_id=workspace_id,
+            )
+        return [
+            record.to_dict()
+            for record in self.admission_authority.active_approvals(
+                now=now, workspace_id=workspace_id
+            )
+        ]
+
+    async def admission_audit_events(
+        self, *, workspace_id: str | None = None
+    ) -> list[dict]:
+        if self.store.durable:
+            if not workspace_id:
+                raise ValueError("workspace_id_required_for_admission_audit")
+            return await self.store.list_director_admission_audit(
+                workspace_id=workspace_id,
+            )
+        return list(self.admission_authority.audit_events(workspace_id=workspace_id))
+
+    async def revoke_admission_subject(
+        self,
+        *,
+        scope: str,
+        subject_id: str,
+        revoked_by: str,
+        reason: str,
+        workspace_id: str | None = None,
+    ) -> list[dict]:
+        if self.store.durable:
+            return await self.store.revoke_director_admission_subject(
+                scope=scope,
+                subject_id=subject_id,
+                revoked_by=revoked_by,
+                reason=reason,
+                workspace_id=workspace_id,
+            )
+        return [
+            record.to_dict()
+            for record in self.admission_authority.revoke_subject(
+                scope=scope,
+                subject_id=subject_id,
+                revoked_by=revoked_by,
+                reason=reason,
+                workspace_id=workspace_id,
+            )
+        ]
+
     async def stage_strategic_mission(
         self, *, plan_id: str, workspace_id: str, idempotency_key: str,
         step_parameters: Dict[str, Dict[str, Any]], actor: str,
@@ -2208,6 +2543,27 @@ class Director:
         verification = await self.verify_strategic_plan(plan, max_age_seconds=300)
         if verification.get("verdict") != "verified_for_governance_review":
             raise ValueError("strategic_plan_requires_reverification:" + str(verification.get("verdict")))
+
+        plan_approval = await self.check_admission_approval(
+            scope="strategic_plan_approval",
+            workspace_id=workspace_id,
+            subject_id=str(plan_id),
+            audit=True,
+        )
+        if not plan_approval.get("allowed"):
+            raise AdmissionDenied(
+                "strategic_plan_approval_required:" + str(plan_approval.get("reason"))
+            )
+        mission_approval = await self.check_admission_approval(
+            scope="mission_admission",
+            workspace_id=workspace_id,
+            subject_id=str(plan_id),
+            audit=True,
+        )
+        if not mission_approval.get("allowed"):
+            raise AdmissionDenied(
+                "mission_admission_approval_required:" + str(mission_approval.get("reason"))
+            )
 
         source_collaboration_run_id = plan.get("objective", {}).get("source_collaboration_run_id") if isinstance(plan.get("objective"), dict) else None
         if source_collaboration_run_id is not None and (
@@ -2410,6 +2766,10 @@ class Director:
             "execution_permitted": False,
             "approval_required": True,
             "governance_required": True,
+            "admission": {
+                "strategic_plan_approval": plan_approval,
+                "mission_admission": mission_approval,
+            },
             "durable_runtime": "v2" if runtime_v2_enabled else "legacy",
         }
 
@@ -2441,150 +2801,151 @@ class Director:
     async def add_task_dependency(self, task_id: str, dependency_id: str) -> dict:
         if task_id == dependency_id:
             raise ValueError("a task cannot depend on itself")
-        task = self.tasks.get(task_id)
-        dependency = self.tasks.get(dependency_id)
-        if task is None or dependency is None:
-            raise KeyError("task and dependency must both exist")
-        if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
-            raise ValueError("dependencies can only be changed before execution")
+        async with self._dependency_lock:
+            task = self.tasks.get(task_id)
+            dependency = self.tasks.get(dependency_id)
+            if task is None or dependency is None:
+                raise KeyError("task and dependency must both exist")
+            if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
+                raise ValueError("dependencies can only be changed before execution")
 
-        task_workspace = str(getattr(task, "workspace_id", None) or "").strip() or None
-        dependency_workspace = str(getattr(dependency, "workspace_id", None) or "").strip() or None
-        task_scope = "workspace" if task_workspace else str(getattr(task, "scope_type", "platform") or "platform")
-        dependency_scope = (
-            "workspace" if dependency_workspace
-            else str(getattr(dependency, "scope_type", "platform") or "platform")
-        )
-        if task_scope != dependency_scope or task_workspace != dependency_workspace:
-            raise ValueError("tasks must belong to the same ownership scope")
-        if task_scope not in {"workspace", "platform"}:
-            raise ValueError("task dependency requires a canonical ownership scope")
-
-        task_mission = getattr(task, "mission_id", None)
-        dependency_mission = getattr(dependency, "mission_id", None)
-        if task_mission and dependency_mission and task_mission != dependency_mission:
-            raise ValueError("tasks already belong to different missions")
-        new_mission_id = (
-            task_mission or dependency_mission or f"mission_{uuid.uuid4().hex[:12]}"
-        )
-
-        # The durable store owns cycle detection, scope binding, mission identity,
-        # and both row updates under one database transaction. Do not trust the
-        # process-local task map as the canonical graph in production.
-        atomic_add = getattr(self.store, "add_task_dependency_atomic", None)
-        if callable(atomic_add):
-            try:
-                persisted = await atomic_add(
-                    task_id=task_id,
-                    dependency_id=dependency_id,
-                    scope_type=task_scope,
-                    workspace_id=task_workspace,
-                    new_mission_id=new_mission_id,
-                )
-            except Exception as exc:
-                message = str(exc).lower()
-                if "task_dependency_would_create_cycle" in message:
-                    raise ValueError("dependency would create a cycle") from exc
-                if "task_dependency_mission_mismatch" in message:
-                    raise ValueError("tasks already belong to different missions") from exc
-                if "task_dependency_dependent_already_executing" in message:
-                    raise ValueError("dependencies can only be changed before execution") from exc
-                if "task_dependency_scope_invalid" in message or "not_found_in_scope" in message:
-                    raise ValueError("task dependency is not valid in this ownership scope") from exc
-                raise RuntimeError("task_dependency_persistence_uncertain") from exc
-
-            task_row = persisted.get("task") if isinstance(persisted, dict) else None
-            dependency_row = persisted.get("dependency") if isinstance(persisted, dict) else None
-            task_payload = task_row.get("payload") if isinstance(task_row, dict) else None
-            dependency_payload = (
-                dependency_row.get("payload") if isinstance(dependency_row, dict) else None
+            task_workspace = str(getattr(task, "workspace_id", None) or "").strip() or None
+            dependency_workspace = str(getattr(dependency, "workspace_id", None) or "").strip() or None
+            task_scope = "workspace" if task_workspace else str(getattr(task, "scope_type", "platform") or "platform")
+            dependency_scope = (
+                "workspace" if dependency_workspace
+                else str(getattr(dependency, "scope_type", "platform") or "platform")
             )
-            if not isinstance(task_payload, dict) or not isinstance(dependency_payload, dict):
-                raise RuntimeError("task_dependency_persistence_uncertain")
+            if task_scope != dependency_scope or task_workspace != dependency_workspace:
+                raise ValueError("tasks must belong to the same ownership scope")
+            if task_scope not in {"workspace", "platform"}:
+                raise ValueError("task dependency requires a canonical ownership scope")
 
-            task.depends_on = list(task_payload.get("depends_on") or [])
-            task.mission_id = task_payload.get("mission_id")
-            dependency.mission_id = dependency_payload.get("mission_id")
-            return {
-                "task_id": task_id,
-                "depends_on": list(task.depends_on),
-                "mission_id": task.mission_id,
-                "changed": bool(persisted.get("changed")),
-            }
+            task_mission = getattr(task, "mission_id", None)
+            dependency_mission = getattr(dependency, "mission_id", None)
+            if task_mission and dependency_mission and task_mission != dependency_mission:
+                raise ValueError("tasks already belong to different missions")
+            new_mission_id = (
+                task_mission or dependency_mission or f"mission_{uuid.uuid4().hex[:12]}"
+            )
 
-        # In-memory/test stores do not expose a transactional RPC. Keep their
-        # behavior isolated from the production durable path.
-        if dependency_id in (getattr(task, "depends_on", []) or []):
-            return {
-                "task_id": task_id,
-                "depends_on": list(task.depends_on),
-                "mission_id": task.mission_id,
-                "changed": False,
-            }
-
-        stack, visited = [dependency_id], set()
-        while stack:
-            current = stack.pop()
-            if current == task_id:
-                raise ValueError("dependency would create a cycle")
-            if current in visited:
-                continue
-            visited.add(current)
-            current_task = self.tasks.get(current)
-            if current_task is not None:
-                stack.extend(getattr(current_task, "depends_on", []) or [])
-
-        previous_depends_on = list(getattr(task, "depends_on", []) or [])
-        previous_task_mission = task.mission_id
-        previous_dependency_mission = dependency.mission_id
-        task.depends_on.append(dependency_id)
-        task.mission_id = new_mission_id
-        dependency.mission_id = new_mission_id
-
-        def _rollback_memory() -> None:
-            task.depends_on = previous_depends_on
-            task.mission_id = previous_task_mission
-            dependency.mission_id = previous_dependency_mission
-
-        async def _compensate(*records: Task) -> bool:
-            ok = True
-            for record in records:
+            # The durable store owns cycle detection, scope binding, mission identity,
+            # and both row updates under one database transaction. Do not trust the
+            # process-local task map as the canonical graph in production.
+            atomic_add = getattr(self.store, "add_task_dependency_atomic", None)
+            if callable(atomic_add):
                 try:
-                    ok = bool(await self.store.save_task(record)) and ok
-                except Exception:
-                    ok = False
-            return ok
+                    persisted = await atomic_add(
+                        task_id=task_id,
+                        dependency_id=dependency_id,
+                        scope_type=task_scope,
+                        workspace_id=task_workspace,
+                        new_mission_id=new_mission_id,
+                    )
+                except Exception as exc:
+                    message = str(exc).lower()
+                    if "task_dependency_would_create_cycle" in message:
+                        raise ValueError("dependency would create a cycle") from exc
+                    if "task_dependency_mission_mismatch" in message:
+                        raise ValueError("tasks already belong to different missions") from exc
+                    if "task_dependency_dependent_already_executing" in message:
+                        raise ValueError("dependencies can only be changed before execution") from exc
+                    if "task_dependency_scope_invalid" in message or "not_found_in_scope" in message:
+                        raise ValueError("task dependency is not valid in this ownership scope") from exc
+                    raise RuntimeError("task_dependency_persistence_uncertain") from exc
 
-        try:
-            dependency_saved = await self.store.save_task(dependency)
-        except Exception as exc:
-            _rollback_memory()
-            if not await _compensate(dependency):
-                raise RuntimeError("task_dependency_persistence_uncertain") from exc
-            raise RuntimeError("task_dependency_persistence_failed") from exc
-        if not dependency_saved:
-            _rollback_memory()
-            raise RuntimeError("task_dependency_persistence_failed")
+                task_row = persisted.get("task") if isinstance(persisted, dict) else None
+                dependency_row = persisted.get("dependency") if isinstance(persisted, dict) else None
+                task_payload = task_row.get("payload") if isinstance(task_row, dict) else None
+                dependency_payload = (
+                    dependency_row.get("payload") if isinstance(dependency_row, dict) else None
+                )
+                if not isinstance(task_payload, dict) or not isinstance(dependency_payload, dict):
+                    raise RuntimeError("task_dependency_persistence_uncertain")
 
-        try:
-            task_saved = await self.store.save_task(task)
-        except Exception as exc:
-            _rollback_memory()
-            if not await _compensate(task, dependency):
-                raise RuntimeError("task_dependency_persistence_uncertain") from exc
-            raise RuntimeError("task_dependency_persistence_failed") from exc
-        if not task_saved:
-            _rollback_memory()
-            if not await _compensate(dependency):
-                raise RuntimeError("task_dependency_persistence_uncertain")
-            raise RuntimeError("task_dependency_persistence_failed")
+                task.depends_on = list(task_payload.get("depends_on") or [])
+                task.mission_id = task_payload.get("mission_id")
+                dependency.mission_id = dependency_payload.get("mission_id")
+                return {
+                    "task_id": task_id,
+                    "depends_on": list(task.depends_on),
+                    "mission_id": task.mission_id,
+                    "changed": bool(persisted.get("changed")),
+                }
 
-        return {
-            "task_id": task_id,
-            "depends_on": list(task.depends_on),
-            "mission_id": task.mission_id,
-            "changed": True,
-        }
+            # In-memory/test stores do not expose a transactional RPC. Keep their
+            # behavior isolated from the production durable path.
+            if dependency_id in (getattr(task, "depends_on", []) or []):
+                return {
+                    "task_id": task_id,
+                    "depends_on": list(task.depends_on),
+                    "mission_id": task.mission_id,
+                    "changed": False,
+                }
+
+            stack, visited = [dependency_id], set()
+            while stack:
+                current = stack.pop()
+                if current == task_id:
+                    raise ValueError("dependency would create a cycle")
+                if current in visited:
+                    continue
+                visited.add(current)
+                current_task = self.tasks.get(current)
+                if current_task is not None:
+                    stack.extend(getattr(current_task, "depends_on", []) or [])
+
+            previous_depends_on = list(getattr(task, "depends_on", []) or [])
+            previous_task_mission = task.mission_id
+            previous_dependency_mission = dependency.mission_id
+            task.depends_on.append(dependency_id)
+            task.mission_id = new_mission_id
+            dependency.mission_id = new_mission_id
+
+            def _rollback_memory() -> None:
+                task.depends_on = previous_depends_on
+                task.mission_id = previous_task_mission
+                dependency.mission_id = previous_dependency_mission
+
+            async def _compensate(*records: Task) -> bool:
+                ok = True
+                for record in records:
+                    try:
+                        ok = bool(await self.store.save_task(record)) and ok
+                    except Exception:
+                        ok = False
+                return ok
+
+            try:
+                dependency_saved = await self.store.save_task(dependency)
+            except Exception as exc:
+                _rollback_memory()
+                if not await _compensate(dependency):
+                    raise RuntimeError("task_dependency_persistence_uncertain") from exc
+                raise RuntimeError("task_dependency_persistence_failed") from exc
+            if not dependency_saved:
+                _rollback_memory()
+                raise RuntimeError("task_dependency_persistence_failed")
+
+            try:
+                task_saved = await self.store.save_task(task)
+            except Exception as exc:
+                _rollback_memory()
+                if not await _compensate(task, dependency):
+                    raise RuntimeError("task_dependency_persistence_uncertain") from exc
+                raise RuntimeError("task_dependency_persistence_failed") from exc
+            if not task_saved:
+                _rollback_memory()
+                if not await _compensate(dependency):
+                    raise RuntimeError("task_dependency_persistence_uncertain")
+                raise RuntimeError("task_dependency_persistence_failed")
+
+            return {
+                "task_id": task_id,
+                "depends_on": list(task.depends_on),
+                "mission_id": task.mission_id,
+                "changed": True,
+            }
 
     async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or not 1 <= max_age_seconds <= 86400:
@@ -2999,6 +3360,20 @@ class Director:
             return await result
         return result
 
+    def _audit_receipt_expectation(
+        self, *, task: Task, governance: Any, result: Any,
+    ) -> None:
+        if not getattr(governance, "receipt_expected", False):
+            return
+        if self.execution_router.canonical_receipt(result) is not None:
+            return
+        _publish_event("action_kernel_receipt_missing", {
+            "task_id": task.id,
+            "capability": task.capability,
+            "proposal_id": task.proposal_id,
+            "governance_mode": getattr(governance, "mode", "unknown"),
+        })
+
     def set_authority_fence(self, fence: Any) -> None:
         self._authority_fence = fence
         log.info("Director legacy authority fence installed")
@@ -3021,6 +3396,20 @@ class Director:
                 "error": "proposal_governed_handoff_required",
                 "capability": cap_name,
             }
+        governance = self.execution_router.preflight(cap)
+        if not governance.allowed:
+            return {
+                "ok": False,
+                "status": "governance_required",
+                "error": governance.reason,
+                "capability": cap_name,
+                "governance": governance.to_dict(),
+            }
+        if governance.audit_required:
+            _publish_event("legacy_direct_execution", {
+                "capability": cap_name,
+                "governance": governance.to_dict(),
+            })
         if self.policy.requires_approval(cap):
             return {
                 "ok": False,
@@ -3029,7 +3418,11 @@ class Director:
                 "capability": cap_name,
                 "effective_authority": self.policy.authority(cap).value,
             }
-        handler = getattr(cap, "handler", None)
+        handler = (
+            getattr(cap, "action_kernel_handler", None)
+            if governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+            else getattr(cap, "handler", None)
+        )
         if handler is None:
             return {"ok": False, "error": f"no_handler:{cap_name}"}
         hname = getattr(handler, "__name__", "") or ""
@@ -3042,6 +3435,23 @@ class Director:
             }
         try:
             result = await self._invoke_capability_handler(handler, params)
+            receipt_missing = (
+                governance.receipt_expected
+                and self.execution_router.canonical_receipt(result) is None
+            )
+            if receipt_missing:
+                _publish_event("action_kernel_receipt_missing", {
+                    "capability": cap_name,
+                    "governance_mode": governance.mode,
+                })
+                if self._handler_result_ok(result):
+                    return {
+                        "ok": False,
+                        "status": "outcome_unknown",
+                        "error": "canonical_action_kernel_receipt_missing",
+                        "capability": cap_name,
+                        "result": result,
+                    }
             ok = self._handler_result_ok(result)
             out = {"ok": ok, "capability": cap_name, "result": result}
             if not ok and isinstance(result, dict):
@@ -3105,6 +3515,33 @@ class Director:
                 })
                 return task
 
+            governance = self.execution_router.preflight(
+                cap, proposal=proposal, proposal_id=task.proposal_id,
+            )
+            if not governance.allowed:
+                task.status = Status.APPROVAL
+                task.error = f"execution_governance_denied:{governance.reason}"
+                task.result = {
+                    "status": "deferred",
+                    "reason": governance.reason,
+                    "governance": governance.to_dict(),
+                }
+                await self.store.save_task(task)
+                _publish_event("execution_governance_denied", {
+                    "proposal_id": task.proposal_id,
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    **governance.to_dict(),
+                })
+                return task
+            if governance.audit_required:
+                _publish_event("legacy_direct_execution", {
+                    "proposal_id": task.proposal_id,
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance": governance.to_dict(),
+                })
+
             async with self._lock:
                 if task_id in self._executing:
                     return task
@@ -3121,11 +3558,12 @@ class Director:
                 result = governed_handoff(task=task, proposal=proposal, actor=task.approved_by or "")
                 if inspect.isawaitable(result):
                     result = await result
+                self._audit_receipt_expectation(
+                    task=task, governance=governance, result=result,
+                )
                 task.result = safe(result if result is not None else {"status": "unknown"})
                 has_canonical_receipt = (
-                    isinstance(result, dict)
-                    and bool(result.get("execution_id"))
-                    and bool(result.get("intent_id"))
+                    self.execution_router.canonical_receipt(result) is not None
                 )
                 if (
                     isinstance(result, dict)
@@ -3139,12 +3577,27 @@ class Director:
                     proposal.outcome = "completed"
                     task.executed_at = now()
                 else:
-                    task.status = Status.APPROVAL
                     status = result.get("status") if isinstance(result, dict) else None
                     reason = status or "unknown"
-                    if isinstance(result, dict) and result.get("ok") is True and not has_canonical_receipt:
-                        reason = "missing_canonical_receipt_ids"
-                    task.error = f"governed_handoff_not_confirmed:{reason}"
+                    missing_receipt_after_success = (
+                        isinstance(result, dict)
+                        and result.get("ok") is True
+                        and not has_canonical_receipt
+                    )
+                    if missing_receipt_after_success:
+                        # The Action Kernel may have committed before its receipt
+                        # was lost. Hold for reconciliation; never make it runnable
+                        # again through an ordinary approval transition.
+                        task.status = Status.FLAGGED
+                        task.error = "governed_handoff_outcome_unknown:missing_canonical_receipt"
+                        task.result = safe({
+                            "status": "outcome_unknown",
+                            "reason": "canonical_action_kernel_receipt_missing",
+                            "handler_result": result,
+                        })
+                    else:
+                        task.status = Status.APPROVAL
+                        task.error = f"governed_handoff_not_confirmed:{reason}"
                 await self.store.save_task(task)
                 _publish_event("proposal_governed_handoff_result", {
                     "proposal_id": task.proposal_id,
@@ -3180,7 +3633,36 @@ class Director:
                 _publish_event("legacy_action_fenced", task.result)
                 return task
 
-            cap = self.capabilities[task.capability]
+            cap = self.capabilities.get(task.capability)
+            if cap is None:
+                task.status = Status.FAILED
+                task.error = "unknown_capability"
+                task.result = {"status": "failed", "reason": "unknown_capability"}
+                await self.store.save_task(task)
+                return task
+
+            governance = self.execution_router.preflight(cap)
+            if not governance.allowed:
+                task.status = Status.APPROVAL
+                task.error = f"execution_governance_denied:{governance.reason}"
+                task.result = {
+                    "status": "deferred",
+                    "reason": governance.reason,
+                    "governance": governance.to_dict(),
+                }
+                await self.store.save_task(task)
+                _publish_event("execution_governance_denied", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    **governance.to_dict(),
+                })
+                return task
+            if governance.audit_required:
+                _publish_event("legacy_direct_execution", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance": governance.to_dict(),
+                })
 
             if not cap.enabled:
                 task.status = Status.SKIPPED
@@ -3208,7 +3690,53 @@ class Director:
             )
             pre_state = self._snapshot_observations() if needs_verification else {}
 
-            result = await self._invoke_capability_handler(cap.handler, task.params)
+            execution_handler = (
+                cap.action_kernel_handler
+                if governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+                else cap.handler
+            )
+            if execution_handler is None:
+                task.status = Status.APPROVAL
+                task.error = "action_kernel_handler_not_configured"
+                task.result = {"status": "deferred", "reason": task.error}
+                await self.store.save_task(task)
+                return task
+
+            result = await self._invoke_capability_handler(execution_handler, task.params)
+            self._audit_receipt_expectation(
+                task=task, governance=governance, result=result,
+            )
+
+            receipt_missing_after_success = (
+                governance.receipt_expected
+                and self.execution_router.canonical_receipt(result) is None
+                and self._handler_result_ok(result)
+            )
+            if receipt_missing_after_success:
+                # The handler crossed a possible side-effect boundary but did
+                # not return the Action Kernel's canonical receipt. Preserve an
+                # unknown outcome and prevent ordinary re-execution/reapproval.
+                task.status = Status.FLAGGED
+                task.error = "action_kernel_receipt_missing_outcome_unknown"
+                task.result = safe({
+                    "status": "outcome_unknown",
+                    "reason": "canonical_action_kernel_receipt_missing",
+                    "handler_result": result,
+                })
+                self.history.append(task)
+                await self.store.save_task(task)
+                _publish_event("action_kernel_outcome_unknown", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance_mode": governance.mode,
+                })
+                self._record_decision(
+                    f"Execution outcome unknown: {task.description}",
+                    task.error,
+                    task,
+                    "unknown",
+                )
+                return task
 
             if not self._handler_result_ok(result):
                 err = None
@@ -5147,6 +5675,28 @@ class Director:
             approval_required = self.policy.requires_approval(cap)
             verification_bound = callable(getattr(cap, "outcome_predicate", None))
             verification_window = int(getattr(cap, "verification_window_seconds", 0) or 0)
+            raw_governance_mode = getattr(
+                cap, "governance_mode", ExecutionGovernanceMode.UNCLASSIFIED
+            )
+            governance_mode = (
+                raw_governance_mode.value
+                if isinstance(raw_governance_mode, ExecutionGovernanceMode)
+                else str(raw_governance_mode)
+            )
+            governance_ready = (
+                governance_mode not in {
+                    ExecutionGovernanceMode.BLOCKED.value,
+                    ExecutionGovernanceMode.UNCLASSIFIED.value,
+                }
+                and (
+                    governance_mode != ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value
+                    or governed_bound
+                )
+                and (
+                    governance_mode != ExecutionGovernanceMode.ACTION_KERNEL.value
+                    or callable(getattr(cap, "action_kernel_handler", None))
+                )
+            )
             issues = []
             if not cap.enabled:
                 issues.append("disabled")
@@ -5156,30 +5706,51 @@ class Director:
                 issues.append("safety_blocked_handler")
             if cap.proposal_capable and not governed_bound:
                 issues.append("governed_handoff_missing")
+            if governance_mode == ExecutionGovernanceMode.UNCLASSIFIED.value:
+                issues.append("execution_governance_unclassified")
+            if (
+                governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+                and not callable(getattr(cap, "action_kernel_handler", None))
+            ):
+                issues.append("action_kernel_handler_missing")
+            if governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
+                issues.append("legacy_direct_execution_boundary")
             if verification_window and not verification_bound:
                 issues.append("outcome_verification_missing")
             if cap.risk == Risk.CRITICAL and effective_authority == Authority.AUTO:
                 issues.append("critical_risk_auto_authority")
 
-            if cap.proposal_capable:
+            if governance_mode == ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value:
                 execution_path = "proposal_governed_handoff"
                 execution_boundary = "canonical_action_kernel_receipt_required"
-            elif intentionally_blocked:
+            elif governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value:
+                execution_path = "canonical_action_kernel_handler"
+                execution_boundary = "canonical_action_kernel_receipt_required"
+            elif governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
+                execution_path = "director_task_handler_legacy"
+                execution_boundary = "explicit_migration_state_audit_required"
+            elif governance_mode == ExecutionGovernanceMode.BLOCKED.value:
                 execution_path = "safety_blocked"
                 execution_boundary = "human_review_and_explicit_safe_handler_required"
-            else:
+            elif governance_mode == ExecutionGovernanceMode.READ_ONLY.value:
                 execution_path = "director_task_handler"
-                execution_boundary = "policy_approval_and_authority_fence"
+                execution_boundary = "read_only_handler_boundary"
+            else:
+                execution_path = "blocked_unclassified"
+                execution_boundary = "explicit_execution_governance_mode_required"
 
             implementation_ready = handler_bound and not intentionally_blocked
             ready = bool(
                 cap.enabled and implementation_ready
+                and governance_ready
                 and (not cap.proposal_capable or governed_bound)
                 and (not verification_window or verification_bound)
                 and not any(issue in issues for issue in (
                     "critical_risk_auto_authority", "production_handler_missing",
                     "safety_blocked_handler", "governed_handoff_missing",
+                    "execution_governance_unclassified", "legacy_direct_execution_boundary",
                     "outcome_verification_missing", "disabled",
+                    "action_kernel_handler_missing",
                 ))
             )
             binding_status = self.capability_binding_report.get(name, "not_run")
@@ -5199,6 +5770,7 @@ class Director:
                     "director_policy_approval": bool(approval_required),
                     "proposal_approval": bool(cap.proposal_capable),
                     "authority_fence": "enforced_when_configured",
+                    "execution_governance_mode": governance_mode,
                 },
                 "risk": cap.risk.value,
                 "target_param": cap.target_param,
@@ -5220,11 +5792,25 @@ class Director:
                 "handler_name": handler_name or None,
                 "binding_status": binding_status,
                 "binding_reported_at": self.capability_binding_at,
-                "runtime_binding_confirmed": binding_status in {"bound", "bound_governed_handoff"},
+                "runtime_binding_confirmed": binding_status in {
+                    "bound", "bound_governed_handoff", "bound_action_kernel",
+                },
+                "action_kernel_handler_bound": callable(
+                    getattr(cap, "action_kernel_handler", None)
+                ),
                 "runtime_dependencies_verified": False,
                 "readiness_scope": "static_wiring_and_contracts_only",
                 "implementation_ready": implementation_ready,
                 "governed_handoff_bound": governed_bound,
+                "governance_mode": governance_mode,
+                "governance_ready": bool(governance_ready),
+                "legacy_direct_audit_required": (
+                    governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value
+                ),
+                "canonical_receipt_expected": governance_mode in {
+                    ExecutionGovernanceMode.ACTION_KERNEL.value,
+                    ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value,
+                },
                 "execution_path": execution_path,
                 "execution_boundary": execution_boundary,
                 "has_verification": verification_bound,
@@ -5355,7 +5941,37 @@ class Director:
                 name, sector, name.replace("_", " ").title(),
                 self._blocked, Authority.SUGGEST, Risk.CRITICAL,
                 target_param=None,
+                governance_mode=ExecutionGovernanceMode.BLOCKED,
             )
+
+        governance_modes = {
+            "optimize_content_schedule": ExecutionGovernanceMode.ACTION_KERNEL,
+            "queue_brand_revival": ExecutionGovernanceMode.ACTION_KERNEL,
+            "update_brand_posting_schedule": ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL,
+            "scale_worker_pool": ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL,
+            # Explicit migration state: the handler performs recovery directly
+            # and does not yet return a canonical Action Kernel receipt.
+            "restart_failed_service": ExecutionGovernanceMode.LEGACY_DIRECT,
+            "quarantine_security_issue": ExecutionGovernanceMode.LEGACY_DIRECT,
+            "prepare_security_remediation": ExecutionGovernanceMode.READ_ONLY,
+            "optimize_infrastructure": ExecutionGovernanceMode.READ_ONLY,
+            "generate_client_report": ExecutionGovernanceMode.READ_ONLY,
+            "prepare_client_message": ExecutionGovernanceMode.READ_ONLY,
+            "analyze_growth_opportunity": ExecutionGovernanceMode.READ_ONLY,
+            "run_health_scan": ExecutionGovernanceMode.READ_ONLY,
+            "run_guardian_scan": ExecutionGovernanceMode.READ_ONLY,
+            "run_learning_cycle": ExecutionGovernanceMode.READ_ONLY,
+            "self_diagnostic": ExecutionGovernanceMode.READ_ONLY,
+            "web_search": ExecutionGovernanceMode.READ_ONLY,
+            "web_fetch": ExecutionGovernanceMode.READ_ONLY,
+            "ask_with_tools": ExecutionGovernanceMode.READ_ONLY,
+            "calculate_brand_health": ExecutionGovernanceMode.READ_ONLY,
+            "review_content_quality": ExecutionGovernanceMode.READ_ONLY,
+        }
+        for name, mode in governance_modes.items():
+            capability = self.capabilities.get(name)
+            if capability is not None:
+                capability.governance_mode = mode
 
     def _placeholder(self, name: str) -> Callable:
         def _unbound(p: dict) -> dict:

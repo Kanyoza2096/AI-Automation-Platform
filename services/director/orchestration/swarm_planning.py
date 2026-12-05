@@ -78,6 +78,7 @@ class SwarmPlan:
     deferred: tuple[SwarmCandidate, ...]
     estimated_tokens: int
     max_parallel_agents: int
+    rationale: tuple[str, ...] = ()
 
 
 def plan_swarm(
@@ -138,20 +139,50 @@ def plan_swarm(
     deferred: list[SwarmCandidate] = []
     tokens = 0
 
+    deferred_reasons = {
+        "target_reached": 0,
+        "parallel_cap": 0,
+        "per_task_cap": 0,
+        "token_cap": 0,
+    }
     for candidate in validated:
         task_count = per_task.get(candidate.task_id, 0)
-        fits = (
-            len(selected) < target
-            and len(selected) < limits.max_parallel_agents
-            and task_count < limits.max_agents_per_task
-            and tokens + candidate.estimated_tokens <= limits.max_total_estimated_tokens
-        )
-        if fits:
-            selected.append(candidate)
-            per_task[candidate.task_id] = task_count + 1
-            tokens += candidate.estimated_tokens
+        if len(selected) >= target:
+            reason = "target_reached"
+        elif len(selected) >= limits.max_parallel_agents:
+            reason = "parallel_cap"
+        elif task_count >= limits.max_agents_per_task:
+            reason = "per_task_cap"
+        elif tokens + candidate.estimated_tokens > limits.max_total_estimated_tokens:
+            reason = "token_cap"
         else:
+            reason = ""
+        if reason:
             deferred.append(candidate)
+            deferred_reasons[reason] += 1
+            continue
+        selected.append(candidate)
+        per_task[candidate.task_id] = task_count + 1
+        tokens += candidate.estimated_tokens
+
+    rationale = [
+        f"complexity_target:{target}",
+        f"candidate_pool:{len(validated)}",
+        f"selected:{len(selected)}",
+        f"deferred:{len(deferred)}",
+    ]
+    for reason in ("target_reached", "parallel_cap", "per_task_cap", "token_cap"):
+        if deferred_reasons[reason]:
+            rationale.append(f"deferred_{reason}:{deferred_reasons[reason]}")
+    if deferred_reasons["target_reached"]:
+        rationale.append("marginal_value_stop:target_reached")
+    for reason, cap_name in (
+        ("parallel_cap", "max_parallel_agents"),
+        ("per_task_cap", "max_agents_per_task"),
+        ("token_cap", "max_total_estimated_tokens"),
+    ):
+        if deferred_reasons[reason]:
+            rationale.append(f"cap_hit:{cap_name}")
 
     return SwarmPlan(
         complexity_score=float(complexity_score),
@@ -160,4 +191,5 @@ def plan_swarm(
         deferred=tuple(deferred),
         estimated_tokens=tokens,
         max_parallel_agents=limits.max_parallel_agents,
+        rationale=tuple(rationale),
     )

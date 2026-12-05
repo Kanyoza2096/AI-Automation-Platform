@@ -21,6 +21,7 @@ from services.director.cognition import (
     UtilityModel,
     build_world_model,
 )
+from services.director.cognition.forecast import ForecastReport
 from services.director.models import (
     Authority,
     Goal,
@@ -132,6 +133,103 @@ def test_world_model_beliefs_conflicts_staleness_and_metrics():
     assert resolved.conflict is False
     assert resolved.source == "content-engine"
     assert resolved.confidence > 0.9
+
+
+def test_non_blocking_observers_remain_visible_without_affecting_readiness():
+    observations = {
+        "content-engine": _observation(metrics={"quality": 80}),
+        "card_renderer": _observation(
+            source="card_renderer",
+            status=Health.UNKNOWN,
+            metrics={"quality": 10},
+        ),
+        "event_bus": _observation(source="event_bus", sector=Sector.INFRA),
+        "plugin_registry": _observation(
+            source="plugin_registry",
+            sector=Sector.INFRA,
+            status=Health.UNKNOWN,
+            metrics={"errors": 1000},
+        ),
+        "website_integration_events": _observation(
+            source="website_integration_events",
+            sector=Sector.BRANDS,
+            status=Health.UNKNOWN,
+        ),
+    }
+    health = {"score": 100.0, "status": "nominal"}
+
+    active_only = build_world_model(
+        {
+            "content-engine": observations["content-engine"],
+            "event_bus": observations["event_bus"],
+        },
+        health,
+    )
+    world = build_world_model(observations, health)
+
+    assert world.confidence == active_only.confidence
+    assert world.sectors["content"].confidence == active_only.sectors["content"].confidence
+    assert world.sectors["content"].unknown_observers == 0
+    assert "card_renderer" in world.sectors["content"].non_blocking_observer_ids
+    assert "plugin_registry" in world.sectors["infra"].non_blocking_observer_ids
+    assert "brands" not in world.sectors
+    assert world.unknown_entities == ()
+    assert set(world.non_blocking_unknown_entities) == {
+        "card_renderer",
+        "plugin_registry",
+        "website_integration_events",
+    }
+    assert world.entity("card_renderer").readiness_scope == "non_blocking"
+    assert world.resolve_metric("content", "quality").value == 80.0
+    assert world.resolve_metric("infra", "errors").value is None
+    assert world.evidence_quality_for_sources(("card_renderer",))[0] == 0.3
+    summary = DirectorCognitionEngine._evidence_summary(
+        world,
+        engine_signals=None,
+        evidence_state=DirectorCognitionEngine._evidence_state(world),
+    )
+    assert summary["observation_count"] == 2
+    assert summary["non_blocking_observer_count"] == 3
+    assert summary["non_blocking_unknown_observers"] == 3
+    assert summary["fresh_observers"] == 2
+    assert summary["evidence_state"] == "present"
+
+    trace_cycle = DirectorCognitionEngine(mode="shadow").build_cycle(
+        tasks=[],
+        observations=observations,
+        health=health,
+    )
+    trace_world_model = trace_cycle.trace.to_summary()["world_model"]
+    assert trace_world_model["operational_entity_count"] == 2
+    assert trace_world_model["non_blocking_entity_count"] == 3
+    assert set(trace_world_model["non_blocking_unknown_entities"]) == {
+        "card_renderer",
+        "plugin_registry",
+        "website_integration_events",
+    }
+
+    # An operator can explicitly put an optional observer back into the
+    # operational evidence profile without changing the default policy.
+    re_enabled = build_world_model(observations, health, non_blocking_sources=())
+    assert "card_renderer" in re_enabled.unknown_entities
+    assert "plugin_registry" in re_enabled.unknown_entities
+    assert "website_integration_events" in re_enabled.unknown_entities
+    assert re_enabled.confidence < world.confidence
+
+    optional_only = build_world_model(
+        {"card_renderer": observations["card_renderer"]},
+        health,
+    )
+    assert optional_only.confidence == 0.0
+    assert DirectorCognitionEngine._evidence_state(optional_only) == "unknown"
+    optional_summary = DirectorCognitionEngine._evidence_summary(
+        optional_only,
+        engine_signals=None,
+        evidence_state=DirectorCognitionEngine._evidence_state(optional_only),
+    )
+    assert optional_summary["observation_count"] == 0
+    assert optional_summary["non_blocking_observer_count"] == 1
+    assert optional_summary["evidence_state"] == "unknown"
 
 
 def test_world_model_conflicting_metric_values_are_not_authoritative():
@@ -261,6 +359,7 @@ def test_decision_memory_replaces_pending_decision_with_outcome():
         risk="low",
         authority="auto",
         goal_ids=(),
+        scope_type="platform",
     )
     trace = SimpleNamespace(
         trace_id="trace-1",
@@ -501,11 +600,26 @@ def test_cognition_defaults_to_shadow_even_when_calibration_is_ready(monkeypatch
     assert cycle.suppressed_task_ids == ()
 
 
-def test_director_adaptive_mode_becomes_authoritative_when_calibration_is_ready():
+def test_director_adaptive_mode_becomes_authoritative_when_calibration_and_forecast_are_ready(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_ADAPTIVE_PROMOTION_CYCLES", "1")
     director = Director(supabase_client=None)
     director.cognition.set_mode("adaptive")
     for index in range(60):
         director.cognition.calibrator.record(0.8, success=index % 5 != 0)
+    ready_forecast = ForecastReport(
+        horizon=3,
+        health_samples=5,
+        current_health=80.0,
+        predicted_health=80.0,
+        trend=0.0,
+        direction="stable",
+        health_risk=0.1,
+        confidence=0.8,
+        health_last_observed_at=datetime.now(timezone.utc).isoformat(),
+    )
+    monkeypatch.setattr(
+        director.cognition, "observe_forecast", lambda *args, **kwargs: ready_forecast,
+    )
     director.observations["content-engine"] = _observation(
         metrics={"director_signals": [{
             "capability": "optimize_content_schedule",

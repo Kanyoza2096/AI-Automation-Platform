@@ -42,6 +42,87 @@ def _advance(machine, snapshot, command):
     return machine.prepare(snapshot, command).next_snapshot
 
 
+@pytest.mark.asyncio
+async def test_exact_engine_question_retry_replays_before_duplicate_message_validation():
+    from dataclasses import asdict
+
+    machine = MissionStateMachine()
+    assigned = _advance(machine, _snapshot(), _command(
+        "task.assigned", task_id="task-a",
+        payload={"engine_id": "content_intelligence", "capability": "research.analyze"},
+    ))
+    command = _command(
+        "engine.question.asked",
+        actor_type="engine",
+        actor_id="content_intelligence",
+        key="question-retry-key",
+        task_id="task-a",
+        recipient_type="engine",
+        recipient_id="meta_engine",
+        message_id="question-retry-1",
+        thread_id="task:task-a",
+        round_number=1,
+        payload={
+            "question": "Challenge the evidence.",
+            "context": "Compare source provenance.",
+            "recipient_capability": "review.analyze",
+        },
+    )
+    original = machine.prepare(assigned, command)
+    existing_event = asdict(original.event)
+
+    class ReplayStore:
+        async def find_event(self, **kwargs):
+            assert kwargs == {
+                "mission_id": assigned.mission_id,
+                "scope_type": assigned.scope_type,
+                "workspace_id": assigned.workspace_id,
+                "idempotency_key": command.idempotency_key,
+                "event_type": command.event_type,
+                "task_id": command.task_id,
+            }
+            return existing_event
+
+        async def get_mission(self, **kwargs):
+            return {
+                "mission_id": original.next_snapshot.mission_id,
+                "scope_type": original.next_snapshot.scope_type,
+                "workspace_id": original.next_snapshot.workspace_id,
+                "version": original.next_snapshot.version,
+                "status": original.next_snapshot.status,
+                "phase": original.next_snapshot.phase,
+                "task_ids": list(original.next_snapshot.task_ids),
+                "state_snapshot": dict(original.next_snapshot.state_snapshot),
+            }
+
+        async def append_event(self, event):
+            raise AssertionError("an exact event retry must not append again")
+
+    replayed = await machine.commit(ReplayStore(), original.next_snapshot, command)
+    assert replayed.version == original.next_snapshot.version
+    assert replayed.state_snapshot["pending_questions"]["question-retry-1"]["to_engine"] == "meta_engine"
+
+    conflicting = _command(
+        "engine.question.asked",
+        actor_type="engine",
+        actor_id="content_intelligence",
+        key="question-retry-key",
+        task_id="task-a",
+        recipient_type="engine",
+        recipient_id="meta_engine",
+        message_id="question-retry-1",
+        thread_id="task:task-a",
+        round_number=1,
+        payload={
+            "question": "A different question under the same key.",
+            "context": "Compare source provenance.",
+            "recipient_capability": "review.analyze",
+        },
+    )
+    with pytest.raises(MissionRuntimeConflict, match="mission_event_idempotency_conflict"):
+        await machine.commit(ReplayStore(), original.next_snapshot, conflicting)
+
+
 def test_mission_requires_operator_approval_and_verification_before_completion():
     machine = MissionStateMachine()
     current = _snapshot()
@@ -104,6 +185,11 @@ def test_mission_requires_operator_approval_and_verification_before_completion()
         },
     ))
     assert current.state_snapshot["task_status"]["task-a"] == "verified"
+    verified_result = current.state_snapshot["task_results"]["task-a"]
+    assert verified_result["verification_provenance"] == "operator_attested"
+    assert verified_result["verification_ref"] == "verification-1"
+    assert verified_result["verification_attested_by"] == "operator-1"
+    assert verified_result["summary"] == "Research completed"
 
     current = _advance(machine, current, _command("mission.completed"))
     assert current.status == "completed"
@@ -212,6 +298,40 @@ def test_engine_question_reconciliation_is_operator_only_and_clears_pending():
     assert reconciled["answer"] == "The operator verified the source externally."
 
 
+@pytest.mark.parametrize("invalid_cost", [float("nan"), float("inf"), float("-inf")])
+def test_mission_cost_budget_rejects_non_finite_values(invalid_cost):
+    machine = MissionStateMachine()
+
+    with pytest.raises(ValueError, match="max_cost_usd_must_be_finite_non_negative_number"):
+        MissionStateMachine.initial_state(["task-a"], max_cost_usd=invalid_cost)
+
+    current = _snapshot()
+    with pytest.raises(MissionTransitionRejected, match="provider_cost_estimate_must_be_finite_non_negative"):
+        machine.ensure_budget_available(current, estimated_cost_usd=invalid_cost)
+
+    with pytest.raises(MissionTransitionRejected, match="provider_cost_invalid"):
+        machine.prepare(current, _command(
+            "engine.call.completed",
+            actor_type="system",
+            actor_id="llm_gateway",
+            payload={
+                "usage_tokens": 1,
+                "provider_calls": 1,
+                "cost_usd": invalid_cost,
+            },
+        ))
+
+
+def test_corrupt_non_finite_persisted_mission_cost_budget_fails_closed():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"])
+    state["budget"]["max_cost_usd"] = float("nan")
+    current = _snapshot(state=state)
+
+    with pytest.raises(MissionTransitionRejected, match="mission_cost_budget_invalid"):
+        machine.ensure_budget_available(current, estimated_cost_usd=0.01)
+
+
 def test_mission_budget_preflight_and_usage_pause_are_enforced():
     machine = MissionStateMachine()
     current = _snapshot()
@@ -230,6 +350,127 @@ def test_mission_budget_preflight_and_usage_pause_are_enforced():
 
     with pytest.raises(MissionTransitionRejected, match="mission_budget_exhausted"):
         machine.ensure_budget_available(current)
+
+
+def test_engine_call_records_token_breakdown_in_budget():
+    machine = MissionStateMachine()
+    current = _snapshot()
+
+    current = _advance(machine, current, _command(
+        "engine.call.completed",
+        actor_type="system", actor_id="llm_gateway",
+        payload={
+            "usage_tokens": 100,
+            "provider_calls": 1,
+            "cost_usd": 0.01,
+            "input_tokens": 80,
+            "output_tokens": 20,
+            "cached_tokens": 30,
+            "reasoning_tokens": 5,
+        },
+    ))
+
+    budget = current.state_snapshot["budget"]
+    assert budget["tokens_used"] == 100
+    assert budget["input_tokens"] == 80
+    assert budget["output_tokens"] == 20
+    assert budget["cached_tokens"] == 30
+    assert budget["reasoning_tokens"] == 5
+
+
+def test_engine_call_rejects_invalid_token_breakdown():
+    machine = MissionStateMachine()
+    current = _snapshot()
+
+    with pytest.raises(MissionTransitionRejected, match="provider_token_breakdown_mismatch"):
+        machine.prepare(current, _command(
+            "engine.call.completed",
+            actor_type="system", actor_id="llm_gateway",
+            payload={
+                "usage_tokens": 100,
+                "provider_calls": 1,
+                "input_tokens": 80,
+                "output_tokens": 10,
+            },
+        ))
+
+    with pytest.raises(MissionTransitionRejected, match="provider_cached_tokens_exceed_input"):
+        machine.prepare(current, _command(
+            "engine.call.completed",
+            actor_type="system", actor_id="llm_gateway",
+            payload={
+                "usage_tokens": 100,
+                "provider_calls": 1,
+                "input_tokens": 80,
+                "output_tokens": 20,
+                "cached_tokens": 81,
+            },
+        ))
+
+
+def test_agent_contribution_records_token_breakdown():
+    machine = MissionStateMachine()
+    current = _snapshot()
+    current = _advance(machine, current, _command(
+        "task.assigned", task_id="task-a",
+        payload={"engine_id": "content_intelligence", "capability": "research.analyze"},
+    ))
+    current = _advance(machine, current, _command(
+        "task.approved", actor_type="operator", actor_id="operator-1", task_id="task-a"
+    ))
+    current = _advance(machine, current, _command(
+        "task.started", actor_type="operator", actor_id="operator-1", task_id="task-a",
+        payload={
+            "attempt_id": "attempt-1",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+        },
+    ))
+    current = _advance(machine, current, _command(
+        "agent.spawned", task_id="task-a",
+        payload={
+            "agent_id": "agent-1",
+            "task_id": "task-a",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "Researcher",
+            "estimated_tokens": 500,
+        },
+    ))
+    current = _advance(machine, current, _command(
+        "agent.status.changed", task_id="task-a",
+        payload={"agent_id": "agent-1", "status": "running"},
+    ))
+    current = _advance(machine, current, _command(
+        "agent.contribution.recorded",
+        actor_type="engine", actor_id="content_intelligence", task_id="task-a",
+        payload={
+            "agent_id": "agent-1",
+            "capability": "research.analyze",
+            "contribution_status": "completed",
+            "summary": "Completed research.",
+            "usage_tokens": 100,
+            "provider_calls": 1,
+            "cost_usd": 0.01,
+            "input_tokens": 80,
+            "output_tokens": 20,
+            "cached_tokens": 30,
+            "reasoning_tokens": 5,
+        },
+    ))
+
+    contribution = current.state_snapshot["agents"]["agent-1"]["contribution"]
+    budget = current.state_snapshot["budget"]
+    assert contribution["usage_tokens"] == 100
+    assert contribution["input_tokens"] == 80
+    assert contribution["output_tokens"] == 20
+    assert contribution["cached_tokens"] == 30
+    assert contribution["reasoning_tokens"] == 5
+    assert budget["tokens_used"] == 100
+    assert budget["input_tokens"] == 80
+    assert budget["output_tokens"] == 20
+    assert budget["cached_tokens"] == 30
+    assert budget["reasoning_tokens"] == 5
 
 
 def test_engine_cannot_resolve_disagreement_or_escalate_execution_authority():
@@ -587,3 +828,43 @@ def test_worker_wave_reconciliation_event_is_operator_only_and_retry_forbidden()
     assert transition.next_snapshot.state_snapshot == current.state_snapshot
     assert transition.event.actor_type == "operator"
     assert transition.event.payload["automatic_retry_permitted"] is False
+
+
+def test_mission_cost_budget_blocks_provider_dispatch():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"], max_cost_usd=0.10)
+    state["budget"]["cost_usd"] = 0.09
+    current = _snapshot(state=state)
+
+    with pytest.raises(MissionTransitionRejected, match="mission_cost_budget_would_be_exceeded"):
+        machine.ensure_budget_available(
+            current,
+            estimated_tokens=0,
+            estimated_provider_calls=1,
+            estimated_cost_usd=0.02,
+        )
+
+
+def test_engine_call_usage_records_cost_and_exhausts_budget():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"], max_cost_usd=0.10)
+    current = _snapshot(state=state)
+
+    updated = _advance(machine, current, _command(
+        "engine.call.completed",
+        actor_type="system",
+        actor_id="system-usage",
+        payload={"usage_tokens": 100, "provider_calls": 1, "cost_usd": 0.10},
+    ))
+
+    budget = updated.state_snapshot["budget"]
+    assert budget["cost_usd"] == pytest.approx(0.10)
+    assert budget["exhausted"] is True
+    assert budget["exhaustion_reason"] == "mission_cost_ceiling_reached"
+    assert updated.status == "awaiting_review"
+    assert updated.phase == "review"
+
+
+def test_mission_cost_budget_rejects_negative_initial_limit():
+    with pytest.raises(ValueError, match="max_cost_usd_must_be_.*non_negative_number"):
+        MissionStateMachine.initial_state(["task-a"], max_cost_usd=-0.01)
