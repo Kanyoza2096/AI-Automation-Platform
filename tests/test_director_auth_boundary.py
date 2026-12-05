@@ -1704,6 +1704,87 @@ def test_native_mission_handoff_acceptance_derives_recipient_from_pending_state(
     assert calls[0]["task_id"] == "task-a"
 
 
+def test_native_mission_handoff_acceptance_replays_after_pending_state_is_cleared(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    director.tasks["task-a"] = SimpleNamespace(
+        id="task-a", workspace_id="ws-a", mission_id="mission-a",
+    )
+    calls = []
+    event_queries = []
+
+    async def find_event(**kwargs):
+        event_queries.append(kwargs)
+        return {
+            "event_type": "task.handoff.accepted",
+            "actor_id": "meta_engine",
+            "task_id": "task-a",
+            "idempotency_key": "handoff-accept-replay-api",
+        }
+
+    class FakeRuntime:
+        store = SimpleNamespace(find_event=find_event)
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(
+                version=5, status="running",
+                state_snapshot={
+                    "pending_handoffs": {},
+                    "task_status": {"task-a": "approval_required"},
+                },
+            )
+
+        async def accept_handoff(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                version=5, status="running",
+                state_snapshot={"task_status": {"task-a": "approval_required"}, "pending_handoffs": {}},
+            )
+
+    app.state.director_mission_runtime = FakeRuntime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/handoff/accept",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "idempotency_key": "handoff-accept-replay-api",
+            "correlation_id": "correlation-api-replay",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["handoff_accepted"] is True
+    assert response.json()["to_engine"] == "meta_engine"
+    assert calls == [{
+        "mission_id": "mission-a",
+        "workspace_id": "ws-a",
+        "task_id": "task-a",
+        "actor_engine_id": "meta_engine",
+        "idempotency_key": "handoff-accept-replay-api",
+        "correlation_id": "correlation-api-replay",
+    }]
+    assert event_queries == [{
+        "mission_id": "mission-a",
+        "scope_type": "workspace",
+        "workspace_id": "ws-a",
+        "idempotency_key": "handoff-accept-replay-api",
+        "event_type": "task.handoff.accepted",
+        "task_id": "task-a",
+    }]
+
+
 def test_native_mission_handoff_acceptance_requires_pending_handoff(monkeypatch):
     from types import SimpleNamespace
     from services.director import Director, create_app
