@@ -206,8 +206,57 @@ async def test_action_kernel_boundary_audits_missing_receipt(monkeypatch):
 
     result = await director._execute_async(task.id)
 
-    assert result.status is Status.COMPLETED
+    assert result.status is Status.FLAGGED
+    assert result.error == "action_kernel_receipt_missing_outcome_unknown"
+    assert result.result["status"] == "outcome_unknown"
     assert any(name == "action_kernel_receipt_missing" for name, _ in events)
+    assert any(name == "action_kernel_outcome_unknown" for name, _ in events)
+
+
+@pytest.mark.asyncio
+async def test_action_kernel_boundary_completes_only_with_canonical_receipt():
+    director = Director(supabase_client=None)
+    director.capabilities["kernel_receipt_test"] = Capability(
+        name="kernel_receipt_test",
+        sector=Sector.HEALTH,
+        description="kernel receipt test",
+        handler=lambda _params: {
+            "ok": True,
+            "status": "executed",
+            "result": {"execution_id": "exec-1", "intent_id": "intent-1"},
+        },
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+        governance_mode=ExecutionGovernanceMode.ACTION_KERNEL,
+    )
+    task = director._create_task(
+        Sector.HEALTH, "Kernel receipt test", "kernel_receipt_test", "test",
+    )
+
+    result = await director._execute_async(task.id)
+
+    assert result.status is Status.COMPLETED
+    assert result.error is None
+
+
+@pytest.mark.asyncio
+async def test_direct_execute_api_returns_unknown_when_action_kernel_receipt_missing():
+    director = Director(supabase_client=None)
+    director.capabilities["kernel_direct_test"] = Capability(
+        name="kernel_direct_test",
+        sector=Sector.HEALTH,
+        description="kernel direct test",
+        handler=lambda _params: {"ok": True, "status": "executed"},
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+        governance_mode=ExecutionGovernanceMode.ACTION_KERNEL,
+    )
+
+    result = await director.execute_capability("kernel_direct_test", {})
+
+    assert result["ok"] is False
+    assert result["status"] == "outcome_unknown"
+    assert result["error"] == "canonical_action_kernel_receipt_missing"
 
 
 @pytest.mark.asyncio
