@@ -694,7 +694,7 @@ def bind_director_capabilities(director, container=None) -> Dict[str, str]:
                 # ACTION_KERNEL has a distinct callable slot. The Director will
                 # never fall back to the ordinary handler for this boundary.
                 capability.action_kernel_handler = handler
-                status[name] = "bound_action_kernel"
+                status[name] = "bound"
             else:
                 status[name] = "bound"
         except Exception as exc:
