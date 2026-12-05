@@ -167,6 +167,32 @@ def test_dispatch_assessment_blocks_when_cost_budget_would_be_exceeded():
     assert projection.dispatch.estimated_cost_usd > 0
 
 
+def test_dispatch_assessment_uses_projection_cost_ceiling_override():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 1_000, "cost_usd": 0.09, "max_cost_usd": 1.0}),
+        max_cost_usd=0.10,
+        estimated_cost_usd=0.02,
+    )
+
+    assert projection.budget["max_cost_usd"] == pytest.approx(0.10)
+    assert projection.dispatch.dispatch_permitted is False
+    assert "mission_cost_budget_would_be_exceeded" in projection.dispatch.reason_codes
+    assert projection.dispatch.remaining_cost_usd_before == pytest.approx(0.01)
+
+
+def test_dispatch_assessment_uses_estimated_historical_cost_when_unrecorded():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 1_000_000, "max_cost_usd": 0.10}),
+        model="gpt-4o-mini",
+        estimated_cost_usd=0.01,
+    )
+
+    assert projection.cost_source == "estimated"
+    assert projection.estimated_cost_usd > 0.10
+    assert projection.dispatch.dispatch_permitted is False
+    assert "mission_cost_budget_would_be_exceeded" in projection.dispatch.reason_codes
+
+
 def test_dispatch_assessment_warns_when_headroom_is_low():
     projection = project_mission_cost(
         snapshot({"tokens_used": 700_000, "max_tokens": 1_000_000}),
