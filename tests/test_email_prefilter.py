@@ -29,7 +29,7 @@ def test_human_sender_with_urgent_subject_is_escalated_to_llm():
         body="Please respond today",
     )
     assert result.category is None
-    assert result.reason == "no_high_confidence_rule"
+    assert result.reason == "consequential_subject_requires_llm"
 
 
 def test_github_domain_is_not_globally_suppressed():
