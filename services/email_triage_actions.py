@@ -95,7 +95,7 @@ def register_personal_gmail_actions(kernel: Any, *, store: Any, gmail: GmailClie
         if str(result.get("id") or "") != message_id:
             return {"status": "uncertain", "ok": False, "outcome": "uncertain", "error": "gmail_restore_receipt_mismatch"}
         return {
-            "ok": True, "outcome": "succeeded",
+            "status": "succeeded", "ok": True, "outcome": "succeeded",
             "object_id": message_id, "provider_object_id": message_id,
         }
 
