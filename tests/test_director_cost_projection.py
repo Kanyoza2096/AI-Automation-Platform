@@ -190,7 +190,17 @@ def test_dispatch_assessment_uses_estimated_historical_cost_when_unrecorded():
     assert projection.cost_source == "estimated"
     assert projection.estimated_cost_usd > 0.10
     assert projection.dispatch.dispatch_permitted is False
-    assert "mission_cost_budget_would_be_exceeded" in projection.dispatch.reason_codes
+    assert "mission_cost_budget_exhausted" in projection.dispatch.reason_codes
+
+
+def test_dispatch_assessment_blocks_when_current_cost_is_at_ceiling():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 100, "cost_usd": 0.10, "max_cost_usd": 0.10}),
+        estimated_cost_usd=0.0,
+    )
+
+    assert projection.dispatch.dispatch_permitted is False
+    assert "mission_cost_budget_exhausted" in projection.dispatch.reason_codes
 
 
 def test_dispatch_assessment_warns_when_headroom_is_low():
