@@ -23,7 +23,7 @@ def _gmail():
     )
 
 
-def test_authorization_url_requests_only_openid_email_and_readonly_gmail():
+def test_authorization_url_requests_only_openid_email_and_reversible_cleanup_gmail_scope():
     client = _gmail()
     params = parse_qs(urlparse(client.authorization_url("random-state")).query)
     assert params["access_type"] == ["offline"]
@@ -114,10 +114,14 @@ def test_personal_email_rejects_machine_non_owner_and_invalid_owner_identities(i
     assert exc.value.status_code == 403
 
 
-def test_gmail_client_exposes_no_mailbox_mutation_methods():
+def test_gmail_client_exposes_only_reversible_mailbox_mutations():
     client = _gmail()
-    for name in ("send_message", "create_draft", "archive", "delete_message", "modify_labels"):
+    assert hasattr(client, "trash_message")
+    assert hasattr(client, "untrash_message")
+    for name in ("send_message", "create_draft", "archive", "delete_message", "permanently_delete_message", "modify_labels"):
         assert not hasattr(client, name)
+    assert "https://www.googleapis.com/auth/gmail.modify" in GmailClient.SCOPES
+    assert "https://www.googleapis.com/auth/gmail.readonly" not in GmailClient.SCOPES
 
 
 def test_oauth_callback_access_log_redacts_code_and_state():
