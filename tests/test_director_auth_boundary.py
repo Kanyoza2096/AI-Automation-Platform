@@ -1633,6 +1633,7 @@ def test_native_mission_handoff_request_derives_owner_from_assignment(monkeypatc
     assert payload["from_engine"] == "content_intelligence"
     assert payload["to_engine"] == "meta_engine"
     assert payload["pending_handoff"] == "meta_engine"
+    assert payload["requested_by"] == "trusted-operator"
     assert payload["handoff_accepted"] is False
     assert payload["adapter_invoked"] is False
     assert payload["execution_authority_changed"] is False
@@ -1640,6 +1641,7 @@ def test_native_mission_handoff_request_derives_owner_from_assignment(monkeypatc
         "mission_id": "mission-a",
         "workspace_id": "ws-a",
         "task_id": "task-a",
+        "operator_id": "trusted-operator",
         "actor_engine_id": "content_intelligence",
         "to_engine_id": "meta_engine",
         "reason": "Specialist review required",
@@ -1701,7 +1703,9 @@ def test_native_mission_handoff_acceptance_derives_recipient_from_pending_state(
     assert payload["handoff_accepted"] is True
     assert payload["adapter_invoked"] is False
     assert calls[0]["actor_engine_id"] == "meta_engine"
+    assert calls[0]["operator_id"] == "trusted-operator"
     assert calls[0]["task_id"] == "task-a"
+    assert payload["accepted_by"] == "trusted-operator"
 
 
 def test_native_mission_handoff_acceptance_replays_after_pending_state_is_cleared(monkeypatch):
@@ -1731,7 +1735,11 @@ def test_native_mission_handoff_acceptance_replays_after_pending_state_is_cleare
         event_queries.append(kwargs)
         return {
             "event_type": "task.handoff.accepted",
-            "actor_id": "meta_engine",
+            "actor_type": "operator",
+            "actor_id": "trusted-operator",
+            "recipient_type": "engine",
+            "recipient_id": "meta_engine",
+            "payload": {"engine_id": "meta_engine"},
             "task_id": "task-a",
             "idempotency_key": "handoff-accept-replay-api",
         }
@@ -1771,6 +1779,7 @@ def test_native_mission_handoff_acceptance_replays_after_pending_state_is_cleare
         "mission_id": "mission-a",
         "workspace_id": "ws-a",
         "task_id": "task-a",
+        "operator_id": "trusted-operator",
         "actor_engine_id": "meta_engine",
         "idempotency_key": "handoff-accept-replay-api",
         "correlation_id": "correlation-api-replay",
