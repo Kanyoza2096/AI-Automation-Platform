@@ -225,6 +225,7 @@ def collect_promoted_scripture_verse_range(
             str(metadata.get("source_name") or "").strip(),
             str(metadata.get("rights_status") or "").strip().lower(),
             str(metadata.get("rights_basis") or "").strip(),
+            str(metadata.get("trust_class") or "").strip().casefold(),
             str(source_url.hostname or "").casefold(),
         )
         groups.setdefault(compatibility_key, {}).setdefault(reference_key, []).append(entry)
