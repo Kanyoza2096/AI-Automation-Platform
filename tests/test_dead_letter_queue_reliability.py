@@ -90,3 +90,4 @@ def test_dlq_resolve_keeps_a_non_retryable_audit_record(tmp_path):
     assert persisted["payload"]["retry_exhausted"] is True
     assert persisted["payload"]["terminal_reason"] == "job scope mismatch"
     assert queue.pop_retryable(limit=1) == []
+
