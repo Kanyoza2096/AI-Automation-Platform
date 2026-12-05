@@ -367,7 +367,7 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = public, pg_temp
-AS $
+AS $admission$
 DECLARE
     matched_approval UUID;
 BEGIN
@@ -403,7 +403,7 @@ BEGIN
 
     RETURN NEW;
 END;
-$;
+$admission$;
 
 DROP TRIGGER IF EXISTS director_mission_admission_requires_approvals
     ON public.director_mission_admissions;
