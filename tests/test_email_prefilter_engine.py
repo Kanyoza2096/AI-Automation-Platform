@@ -18,6 +18,7 @@ class _Store:
     def get_account(self, owner_id, account_id):
         return {
             "status": "connected",
+            "workspace_id": "workspace-personal",
             "access_token_ciphertext": "encrypted-access",
             "refresh_token_ciphertext": "encrypted-refresh",
             "token_expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
