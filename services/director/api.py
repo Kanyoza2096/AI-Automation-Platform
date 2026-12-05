@@ -959,6 +959,49 @@ def create_app(director: Director):
             ) from exc
 
 
+    @app.get("/missions/{mission_id}/orchestration/scope-audit")
+    async def get_mission_scope_audit(
+        mission_id: str,
+        request: Request,
+        limit: int = 200,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only tenant and workspace scope audit."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        from .orchestration.tenant_boundary import audit_event_scope
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if (
+                snapshot.scope_type == "workspace"
+                and snapshot.workspace_id != workspace_id
+            ):
+                raise HTTPException(403, "mission_workspace_scope_mismatch")
+            events = await runtime.timeline(
+                mission_id=mission_id, workspace_id=workspace_id, limit=limit
+            )
+            audit = audit_event_scope(
+                mission_id=mission_id,
+                scope_type=snapshot.scope_type,
+                workspace_id=snapshot.workspace_id,
+                events=events,
+                task_ids=snapshot.task_ids,
+            )
+            return audit.to_dict()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director scope audit read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                503, "Mission scope audit is temporarily unavailable"
+            ) from exc
+
     @app.post("/missions/{mission_id}/complete")
     async def complete_mission(
         mission_id: str,
