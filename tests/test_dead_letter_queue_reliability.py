@@ -1,6 +1,8 @@
 import json
 from datetime import datetime, timedelta, timezone
 
+from types import SimpleNamespace
+
 from scheduler.brand_scheduler import DeadLetterQueue
 
 
@@ -161,3 +163,106 @@ def test_scheduled_dlq_with_job_id_uses_slot_reconciliation_not_manual_job_looku
     assert scheduler._metrics.retry_attempts_total == 1
     assert scheduler._dead_letter_queue.acked == [entry]
     assert scheduler._dead_letter_queue.deferred == []
+
+
+def test_supabase_dlq_scan_pages_past_old_delayed_entries():
+    from copy import deepcopy
+
+    now = datetime.now(timezone.utc)
+    rows = []
+    for index in range(1, 502):
+        due = index == 501
+        rows.append({
+            "id": index,
+            "kind": "publish_failure",
+            "workspace_id": "workspace-a",
+            "error": "delayed failure",
+            "payload": {
+                "brand_id": "brand-a",
+                "retry_count": 0,
+                "next_retry_at": (
+                    now - timedelta(seconds=1)
+                    if due else now + timedelta(days=1)
+                ).isoformat(),
+            },
+        })
+
+    class Query:
+        def __init__(self, client):
+            self.client = client
+            self.filters = {}
+            self.cursor = None
+            self.limit_value = 1000
+            self.updates = None
+            self.null_filters = []
+
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def eq(self, key, value):
+            self.filters[key] = value
+            return self
+
+        def gt(self, key, value):
+            if key == "id":
+                self.cursor = value
+            return self
+
+        def order(self, *_args, **_kwargs):
+            return self
+
+        def limit(self, value):
+            self.limit_value = value
+            return self
+
+        def update(self, values):
+            self.updates = values
+            return self
+
+        def is_(self, key, value):
+            self.null_filters.append((key, value))
+            return self
+
+        def execute(self):
+            candidates = self.client.rows
+            if self.updates is not None:
+                entry_id = self.filters.get("id")
+                candidates = [row for row in candidates if row["id"] == entry_id]
+                old_token = self.filters.get("payload->>claim_token")
+                if old_token is not None:
+                    candidates = [
+                        row for row in candidates
+                        if row["payload"].get("claim_token") == old_token
+                    ]
+                elif self.null_filters:
+                    candidates = [
+                        row for row in candidates
+                        if not row["payload"].get("claim_token")
+                    ]
+                if candidates:
+                    candidates[0]["payload"] = self.updates["payload"]
+                return SimpleNamespace(data=deepcopy(candidates))
+
+            if self.filters.get("kind"):
+                candidates = [
+                    row for row in candidates
+                    if row["kind"] == self.filters["kind"]
+                ]
+            if self.cursor is not None:
+                candidates = [row for row in candidates if row["id"] > self.cursor]
+            candidates = sorted(candidates, key=lambda row: row["id"])
+            return SimpleNamespace(data=deepcopy(candidates[: self.limit_value]))
+
+    class Client:
+        def __init__(self, records):
+            self.rows = records
+
+        def table(self, _name):
+            return Query(self)
+
+    queue = DeadLetterQueue(supabase_client=Client(rows))
+    claimed = queue.pop_retryable(limit=1)
+
+    assert len(claimed) == 1
+    assert claimed[0]["id"] == 501
+    assert claimed[0]["payload"]["claim_token"]
