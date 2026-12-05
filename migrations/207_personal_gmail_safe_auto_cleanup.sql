@@ -6,7 +6,8 @@ ALTER TABLE public.email_triage_accounts
     ADD COLUMN IF NOT EXISTS cleanup_enabled_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS cleanup_min_age_days INTEGER NOT NULL DEFAULT 30
         CHECK (cleanup_min_age_days BETWEEN 30 AND 365),
-    ADD COLUMN IF NOT EXISTS last_cleanup_at TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS last_cleanup_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS cleanup_page_token TEXT;
 
 CREATE TABLE IF NOT EXISTS public.email_triage_cleanup_actions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
