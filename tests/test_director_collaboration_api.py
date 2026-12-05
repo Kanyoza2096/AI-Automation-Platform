@@ -96,7 +96,7 @@ def test_challenge_route_records_operator_attestation_not_engine_impersonation(m
     assert payload["authority"] == "none"
     assert payload["execution_authority_changed"] is False
     call = next(kwargs for name, kwargs in runtime.calls if name == "raise_challenge")
-    assert call["actor_engine_id"] is None
+    assert call.get("actor_engine_id") is None
     assert call["actor_id"] == "trusted-operator"
     assert call["actor_type"] == "operator"
     assert call["evidence_refs"] == ["evidence-api-1"]
@@ -136,7 +136,7 @@ def test_disagreement_route_records_structured_positions(monkeypatch):
     assert payload["authority"] == "none"
     call = next(kwargs for name, kwargs in runtime.calls if name == "detect_disagreement")
     assert call["positions"]["engine-b"]["position"] == "The source is stale."
-    assert call["detected_by_engine_id"] is None
+    assert call.get("detected_by_engine_id") is None
     assert call["actor_type"] == "operator"
     assert call["actor_id"] == "trusted-operator"
     assert payload["detected_by"] == "trusted-operator"

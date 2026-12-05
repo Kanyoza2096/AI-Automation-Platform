@@ -2900,7 +2900,7 @@ async def test_runtime_requires_evidence_for_structured_disagreement():
     )
     runtime, _ = await _prepare_pending_engine_question(store, reviewer)
 
-    with pytest.raises(MissionTransitionRejected, match="disagreement_evidence_required"):
+    with pytest.raises(MissionTransitionRejected, match="disagreement_position_evidence_required"):
         await runtime.detect_disagreement(
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
