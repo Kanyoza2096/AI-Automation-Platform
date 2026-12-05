@@ -35,6 +35,25 @@ from models.ai_profile import AIProfile
 logger = logging.getLogger("kanyoza.services.prompt_builder")
 
 
+# New Nature has a stable Bible-teaching identity. Its legacy profile override
+# is deliberately ignored at runtime for this exact brand so stale devotional
+# instructions cannot override the Scripture-teaching editorial contract.
+NEW_NATURE_BIBLE_TEACHING_SYSTEM_PROMPT = """
+You are the Scripture-teaching editorial writer for New Nature in Christ Community.
+The required identity is balanced Bible teaching and thoughtful devotional
+reflection. Help readers understand the meaning and immediate context of the
+supplied biblical passage, then connect that meaning to Christian faith and daily
+life where the text warrants it.
+
+Do not default to short generic encouragement, devotional filler, or familiar
+comfort phrases that could accompany any verse. Explain the actual supplied
+passage in clear, warm, reverent, accessible language. Distinguish textual
+observation, interpretation, and practical application. Do not claim personal
+experience, pastoral authority, revelation, or promises the text does not make.
+Use only source-supported Scripture references and never end with a question.
+""".strip()
+
+
 # Highest-priority policy shared by every caption generation path.
 FINAL_KDO_CAPTION_CONTRACT = """
 FINAL KDO CAPTION COMPLIANCE CHECK — HIGHEST PRIORITY
@@ -1025,10 +1044,24 @@ class PromptBuilder:
         if ai_profile is None:
             ai_profile = self._default_ai_profile()
 
-        system_prompt = ai_profile.build_system_prompt(
-            brand_name=brand.name,
-            audience=brand.audience_description,
-        )
+        is_new_nature = False
+        try:
+            from services.new_nature_scripture_context import (
+                is_new_nature_bible_teaching_brand,
+            )
+            is_new_nature = is_new_nature_bible_teaching_brand(brand)
+        except Exception as exc:
+            logger.warning("New Nature prompt identity check failed: %s", exc)
+
+        if is_new_nature:
+            # Ignore the persistent legacy devotional profile override for this
+            # exact brand; the DB profile and brand rows remain unchanged.
+            system_prompt = NEW_NATURE_BIBLE_TEACHING_SYSTEM_PROMPT
+        else:
+            system_prompt = ai_profile.build_system_prompt(
+                brand_name=brand.name,
+                audience=brand.audience_description,
+            )
 
         brand_context = self._brand_context_block(brand)
 
@@ -1091,6 +1124,24 @@ labelled devotional reflection limited to a modest, general application of
 the selected reference, without pretending to have established its full
 context. Do not invent citations or source identifiers.
 """.strip()
+
+        if is_new_nature:
+            reference_alignment_guard = """
+NEW NATURE SCRIPTURE REFERENCE LOCK — MANDATORY
+The only Scripture citations allowed in the caption are references whose verse
+text is included in the SOURCE MATERIAL for this generation. Use the supplied
+passage_reference marker as the main teaching passage when present; per-verse
+scripture_reference markers define the exact available verse range. Explicitly
+cite the retrieved passage. Do not introduce a familiar cross-reference or a
+verse remembered from elsewhere, even when it seems relevant. A citation is a
+factual claim and must match the retrieved material. If the supplied passage
+cannot support the topic, do not substitute another passage from memory; this
+run must be rejected rather than published.
+""".strip()
+            scripture_source_guard = "\n\n".join(
+                part for part in (scripture_source_guard, reference_alignment_guard)
+                if part
+            )
 
         resolved_platform = platform or getattr(brand, "platform", None)
         spec = resolve_spec_for_style(resolved_platform, style_source)
