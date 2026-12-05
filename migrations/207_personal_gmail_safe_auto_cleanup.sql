@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS public.email_triage_cleanup_actions (
     thread_id TEXT,
     sender TEXT NOT NULL DEFAULT '',
     subject TEXT NOT NULL DEFAULT '',
-    category TEXT NOT NULL CHECK (category IN ('IGNORE', 'NEEDS_REVIEW', 'PROTECTED')),
+    category TEXT NOT NULL CHECK (category IN ('URGENT', 'REPLY_NEEDED', 'FYI', 'IGNORE', 'NEEDS_REVIEW', 'PROTECTED')),
     confidence NUMERIC(4,3) NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
     reason TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL CHECK (status IN ('pending', 'trashed', 'failed', 'reconciliation_required', 'restored', 'skipped')),
