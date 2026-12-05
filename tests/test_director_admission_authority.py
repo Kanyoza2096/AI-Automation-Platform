@@ -137,7 +137,7 @@ def test_decision_never_grants_execution_authority():
 
 def test_check_audit_records_the_decision():
     authority = AdmissionAuthority()
-    approve(authority)
+    record = approve(authority)
 
     decision = check(authority, audit=True)
     assert decision.allowed is True
@@ -147,7 +147,7 @@ def test_check_audit_records_the_decision():
     assert event["workspace_id"] == "ws-1"
     assert event["subject_id"] == "mission-1"
     assert event["allowed"] is True
-    assert event["approval_id"] == "approval-1"
+    assert event["approval_id"] == record.approval_id
 
 
 def test_workspace_filter_applies_to_active_approvals_and_audit():
