@@ -131,7 +131,9 @@ def is_lightweight_web_scripture_passage(
     ):
         return False
 
-    expected_file = f"{book_code}{chapter}.htm"
+    # The source archive names chapter files with a two-digit number,
+    # including leading zeroes for chapters 1-9 (for example, JHN03.htm).
+    expected_file = f"{book_code}{chapter:02d}.htm"
     expected_source_id = (
         f"ebible:web-classic-2020:{expected_file}:{book_code}:{chapter}:{verse}"
     )
