@@ -19,6 +19,7 @@ DEFAULT_TTL_SECONDS = 3600
 MIN_TTL_SECONDS = 60
 MAX_TTL_SECONDS = 7 * 24 * 3600
 MAX_REASON_LENGTH = 500
+MAX_AUDIT_EVENTS = 2000
 
 
 class AdmissionError(ValueError):
@@ -115,6 +116,12 @@ class AdmissionAuthority:
         self._audit: list[dict[str, Any]] = []
         self._sequence = 0
 
+    def _append_audit(self, event: dict[str, Any]) -> None:
+        self._audit.append(event)
+        overflow = len(self._audit) - MAX_AUDIT_EVENTS
+        if overflow > 0:
+            del self._audit[:overflow]
+
     def approve(
         self,
         *,
@@ -156,7 +163,7 @@ class AdmissionAuthority:
             expires_at=expires,
         )
         self._approvals[record.approval_id] = record
-        self._audit.append({
+        self._append_audit({
             "event": "approval.granted",
             "approval_id": record.approval_id,
             "scope": scope,
@@ -196,7 +203,7 @@ class AdmissionAuthority:
             }
         )
         self._approvals[record.approval_id] = updated
-        self._audit.append({
+        self._append_audit({
             "event": "approval.revoked",
             "approval_id": record.approval_id,
             "scope": record.scope,
@@ -208,6 +215,57 @@ class AdmissionAuthority:
         })
         return updated
 
+    def get(self, approval_id: str) -> ApprovalRecord | None:
+        return self._approvals.get(str(approval_id or "").strip())
+
+    def revoke_subject(
+        self,
+        *,
+        scope: str,
+        subject_id: str,
+        revoked_by: str,
+        reason: str,
+        now: datetime | None = None,
+        workspace_id: str | None = None,
+    ) -> tuple[ApprovalRecord, ...]:
+        if scope not in ADMISSION_SCOPES:
+            raise AdmissionError("admission_scope_invalid")
+        subject = _require_text(subject_id, "subject_id")
+        actor = _require_text(revoked_by, "revoked_by")
+        reason_text = _require_text(reason, "reason", max_length=MAX_REASON_LENGTH)
+        revoked_at = _normalize_now(now)
+        workspace = _require_text(workspace_id, "workspace_id") if workspace_id is not None else None
+        revoked: list[ApprovalRecord] = []
+        for record in list(self._approvals.values()):
+            if (
+                record.scope != scope
+                or record.subject_id != subject
+                or record.revoked_at is not None
+                or (workspace is not None and record.workspace_id != workspace)
+            ):
+                continue
+            updated = ApprovalRecord(
+                **{
+                    **record.__dict__,
+                    "revoked_at": revoked_at,
+                    "revoked_by": actor,
+                    "revocation_reason": reason_text,
+                }
+            )
+            self._approvals[record.approval_id] = updated
+            revoked.append(updated)
+            self._append_audit({
+                "event": "approval.revoked",
+                "approval_id": record.approval_id,
+                "scope": record.scope,
+                "workspace_id": record.workspace_id,
+                "subject_id": record.subject_id,
+                "revoked_by": actor,
+                "reason": reason_text,
+                "revoked_at": revoked_at.isoformat(),
+            })
+        return tuple(revoked)
+
     def check(
         self,
         *,
@@ -215,6 +273,7 @@ class AdmissionAuthority:
         workspace_id: str,
         subject_id: str,
         now: datetime | None = None,
+        audit: bool = False,
     ) -> AdmissionDecision:
         if scope not in ADMISSION_SCOPES:
             raise AdmissionError("admission_scope_invalid")
@@ -228,31 +287,57 @@ class AdmissionAuthority:
             and record.subject_id == subject
         ]
         if not candidates:
-            return AdmissionDecision(False, "approval_missing", scope, subject)
-        active = [record for record in candidates if record.is_active(current)]
-        if not active:
-            revoked = any(record.revoked_at is not None for record in candidates)
-            return AdmissionDecision(
-                False,
-                "approval_revoked" if revoked else "approval_expired",
-                scope,
-                subject,
-            )
-        selected = max(active, key=lambda record: record.expires_at)
-        return AdmissionDecision(
-            True,
-            "approval_active",
-            scope,
-            subject,
-            approval_id=selected.approval_id,
-            expires_at=selected.expires_at,
-        )
+            decision = AdmissionDecision(False, "approval_missing", scope, subject)
+        else:
+            active = [record for record in candidates if record.is_active(current)]
+            if not active:
+                revoked = any(record.revoked_at is not None for record in candidates)
+                decision = AdmissionDecision(
+                    False,
+                    "approval_revoked" if revoked else "approval_expired",
+                    scope,
+                    subject,
+                )
+            else:
+                selected = max(active, key=lambda record: record.expires_at)
+                decision = AdmissionDecision(
+                    True,
+                    "approval_active",
+                    scope,
+                    subject,
+                    approval_id=selected.approval_id,
+                    expires_at=selected.expires_at,
+                )
+        if audit:
+            self._append_audit({
+                "event": "admission.checked",
+                "scope": scope,
+                "workspace_id": workspace,
+                "subject_id": subject,
+                "allowed": decision.allowed,
+                "reason": decision.reason,
+                "approval_id": decision.approval_id,
+                "checked_at": current.isoformat(),
+            })
+        return decision
 
-    def active_approvals(self, *, now: datetime | None = None) -> tuple[ApprovalRecord, ...]:
+    def active_approvals(
+        self,
+        *,
+        now: datetime | None = None,
+        workspace_id: str | None = None,
+    ) -> tuple[ApprovalRecord, ...]:
         current = _normalize_now(now)
+        workspace = _require_text(workspace_id, "workspace_id") if workspace_id is not None else None
         return tuple(
-            record for record in self._approvals.values() if record.is_active(current)
+            record for record in self._approvals.values()
+            if record.is_active(current)
+            and (workspace is None or record.workspace_id == workspace)
         )
 
-    def audit_events(self) -> tuple[dict[str, Any], ...]:
-        return tuple(dict(event) for event in self._audit)
+    def audit_events(self, *, workspace_id: str | None = None) -> tuple[dict[str, Any], ...]:
+        workspace = _require_text(workspace_id, "workspace_id") if workspace_id is not None else None
+        return tuple(
+            dict(event) for event in self._audit
+            if workspace is None or event.get("workspace_id") == workspace
+        )

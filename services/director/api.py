@@ -64,6 +64,7 @@ from .analysis import (
     ENGINE_REGISTRY,
 )
 from .core import Director, auto_discover_engines
+from .admission import AdmissionDenied, AdmissionError
 from .planning import StrategicPlannerUnavailable
 from .orchestration.director_swarm import (
     SwarmAssessmentError,
@@ -96,6 +97,23 @@ def _is_platform_supervisor_scope(context) -> bool:
 class StrategicMissionAdmissionBody(BaseModel):
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     step_parameters: dict[str, dict] = Field(..., min_length=1, max_length=12)
+
+
+class AdmissionApprovalBody(BaseModel):
+    scope: str = Field(
+        ...,
+        pattern="^(mission_admission|strategic_plan_approval|sensitive_action)$",
+    )
+    subject_id: str = Field(..., min_length=1, max_length=128)
+    requested_by: str = Field(default="director", min_length=1, max_length=128)
+    reason: str = Field(..., min_length=1, max_length=500)
+    ttl_seconds: int = Field(default=3600, ge=60, le=604800)
+
+
+class AdmissionRevocationBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
 class StrategicObjectiveBody(BaseModel):
     objective_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
     source_collaboration_run_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -3104,6 +3122,10 @@ def create_app(director: Director):
                 step_parameters=body.step_parameters,
                 actor=_trusted_actor(request),
             )
+        except AdmissionDenied as exc:
+            raise HTTPException(403, str(exc))
+        except AdmissionError as exc:
+            raise HTTPException(422, str(exc))
         except KeyError:
             raise HTTPException(404, "Strategic plan not found")
         except ValueError as exc:
@@ -3111,6 +3133,94 @@ def create_app(director: Director):
         except RuntimeError as exc:
             log.error("Director mission admission unavailable: %s", str(exc)[:200])
             raise HTTPException(503, "Durable mission admission is unavailable")
+
+    @app.post("/admission/approvals")
+    async def grant_admission_approval(
+        body: AdmissionApprovalBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Grant a scoped, time-bounded admission approval for this workspace."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        try:
+            return director.grant_admission_approval(
+                scope=body.scope,
+                workspace_id=workspace_id,
+                subject_id=body.subject_id,
+                requested_by=body.requested_by,
+                approved_by=_trusted_actor(request),
+                reason=body.reason,
+                ttl_seconds=body.ttl_seconds,
+            )
+        except AdmissionDenied as exc:
+            raise HTTPException(403, str(exc))
+        except AdmissionError as exc:
+            raise HTTPException(422, str(exc))
+
+    @app.get("/admission/approvals")
+    async def list_admission_approvals(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List active admission approvals for this workspace only."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        return {"approvals": director.active_admission_approvals(workspace_id=workspace_id)}
+
+    @app.get("/admission/approvals/audit")
+    async def get_admission_audit(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Export bounded admission audit events for this workspace only."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        return {"events": director.admission_audit_events(workspace_id=workspace_id)}
+
+    @app.get("/admission/check")
+    async def check_admission_approval(
+        request: Request,
+        scope: str,
+        subject_id: str,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Check whether this workspace holds an active approval for a subject."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        try:
+            return director.check_admission_approval(
+                scope=scope,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
+            )
+        except AdmissionError as exc:
+            raise HTTPException(422, str(exc))
+
+    @app.post("/admission/approvals/{approval_id}/revoke")
+    async def revoke_admission_approval(
+        approval_id: str,
+        body: AdmissionRevocationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Revoke one admission approval owned by this workspace."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        record = director.admission_authority.get(approval_id)
+        if record is None or record.workspace_id != workspace_id:
+            raise HTTPException(404, "Admission approval not found")
+        try:
+            return director.revoke_admission_approval(
+                approval_id=approval_id,
+                revoked_by=_trusted_actor(request),
+                reason=body.reason,
+            )
+        except AdmissionDenied as exc:
+            raise HTTPException(404, str(exc))
+        except AdmissionError as exc:
+            raise HTTPException(422, str(exc))
+
     @app.get("/missions/graph")
     async def get_mission_graph(
         request: Request,
