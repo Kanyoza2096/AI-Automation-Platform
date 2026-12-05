@@ -121,6 +121,63 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
                 f"Knowledge entries for brand {brand_id} in workspace {workspace_id} could not be loaded"
             ) from e
 
+    def find_scripture_entries_by_references(
+        self,
+        brand_id: str,
+        workspace_id: str,
+        references: List[str],
+    ) -> List[KnowledgeEntry]:
+        """Fetch exact Scripture metadata references without hydrating the full index."""
+        if not brand_id or not str(brand_id).strip():
+            raise ValueError("brand_id is required for Scripture retrieval")
+        if not workspace_id or not str(workspace_id).strip():
+            raise ValueError("workspace_id is required for scoped Scripture retrieval")
+        reference_values = list(dict.fromkeys(
+            str(reference or "").strip()
+            for reference in references
+            if str(reference or "").strip()
+        ))
+        if not reference_values:
+            return []
+
+        if not self.supabase:
+            reference_set = set(reference_values)
+            return [
+                entry for entry in self._in_memory.values()
+                if (
+                    str(getattr(entry, "brand_id", "") or "") == str(brand_id)
+                    and str(getattr(entry, "workspace_id", "") or "") == str(workspace_id)
+                    and str(getattr(entry, "doc_type", "") or "").casefold()
+                    == "bible_passage_text"
+                    and isinstance(getattr(entry, "metadata", None), dict)
+                    and entry.metadata.get("source_type") == "bible_passage_text"
+                    and str(entry.metadata.get("scripture_reference") or "").strip()
+                    in reference_set
+                )
+            ]
+
+        try:
+            result = (
+                self.supabase.table("knowledge_entries")
+                .select("*")
+                .eq("brand_id", brand_id)
+                .eq("workspace_id", workspace_id)
+                .eq("doc_type", "bible_passage_text")
+                .eq("metadata->>source_type", "bible_passage_text")
+                .in_("metadata->>scripture_reference", reference_values)
+                .limit(max(100, len(reference_values) * 4))
+                .execute()
+            )
+            return [KnowledgeEntry(**row) for row in (result.data or [])]
+        except Exception as exc:
+            logger.error(
+                "Failed exact Scripture retrieval for brand %s in workspace %s: %s",
+                brand_id, workspace_id, exc,
+            )
+            raise RuntimeError(
+                f"Scripture entries for brand {brand_id} in workspace {workspace_id} could not be loaded"
+            ) from exc
+
     def find_by_workspace(self, workspace_id: str) -> List[KnowledgeEntry]:
         if not self.supabase:
             return [k for k in self._in_memory.values() if k.workspace_id == workspace_id]
