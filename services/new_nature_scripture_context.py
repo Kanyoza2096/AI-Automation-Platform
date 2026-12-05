@@ -480,7 +480,7 @@ async def load_new_nature_scripture_context(
                     f"{window_start}-{window_end}"
                 )
                 references = scripture_verse_references(context_reference)
-                candidates = await find_entries(references)
+                candidates = await find_entries([context_reference, *references])
                 selected = collect_lightweight_web_scripture_verse_range(
                     candidates,
                     requested_reference=context_reference,
@@ -572,7 +572,7 @@ async def load_new_nature_scripture_context(
                 lookup_attempts += 1
                 reference = f"{book} {chapter}:{start}-{end}"
                 references = scripture_verse_references(reference)
-                candidates = await find_entries(references)
+                candidates = await find_entries([reference, *references])
                 selected = collect_lightweight_web_scripture_verse_range(
                     candidates,
                     requested_reference=reference,
