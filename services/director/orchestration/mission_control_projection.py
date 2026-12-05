@@ -133,7 +133,8 @@ def summarize_consultations(state: Mapping[str, Any] | None) -> dict[str, Any]:
     agents_by_engine: Counter[str] = Counter()
     contributions_by_engine: Counter[str] = Counter()
     last_contribution: dict[str, str] = {}
-    for agent in agents.values():
+    agent_contribution_fallback: list[tuple[str, str, str]] = []
+    for agent_id, agent in agents.items():
         agent = _mapping(agent)
         engine_id = _text(agent.get("engine_id"))
         if not engine_id:
@@ -141,12 +142,17 @@ def summarize_consultations(state: Mapping[str, Any] | None) -> dict[str, Any]:
         agents_by_engine[engine_id] += 1
         contribution = _mapping(agent.get("contribution"))
         if contribution:
-            contributions_by_engine[engine_id] += 1
+            task_id = _text(agent.get("task_id"))
+            agent_contribution_fallback.append((task_id, _text(agent_id), engine_id))
             recorded_at = _text(contribution.get("recorded_at"))
             if recorded_at and recorded_at > last_contribution.get(engine_id, ""):
                 last_contribution[engine_id] = recorded_at
 
-    for result in task_results.values():
+    # Task-result history is the canonical contribution ledger. Agent records
+    # retain the latest contribution too, so count those only as a fallback
+    # when an older state snapshot has no matching ledger entry.
+    recorded_agent_tasks: set[tuple[str, str]] = set()
+    for task_id, result in task_results.items():
         result = _mapping(result)
         for contribution in result.get("agent_contributions") or []:
             contribution = _mapping(contribution)
@@ -154,9 +160,16 @@ def summarize_consultations(state: Mapping[str, Any] | None) -> dict[str, Any]:
             if not engine_id:
                 continue
             contributions_by_engine[engine_id] += 1
+            agent_id = _text(contribution.get("agent_id"))
+            if agent_id:
+                recorded_agent_tasks.add((_text(task_id), agent_id))
             recorded_at = _text(contribution.get("recorded_at"))
             if recorded_at and recorded_at > last_contribution.get(engine_id, ""):
                 last_contribution[engine_id] = recorded_at
+
+    for task_id, agent_id, engine_id in agent_contribution_fallback:
+        if (task_id, agent_id) not in recorded_agent_tasks:
+            contributions_by_engine[engine_id] += 1
 
     questions_by_engine: Counter[str] = Counter()
     for question in pending_questions.values():
@@ -166,7 +179,10 @@ def summarize_consultations(state: Mapping[str, Any] | None) -> dict[str, Any]:
 
     challenges_by_engine: Counter[str] = Counter()
     for challenge in challenges:
-        engine_id = _text(_mapping(challenge).get("challenger_engine"))
+        challenge = _mapping(challenge)
+        if (_text(challenge.get("status")) or "open") != "open":
+            continue
+        engine_id = _text(challenge.get("challenger_engine"))
         if engine_id:
             challenges_by_engine[engine_id] += 1
 
