@@ -27,7 +27,7 @@ def _capability(mode, *, handoff=None):
         governance_mode=mode,
         governed_handoff=handoff,
         action_kernel_handler=(
-            lambda _params: {"ok": True}
+            (lambda _params: {"ok": True})
             if mode == ExecutionGovernanceMode.ACTION_KERNEL else None
         ),
     )
