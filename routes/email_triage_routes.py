@@ -1,4 +1,4 @@
-"""Authenticated personal Gmail account linking and manual, read-only triage."""
+"""Authenticated personal Gmail account linking, triage and owner-authorised cleanup."""
 from __future__ import annotations
 
 import html
@@ -140,8 +140,8 @@ async def gmail_oauth_callback(
         tokens = await gmail.exchange_code(code)
         scope_set = set(str(tokens.get("scope") or "").split())
         allowed_scopes = set(GmailClient.SCOPES) | {"https://www.googleapis.com/auth/userinfo.email"}
-        if "https://www.googleapis.com/auth/gmail.readonly" not in scope_set or not scope_set.issubset(allowed_scopes):
-            return _callback_page("Google did not grant only the requested read-only Gmail permissions.", success=False)
+        if "https://www.googleapis.com/auth/gmail.modify" not in scope_set or not scope_set.issubset(allowed_scopes):
+            return _callback_page("Google did not grant the requested Gmail read and reversible-cleanup permissions.", success=False)
         profile = await gmail.user_info(str(tokens["access_token"]))
         owner_id = str(state_row.get("owner_id") or "")
         google_subject = str(profile["sub"])
