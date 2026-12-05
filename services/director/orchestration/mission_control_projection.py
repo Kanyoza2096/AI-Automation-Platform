@@ -46,11 +46,13 @@ def _number(value: Any, default: float = 0.0) -> float:
         return default
 
 
-def _progress_view(value: Any) -> dict[str, Any]:
+def _progress_view(value: Any, *, status: Any = None) -> dict[str, Any]:
+    """Normalize persisted numeric progress and optional richer progress views."""
     progress = _mapping(value)
+    percent_value = progress.get("percent") if progress else value
     return {
-        "percent": max(0.0, min(100.0, _number(progress.get("percent")))),
-        "status": _text(progress.get("status")) or "unknown",
+        "percent": max(0.0, min(100.0, _number(percent_value))),
+        "status": _text(progress.get("status")) or _text(status) or "unknown",
         "updated_at": _text(progress.get("updated_at")) or None,
     }
 
@@ -186,11 +188,14 @@ def summarize_consultations(state: Mapping[str, Any] | None) -> dict[str, Any]:
         for task_id in task_ids:
             if task_engine.get(task_id) != engine_id:
                 continue
-            progress = _mapping(progress_by_task.get(task_id)) or _mapping(progress_by_task.get(engine_id))
+            progress_value = progress_by_task.get(task_id)
+            if progress_value is None:
+                progress_value = progress_by_task.get(engine_id)
+            task_state = _text(task_status.get(task_id)) or "unknown"
             engine_tasks.append({
                 "task_id": task_id,
-                "status": _text(task_status.get(task_id)) or "unknown",
-                "progress": _progress_view(progress),
+                "status": task_state,
+                "progress": _progress_view(progress_value, status=task_state),
             })
         engines.append({
             "engine_id": engine_id,
@@ -361,7 +366,10 @@ def summarize_task_graph(snapshot: Any, graph: Mapping[str, Any] | None = None) 
             "description": _bounded_text(node.get("description"), 300) or None,
             "capability": _text(assignment.get("capability")) or _text(node.get("capability")) or None,
             "engine_id": _text(assignment.get("engine_id")) or None,
-            "progress": _progress_view(progress.get(task_id)),
+            "progress": _progress_view(
+                progress.get(task_id),
+                status=task_status.get(task_id) or node.get("status"),
+            ),
             "agent_count": sum(
                 1 for agent in agents.values()
                 if _text(_mapping(agent).get("task_id")) == task_id
