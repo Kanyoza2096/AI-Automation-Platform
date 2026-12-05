@@ -388,6 +388,29 @@ async def create_post(
                     if not _generated_caption:
                         return _err("content generation returned an empty caption", 502)
 
+                    if _scripture_context_audit is not None:
+                        from services.new_nature_scripture_context import (
+                            validate_new_nature_scripture_alignment,
+                        )
+                        _alignment = validate_new_nature_scripture_alignment(
+                            _generated_caption,
+                            _knowledge_context.get("knowledge_evidence") or [],
+                        )
+                        _scripture_context_audit["reference_alignment"] = {
+                            "ok": _alignment.get("ok") is True,
+                            "caption_references": _alignment.get("caption_references", []),
+                        }
+                        if _alignment.get("ok") is not True:
+                            logger.warning(
+                                "New Nature manual generation rejected for Scripture reference mismatch: %s",
+                                _alignment.get("reason"),
+                            )
+                            return _err(
+                                "New Nature Scripture citation does not match the retrieved passage; publishing was not attempted: "
+                                + str(_alignment.get("reason") or "reference mismatch"),
+                                409,
+                            )
+
                     # Overwrite body.caption so all downstream usages
                     # (audit, scheduled_posts, run_publish, response)
                     # pick up the AI-generated text automatically.

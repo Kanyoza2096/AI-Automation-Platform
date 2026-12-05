@@ -304,6 +304,112 @@ def format_lightweight_web_scripture_context(
     return "\n".join(lines)
 
 
+def validate_new_nature_scripture_alignment(
+    caption: str,
+    knowledge_evidence: list[Any] | None,
+) -> dict[str, Any]:
+    """Require every New Nature Scripture citation to exist in this run's sources.
+
+    This deterministic consistency check does not verify, approve, promote, or
+    otherwise change knowledge-entry trust state. It reads references from the
+    already retrieved records, including WEB entries that remain unverified.
+    """
+    from services.scripture_passage_evidence import (
+        _REFERENCE_RE,
+        normalize_scripture_reference,
+        scripture_verse_references,
+    )
+
+    available_verse_keys: set[str] = set()
+    available_references: list[str] = []
+    for item in knowledge_evidence or []:
+        if not isinstance(item, dict):
+            continue
+        metadata = item.get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        reference = str(metadata.get("scripture_reference") or "").strip()
+        expanded = scripture_verse_references(reference)
+        if not expanded:
+            continue
+        available_references.append(reference)
+        available_verse_keys.update(
+            normalize_scripture_reference(verse) for verse in expanded
+        )
+
+    available_references = list(dict.fromkeys(available_references))
+    if not available_verse_keys:
+        return {
+            "ok": False,
+            "reason": "No parseable Scripture verse references were attached to the retrieved evidence.",
+            "caption_references": [],
+            "available_references": [],
+        }
+
+    caption_references = [
+        match.group(0).strip()
+        for match in _REFERENCE_RE.finditer(str(caption or ""))
+    ]
+    if not caption_references:
+        return {
+            "ok": False,
+            "reason": "The caption must explicitly identify the retrieved Scripture passage.",
+            "caption_references": [],
+            "available_references": available_references,
+        }
+
+    unsupported_references: list[str] = []
+    for reference in caption_references:
+        referenced_verses = scripture_verse_references(reference)
+        if not referenced_verses or any(
+            normalize_scripture_reference(verse) not in available_verse_keys
+            for verse in referenced_verses
+        ):
+            unsupported_references.append(reference)
+
+    if unsupported_references:
+        unsupported_labels = ", ".join(dict.fromkeys(unsupported_references))
+        available_labels = ", ".join(available_references[:8])
+        return {
+            "ok": False,
+            "reason": (
+                f"Caption citation(s) are outside the retrieved passage context: "
+                f"{unsupported_labels}. Retrieved references include: {available_labels}."
+            ),
+            "caption_references": list(dict.fromkeys(caption_references)),
+            "available_references": available_references,
+            "unsupported_references": list(dict.fromkeys(unsupported_references)),
+        }
+
+    return {
+        "ok": True,
+        "reason": "Every cited Scripture verse is present in the retrieved source context.",
+        "caption_references": list(dict.fromkeys(caption_references)),
+        "available_references": available_references,
+    }
+
+
+def _scripture_search_query_for_topic(topic: str) -> str:
+    """Remove scheduling filler so semantic lookup follows the Scripture theme."""
+    original = str(topic or "").strip()
+    query = re.sub(
+        r"\b(?:for|during)\s+(?:(?:the|this|next|new)\s+)?"
+        r"(?:week|day|morning|evening|month|season)\b",
+        " ",
+        original,
+        flags=re.IGNORECASE,
+    )
+    query = re.sub(
+        r"\b(?:this|next|new)\s+(?:week|day|morning|evening)\b",
+        " ",
+        query,
+        flags=re.IGNORECASE,
+    )
+    query = re.sub(r"\b(?:daily|weekly)\b", " ", query, flags=re.IGNORECASE)
+    query = re.sub(r"\s+", " ", query).strip(" -—,:;")
+    return query or original
+
+
 async def load_new_nature_scripture_context(
     knowledge_base: Any,
     *,
@@ -402,15 +508,18 @@ async def load_new_nature_scripture_context(
         # Only run broad semantic search when the topic has no explicit
         # Scripture reference. Explicit references use exact verse retrieval.
         try:
+            search_query = _scripture_search_query_for_topic(topic)
             results = await knowledge_base.search(
-                topic,
+                search_query,
                 top_k=40,
                 doc_type="bible_passage_text",
                 exclude_retrieval_excluded=True,
             )
         except TypeError:
             # Compatibility with small repository test doubles and older adapters.
-            results = await knowledge_base.search(topic, top_k=40)
+            results = await knowledge_base.search(
+                _scripture_search_query_for_topic(topic), top_k=40
+            )
         scores = {
             str(getattr(entry, "id", "")): score
             for entry, score in (results or [])
