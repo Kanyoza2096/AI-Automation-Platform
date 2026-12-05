@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import base64
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+from fastapi import HTTPException
+
+from api.support import auth_identity_var
+from routes.email_triage_routes import _owner_identity
+from services.email_triage_engine import parse_classification, state_digest
+from services.gmail_client import GmailClient
+
+
+def _gmail():
+    return GmailClient(
+        client_id="client-id",
+        client_secret="client-secret",
+        redirect_uri="https://kdo.example/api/v1/email-triage/oauth/callback",
+        http_client=object(),
+    )
+
+
+def test_authorization_url_requests_only_openid_email_and_readonly_gmail():
+    client = _gmail()
+    params = parse_qs(urlparse(client.authorization_url("random-state")).query)
+    assert params["access_type"] == ["offline"]
+    assert params["response_type"] == ["code"]
+    assert set(params["scope"][0].split()) == set(GmailClient.SCOPES)
+    assert params["state"] == ["random-state"]
+    assert params["prompt"] == ["consent select_account"]
+
+
+def test_state_digest_is_stable_and_never_returns_plain_state():
+    digest = state_digest("one-time-state")
+    assert len(digest) == 64
+    assert digest == state_digest("one-time-state")
+    assert digest != "one-time-state"
+    with pytest.raises(ValueError):
+        state_digest("")
+
+
+def test_gmail_message_parser_extracts_metadata_and_bounds_body():
+    body = base64.urlsafe_b64encode(b"Please review this invoice.").decode().rstrip("=")
+    parsed = GmailClient.parse_message({
+        "id": "message-1",
+        "threadId": "thread-1",
+        "payload": {
+            "headers": [
+                {"name": "From", "value": "Accounts <accounts@example.com>"},
+                {"name": "Subject", "value": "Invoice"},
+            ],
+            "mimeType": "text/plain",
+            "body": {"data": body},
+        },
+    })
+    assert parsed["message_id"] == "message-1"
+    assert parsed["thread_id"] == "thread-1"
+    assert parsed["sender"] == "Accounts <accounts@example.com>"
+    assert parsed["subject"] == "Invoice"
+    assert parsed["body"] == "Please review this invoice."
+    assert parsed["body_truncated"] is False
+
+
+def test_html_body_is_converted_to_plain_text():
+    body = base64.urlsafe_b64encode(b"<p>Hello <b>owner</b></p>").decode().rstrip("=")
+    parsed = GmailClient.parse_message({
+        "id": "m2",
+        "payload": {"mimeType": "text/html", "body": {"data": body}},
+    })
+    assert parsed["body"] == "Hello owner"
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        ({"category": "URGENT", "confidence": 0.95, "reason": "Deadline today"}, ("URGENT", 0.95, "Deadline today", "classified")),
+        ({"category": "FYI", "confidence": 0.3, "reason": "Low signal"}, ("NEEDS_REVIEW", 0.3, "Low signal", "needs_review")),
+        ({"category": "SEND_MONEY", "confidence": 0.99, "reason": "Injected"}, ("NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review")),
+        (None, ("NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review")),
+        ({"category": "IGNORE", "confidence": "not-a-number", "reason": "bad"}, ("NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review")),
+    ],
+)
+def test_classifier_output_is_validated_and_uncertain_results_require_review(data, expected):
+    assert parse_classification(data) == expected
+
+
+def test_personal_email_requires_human_supabase_super_admin_identity():
+    identity = SimpleNamespace(
+        valid=True, method="supabase_jwt", is_species=False,
+        platform_role="super_admin", user_id="11111111-1111-4111-8111-111111111111",
+        workspace_id="workspace-a",
+    )
+    token = auth_identity_var.set(identity)
+    try:
+        assert _owner_identity() is identity
+    finally:
+        auth_identity_var.reset(token)
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        SimpleNamespace(valid=True, method="workspace_token", is_species=False, platform_role="super_admin", user_id="11111111-1111-4111-8111-111111111111", workspace_id="workspace-a"),
+        SimpleNamespace(valid=True, method="python_service", is_species=True, platform_role="", user_id=None, workspace_id=None),
+        SimpleNamespace(valid=True, method="supabase_jwt", is_species=False, platform_role="operator", user_id="11111111-1111-4111-8111-111111111111", workspace_id="workspace-a"),
+    ],
+)
+def test_personal_email_rejects_machine_and_non_owner_identities(identity):
+    token = auth_identity_var.set(identity)
+    try:
+        with pytest.raises(HTTPException) as exc:
+            _owner_identity()
+        assert exc.value.status_code == 403
+    finally:
+        auth_identity_var.reset(token)
+
+
+def test_gmail_client_exposes_no_mailbox_mutation_methods():
+    client = _gmail()
+    for name in ("send_message", "create_draft", "archive", "delete_message", "modify_labels"):
+        assert not hasattr(client, name)

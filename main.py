@@ -771,6 +771,7 @@ def _mount_routes(app: FastAPI) -> None:
         ("Rule Engine", "routes.rule_routes", "router"),
         ("Meta Engine", "routes.meta_routes", "router"),
         ("Email Service", "routes.email_routes", "router"),
+        ("Personal Email Triage", "routes.email_triage_routes", "router"),
         ("Webhook", "routes.webhook", "router"),
         ("Sensor Status", "routes.sensor_routes", "router"),
     ]
