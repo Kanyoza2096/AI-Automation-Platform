@@ -366,17 +366,19 @@ class KnowledgeContextStep(Step):
                         brand_id=str(self._brand.id),
                     )
                 except Exception as exc:
-                    logger.warning(
-                        "PostWorkflow: New Nature WEB context unavailable topic='%s' error=%s",
+                    # Preserve the pre-existing strict path for any genuinely
+                    # promoted passage records. If neither WEB lightweight
+                    # context nor promoted evidence is available, the final
+                    # New Nature check below refuses generic fallback.
+                    scripture_context = None
+                    logger.info(
+                        "PostWorkflow: no eligible lightweight WEB passage topic='%s'; "
+                        "checking existing promoted-source path (%s)",
                         topic[:80], type(exc).__name__,
                     )
-                    raise StepFailure(
-                        message="No complete lightweight WEB passage context is available for this New Nature topic",
-                        code="new_nature_scripture_context_unavailable",
-                        detail={"brand_id": self._brand.id, "topic": topic[:160]},
-                    ) from exc
 
-                context["knowledge_context"] = scripture_context["knowledge_context"]
+                if scripture_context is not None:
+                    context["knowledge_context"] = scripture_context["knowledge_context"]
                 context["knowledge_evidence"] = scripture_context["knowledge_evidence"]
                 context["scripture_context_status"] = {
                     "retrieval_gate": "lightweight_web",
@@ -392,7 +394,7 @@ class KnowledgeContextStep(Step):
                     scripture_context["passage_reference"],
                     len(scripture_context["knowledge_evidence"]),
                 )
-                return scripture_context["knowledge_evidence"]
+                    return scripture_context["knowledge_evidence"]
 
             is_bible_teaching = (
                 str(getattr(self._brand, "style_category", "") or "").strip().lower()
@@ -647,15 +649,20 @@ class KnowledgeContextStep(Step):
             )
             if evidence:
                 logger.info(
-                    "PostWorkflow: KB retrieved %d verified entries for topic='%s' brand='%s'",
+                    "PostWorkflow: KB retrieved %d eligible entries for topic='%s' brand='%s'",
                     len(evidence), topic[:60], self._brand.name,
                 )
             else:
                 logger.warning(
-                    "PostWorkflow: no verified KB evidence for topic='%s' brand='%s'; "
-                    "claim-aware semantic review remains mandatory",
+                    "PostWorkflow: no eligible KB evidence for topic='%s' brand='%s'",
                     topic[:60], self._brand.name,
                 )
+                if is_new_nature:
+                    raise StepFailure(
+                        message="New Nature has neither a complete lightweight WEB passage nor promoted Scripture evidence; refusing generic fallback",
+                        code="new_nature_scripture_context_unavailable",
+                        detail={"brand_id": self._brand.id, "topic": topic[:160]},
+                    )
             return evidence
         except StepFailure:
             raise
