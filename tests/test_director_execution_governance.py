@@ -242,11 +242,14 @@ async def test_action_kernel_boundary_completes_only_with_canonical_receipt():
 @pytest.mark.asyncio
 async def test_direct_execute_api_returns_unknown_when_action_kernel_receipt_missing():
     director = Director(supabase_client=None)
+    async def missing_receipt_handler(_params):
+        return {"ok": True, "status": "executed"}
+
     director.capabilities["kernel_direct_test"] = Capability(
         name="kernel_direct_test",
         sector=Sector.HEALTH,
         description="kernel direct test",
-        handler=lambda _params: {"ok": True, "status": "executed"},
+        handler=missing_receipt_handler,
         authority=Authority.AUTO,
         risk=Risk.LOW,
         governance_mode=ExecutionGovernanceMode.ACTION_KERNEL,
