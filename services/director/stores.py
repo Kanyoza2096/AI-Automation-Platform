@@ -231,6 +231,133 @@ class AsyncSupabaseStore:
                 await asyncio.sleep(delay)
         return None
 
+    @staticmethod
+    def _admission_rpc_data(response, operation: str):
+        if response is None or not hasattr(response, "data"):
+            raise RuntimeError("admission_persistence_unavailable:" + operation)
+        payload = response.data
+        if isinstance(payload, list) and len(payload) == 1 and isinstance(payload[0], dict):
+            payload = payload[0]
+        return payload
+
+    async def save_director_admission_approval(self, record: dict) -> dict:
+        """Persist an approval and its grant audit row in one database transaction."""
+        response = await self._execute_with_retry(
+            "grant Director admission approval",
+            lambda: self.supabase.rpc("grant_director_admission_approval", {
+                "p_approval_id": record["approval_id"],
+                "p_scope": record["scope"],
+                "p_workspace_id": record["workspace_id"],
+                "p_subject_id": record["subject_id"],
+                "p_requested_by": record["requested_by"],
+                "p_approved_by": record["approved_by"],
+                "p_reason": record["reason"],
+                "p_issued_at": record["issued_at"],
+                "p_expires_at": record["expires_at"],
+            }).execute(),
+        )
+        payload = self._admission_rpc_data(response, "grant")
+        if not isinstance(payload, dict):
+            raise RuntimeError("admission_persistence_uncertain:grant")
+        return dict(payload)
+
+    async def revoke_director_admission_approval(
+        self, *, approval_id: str, workspace_id: str, revoked_by: str, reason: str,
+    ) -> Optional[dict]:
+        """Revoke one approval and append its audit event atomically."""
+        response = await self._execute_with_retry(
+            "revoke Director admission approval",
+            lambda: self.supabase.rpc("revoke_director_admission_approval", {
+                "p_approval_id": approval_id,
+                "p_workspace_id": workspace_id,
+                "p_revoked_by": revoked_by,
+                "p_reason": reason,
+            }).execute(),
+        )
+        payload = self._admission_rpc_data(response, "revoke")
+        return dict(payload) if isinstance(payload, dict) else None
+
+    async def revoke_director_admission_subject(
+        self, *, scope: str, subject_id: str, revoked_by: str, reason: str,
+        workspace_id: Optional[str] = None,
+    ) -> list[dict]:
+        """Invalidate subject approvals and audit all revocations atomically."""
+        response = await self._execute_with_retry(
+            "revoke Director admission approvals for subject",
+            lambda: self.supabase.rpc("revoke_director_admission_subject", {
+                "p_scope": scope,
+                "p_workspace_id": workspace_id,
+                "p_subject_id": subject_id,
+                "p_revoked_by": revoked_by,
+                "p_reason": reason,
+            }).execute(),
+        )
+        payload = self._admission_rpc_data(response, "revoke_subject")
+        if not isinstance(payload, list):
+            raise RuntimeError("admission_persistence_uncertain:revoke_subject")
+        return [dict(row) for row in payload if isinstance(row, dict)]
+
+    async def check_director_admission_approval(
+        self, *, scope: str, workspace_id: str, subject_id: str,
+    ) -> dict:
+        """Check durable approval state and record the decision atomically."""
+        response = await self._execute_with_retry(
+            "check Director admission approval",
+            lambda: self.supabase.rpc("check_director_admission_approval", {
+                "p_scope": scope,
+                "p_workspace_id": workspace_id,
+                "p_subject_id": subject_id,
+            }).execute(),
+        )
+        payload = self._admission_rpc_data(response, "check")
+        if not isinstance(payload, dict):
+            raise RuntimeError("admission_persistence_uncertain:check")
+        return dict(payload)
+
+    async def get_director_admission_approval(
+        self, *, approval_id: str, workspace_id: str,
+    ) -> Optional[dict]:
+        response = await self._execute_with_retry(
+            "get scoped Director admission approval",
+            lambda: self.supabase.table("director_admission_approvals")
+            .select("*").eq("approval_id", approval_id)
+            .eq("workspace_id", workspace_id).limit(1).execute(),
+        )
+        if response is None:
+            raise RuntimeError("admission_persistence_unavailable:get")
+        return dict(response.data[0]) if response.data else None
+
+    async def list_director_admission_approvals(
+        self, *, workspace_id: str,
+    ) -> list[dict]:
+        response = await self._execute_with_retry(
+            "list active Director admission approvals",
+            lambda: self.supabase.table("director_admission_approvals")
+            .select("*").eq("workspace_id", workspace_id)
+            .is_("revoked_at", "null").gt("expires_at", iso_now())
+            .order("expires_at", desc=True).limit(2000).execute(),
+        )
+        if response is None:
+            raise RuntimeError("admission_persistence_unavailable:list")
+        return [dict(row) for row in (response.data or []) if isinstance(row, dict)]
+
+    async def list_director_admission_audit(
+        self, *, workspace_id: str,
+    ) -> list[dict]:
+        response = await self._execute_with_retry(
+            "list workspace Director admission audit",
+            lambda: self.supabase.table("director_admission_audit")
+            .select("payload").eq("workspace_id", workspace_id)
+            .order("id", desc=False).limit(2000).execute(),
+        )
+        if response is None:
+            raise RuntimeError("admission_persistence_unavailable:audit")
+        return [
+            dict(row["payload"])
+            for row in (response.data or [])
+            if isinstance(row, dict) and isinstance(row.get("payload"), dict)
+        ]
+
     async def add_task_dependency_atomic(
         self,
         *,
