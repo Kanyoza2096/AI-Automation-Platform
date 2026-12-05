@@ -173,6 +173,84 @@ async def gmail_oauth_callback(
         await gmail.aclose()
 
 
+@router.post("/accounts/{account_id}/cleanup-policy")
+async def set_auto_cleanup_policy(
+    account_id: str,
+    enabled: bool = Query(...),
+    context: RequestContext = Depends(require_auth_context),
+):
+    identity = _owner_identity(context)
+    store = _store()
+    account = store.get_account(str(identity.principal_id), account_id)
+    if not account:
+        raise HTTPException(status_code=404, detail="Email account not found")
+    modify_scope = "https://www.googleapis.com/auth/gmail.modify"
+    if enabled and modify_scope not in set(account.get("scopes") or []):
+        raise HTTPException(
+            status_code=409,
+            detail="Reconnect this Gmail account and approve the requested cleanup permission before enabling automatic cleanup",
+        )
+    try:
+        store.set_cleanup_enabled(str(identity.principal_id), account_id, enabled)
+        return {
+            "ok": True,
+            "account_id": account_id,
+            "auto_cleanup_enabled": enabled,
+            "minimum_age_days": int(account.get("cleanup_min_age_days") or 30),
+            "action": "move_to_trash",
+        }
+    except EmailTriageError:
+        raise HTTPException(status_code=503, detail="Cleanup policy could not be saved") from None
+
+
+@router.get("/cleanup-history")
+async def list_cleanup_history(
+    account_id: str | None = Query(default=None, max_length=64),
+    limit: int = Query(default=50, ge=1, le=100),
+    context: RequestContext = Depends(require_auth_context),
+):
+    identity = _owner_identity(context)
+    try:
+        return {
+            "actions": _store().list_cleanup_actions(
+                str(identity.principal_id), account_id=account_id, limit=limit
+            )
+        }
+    except EmailTriageError:
+        raise HTTPException(status_code=503, detail="Cleanup history is unavailable") from None
+
+
+@router.post("/accounts/{account_id}/cleanup/{message_id}/restore")
+async def restore_trashed_email(
+    account_id: str,
+    message_id: str,
+    context: RequestContext = Depends(require_auth_context),
+):
+    identity = _owner_identity(context)
+    try:
+        engine = EmailTriageEngine()
+    except (EmailTriageError, GmailClientError):
+        raise HTTPException(status_code=503, detail="Personal Email Triage is not configured") from None
+    try:
+        result = await engine.restore_cleanup_message(
+            owner_id=str(identity.principal_id),
+            workspace_id=str(identity.workspace_id),
+            account_id=account_id,
+            message_id=message_id,
+        )
+        if result.get("status") == "restored":
+            return result
+        status_code = 409 if result.get("status") == "reconciliation_required" else 503
+        raise HTTPException(status_code=status_code, detail="Gmail restore did not complete with a confirmed receipt")
+    except EmailTriageError as exc:
+        status_code = 404 if str(exc) in {"email_account_not_found", "email_cleanup_restore_not_available"} else 409 if str(exc) == "email_account_not_connected" else 503
+        raise HTTPException(status_code=status_code, detail=str(exc)) from None
+    except GmailClientError:
+        raise HTTPException(status_code=503, detail="Gmail could not restore this message") from None
+    finally:
+        await engine.aclose()
+
+
 @router.get("/entries")
 async def list_triage_entries(
     account_id: str | None = Query(default=None, max_length=64),
