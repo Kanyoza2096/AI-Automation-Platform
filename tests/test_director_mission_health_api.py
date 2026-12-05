@@ -32,6 +32,7 @@ class FakeMissionRuntime:
             status="completed",
             phase="completed",
             task_ids=("task-1",),
+            state_snapshot={"task_status": {"task-1": "verified"}},
         )
 
     async def assess_mission_health(self, **kwargs):
