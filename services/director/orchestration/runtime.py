@@ -6,6 +6,7 @@ KCPG commands, Action Kernel execution, publishing, or other external actions.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -1303,6 +1304,74 @@ class MissionOrchestrationRuntime:
             stale_after=timedelta(seconds=float(stale_after_seconds)),
         )
 
+    async def _replayed_task_execution(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        engine_id: str,
+        idempotency_prefix: str,
+    ) -> EngineContribution | None:
+        """Return the persisted result of an identical completed attempt.
+
+        A retried HTTP execution request must observe the original contribution
+        instead of a misleading approval error or a second adapter invocation.
+        Unresolved attempts still fall through to the existing fail-closed path.
+        """
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        started = await self.store.find_event(
+            mission_id=mission_id,
+            scope_type=current.scope_type,
+            workspace_id=workspace_id,
+            idempotency_key=f"{idempotency_prefix}:started",
+            event_type="task.started",
+            task_id=task_id,
+        )
+        if not started:
+            return None
+        start_payload = started.get("payload")
+        start_payload = start_payload if isinstance(start_payload, Mapping) else {}
+        if (
+            str(start_payload.get("attempt_id") or "") != idempotency_prefix
+            or str(start_payload.get("engine_id") or "") != engine_id
+            or str(started.get("task_id") or "") != task_id
+        ):
+            raise MissionRuntimeConflict("execution_attempt_identity_already_used")
+        completed = await self.store.find_event(
+            mission_id=mission_id,
+            scope_type=current.scope_type,
+            workspace_id=workspace_id,
+            idempotency_key=f"{idempotency_prefix}:completed",
+            event_type="task.completed",
+            task_id=task_id,
+        )
+        if not completed:
+            return None
+        if str(completed.get("actor_id") or "") != engine_id:
+            raise MissionRuntimeConflict("execution_attempt_identity_already_used")
+        contribution = self._replayed_agent_contribution(
+            completed,
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            capability=str(start_payload.get("capability") or ""),
+            scope_type=current.scope_type,
+        )
+        evidence_event = await self.store.find_event(
+            mission_id=mission_id,
+            scope_type=current.scope_type,
+            workspace_id=workspace_id,
+            idempotency_key=f"{idempotency_prefix}:evidence",
+            event_type="engine.evidence.submitted",
+            task_id=task_id,
+        )
+        refs = tuple(
+            dict(item)
+            for item in ((evidence_event or {}).get("evidence_refs") or [])
+            if isinstance(item, Mapping) and item.get("ref")
+        )
+        return replace(contribution, evidence=refs) if refs else contribution
+
     async def execute_approved_task(
         self,
         *,
@@ -1318,6 +1387,22 @@ class MissionOrchestrationRuntime:
         timeout_seconds: float | None = None,
         operator_id: str = "director",
     ) -> EngineContribution:
+        if (
+            not isinstance(idempotency_prefix, str)
+            or not idempotency_prefix.strip()
+            or idempotency_prefix != idempotency_prefix.strip()
+            or len(idempotency_prefix) > 150
+        ):
+            raise MissionTransitionRejected("execution_attempt_identity_invalid")
+        replayed = await self._replayed_task_execution(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            idempotency_prefix=idempotency_prefix,
+        )
+        if replayed is not None:
+            return replayed
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         task_row = await self.store.get_workspace_task(
             task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
@@ -1349,14 +1434,6 @@ class MissionOrchestrationRuntime:
             estimated_tokens=estimated_tokens,
             estimated_provider_calls=1,
         )
-
-        if (
-            not isinstance(idempotency_prefix, str)
-            or not idempotency_prefix.strip()
-            or idempotency_prefix != idempotency_prefix.strip()
-            or len(idempotency_prefix) > 150
-        ):
-            raise MissionTransitionRejected("execution_attempt_identity_invalid")
 
         # Refuse a previously used attempt identity before task state can be reconsidered.
         # This read is not the concurrency lock; the atomic event append + task sync below
