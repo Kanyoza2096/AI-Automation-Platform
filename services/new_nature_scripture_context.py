@@ -389,6 +389,27 @@ def validate_new_nature_scripture_alignment(
     }
 
 
+def _scripture_search_query_for_topic(topic: str) -> str:
+    """Remove scheduling filler so semantic lookup follows the Scripture theme."""
+    original = str(topic or "").strip()
+    query = re.sub(
+        r"\b(?:for|during)\s+(?:(?:the|this|next|new)\s+)?"
+        r"(?:week|day|morning|evening|month|season)\b",
+        " ",
+        original,
+        flags=re.IGNORECASE,
+    )
+    query = re.sub(
+        r"\b(?:this|next|new)\s+(?:week|day|morning|evening)\b",
+        " ",
+        query,
+        flags=re.IGNORECASE,
+    )
+    query = re.sub(r"\b(?:daily|weekly)\b", " ", query, flags=re.IGNORECASE)
+    query = re.sub(r"\s+", " ", query).strip(" -—,:;")
+    return query or original
+
+
 async def load_new_nature_scripture_context(
     knowledge_base: Any,
     *,
@@ -487,15 +508,18 @@ async def load_new_nature_scripture_context(
         # Only run broad semantic search when the topic has no explicit
         # Scripture reference. Explicit references use exact verse retrieval.
         try:
+            search_query = _scripture_search_query_for_topic(topic)
             results = await knowledge_base.search(
-                topic,
+                search_query,
                 top_k=40,
                 doc_type="bible_passage_text",
                 exclude_retrieval_excluded=True,
             )
         except TypeError:
             # Compatibility with small repository test doubles and older adapters.
-            results = await knowledge_base.search(topic, top_k=40)
+            results = await knowledge_base.search(
+                _scripture_search_query_for_topic(topic), top_k=40
+            )
         scores = {
             str(getattr(entry, "id", "")): score
             for entry, score in (results or [])
