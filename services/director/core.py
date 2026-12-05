@@ -2545,9 +2545,9 @@ class Director:
             subject_id=str(plan_id),
             audit=True,
         )
-        if not plan_approval.allowed:
+        if not plan_approval.get("allowed"):
             raise AdmissionDenied(
-                "strategic_plan_approval_required:" + plan_approval.reason
+                "strategic_plan_approval_required:" + str(plan_approval.get("reason"))
             )
         mission_approval = await self.check_admission_approval(
             scope="mission_admission",
@@ -2555,9 +2555,9 @@ class Director:
             subject_id=str(plan_id),
             audit=True,
         )
-        if not mission_approval.allowed:
+        if not mission_approval.get("allowed"):
             raise AdmissionDenied(
-                "mission_admission_approval_required:" + mission_approval.reason
+                "mission_admission_approval_required:" + str(mission_approval.get("reason"))
             )
 
         source_collaboration_run_id = plan.get("objective", {}).get("source_collaboration_run_id") if isinstance(plan.get("objective"), dict) else None
@@ -2762,8 +2762,8 @@ class Director:
             "approval_required": True,
             "governance_required": True,
             "admission": {
-                "strategic_plan_approval": plan_approval.to_dict(),
-                "mission_admission": mission_approval.to_dict(),
+                "strategic_plan_approval": plan_approval,
+                "mission_admission": mission_approval,
             },
             "durable_runtime": "v2" if runtime_v2_enabled else "legacy",
         }
