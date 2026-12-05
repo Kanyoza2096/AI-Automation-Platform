@@ -125,6 +125,17 @@ def test_mission_control_projection_consolidates_read_only_state(monkeypatch):
     assert payload["pending_questions"]["q-1"]["status"] == "pending"
     assert payload["budget"]["tokens_used"] == 100
     assert payload["health"]["classification"] == "HEALTHY"
+    assert payload["objective"]["status"] == "unavailable"
+    assert payload["objective"]["reason"] == "mission_plan_not_recorded"
+    assert payload["task_graph"]["node_count"] == 1
+    assert payload["task_graph"]["nodes"][0]["engine_id"] == "research"
+    assert payload["task_graph"]["nodes"][0]["progress"]["percent"] == 50.0
+    assert payload["consultations"]["engine_count"] == 1
+    assert payload["consultations"]["engines"][0]["engine_id"] == "research"
+    assert payload["recommendation"]["status"] == "unavailable"
+    assert payload["recovery_history"]["count"] == 0
+    assert payload["admission"]["recommendation_is_not_admission"] is True
+    assert payload["admission"]["execution_authority_granted"] is False
     assert payload["events"] == [{"event_id": "e1", "event_type": "agent.spawned"}]
     assert payload["read_only"] is True
     assert payload["automatic_retry_permitted"] is False
@@ -140,6 +151,49 @@ def test_mission_control_projection_consolidates_read_only_state(monkeypatch):
         and kwargs["stale_after_seconds"] == 300.0
         for name, kwargs in runtime.calls
     )
+
+
+def test_mission_control_projects_objective_and_consolidated_recommendation(monkeypatch):
+    from services.director.core import Director
+
+    async def fake_load_strategic_plan(self, plan_id):
+        return {
+            "plan_id": plan_id,
+            "summary": "Plan summary",
+            "revision_version": 2,
+            "objective": {
+                "description": "Mission objective",
+                "success_criteria": ["criterion"],
+                "constraints": ["constraint"],
+            },
+        }
+
+    monkeypatch.setattr(Director, "load_strategic_plan", fake_load_strategic_plan)
+    app, runtime = _build_app(monkeypatch)
+    runtime.snapshot.plan_id = "plan-1"
+    runtime.snapshot.state_snapshot["agents"]["agent-1"]["contribution"] = {
+        "recommendations": ["Recommend A."],
+        "recorded_at": "2026-12-05T10:00:00Z",
+        "confidence": 0.9,
+    }
+
+    response = TestClient(app).get(
+        "/missions/mission-1/control",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["plan_id"] == "plan-1"
+    assert payload["objective"]["status"] == "available"
+    assert payload["objective"]["description"] == "Mission objective"
+    assert payload["objective"]["success_criteria"] == ["criterion"]
+    assert payload["recommendation"]["status"] == "available"
+    assert payload["recommendation"]["count"] == 1
+    assert payload["recommendation"]["items"][0]["recommendation"] == "Recommend A."
+    assert payload["recommendation"]["advisory_only"] is True
+    assert payload["recommendation"]["execution_authority_granted"] is False
+    assert payload["admission"]["recommendation_is_not_admission"] is True
 
 
 def test_mission_control_degrades_health_without_failing(monkeypatch):

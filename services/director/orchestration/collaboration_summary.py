@@ -84,6 +84,7 @@ def _resolution_view(item: Mapping[str, Any]) -> dict[str, Any]:
 def summarize_collaboration(state: Mapping[str, Any] | None) -> dict[str, Any]:
     state = _mapping(state)
     pending_questions = _mapping(state.get("pending_questions"))
+    pending_handoffs = _mapping(state.get("pending_handoffs"))
     reconciled_questions = [
         item for item in (state.get("reconciled_questions") or [])
         if isinstance(item, Mapping)
@@ -139,6 +140,20 @@ def summarize_collaboration(state: Mapping[str, Any] | None) -> dict[str, Any]:
             "pending_ids": sorted(_text(key) for key in pending_questions if _text(key))[:10],
             "by_resolution": _bounded_counter(
                 [_text(item.get("resolution")) for item in reconciled_questions]
+            ),
+        },
+        "handoffs": {
+            "pending_count": len(pending_handoffs),
+            "pending": [
+                {
+                    "task_id": _text(task_id),
+                    "to_engine": _text(engine_id),
+                }
+                for task_id, engine_id in list(pending_handoffs.items())[:10]
+                if _text(task_id) and _text(engine_id)
+            ],
+            "by_target_engine": _bounded_counter(
+                [_text(engine_id) for engine_id in pending_handoffs.values()]
             ),
         },
         "challenges": {

@@ -1,0 +1,399 @@
+"""Read-only Phase 7 Mission Control projections.
+
+Every projection is derived from persisted mission state, plan metadata, or
+event history. These helpers never mutate state, dispatch work, invoke an
+engine, or grant execution authority.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from typing import Any, Mapping
+
+_MAX_TASKS = 50
+_MAX_ENGINES = 20
+_MAX_ITEMS = 20
+_MAX_TEXT = 500
+
+_RECOVERY_EVENT_TYPES = frozenset({
+    "engine.question.reconciled",
+    "mission.needs_reconciliation",
+    "task.failed",
+    "task.blocked",
+    "task.reconciliation.observed",
+    "task.recovery.reviewed",
+    "worker_wave.reconciliation.requested",
+})
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _bounded_text(value: Any, limit: int = _MAX_TEXT) -> str:
+    return _text(value)[:limit]
+
+
+def _number(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _progress_view(value: Any) -> dict[str, Any]:
+    progress = _mapping(value)
+    return {
+        "percent": max(0.0, min(100.0, _number(progress.get("percent")))),
+        "status": _text(progress.get("status")) or "unknown",
+        "updated_at": _text(progress.get("updated_at")) or None,
+    }
+
+
+def _engine_status(tasks: list[Mapping[str, Any]]) -> str:
+    statuses = {_text(task.get("status")) for task in tasks}
+    if statuses & {"executing", "running", "started"}:
+        return "executing"
+    if statuses & {"approval_required", "assigned", "approved", "queued"}:
+        return "waiting"
+    if tasks and statuses <= {"completed", "verified"}:
+        return "complete"
+    if statuses & {"failed", "blocked", "cancelled", "ineffective"}:
+        return "attention"
+    return "unknown"
+
+
+def summarize_objective(
+    plan: Any,
+    *,
+    plan_id: str | None = None,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Project the approved plan's objective without exposing provider input."""
+    plan = _mapping(plan)
+    if not plan:
+        return {
+            "status": "unavailable",
+            "plan_id": _text(plan_id) or None,
+            "reason": reason or "plan_not_available",
+            "advisory_only": True,
+            "execution_authority_granted": False,
+        }
+    objective = _mapping(plan.get("objective"))
+    return {
+        "status": "available",
+        "plan_id": _text(plan.get("plan_id")) or _text(plan_id) or None,
+        "summary": _bounded_text(plan.get("summary")),
+        "description": _bounded_text(objective.get("description")),
+        "success_criteria": [
+            _bounded_text(item, 300)
+            for item in (objective.get("success_criteria") or [])[:20]
+            if _text(item)
+        ],
+        "constraints": [
+            _bounded_text(item, 300)
+            for item in (objective.get("constraints") or [])[:20]
+            if _text(item)
+        ],
+        "revision_version": int(_number(plan.get("revision_version"))),
+        "advisory_only": True,
+        "execution_authority_granted": False,
+    }
+
+
+def summarize_consultations(state: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Project per-engine consultation progress and follow-up visibility."""
+    state = _mapping(state)
+    task_status = _mapping(state.get("task_status"))
+    assignments = _mapping(state.get("task_assignments"))
+    progress_by_task = _mapping(state.get("engine_progress"))
+    agents = _mapping(state.get("agents"))
+    task_results = _mapping(state.get("task_results"))
+    pending_questions = _mapping(state.get("pending_questions"))
+    pending_handoffs = _mapping(state.get("pending_handoffs"))
+    challenges = state.get("collaboration_challenges") or []
+    task_ids = [_text(value) for value in (state.get("task_ids") or []) if _text(value)]
+    if not task_ids:
+        task_ids = sorted(set(assignments) | set(progress_by_task))
+    task_ids = task_ids[:_MAX_TASKS]
+
+    task_engine: dict[str, str] = {}
+    for task_id, assignment in assignments.items():
+        engine_id = _text(_mapping(assignment).get("engine_id"))
+        if engine_id:
+            task_engine[_text(task_id)] = engine_id
+
+    agents_by_engine: Counter[str] = Counter()
+    contributions_by_engine: Counter[str] = Counter()
+    last_contribution: dict[str, str] = {}
+    for agent in agents.values():
+        agent = _mapping(agent)
+        engine_id = _text(agent.get("engine_id"))
+        if not engine_id:
+            continue
+        agents_by_engine[engine_id] += 1
+        contribution = _mapping(agent.get("contribution"))
+        if contribution:
+            contributions_by_engine[engine_id] += 1
+            recorded_at = _text(contribution.get("recorded_at"))
+            if recorded_at and recorded_at > last_contribution.get(engine_id, ""):
+                last_contribution[engine_id] = recorded_at
+
+    for result in task_results.values():
+        result = _mapping(result)
+        for contribution in result.get("agent_contributions") or []:
+            contribution = _mapping(contribution)
+            engine_id = _text(contribution.get("engine_id"))
+            if not engine_id:
+                continue
+            contributions_by_engine[engine_id] += 1
+            recorded_at = _text(contribution.get("recorded_at"))
+            if recorded_at and recorded_at > last_contribution.get(engine_id, ""):
+                last_contribution[engine_id] = recorded_at
+
+    questions_by_engine: Counter[str] = Counter()
+    for question in pending_questions.values():
+        engine_id = _text(_mapping(question).get("to_engine"))
+        if engine_id:
+            questions_by_engine[engine_id] += 1
+
+    challenges_by_engine: Counter[str] = Counter()
+    for challenge in challenges:
+        engine_id = _text(_mapping(challenge).get("challenger_engine"))
+        if engine_id:
+            challenges_by_engine[engine_id] += 1
+
+    handoffs_by_engine: Counter[str] = Counter()
+    for engine_id in pending_handoffs.values():
+        engine_id = _text(engine_id)
+        if engine_id:
+            handoffs_by_engine[engine_id] += 1
+
+    engine_ids = set(task_engine.values()) | set(agents_by_engine)
+    for key in progress_by_task:
+        key = _text(key)
+        if key and key not in task_ids and key not in task_engine:
+            engine_ids.add(key)
+
+    engines: list[dict[str, Any]] = []
+    for engine_id in sorted(engine_ids)[:_MAX_ENGINES]:
+        engine_tasks: list[dict[str, Any]] = []
+        for task_id in task_ids:
+            if task_engine.get(task_id) != engine_id:
+                continue
+            progress = _mapping(progress_by_task.get(task_id)) or _mapping(progress_by_task.get(engine_id))
+            engine_tasks.append({
+                "task_id": task_id,
+                "status": _text(task_status.get(task_id)) or "unknown",
+                "progress": _progress_view(progress),
+            })
+        engines.append({
+            "engine_id": engine_id,
+            "status": _engine_status(engine_tasks),
+            "task_count": len(engine_tasks),
+            "tasks": engine_tasks[:_MAX_ITEMS],
+            "agent_count": agents_by_engine.get(engine_id, 0),
+            "contribution_count": contributions_by_engine.get(engine_id, 0),
+            "pending_question_count": questions_by_engine.get(engine_id, 0),
+            "open_challenge_count": challenges_by_engine.get(engine_id, 0),
+            "pending_handoff_count": handoffs_by_engine.get(engine_id, 0),
+            "last_contribution_at": last_contribution.get(engine_id) or None,
+        })
+
+    return {
+        "engine_count": len(engines),
+        "engines": engines,
+        "pending_handoff_count": sum(handoffs_by_engine.values()),
+        "read_only": True,
+        "advisory_only": True,
+        "execution_authority_granted": False,
+    }
+
+
+def summarize_recommendation(state: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Consolidate existing advisory recommendations without creating one."""
+    state = _mapping(state)
+    items: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add(
+        *,
+        task_id: str,
+        agent_id: str,
+        engine_id: str,
+        value: Any,
+        recorded_at: str = "",
+        confidence: Any = None,
+    ) -> None:
+        text = _bounded_text(value)
+        if not text:
+            return
+        key = (task_id, agent_id, text)
+        if key in seen:
+            return
+        seen.add(key)
+        items.append({
+            "task_id": task_id or None,
+            "agent_id": agent_id or None,
+            "engine_id": engine_id or None,
+            "recommendation": text,
+            "recorded_at": recorded_at or None,
+            "confidence": confidence,
+        })
+
+    for agent_id, agent in _mapping(state.get("agents")).items():
+        agent = _mapping(agent)
+        contribution = _mapping(agent.get("contribution"))
+        for value in contribution.get("recommendations") or []:
+            add(
+                task_id=_text(agent.get("task_id")),
+                agent_id=_text(agent_id),
+                engine_id=_text(agent.get("engine_id")),
+                value=value,
+                recorded_at=_text(contribution.get("recorded_at")),
+                confidence=contribution.get("confidence"),
+            )
+
+    for task_id, result in _mapping(state.get("task_results")).items():
+        result = _mapping(result)
+        for contribution in result.get("agent_contributions") or []:
+            contribution = _mapping(contribution)
+            for value in contribution.get("recommendations") or []:
+                add(
+                    task_id=_text(task_id),
+                    agent_id=_text(contribution.get("agent_id")),
+                    engine_id=_text(contribution.get("engine_id")),
+                    value=value,
+                    recorded_at=_text(contribution.get("recorded_at")),
+                    confidence=contribution.get("confidence"),
+                )
+
+    return {
+        "status": "available" if items else "unavailable",
+        "count": len(items),
+        "items": items[:_MAX_ITEMS],
+        "source": "agent_contributions",
+        "advisory_only": True,
+        "execution_authority_granted": False,
+        "admission_required": True,
+        "transition": {
+            "recommendation_to_strategic_plan": "separate_governed_action",
+            "strategic_plan_to_mission_admission": "separate_governed_action",
+        },
+    }
+
+
+def summarize_recovery_history(events: Any) -> dict[str, Any]:
+    """Project recovery-related timeline events with retry authority removed."""
+    projected: list[dict[str, Any]] = []
+    for event in events or []:
+        event = _mapping(event)
+        event_type = _text(event.get("event_type"))
+        if event_type not in _RECOVERY_EVENT_TYPES:
+            continue
+        payload = _mapping(event.get("payload"))
+        reason_codes = payload.get("reason_codes") or []
+        projected.append({
+            "event_id": _text(event.get("event_id")) or _text(event.get("id")) or None,
+            "event_type": event_type,
+            "sequence_number": event.get("sequence_number"),
+            "task_id": _text(event.get("task_id")) or None,
+            "actor_type": _text(event.get("actor_type")) or None,
+            "actor_id": _text(event.get("actor_id")) or None,
+            "recipient_type": _text(event.get("recipient_type")) or None,
+            "recipient_id": _text(event.get("recipient_id")) or None,
+            "status": _text(event.get("status")) or None,
+            "phase": _text(event.get("phase")) or None,
+            "occurred_at": _text(event.get("created_at")) or _text(event.get("occurred_at")) or None,
+            "reason_codes": [
+                _bounded_text(item, 120) for item in reason_codes if _text(item)
+            ][:10],
+            "reason": _bounded_text(payload.get("reason"), 300) or None,
+            "classification": _text(payload.get("classification")) or None,
+            "attempt_id": _text(payload.get("attempt_id")) or None,
+            "automatic_retry_permitted": False,
+        })
+
+    return {
+        "count": len(projected),
+        "events": projected[-_MAX_ITEMS:],
+        "read_only": True,
+        "automatic_retry_permitted": False,
+        "execution_authority_granted": False,
+    }
+
+
+def summarize_task_graph(snapshot: Any, graph: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Combine mission state with the optional canonical task graph."""
+    state = _mapping(getattr(snapshot, "state_snapshot", None))
+    graph = _mapping(graph)
+    graph_nodes = {
+        _text(node.get("task_id")): _mapping(node)
+        for node in (graph.get("nodes") or [])
+        if isinstance(node, Mapping) and _text(node.get("task_id"))
+    }
+    task_status = _mapping(state.get("task_status"))
+    assignments = _mapping(state.get("task_assignments"))
+    progress = _mapping(state.get("engine_progress"))
+    agents = _mapping(state.get("agents"))
+    task_results = _mapping(state.get("task_results"))
+    task_ids = [
+        _text(value) for value in (state.get("task_ids") or getattr(snapshot, "task_ids", ()))
+        if _text(value)
+    ]
+    if not task_ids:
+        task_ids = sorted(graph_nodes)
+    task_ids = task_ids[:_MAX_TASKS]
+
+    nodes: list[dict[str, Any]] = []
+    for task_id in task_ids:
+        node = graph_nodes.get(task_id, {})
+        assignment = _mapping(assignments.get(task_id))
+        result = _mapping(task_results.get(task_id))
+        nodes.append({
+            "task_id": task_id,
+            "status": _text(task_status.get(task_id)) or _text(node.get("status")) or "unknown",
+            "description": _bounded_text(node.get("description"), 300) or None,
+            "capability": _text(assignment.get("capability")) or _text(node.get("capability")) or None,
+            "engine_id": _text(assignment.get("engine_id")) or None,
+            "progress": _progress_view(progress.get(task_id)),
+            "agent_count": sum(
+                1 for agent in agents.values()
+                if _text(_mapping(agent).get("task_id")) == task_id
+            ),
+            "contribution_count": len(result.get("agent_contributions") or []),
+            "success_criteria": [
+                _bounded_text(item, 300)
+                for item in (node.get("success_criteria") or [])[:20]
+                if _text(item)
+            ],
+        })
+
+    edges: list[dict[str, Any]] = []
+    for edge in graph.get("edges") or []:
+        edge = _mapping(edge)
+        prerequisite = _text(edge.get("prerequisite"))
+        dependent = _text(edge.get("dependent"))
+        if prerequisite and dependent:
+            edges.append({
+                "prerequisite": prerequisite,
+                "dependent": dependent,
+                "resolved": bool(edge.get("resolved")),
+            })
+
+    return {
+        "node_count": len(nodes),
+        "edge_count": len(edges),
+        "nodes": nodes,
+        "edges": edges[:_MAX_TASKS],
+        "dependencies_available": bool(graph),
+        "source": _text(graph.get("storage_scope")) or "mission_state",
+        "truncated": bool(graph.get("truncated")),
+        "read_only": True,
+        "execution_authority_granted": False,
+    }
