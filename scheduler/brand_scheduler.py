@@ -1234,12 +1234,27 @@ class BrandScheduler:
                         self._job_service, "find_by_id", str(manual_job_id)
                     )
                     if not manual_job:
-                        # Absence from the live table is not proof of success or
-                        # terminal failure. Retain the DLQ evidence with bounded
-                        # backoff instead of silently deleting it.
-                        self._dead_letter_queue.reschedule(
-                            entry, "manual automation job is not present in the live job table"
+                        # A bounded sweep may have moved the terminal job out
+                        # of the live table. Consult its immutable archive before
+                        # deciding whether this DLQ item is still recoverable.
+                        archive_lookup = getattr(
+                            self._job_service, "find_archived_by_job_id", None
                         )
+                        archived = (
+                            _job_call(
+                                self._job_service,
+                                "find_archived_by_job_id",
+                                str(manual_job_id),
+                            )
+                            if callable(archive_lookup) else None
+                        )
+                        if archived:
+                            self._dead_letter_queue.ack(entry)
+                        else:
+                            self._dead_letter_queue.reschedule(
+                                entry,
+                                "manual automation job is absent from both the live table and recovery archive",
+                            )
                         continue
                     if (
                         str(getattr(manual_job, "brand_id", "")) != str(self.brand.id)
