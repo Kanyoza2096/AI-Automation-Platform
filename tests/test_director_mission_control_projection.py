@@ -17,9 +17,8 @@ def test_summarize_consultations_projects_engine_progress_and_followups():
             "task-1": {"engine_id": "research", "capability": "web"},
             "task-2": {"engine_id": "writer", "capability": "copy"},
         },
-        "engine_progress": {
-            "task-1": {"percent": 55, "status": "running", "updated_at": "2026-12-05T10:00:00Z"}
-        },
+        # MissionRuntimeSnapshot persists task progress as a numeric percentage.
+        "engine_progress": {"task-1": 55},
         "agents": {
             "agent-1": {
                 "task_id": "task-1",
@@ -55,6 +54,7 @@ def test_summarize_consultations_projects_engine_progress_and_followups():
     assert by_engine["research"]["status"] == "executing"
     assert by_engine["research"]["task_count"] == 1
     assert by_engine["research"]["tasks"][0]["progress"]["percent"] == 55.0
+    assert by_engine["research"]["tasks"][0]["progress"]["status"] == "executing"
     assert by_engine["research"]["pending_question_count"] == 1
     assert by_engine["research"]["pending_handoff_count"] == 0
     assert by_engine["writer"]["status"] == "complete"
@@ -142,7 +142,7 @@ def test_summarize_task_graph_merges_state_and_canonical_dependencies():
                 "task-1": {"engine_id": "research", "capability": "web"},
                 "task-2": {"engine_id": "writer", "capability": "copy"},
             },
-            "engine_progress": {"task-1": {"percent": 40}},
+            "engine_progress": {"task-1": 40},
             "agents": {"agent-1": {"task_id": "task-1"}},
             "task_results": {"task-1": {"agent_contributions": [{"agent_id": "agent-1"}]}},
         },
@@ -166,6 +166,7 @@ def test_summarize_task_graph_merges_state_and_canonical_dependencies():
     node = {item["task_id"]: item for item in summary["nodes"]}["task-1"]
     assert node["engine_id"] == "research"
     assert node["progress"]["percent"] == 40.0
+    assert node["progress"]["status"] == "executing"
     assert node["agent_count"] == 1
     assert node["contribution_count"] == 1
 
