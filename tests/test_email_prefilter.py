@@ -59,3 +59,13 @@ def test_rules_only_classify_and_do_not_authorize_mailbox_actions():
     )
     assert result.category == "FYI"
     assert not hasattr(result, "action")
+
+
+def test_automated_sender_with_security_signal_is_escalated():
+    result = prefilter_email(
+        sender="notifications@example.org",
+        subject="Security alert: new sign-in",
+        body="Review this account activity",
+    )
+    assert result.category is None
+    assert result.reason == "consequential_subject_requires_llm"
