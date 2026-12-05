@@ -883,6 +883,12 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
     assert verification_event["actor_id"] == "operator-runtime-test"
     assert verification_event["payload"]["verification_provenance"] == "operator_attested"
     assert verification_event["payload"]["verification_attested_by"] == "operator-runtime-test"
+    verified_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    assert verified_result["verification_provenance"] == "operator_attested"
+    assert verified_result["verification_ref"] == "director-verification-1"
+    assert verified_result["verification_attested_by"] == "operator-runtime-test"
+    assert verified_result["summary"] == result.summary
+    assert verified_result["evidence_refs"] == task_evidence
     assert [status for _, status in task_state_changes] == ["approved", "executing", "completed", "verified"]
 
     saved_events = copy.deepcopy(store.events)

@@ -104,6 +104,11 @@ def test_mission_requires_operator_approval_and_verification_before_completion()
         },
     ))
     assert current.state_snapshot["task_status"]["task-a"] == "verified"
+    verified_result = current.state_snapshot["task_results"]["task-a"]
+    assert verified_result["verification_provenance"] == "operator_attested"
+    assert verified_result["verification_ref"] == "verification-1"
+    assert verified_result["verification_attested_by"] == "operator-1"
+    assert verified_result["summary"] == "Research completed"
 
     current = _advance(machine, current, _command("mission.completed"))
     assert current.status == "completed"
