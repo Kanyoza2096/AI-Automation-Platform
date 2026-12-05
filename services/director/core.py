@@ -3111,7 +3111,8 @@ class Director:
 
         selected: List[dict] = []
         for row in rows:
-            payload = row.get("payload", row) if isinstance(row, dict) else None
+            row = row if isinstance(row, dict) else {}
+            payload = row.get("payload", row)
             if isinstance(payload, str):
                 try:
                     payload = json.loads(payload)
@@ -3119,9 +3120,21 @@ class Director:
                     continue
             if not isinstance(payload, dict) or not payload.get("id"):
                 continue
-            if payload.get("scope_type") != "workspace":
+            # Ownership is authoritative in the canonical row metadata. Older
+            # payloads may predate the explicit scope fields, so carry the row
+            # scope into the projection exactly as startup restore does; a
+            # payload that contradicts the row still fails closed.
+            row_scope = str(row.get("scope_type") or "").strip() or None
+            row_workspace = str(row.get("workspace_id") or "").strip() or None
+            payload_scope = str(payload.get("scope_type") or "").strip() or None
+            payload_workspace = str(payload.get("workspace_id") or "").strip() or None
+            if row_scope and payload_scope and row_scope != payload_scope:
                 continue
-            if str(payload.get("workspace_id") or "").strip() != scoped_workspace_id:
+            if row_workspace and payload_workspace and row_workspace != payload_workspace:
+                continue
+            if (payload_scope or row_scope) != "workspace":
+                continue
+            if (payload_workspace or row_workspace) != scoped_workspace_id:
                 continue
             if mission_id is not None and payload.get("mission_id") != mission_id:
                 continue
