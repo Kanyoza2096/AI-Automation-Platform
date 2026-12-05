@@ -477,6 +477,7 @@ def test_bible_knowledge_context_aggregates_complete_range_from_exact_verse_look
     brand = SimpleNamespace(
         id="brand-new-nature-test",
         name="New Nature in Christ Community",
+        slug="new-nature-in-christ-community",
         workspace_id="workspace-new-nature",
         style_category="bible_teaching",
     )
@@ -600,6 +601,7 @@ def test_bible_knowledge_context_uses_promoted_passage_and_keeps_spurgeon_unveri
     brand = SimpleNamespace(
         id="brand-new-nature-test",
         name="New Nature in Christ Community",
+        slug="new-nature-in-christ-community",
         workspace_id="workspace-new-nature",
         style_category="bible_teaching",
     )
@@ -658,6 +660,7 @@ def test_bible_knowledge_context_with_only_spurgeon_entries_does_not_unlock_expo
     brand = SimpleNamespace(
         id="brand-new-nature-test",
         name="New Nature in Christ Community",
+        slug="new-nature-in-christ-community",
         workspace_id="workspace-new-nature",
         style_category="bible_teaching",
     )
