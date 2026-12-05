@@ -1879,7 +1879,7 @@ def create_app(director: Director):
                 "task_status": task_status,
                 "verification_recorded": True,
                 "verification_provenance": "operator_attested",
-                "verification_actor_id": actor_id,
+                "verification_actor_id": task_result.get("verification_attested_by"),
                 "verification_reference_independently_validated": False,
                 "execution_authority_changed": False,
                 "adapter_invoked": False,

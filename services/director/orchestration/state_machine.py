@@ -517,6 +517,7 @@ class MissionStateMachine:
                 "side_effect_class": "advisory_only",
                 "verification_provenance": "operator_attested_advisory",
                 "verification_ref": verification_ref[:500],
+                "verification_attested_by": actor_id,
                 "agent_contributions": list(existing_result.get("agent_contributions") or []),
             }
             event_task_id = task_id

@@ -148,7 +148,7 @@ def _build_app(monkeypatch, runtime):
     async def canonical_context(request, call_next):
         request.state.request_context = SimpleNamespace(
             workspace_id=runtime.store.workspace_id,
-            principal_id="operator-1",
+            principal_id=request.headers.get("x-test-operator", "operator-1"),
             role="owner",
             species_privileges=False,
         )
@@ -187,3 +187,25 @@ async def test_promote_advisory_task_endpoint(monkeypatch):
     assert payload["execution_authority_changed"] is False
     assert payload["adapter_invoked"] is False
     assert payload["task_result"]["summary"] == "Advisory research summary."
+    assert payload["verification_actor_id"] == "operator-1"
+    assert payload["task_result"]["verification_attested_by"] == "operator-1"
+
+    retry = TestClient(app).post(
+        f"/missions/{store.mission_id}/orchestration/tasks/{store.task_id}/promote-advisory",
+        headers={
+            "Authorization": "Bearer valid-user-session",
+            "X-Test-Operator": "operator-2",
+        },
+        json={
+            "verification_ref": "different-retry-reference",
+            "agent_id": "swarm-researcher-1",
+            "idempotency_key": "advisory-promote-retry-2",
+            "correlation_id": "advisory-corr-1",
+        },
+    )
+
+    assert retry.status_code == 200, retry.text
+    retry_payload = retry.json()
+    assert retry_payload["verification_actor_id"] == "operator-1"
+    assert retry_payload["task_result"]["verification_attested_by"] == "operator-1"
+    assert retry_payload["task_result"]["verification_ref"] == "advisory-verification-1"
