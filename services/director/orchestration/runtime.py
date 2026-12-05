@@ -1925,8 +1925,9 @@ class MissionOrchestrationRuntime:
         correlation_id: str,
         idempotency_key: str,
         answer: str = "",
+        timeout_at: str = "",
     ) -> MissionRuntimeSnapshot:
-        if resolution not in {"answered", "abandoned"}:
+        if resolution not in {"answered", "abandoned", "timed_out"}:
             raise MissionTransitionRejected("question_reconciliation_resolution_invalid")
         if not str(operator_id or "").strip() or len(str(operator_id)) > 128:
             raise MissionTransitionRejected("question_reconciliation_requires_operator")
@@ -1934,10 +1935,22 @@ class MissionOrchestrationRuntime:
         if not reason:
             raise MissionTransitionRejected("question_reconciliation_reason_required")
         answer = str(answer or "").strip()
+        timeout_at = str(timeout_at or "").strip()
         if resolution == "answered" and not answer:
             raise MissionTransitionRejected("question_reconciliation_answer_required")
-        if resolution == "abandoned":
+        if resolution in {"abandoned", "timed_out"}:
             answer = ""
+        if resolution == "timed_out":
+            if not timeout_at:
+                raise MissionTransitionRejected("question_reconciliation_timeout_required")
+            try:
+                parsed_timeout = datetime.fromisoformat(timeout_at.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise MissionTransitionRejected("question_reconciliation_timeout_invalid") from exc
+            if parsed_timeout.tzinfo is None:
+                raise MissionTransitionRejected("question_reconciliation_timeout_invalid")
+        else:
+            timeout_at = ""
 
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         pending = (current.state_snapshot.get("pending_questions") or {}).get(question_message_id)
@@ -1978,6 +1991,7 @@ class MissionOrchestrationRuntime:
                 or str(prior_payload.get("resolution") or "") != resolution
                 or str(prior_payload.get("answer") or "") != answer[:4000]
                 or str(prior_payload.get("reason") or "") != reason[:1000]
+                or str(prior_payload.get("timeout_at") or "") != timeout_at[:64]
             ):
                 raise MissionRuntimeConflict("engine_question_reconciliation_conflict")
             if pending:
@@ -2000,6 +2014,7 @@ class MissionOrchestrationRuntime:
                 "resolution": resolution,
                 "answer": answer[:4000],
                 "reason": reason[:1000],
+                "timeout_at": timeout_at[:64] or None,
             },
         )
 

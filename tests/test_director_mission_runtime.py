@@ -602,6 +602,54 @@ async def test_engine_question_reconciliation_can_abandon_without_answer():
 
 
 @pytest.mark.asyncio
+async def test_engine_question_reconciliation_can_time_out_without_dispatch():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "This adapter must not be called.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    updated = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="timed_out",
+        operator_id="operator-1",
+        reason="Question exceeded its response window.",
+        timeout_at="2026-11-19T12:05:00+00:00",
+        idempotency_key="timeout-question-1",
+        correlation_id="corr-timeout-test",
+    )
+
+    assert "question-1" not in updated.state_snapshot["pending_questions"]
+    assert len(reviewer.calls) == 0
+    event = next(
+        event for event in store.events
+        if event["event_type"] == "engine.question.reconciled"
+    )
+    assert event["payload"]["resolution"] == "timed_out"
+    assert event["payload"]["timeout_at"] == "2026-11-19T12:05:00+00:00"
+    assert event["payload"]["answer"] == ""
+    reconciled = updated.state_snapshot["reconciled_questions"][-1]
+    assert reconciled["resolution"] == "timed_out"
+    assert reconciled["automatic_retry_permitted"] is False
+
+    with pytest.raises(
+        MissionTransitionRejected, match="question_reconciliation_timeout_required"
+    ):
+        await runtime.reconcile_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            resolution="timed_out",
+            operator_id="operator-1",
+            reason="No timeout provided.",
+            idempotency_key="timeout-question-1-missing",
+            correlation_id="corr-timeout-test",
+        )
+
+
+@pytest.mark.asyncio
 async def test_meta_engine_adapter_uses_fresh_read_only_snapshot_and_marks_stale_data_partial():
     class FakeMetaEngine:
         def __init__(self, timestamp):

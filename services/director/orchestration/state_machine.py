@@ -802,14 +802,17 @@ class MissionStateMachine:
             if command.task_id is not None and command.task_id != question.get("task_id"):
                 raise MissionTransitionRejected("question_reconciliation_task_mismatch")
             resolution = self._require_text(payload, "resolution")
-            if resolution not in {"answered", "abandoned"}:
+            if resolution not in {"answered", "abandoned", "timed_out"}:
                 raise MissionTransitionRejected("question_reconciliation_resolution_invalid")
             reason = self._require_text(payload, "reason")
             answer = str(payload.get("answer") or "").strip()
+            timeout_at = str(payload.get("timeout_at") or "").strip()
             if resolution == "answered" and not answer:
                 raise MissionTransitionRejected("question_reconciliation_answer_required")
-            if resolution == "abandoned":
+            if resolution in {"abandoned", "timed_out"}:
                 answer = ""
+            if resolution == "timed_out" and not timeout_at:
+                raise MissionTransitionRejected("question_reconciliation_timeout_required")
             state["pending_questions"].pop(question_message_id, None)
             reconciled = state["reconciled_questions"]
             reconciled.append({
@@ -821,6 +824,8 @@ class MissionStateMachine:
                 "resolution": resolution,
                 "answer": answer[:4000],
                 "reason": reason[:1000],
+                "timeout_at": timeout_at[:64] or None,
+                "automatic_retry_permitted": False,
                 "operator_id": str(command.actor_id)[:128],
             })
             del reconciled[:-20]
