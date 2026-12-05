@@ -82,7 +82,7 @@ def test_cost_projection_returns_estimate(monkeypatch):
 def test_cost_projection_accepts_model_and_ceiling(monkeypatch):
     app, runtime = _build_app(monkeypatch)
     response = TestClient(app).get(
-        "/missions/mission-1/orchestration/cost?model=gpt-4o&max_cost_usd=0.01",
+        "/missions/mission-1/orchestration/cost?model=gpt-4o&max_cost_usd=0.01&estimated_cost_usd=0.02",
         headers={"Authorization": "Bearer valid-user-session"},
     )
 
@@ -91,6 +91,8 @@ def test_cost_projection_accepts_model_and_ceiling(monkeypatch):
     assert payload["model"] == "gpt-4o"
     assert payload["budget"]["exhausted"] is True
     assert payload["budget"]["exhaustion_reason"] == "mission_cost_ceiling_reached"
+    assert payload["dispatch"]["dispatch_permitted"] is False
+    assert "mission_cost_budget_would_be_exceeded" in payload["dispatch"]["reason_codes"]
 
 
 def test_cost_projection_exposes_dispatch_assessment(monkeypatch):
