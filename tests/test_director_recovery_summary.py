@@ -60,7 +60,7 @@ def test_recovery_summary_classifies_failures_and_exposes_synthesis_limits():
     assert partial["readiness_blocked"] is False
     assert partial["verified_task_ids"] == ["t1"]
     assert partial["failed_task_ids"] == ["t2"]
-    assert partial["blocked_task_ids"] == ["t3"]
+    assert partial["blocked_task_ids"] == ["t3", "t4"]
     assert partial["unverified_task_ids"] == []
     assert partial["completeness_ratio"] == 0.25
     assert partial["confidence_limit"] == 0.25
