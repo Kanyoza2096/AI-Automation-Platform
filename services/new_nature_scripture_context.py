@@ -346,17 +346,70 @@ async def load_new_nature_scripture_context(
     passage_reference = requested_reference or ""
 
     if requested_reference:
-        references = scripture_verse_references(requested_reference)
-        candidates = await find_entries([requested_reference, *references])
-        selected = collect_lightweight_web_scripture_verse_range(
-            candidates,
-            requested_reference=requested_reference,
-            workspace_id=workspace_id,
-            brand_id=brand_id,
-        )
+        reference_parts = _scripture_reference_components(requested_reference)
+        if reference_parts is None:
+            raise ValueError(
+                f"Unable to parse Scripture topic reference: {requested_reference}"
+            )
+        _book_key, reference_chapter, start_verse, end_verse, reference_book = reference_parts
+
+        if start_verse == end_verse:
+            # A single-verse topic is not enough context for detailed teaching.
+            # Try a centred five-verse window, then a three-verse window, with
+            # shifted variants to accommodate chapter boundaries and omissions.
+            candidate_windows: list[tuple[int, int]] = []
+            for width, starts in (
+                (
+                    5,
+                    (
+                        max(1, start_verse - 2),
+                        max(1, start_verse - 4),
+                        start_verse,
+                    ),
+                ),
+                (
+                    3,
+                    (
+                        max(1, start_verse - 1),
+                        max(1, start_verse - 2),
+                        start_verse,
+                    ),
+                ),
+            ):
+                for window_start in starts:
+                    window = (window_start, window_start + width - 1)
+                    if window not in candidate_windows:
+                        candidate_windows.append(window)
+
+            for window_start, window_end in candidate_windows:
+                context_reference = (
+                    f"{reference_book} {reference_chapter}:"
+                    f"{window_start}-{window_end}"
+                )
+                references = scripture_verse_references(context_reference)
+                candidates = await find_entries(references)
+                selected = collect_lightweight_web_scripture_verse_range(
+                    candidates,
+                    requested_reference=context_reference,
+                    workspace_id=workspace_id,
+                    brand_id=brand_id,
+                )
+                if selected:
+                    passage_reference = context_reference
+                    break
+        else:
+            references = scripture_verse_references(requested_reference)
+            candidates = await find_entries([requested_reference, *references])
+            selected = collect_lightweight_web_scripture_verse_range(
+                candidates,
+                requested_reference=requested_reference,
+                workspace_id=workspace_id,
+                brand_id=brand_id,
+            )
+
         if not selected:
             raise ValueError(
-                f"No complete lightweight WEB passage was found for {requested_reference}"
+                f"No complete lightweight WEB context passage was found for {requested_reference}"
             )
     else:
         eligible_seeds = []
