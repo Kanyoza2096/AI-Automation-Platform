@@ -8,7 +8,6 @@ import psycopg
 import pytest
 
 
-@pytest.mark.integration
 def test_personal_gmail_cleanup_migration_is_private_and_leases_are_exclusive():
     dsn = os.getenv("KDO_EMAIL_CLEANUP_TEST_POSTGRES_DSN")
     if not dsn:
