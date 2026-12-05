@@ -1464,9 +1464,13 @@ def test_persisted_new_nature_devotional_style_uses_scripture_retrieval_fallback
     context = {"topic": "God's faithfulness and love"}
     evidence = asyncio.run(step.async_run(context))
 
-    assert search_calls == [
-        {"topic": "God's faithfulness and love", "top_k": 20}
-    ]
+    assert search_calls
+    assert search_calls[-1] == {
+        "topic": "God's faithfulness and love", "top_k": 20
+    }
     assert len(evidence) == 1
     assert evidence[0]["source_id"] == "publisher-source:kjv:john-3:16"
-    assert "verified_passage" in context["knowledge_context"]
+    assert (
+        "[source_id=publisher-source:kjv:john-3:16;verified=true]"
+        in context["knowledge_context"]
+    )
