@@ -1820,6 +1820,7 @@ def test_recovery_assessment_requires_explicit_no_side_effects_evidence():
         stale_after=timedelta(minutes=5),
     )
     assert result.classification == "failed_reconsiderable"
+    assert result.failure_category is None
 
     events[1]["payload"] = {"reason": "timeout"}
     result = assess_execution_recovery(
@@ -1831,6 +1832,29 @@ def test_recovery_assessment_requires_explicit_no_side_effects_evidence():
         stale_after=timedelta(minutes=5),
     )
     assert result.classification == "outcome_unknown"
+
+
+def test_recovery_assessment_classifies_failed_task_error():
+    events = [
+        _recovery_event("task.started", "attempt-1:started"),
+        _recovery_event(
+            "task.failed", "attempt-1:failed",
+            payload={"reason": "timeout"},
+            actor_type="system", actor_id="director_recovery_reconciler",
+        ),
+    ]
+    result = assess_execution_recovery(
+        task=_recovery_task("failed"),
+        events=events,
+        assigned_engine_id="content_intelligence",
+        assigned_capability="research.analyze",
+        mission_id="mission-recovery",
+        workspace_id="workspace-recovery",
+        now=datetime(2026, 11, 19, 12, tzinfo=timezone.utc),
+        stale_after=timedelta(minutes=5),
+    )
+    assert result.classification == "outcome_unknown"
+    assert result.failure_category == "NETWORK_TIMEOUT"
 
 
 def test_recovery_assessment_fails_closed_on_scope_mismatch_or_missing_start():

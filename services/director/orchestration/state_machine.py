@@ -93,9 +93,16 @@ class MissionStateMachine:
     @staticmethod
     def initial_state(task_ids: Sequence[str], *, max_tokens: int | None = None,
                       max_provider_calls: int | None = None,
+                      max_cost_usd: float | None = None,
                       max_reasoning_rounds: int = 3) -> dict[str, Any]:
         if not 1 <= int(max_reasoning_rounds) <= 10:
             raise ValueError("max_reasoning_rounds_out_of_range")
+        if max_cost_usd is not None and (
+            isinstance(max_cost_usd, bool)
+            or not isinstance(max_cost_usd, (int, float))
+            or max_cost_usd < 0
+        ):
+            raise ValueError("max_cost_usd_must_be_non_negative_number")
         return {
             "task_ids": list(task_ids),
             "task_status": {str(task_id): "approval_required" for task_id in task_ids},
@@ -117,6 +124,8 @@ class MissionStateMachine:
                 "provider_calls": 0,
                 "max_tokens": max_tokens,
                 "max_provider_calls": max_provider_calls,
+                "cost_usd": 0.0,
+                "max_cost_usd": max_cost_usd,
                 "exhausted": False,
             },
         }
@@ -153,10 +162,17 @@ class MissionStateMachine:
         *,
         estimated_tokens: int = 0,
         estimated_provider_calls: int = 1,
+        estimated_cost_usd: float = 0.0,
     ) -> None:
         """Preflight a provider call before dispatch; daily workspace limits still apply."""
         if isinstance(estimated_tokens, bool) or isinstance(estimated_provider_calls, bool) or estimated_tokens < 0 or estimated_provider_calls < 0:
             raise MissionTransitionRejected("provider_estimate_must_be_nonnegative")
+        if (
+            isinstance(estimated_cost_usd, bool)
+            or not isinstance(estimated_cost_usd, (int, float))
+            or estimated_cost_usd < 0
+        ):
+            raise MissionTransitionRejected("provider_cost_estimate_must_be_nonnegative")
         budget = dict((current.state_snapshot or {}).get("budget") or {})
         if budget.get("exhausted"):
             raise MissionTransitionRejected("mission_budget_exhausted")
@@ -164,10 +180,16 @@ class MissionStateMachine:
             raise MissionTransitionRejected("mission_not_accepting_provider_calls")
         max_tokens = budget.get("max_tokens")
         max_calls = budget.get("max_provider_calls")
+        max_cost_usd = budget.get("max_cost_usd")
         if max_tokens is not None and int(budget.get("tokens_used", 0)) + estimated_tokens > int(max_tokens):
             raise MissionTransitionRejected("mission_token_budget_would_be_exceeded")
         if max_calls is not None and int(budget.get("provider_calls", 0)) + estimated_provider_calls > int(max_calls):
             raise MissionTransitionRejected("mission_provider_call_budget_would_be_exceeded")
+        if max_cost_usd is not None and (
+            float(budget.get("cost_usd", 0.0)) + float(estimated_cost_usd)
+            > float(max_cost_usd)
+        ):
+            raise MissionTransitionRejected("mission_cost_budget_would_be_exceeded")
 
     def prepare(
         self, current: MissionRuntimeSnapshot, command: MissionEventCommand
@@ -208,6 +230,8 @@ class MissionStateMachine:
         budget.setdefault("provider_calls", 0)
         budget.setdefault("max_tokens", None)
         budget.setdefault("max_provider_calls", None)
+        budget.setdefault("cost_usd", 0.0)
+        budget.setdefault("max_cost_usd", None)
         budget.setdefault("exhausted", False)
 
         task_ids = set(str(value) for value in current.task_ids)
@@ -673,6 +697,18 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("mission_token_budget_would_be_exceeded")
             if int(budget.get("provider_calls", 0)) + provider_calls > int(budget.get("max_provider_calls") or 10**12):
                 raise MissionTransitionRejected("mission_provider_call_budget_would_be_exceeded")
+            cost_usd = payload.get("cost_usd", 0.0)
+            if (
+                isinstance(cost_usd, bool)
+                or not isinstance(cost_usd, (int, float))
+                or cost_usd < 0
+            ):
+                raise MissionTransitionRejected("provider_cost_invalid")
+            if budget.get("max_cost_usd") is not None and (
+                float(budget.get("cost_usd", 0.0)) + float(cost_usd)
+                > float(budget["max_cost_usd"])
+            ):
+                raise MissionTransitionRejected("mission_cost_budget_would_be_exceeded")
             def _agent_texts(key: str, count: int, width: int) -> list[str]:
                 values = payload.get(key) or []
                 if not isinstance(values, list):
@@ -920,19 +956,36 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("provider_usage_requires_system_actor")
             usage = payload.get("usage_tokens", 0)
             calls = payload.get("provider_calls", 1)
+            cost_usd = payload.get("cost_usd", 0.0)
             if isinstance(usage, bool) or not isinstance(usage, int) or usage < 0 or isinstance(calls, bool) or not isinstance(calls, int) or calls < 0:
                 raise MissionTransitionRejected("provider_usage_invalid")
+            if (
+                isinstance(cost_usd, bool)
+                or not isinstance(cost_usd, (int, float))
+                or cost_usd < 0
+            ):
+                raise MissionTransitionRejected("provider_cost_invalid")
             budget["tokens_used"] = int(budget["tokens_used"]) + usage
             budget["provider_calls"] = int(budget["provider_calls"]) + calls
+            budget["cost_usd"] = float(budget.get("cost_usd", 0.0)) + float(cost_usd)
             max_tokens = budget.get("max_tokens")
             max_calls = budget.get("max_provider_calls")
-            exhausted = (
+            max_cost_usd = budget.get("max_cost_usd")
+            token_or_call_exhausted = (
                 (max_tokens is not None and budget["tokens_used"] >= int(max_tokens))
                 or (max_calls is not None and budget["provider_calls"] >= int(max_calls))
             )
-            if exhausted:
+            cost_exhausted = (
+                max_cost_usd is not None
+                and float(budget["cost_usd"]) >= float(max_cost_usd)
+            )
+            if token_or_call_exhausted or cost_exhausted:
                 budget["exhausted"] = True
-                budget["exhaustion_reason"] = "mission_resource_ceiling_reached"
+                budget["exhaustion_reason"] = (
+                    "mission_cost_ceiling_reached"
+                    if cost_exhausted and not token_or_call_exhausted
+                    else "mission_resource_ceiling_reached"
+                )
                 next_status, next_phase = "awaiting_review", "review"
 
         elif event_type == "mission.awaiting_review":
@@ -1017,21 +1070,39 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("provider_usage_contract_incomplete")
             usage = payload["usage_tokens"]
             calls = payload["provider_calls"]
+            cost_usd = payload.get("cost_usd", 0.0)
             if (
                 isinstance(usage, bool) or not isinstance(usage, int) or usage < 0
                 or isinstance(calls, bool) or not isinstance(calls, int) or not 1 <= calls <= 12
             ):
                 raise MissionTransitionRejected("provider_usage_invalid")
+            if (
+                isinstance(cost_usd, bool)
+                or not isinstance(cost_usd, (int, float))
+                or cost_usd < 0
+            ):
+                raise MissionTransitionRejected("provider_cost_invalid")
             budget["tokens_used"] = int(budget["tokens_used"]) + usage
             budget["provider_calls"] = int(budget["provider_calls"]) + calls
+            budget["cost_usd"] = float(budget.get("cost_usd", 0.0)) + float(cost_usd)
             max_tokens = budget.get("max_tokens")
             max_calls = budget.get("max_provider_calls")
-            if (
+            max_cost_usd = budget.get("max_cost_usd")
+            token_or_call_exhausted = (
                 (max_tokens is not None and budget["tokens_used"] >= int(max_tokens))
                 or (max_calls is not None and budget["provider_calls"] >= int(max_calls))
-            ):
+            )
+            cost_exhausted = (
+                max_cost_usd is not None
+                and float(budget["cost_usd"]) >= float(max_cost_usd)
+            )
+            if token_or_call_exhausted or cost_exhausted:
                 budget["exhausted"] = True
-                budget["exhaustion_reason"] = "mission_resource_ceiling_reached"
+                budget["exhaustion_reason"] = (
+                    "mission_cost_ceiling_reached"
+                    if cost_exhausted and not token_or_call_exhausted
+                    else "mission_resource_ceiling_reached"
+                )
                 next_status, next_phase = "awaiting_review", "review"
 
         if next_status not in MISSION_STATUSES or next_phase not in MISSION_PHASES:
