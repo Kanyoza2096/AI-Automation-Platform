@@ -81,7 +81,7 @@ def _callback_page(message: str, *, success: bool) -> HTMLResponse:
 async def list_personal_email_accounts(context: RequestContext = Depends(require_auth_context)):
     identity = _owner_identity(context)
     try:
-        return {"accounts": _store().list_accounts(str(identity.principal_id))}
+        return {"accounts": _store().list_accounts(str(identity.principal_id), str(identity.workspace_id))}
     except EmailTriageError:
         raise HTTPException(status_code=503, detail="Email account list is unavailable") from None
 
@@ -184,7 +184,7 @@ async def set_auto_cleanup_policy(
     identity = _owner_identity(context)
     store = _store()
     account = store.get_account(str(identity.principal_id), account_id)
-    if not account:
+    if not account or str(account.get("workspace_id") or "") != str(identity.workspace_id):
         raise HTTPException(status_code=404, detail="Email account not found")
     modify_scope = "https://www.googleapis.com/auth/gmail.modify"
     if enabled and modify_scope not in set(account.get("scopes") or []):
@@ -193,7 +193,7 @@ async def set_auto_cleanup_policy(
             detail="Reconnect this Gmail account and approve the requested cleanup permission before enabling automatic cleanup",
         )
     try:
-        store.set_cleanup_enabled(str(identity.principal_id), account_id, enabled)
+        store.set_cleanup_enabled(str(identity.principal_id), str(identity.workspace_id), account_id, enabled)
         return {
             "ok": True,
             "account_id": account_id,
@@ -215,7 +215,7 @@ async def list_cleanup_history(
     try:
         return {
             "actions": _store().list_cleanup_actions(
-                str(identity.principal_id), account_id=account_id, limit=limit
+                str(identity.principal_id), workspace_id=str(identity.workspace_id), account_id=account_id, limit=limit
             )
         }
     except EmailTriageError:
@@ -261,7 +261,7 @@ async def list_triage_entries(
 ):
     identity = _owner_identity(context)
     try:
-        return {"entries": _store().list_entries(str(identity.principal_id), account_id=account_id, limit=limit)}
+        return {"entries": _store().list_entries(str(identity.principal_id), workspace_id=str(identity.workspace_id), account_id=account_id, limit=limit)}
     except EmailTriageError:
         raise HTTPException(status_code=503, detail="Email triage history is unavailable") from None
 
