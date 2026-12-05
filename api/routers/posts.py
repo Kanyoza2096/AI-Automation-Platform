@@ -298,15 +298,27 @@ async def create_post(
                             for item in (_knowledge_context.get("knowledge_evidence") or [])
                             if isinstance(item, dict) and item.get("source_id")
                         ]
+                        _context_status = (
+                            _knowledge_context.get("scripture_context_status") or {}
+                        )
+                        _retrieval_gate = str(
+                            _context_status.get("retrieval_gate") or "promoted_evidence"
+                        )
+                        _verified_state = (
+                            _context_status.get("verified") is True
+                            if _context_status
+                            else bool(_knowledge_context.get("knowledge_evidence"))
+                            and all(
+                                (item.get("metadata") or {}).get("verified") is True
+                                for item in (_knowledge_context.get("knowledge_evidence") or [])
+                                if isinstance(item, dict)
+                            )
+                        )
                         _scripture_context_audit = {
-                            "retrieval_gate": "lightweight_web",
-                            "verified": False,
-                            "passage_reference": (
-                                _knowledge_context.get("scripture_context_status") or {}
-                            ).get("passage_reference"),
-                            "translation": (
-                                _knowledge_context.get("scripture_context_status") or {}
-                            ).get("translation"),
+                            "retrieval_gate": _retrieval_gate,
+                            "verified": _verified_state,
+                            "passage_reference": _context_status.get("passage_reference"),
+                            "translation": _context_status.get("translation"),
                             "source_ids": _source_ids,
                         }
 
