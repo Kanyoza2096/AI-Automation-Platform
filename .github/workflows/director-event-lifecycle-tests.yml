@@ -63,6 +63,9 @@ on:
       - "tests/test_director_native_engine_adapters.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
+      - "tests/test_director_collaboration_api.py"
+      - "tests/test_director_collaboration_ledger.py"
+      - "tests/test_director_collaboration_summary.py"
       - "tests/test_director_mission_graph.py"
       - "tests/test_director_swarm_planning.py"
       - "tests/test_ai_provider_fabric.py"
@@ -84,6 +87,9 @@ on:
       - "tests/test_director_native_engine_adapters.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
+      - "tests/test_director_collaboration_api.py"
+      - "tests/test_director_collaboration_ledger.py"
+      - "tests/test_director_collaboration_summary.py"
       - "tests/test_director_mission_graph.py"
       - "migrations/175_director_mission_admission_scope_contract.sql"
       - "migrations/176_director_mission_runtime_and_event_journal.sql"
@@ -216,6 +222,9 @@ jobs:
             tests/test_director_native_engine_adapters.py \
             tests/test_director_mission_state_machine.py \
             tests/test_director_mission_runtime.py \
+            tests/test_director_collaboration_api.py \
+            tests/test_director_collaboration_ledger.py \
+            tests/test_director_collaboration_summary.py \
             tests/test_director_mission_graph.py \
             tests/test_director_swarm_planning.py \
             tests/test_event_consumer_platform_recovery.py \
