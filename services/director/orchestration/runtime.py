@@ -1630,6 +1630,142 @@ class MissionOrchestrationRuntime:
             evidence_refs=refs,
         )
 
+    async def request_handoff(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        actor_engine_id: str,
+        to_engine_id: str,
+        reason: str,
+        idempotency_key: str,
+        correlation_id: str,
+    ) -> MissionRuntimeSnapshot:
+        """Record an engine-to-engine ownership handoff request.
+
+        The current owner must be the assigned engine and the recipient must be a
+        registered engine that supports the task capability. The request only
+        marks a pending handoff; ownership moves when the recipient accepts, and
+        the accepted task returns to ``approval_required`` so execution needs a
+        fresh operator approval. No adapter is invoked here.
+        """
+        actor_engine_id = str(actor_engine_id or "").strip()
+        to_engine_id = str(to_engine_id or "").strip()
+        if not actor_engine_id or not to_engine_id:
+            raise MissionTransitionRejected("handoff_engine_identity_required")
+        if actor_engine_id == to_engine_id:
+            raise MissionTransitionRejected("handoff_recipient_must_differ")
+        reason = str(reason or "").strip()
+        if not reason:
+            raise MissionTransitionRejected("handoff_reason_required")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        state = dict(current.state_snapshot or {})
+        prior = await self.store.find_event(
+            mission_id=mission_id,
+            scope_type="workspace",
+            workspace_id=workspace_id,
+            idempotency_key=idempotency_key,
+            event_type="task.handoff.requested",
+            task_id=task_id,
+        )
+        if prior is not None:
+            prior_payload = prior.get("payload") or {}
+            if (
+                prior.get("actor_id") != actor_engine_id
+                or prior.get("recipient_id") != to_engine_id
+                or str(prior_payload.get("reason") or "") != reason[:1000]
+            ):
+                raise MissionRuntimeConflict("handoff_idempotency_key_already_used")
+            return current
+        task_status = (state.get("task_status") or {}).get(task_id)
+        if task_status != "executing":
+            raise MissionTransitionRejected("task_must_be_executing_before_handoff")
+        assignment = (state.get("task_assignments") or {}).get(task_id) or {}
+        if assignment.get("engine_id") != actor_engine_id:
+            raise MissionTransitionRejected("handoff_request_engine_assignment_mismatch")
+        capability = str(assignment.get("capability") or "")
+        try:
+            recipient = self.adapters.get(to_engine_id)
+        except KeyError as exc:
+            raise MissionTransitionRejected("handoff_recipient_engine_unavailable") from exc
+        if capability not in recipient.capabilities:
+            raise MissionTransitionRejected("handoff_recipient_capability_unavailable")
+        pending = (state.get("pending_handoffs") or {}).get(task_id)
+        if pending:
+            if pending == to_engine_id:
+                return current
+            raise MissionRuntimeConflict("handoff_already_pending")
+        return await self._commit(
+            current,
+            event_type="task.handoff.requested",
+            idempotency_key=idempotency_key,
+            actor_type="engine",
+            actor_id=actor_engine_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            recipient_type="engine",
+            recipient_id=to_engine_id,
+            payload={"to_engine": to_engine_id, "reason": reason[:1000]},
+        )
+
+    async def accept_handoff(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        actor_engine_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+    ) -> MissionRuntimeSnapshot:
+        """Accept a pending handoff as the named recipient engine.
+
+        Ownership is reassigned to the accepting engine and the canonical task
+        returns to ``approval_required``, so the transfer cannot execute work
+        without a new governed approval. No adapter is invoked here.
+        """
+        actor_engine_id = str(actor_engine_id or "").strip()
+        if not actor_engine_id:
+            raise MissionTransitionRejected("handoff_engine_identity_required")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        prior = await self.store.find_event(
+            mission_id=mission_id,
+            scope_type="workspace",
+            workspace_id=workspace_id,
+            idempotency_key=idempotency_key,
+            event_type="task.handoff.accepted",
+            task_id=task_id,
+        )
+        if prior is not None:
+            if prior.get("actor_id") != actor_engine_id:
+                raise MissionRuntimeConflict("handoff_idempotency_key_already_used")
+            return current
+        state = dict(current.state_snapshot or {})
+        pending = (state.get("pending_handoffs") or {}).get(task_id)
+        if not pending:
+            raise MissionTransitionRejected("handoff_not_pending")
+        if pending != actor_engine_id:
+            raise MissionRuntimeConflict("handoff_recipient_mismatch")
+        assignment = (state.get("task_assignments") or {}).get(task_id) or {}
+        capability = str(assignment.get("capability") or "")
+        try:
+            recipient = self.adapters.get(actor_engine_id)
+        except KeyError as exc:
+            raise MissionTransitionRejected("handoff_recipient_engine_unavailable") from exc
+        if capability and capability not in recipient.capabilities:
+            raise MissionTransitionRejected("handoff_recipient_capability_unavailable")
+        return await self._commit(
+            current,
+            event_type="task.handoff.accepted",
+            idempotency_key=idempotency_key,
+            actor_type="engine",
+            actor_id=actor_engine_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            payload={"engine_id": actor_engine_id},
+        )
+
     async def ask_engine(
         self,
         *,

@@ -1538,3 +1538,207 @@ def test_workspace_mission_graph_fails_closed_when_store_is_unavailable(monkeypa
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Mission graph is temporarily unavailable"
+
+
+def test_native_mission_handoff_request_is_operator_gated(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="viewer-user", role="viewer",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    director.tasks["task-a"] = SimpleNamespace(
+        id="task-a", workspace_id="ws-a", mission_id="mission-a",
+    )
+    app.state.director_mission_runtime = SimpleNamespace()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/handoff",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "to_engine_id": "meta_engine",
+            "reason": "Specialist review required",
+            "idempotency_key": "handoff-api-001",
+            "correlation_id": "correlation-api-001",
+        },
+    )
+    assert response.status_code == 403
+
+
+def test_native_mission_handoff_request_derives_owner_from_assignment(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    director.tasks["task-a"] = SimpleNamespace(
+        id="task-a", workspace_id="ws-a", mission_id="mission-a",
+    )
+    calls = []
+
+    class FakeRuntime:
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            assert (workspace_id, mission_id) == ("ws-a", "mission-a")
+            return SimpleNamespace(
+                version=3, status="running",
+                state_snapshot={
+                    "task_assignments": {
+                        "task-a": {"engine_id": "content_intelligence", "capability": "research.analyze"}
+                    },
+                    "pending_handoffs": {},
+                },
+            )
+
+        async def request_handoff(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                version=4, status="running",
+                state_snapshot={"pending_handoffs": {"task-a": "meta_engine"}},
+            )
+
+    app.state.director_mission_runtime = FakeRuntime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/handoff",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "to_engine_id": "meta_engine",
+            "reason": "Specialist review required",
+            "idempotency_key": "handoff-api-001",
+            "correlation_id": "correlation-api-001",
+            "actor_engine_id": "forged-engine",
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["from_engine"] == "content_intelligence"
+    assert payload["to_engine"] == "meta_engine"
+    assert payload["pending_handoff"] == "meta_engine"
+    assert payload["handoff_accepted"] is False
+    assert payload["adapter_invoked"] is False
+    assert payload["execution_authority_changed"] is False
+    assert calls == [{
+        "mission_id": "mission-a",
+        "workspace_id": "ws-a",
+        "task_id": "task-a",
+        "actor_engine_id": "content_intelligence",
+        "to_engine_id": "meta_engine",
+        "reason": "Specialist review required",
+        "idempotency_key": "handoff-api-001",
+        "correlation_id": "correlation-api-001",
+    }]
+
+
+def test_native_mission_handoff_acceptance_derives_recipient_from_pending_state(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    director.tasks["task-a"] = SimpleNamespace(
+        id="task-a", workspace_id="ws-a", mission_id="mission-a",
+    )
+    calls = []
+
+    class FakeRuntime:
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(
+                version=4, status="running",
+                state_snapshot={"pending_handoffs": {"task-a": "meta_engine"}},
+            )
+
+        async def accept_handoff(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(
+                version=5, status="running",
+                state_snapshot={"task_status": {"task-a": "approval_required"}, "pending_handoffs": {}},
+            )
+
+    app.state.director_mission_runtime = FakeRuntime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/handoff/accept",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "idempotency_key": "handoff-accept-api-001",
+            "correlation_id": "correlation-api-001",
+            "actor_engine_id": "forged-engine",
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["to_engine"] == "meta_engine"
+    assert payload["task_status"] == "approval_required"
+    assert payload["handoff_accepted"] is True
+    assert payload["adapter_invoked"] is False
+    assert calls[0]["actor_engine_id"] == "meta_engine"
+    assert calls[0]["task_id"] == "task-a"
+
+
+def test_native_mission_handoff_acceptance_requires_pending_handoff(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    director.tasks["task-a"] = SimpleNamespace(
+        id="task-a", workspace_id="ws-a", mission_id="mission-a",
+    )
+
+    class FakeRuntime:
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(
+                version=4, status="running",
+                state_snapshot={"pending_handoffs": {}},
+            )
+
+    app.state.director_mission_runtime = FakeRuntime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/handoff/accept",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "idempotency_key": "handoff-accept-api-002",
+            "correlation_id": "correlation-api-001",
+        },
+    )
+    assert response.status_code == 409

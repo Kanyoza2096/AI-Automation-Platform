@@ -587,3 +587,25 @@ def test_worker_wave_reconciliation_event_is_operator_only_and_retry_forbidden()
     assert transition.next_snapshot.state_snapshot == current.state_snapshot
     assert transition.event.actor_type == "operator"
     assert transition.event.payload["automatic_retry_permitted"] is False
+
+
+def test_pending_handoff_blocks_mission_completion():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"])
+    state["task_status"]["task-a"] = "verified"
+    state["task_assignments"]["task-a"] = {
+        "engine_id": "content_intelligence",
+        "capability": "research.analyze",
+        "attempt": 1,
+    }
+    state["pending_handoffs"]["task-a"] = "meta_engine"
+    current = _snapshot(status="running", state=state)
+
+    with pytest.raises(MissionTransitionRejected, match="mission_has_unresolved_collaboration"):
+        machine.prepare(current, _command("mission.completed"))
+
+    state["pending_handoffs"].clear()
+    completed = machine.prepare(
+        _snapshot(status="running", state=state), _command("mission.completed")
+    )
+    assert completed.next_snapshot.status == "completed"

@@ -206,6 +206,18 @@ class MissionTaskVerificationBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionTaskHandoffBody(BaseModel):
+    to_engine_id: str = Field(..., min_length=1, max_length=100)
+    reason: str = Field(..., min_length=1, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionTaskHandoffAcceptanceBody(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class MissionCompletionBody(BaseModel):
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
@@ -1550,6 +1562,139 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission task verification failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task verification could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/handoff")
+    async def request_mission_task_handoff(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskHandoffBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record an engine-to-engine handoff request without transferring authority.
+
+        The requesting owner is derived from the persisted assignment, never from
+        caller-supplied engine identity. A request only marks a pending handoff;
+        the recipient must accept before ownership changes, and acceptance
+        returns the task to ``approval_required`` for a fresh governed approval.
+        This route never invokes an engine or external action.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionRuntimeConflict, MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            assignment = (
+                current.state_snapshot.get("task_assignments") or {}
+            ).get(task_id) or {}
+            actor_engine_id = str(assignment.get("engine_id") or "")
+            if not actor_engine_id:
+                raise HTTPException(409, "Mission task has no assigned source engine")
+            snapshot = await runtime.request_handoff(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                actor_engine_id=actor_engine_id,
+                to_engine_id=body.to_engine_id,
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            pending = (state.get("pending_handoffs") or {}).get(task_id)
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "from_engine": actor_engine_id,
+                "to_engine": body.to_engine_id,
+                "pending_handoff": pending or None,
+                "handoff_accepted": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except MissionRuntimeConflict as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (MissionTransitionRejected, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task handoff request failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task handoff could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/handoff/accept")
+    async def accept_mission_task_handoff(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskHandoffAcceptanceBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Accept a pending handoff as the persisted recipient engine.
+
+        The accepting engine identity is derived from the pending handoff, not
+        from the caller. Acceptance reassigns ownership and returns the task to
+        ``approval_required``; it never invokes an engine or external action.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionRuntimeConflict, MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            pending = (
+                current.state_snapshot.get("pending_handoffs") or {}
+            ).get(task_id)
+            if not pending:
+                raise HTTPException(409, "No pending handoff exists for this task")
+            snapshot = await runtime.accept_handoff(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                actor_engine_id=str(pending),
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "to_engine": str(pending),
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "handoff_accepted": True,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except MissionRuntimeConflict as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (MissionTransitionRejected, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task handoff acceptance failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task handoff acceptance could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/complete")
     async def complete_workspace_mission(
