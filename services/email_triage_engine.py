@@ -30,8 +30,11 @@ def parse_classification(data: Any) -> tuple[str, float, str, str]:
         return "NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review"
     category = str(data.get("category") or "").strip().upper()
     reason = str(data.get("reason") or "").strip()[:500]
+    raw_confidence = data.get("confidence")
+    if isinstance(raw_confidence, bool):
+        return "NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review"
     try:
-        confidence = float(data.get("confidence"))
+        confidence = float(raw_confidence)
     except (TypeError, ValueError):
         confidence = 0.0
     if category not in CATEGORIES or not 0.0 <= confidence <= 1.0:

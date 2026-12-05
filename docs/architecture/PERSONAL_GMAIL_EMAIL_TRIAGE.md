@@ -17,13 +17,14 @@ The first release supports multiple Gmail accounts connected by one authenticate
 - The API accepts only a validated human Supabase-JWT identity with the configured platform super-admin role. Workspace tokens, service tokens and species identities cannot access personal mail.
 - The operator explicitly starts each triage cycle. It reads at most 20 unread inbox messages per account and classifies only messages not already in the owner's triage ledger.
 - Email bodies are transient classifier input. They are never written to the triage ledger or returned to the browser.
-- The classifier uses the shared KDO LLM gateway with its existing budget and circuit controls. Malformed, failed or low-confidence classifications become NEEDS_REVIEW.
+- The classifier uses the shared KDO LLM gateway with its existing budget and circuit controls. Email body text is sent to whichever model provider the gateway selects for classification; it is not stored in the triage ledger. Provider-side handling follows that provider's own terms and retention policies. Malformed, failed or low-confidence classifications become NEEDS_REVIEW.
 - IGNORE is a classification, not an instruction to archive or delete.
 - The first release cannot send, draft, archive, delete, mark read, modify labels, notify externally, schedule itself or dispatch work.
 - No ambient-supervisor hook is added. The current Persistent Director supervisor remains governed by its own default-off and observe-only boundaries.
 
 ## Backend endpoints
 
+- Browser endpoints are exposed through a dedicated KCPG BFF at /api/v1/email-triage. KCPG requires a human platform super-admin and signs the actor/workspace context for Python; the generic proxy is not used.
 - GET /api/v1/email-triage/accounts — connected account metadata only.
 - POST /api/v1/email-triage/oauth/start — create an authenticated one-time OAuth state and return the Google consent URL.
 - GET /api/v1/email-triage/oauth/callback — public Google redirect protected by the consumed one-time state.

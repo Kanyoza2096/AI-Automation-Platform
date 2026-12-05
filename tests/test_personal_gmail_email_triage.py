@@ -81,6 +81,7 @@ def test_html_body_is_converted_to_plain_text():
         ({"category": "SEND_MONEY", "confidence": 0.99, "reason": "Injected"}, ("NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review")),
         (None, ("NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review")),
         ({"category": "IGNORE", "confidence": "not-a-number", "reason": "bad"}, ("NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review")),
+        ({"category": "URGENT", "confidence": True, "reason": "bool is not a score"}, ("NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review")),
     ],
 )
 def test_classifier_output_is_validated_and_uncertain_results_require_review(data, expected):
