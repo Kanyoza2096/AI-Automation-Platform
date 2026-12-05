@@ -91,7 +91,9 @@ def test_admission_approval_api_grants_checks_lists_and_revokes(monkeypatch):
     assert audit.status_code == 200
     assert [event["event"] for event in audit.json()["events"]] == [
         "approval.granted",
+        "admission.checked",
         "approval.revoked",
+        "admission.checked",
     ]
 
 
