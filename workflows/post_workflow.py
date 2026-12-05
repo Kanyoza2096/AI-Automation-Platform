@@ -366,6 +366,19 @@ class KnowledgeContextStep(Step):
                         brand_id=str(self._brand.id),
                     )
                 except Exception as exc:
+                    error_text = str(exc).lower()
+                    transient_markers = (
+                        "timeout", "timed out", "connection", "network",
+                        "could not be loaded", "supabase", "server disconnected",
+                        "temporarily", "http 429", "http 503", "status 429",
+                        "status 503", "rate limit",
+                    )
+                    if isinstance(exc, (TimeoutError, ConnectionError)) or any(
+                        marker in error_text for marker in transient_markers
+                    ):
+                        raise RuntimeError(
+                            "New Nature Scripture lookup infrastructure is temporarily unavailable"
+                        ) from exc
                     scripture_context = None
                     logger.info(
                         "PostWorkflow: no eligible lightweight WEB passage topic='%s'; "
@@ -392,7 +405,10 @@ class KnowledgeContextStep(Step):
                     )
                     return scripture_context["knowledge_evidence"]
 
-            is_bible_teaching = (
+            # New Nature's persisted profile deliberately remains
+            # "devotional"; its stable identity still requires the Bible
+            # retrieval path when the lightweight WEB lookup has no match.
+            is_bible_teaching = is_new_nature or (
                 str(getattr(self._brand, "style_category", "") or "").strip().lower()
                 == "bible_teaching"
             )
@@ -668,6 +684,34 @@ class KnowledgeContextStep(Step):
                 "continuing without trusted KB context",
                 self._brand.name, type(exc).__name__,
             )
+            if is_new_nature:
+                error_text = str(exc).lower()
+                transient_markers = (
+                    "timeout", "timed out", "connection", "network",
+                    "could not be loaded", "supabase", "server disconnected",
+                    "temporarily", "http 429", "http 503", "status 429",
+                    "status 503", "rate limit",
+                )
+                transient = (
+                    isinstance(exc, (TimeoutError, ConnectionError))
+                    or any(marker in error_text for marker in transient_markers)
+                )
+                raise StepFailure(
+                    message=(
+                        "New Nature Scripture retrieval is temporarily unavailable"
+                        if transient
+                        else "New Nature Scripture retrieval failed; refusing generic fallback"
+                    ),
+                    code=(
+                        "knowledge_context_transient_failure"
+                        if transient
+                        else "new_nature_scripture_context_unavailable"
+                    ),
+                    detail={
+                        "brand_id": getattr(self._brand, "id", None),
+                        "failure_type": type(exc).__name__,
+                    },
+                ) from exc
             context["knowledge_context"] = ""
             context["knowledge_evidence"] = []
             context["recent_posts"] = await self._load_recent_posts()
