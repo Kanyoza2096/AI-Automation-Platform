@@ -70,6 +70,37 @@ async def test_swarm_contribution_is_indexed_on_the_canonical_task():
 
 
 @pytest.mark.asyncio
+async def test_sequential_swarm_waves_can_record_more_than_three_contributions():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    registry.register(
+        FakeNativeAdapter("content_intelligence", "Sequential advisory evidence.")
+    )
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+
+    for index in range(4):
+        await _spawn_and_execute(
+            store,
+            runtime,
+            agent_id=f"swarm-researcher-{index + 1}",
+        )
+
+    contributions = store.row["state_snapshot"]["task_results"][store.task_id][
+        "agent_contributions"
+    ]
+    assert len(contributions) == 4
+    assert [item["agent_id"] for item in contributions] == [
+        "swarm-researcher-1",
+        "swarm-researcher-2",
+        "swarm-researcher-3",
+        "swarm-researcher-4",
+    ]
+    assert all(item["authority"] == "none" for item in contributions)
+    assert all(item["side_effect_class"] == "advisory_only" for item in contributions)
+    assert store.task["status"] == "approval_required"
+
+
+@pytest.mark.asyncio
 async def test_swarm_contribution_survives_canonical_completion_and_verification():
     store = MemoryMissionStore()
     registry = AdapterRegistry()
