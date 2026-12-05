@@ -2416,6 +2416,10 @@ class Director:
         now: datetime | None = None,
     ) -> dict:
         """Revoke only an approval belonging to the caller's workspace."""
+        try:
+            uuid.UUID(str(approval_id))
+        except (TypeError, ValueError, AttributeError):
+            raise AdmissionDenied("approval_not_found")
         if self.store.durable:
             record = await self.store.revoke_director_admission_approval(
                 approval_id=approval_id,
