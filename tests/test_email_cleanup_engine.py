@@ -140,3 +140,15 @@ async def test_cleanup_progresses_across_gmail_pages_without_reclassifying_prior
     assert gmail.calls == [None, "page-2"]
     assert {row["status"] for row in store.rows.values()} == {"trashed"}
     assert all("body" not in row for row in store.rows.values())
+
+
+@pytest.mark.asyncio
+async def test_cleanup_rejects_account_connected_in_another_workspace():
+    store = FakeStore()
+    store.account["workspace_id"] = "workspace-other"
+    engine = EmailTriageEngine(store=store, gmail=FakeGmail())
+
+    with pytest.raises(Exception, match="email_account_workspace_mismatch"):
+        await engine.cleanup_account(
+            owner_id=OWNER, workspace_id=WORKSPACE, account_id=ACCOUNT, max_messages=1
+        )
