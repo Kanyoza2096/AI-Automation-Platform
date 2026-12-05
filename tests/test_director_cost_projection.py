@@ -110,6 +110,14 @@ def test_non_finite_cost_projection_inputs_are_rejected(invalid_ratio):
         )
 
 
+def test_projection_rejects_non_finite_persisted_cost_and_ceiling():
+    with pytest.raises(ValueError, match="mission_recorded_cost_invalid"):
+        project_mission_cost(snapshot({"tokens_used": 1, "cost_usd": float("nan")}))
+
+    with pytest.raises(ValueError, match="mission_cost_ceiling_invalid"):
+        project_mission_cost(snapshot({"tokens_used": 1, "max_cost_usd": float("nan")}))
+
+
 def test_projection_never_grants_execution_authority():
     payload = project_mission_cost(snapshot({"tokens_used": 1})).to_dict()
     assert payload["read_only"] is True
