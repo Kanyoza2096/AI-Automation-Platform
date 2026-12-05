@@ -327,6 +327,34 @@ class KnowledgeContextStep(Step):
 
         if self._repo is None:
             if is_new_nature:
+                raise StepFailure(
+                    message="New Nature Scripture retrieval is unavailable; refusing generic fallback",
+                    code="new_nature_scripture_context_unavailable",
+                    detail={"brand_id": getattr(self._brand, "id", None)},
+                )
+            logger.warning(
+                "PostWorkflow: knowledge repository unavailable for brand='%s'; "
+                "continuing without trusted KB context",
+                self._brand.name,
+            )
+            context["knowledge_context"] = ""
+            context["knowledge_evidence"] = []
+            context["recent_posts"] = await self._load_recent_posts()
+            return []
+
+        try:
+            from services.knowledge_base import KnowledgeBase
+            kb = KnowledgeBase(
+                brand_id=self._brand.id,
+                workspace_id=self._brand.workspace_id,
+                repository=self._repo,
+            )
+            await kb.initialize()
+
+            # New Nature's WEB corpus is consumed through the existing
+            # lightweight integrity gate. If unavailable, preserve the
+            # promoted-evidence path below, but never fall back to no-source copy.
+            if is_new_nature:
                 from services.new_nature_scripture_context import (
                     load_new_nature_scripture_context,
                 )
@@ -338,10 +366,6 @@ class KnowledgeContextStep(Step):
                         brand_id=str(self._brand.id),
                     )
                 except Exception as exc:
-                    # Preserve the pre-existing strict path for any genuinely
-                    # promoted passage records. If neither WEB lightweight
-                    # context nor promoted evidence is available, the final
-                    # New Nature check below refuses generic fallback.
                     scripture_context = None
                     logger.info(
                         "PostWorkflow: no eligible lightweight WEB passage topic='%s'; "
