@@ -641,6 +641,17 @@ def test_native_mission_assignment_endpoint_awaits_workspace_binding_and_calls_r
     )
 
     class FakeRuntime:
+        class Store:
+            async def get_workspace_task(self, **kwargs):
+                assert kwargs == {
+                    "task_id": "task-a",
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-a",
+                }
+                return {"payload": {"task_id": "task-a", "description": "mission task"}}
+
+        store = Store()
+
         async def assign_task(self, **kwargs):
             assert kwargs["workspace_id"] == "ws-a"
             assert kwargs["task_id"] == "task-a"
@@ -792,15 +803,11 @@ def test_unsigned_species_service_cannot_approve_workspace_mission_task(monkeypa
 def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assigned_actor(monkeypatch):
     from types import SimpleNamespace
     from services.director import Director, create_app
-    from services.director.models import Task, Sector, Authority, Risk, Status
 
     monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
     d = Director(supabase_client=None)
-    d.tasks["task-a"] = Task(
-        id="task-a", sector=Sector.CONTENT, description="mission task",
-        capability="self_diagnostic", authority=Authority.AUTO, risk=Risk.LOW,
-        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
-    )
+    # Deliberately leave the process-local task cache empty: both message routes
+    # must use the canonical workspace/mission task reader.
     app = create_app(d)
 
     @app.middleware("http")
@@ -813,6 +820,25 @@ def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assig
         return await call_next(request)
 
     class FakeRuntime:
+        class Store:
+            async def get_workspace_task(self, **kwargs):
+                assert kwargs == {
+                    "task_id": "task-a",
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-a",
+                }
+                return {
+                    "payload": {
+                        "task_id": "task-a",
+                        "description": "mission task",
+                        "capability": "self_diagnostic",
+                        "workspace_id": "ws-a",
+                        "mission_id": "mission-a",
+                    }
+                }
+
+        store = Store()
+
         async def load_snapshot(self, *, mission_id, workspace_id):
             assert mission_id == "mission-a"
             assert workspace_id == "ws-a"

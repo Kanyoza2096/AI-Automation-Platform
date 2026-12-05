@@ -42,6 +42,87 @@ def _advance(machine, snapshot, command):
     return machine.prepare(snapshot, command).next_snapshot
 
 
+@pytest.mark.asyncio
+async def test_exact_engine_question_retry_replays_before_duplicate_message_validation():
+    from dataclasses import asdict
+
+    machine = MissionStateMachine()
+    assigned = _advance(machine, _snapshot(), _command(
+        "task.assigned", task_id="task-a",
+        payload={"engine_id": "content_intelligence", "capability": "research.analyze"},
+    ))
+    command = _command(
+        "engine.question.asked",
+        actor_type="engine",
+        actor_id="content_intelligence",
+        key="question-retry-key",
+        task_id="task-a",
+        recipient_type="engine",
+        recipient_id="meta_engine",
+        message_id="question-retry-1",
+        thread_id="task:task-a",
+        round_number=1,
+        payload={
+            "question": "Challenge the evidence.",
+            "context": "Compare source provenance.",
+            "recipient_capability": "review.analyze",
+        },
+    )
+    original = machine.prepare(assigned, command)
+    existing_event = asdict(original.event)
+
+    class ReplayStore:
+        async def find_event(self, **kwargs):
+            assert kwargs == {
+                "mission_id": assigned.mission_id,
+                "scope_type": assigned.scope_type,
+                "workspace_id": assigned.workspace_id,
+                "idempotency_key": command.idempotency_key,
+                "event_type": command.event_type,
+                "task_id": command.task_id,
+            }
+            return existing_event
+
+        async def get_mission(self, **kwargs):
+            return {
+                "mission_id": original.next_snapshot.mission_id,
+                "scope_type": original.next_snapshot.scope_type,
+                "workspace_id": original.next_snapshot.workspace_id,
+                "version": original.next_snapshot.version,
+                "status": original.next_snapshot.status,
+                "phase": original.next_snapshot.phase,
+                "task_ids": list(original.next_snapshot.task_ids),
+                "state_snapshot": dict(original.next_snapshot.state_snapshot),
+            }
+
+        async def append_event(self, event):
+            raise AssertionError("an exact event retry must not append again")
+
+    replayed = await machine.commit(ReplayStore(), original.next_snapshot, command)
+    assert replayed.version == original.next_snapshot.version
+    assert replayed.state_snapshot["pending_questions"]["question-retry-1"]["to_engine"] == "meta_engine"
+
+    conflicting = _command(
+        "engine.question.asked",
+        actor_type="engine",
+        actor_id="content_intelligence",
+        key="question-retry-key",
+        task_id="task-a",
+        recipient_type="engine",
+        recipient_id="meta_engine",
+        message_id="question-retry-1",
+        thread_id="task:task-a",
+        round_number=1,
+        payload={
+            "question": "A different question under the same key.",
+            "context": "Compare source provenance.",
+            "recipient_capability": "review.analyze",
+        },
+    )
+    with pytest.raises(MissionRuntimeConflict, match="mission_event_idempotency_conflict"):
+        await machine.commit(ReplayStore(), original.next_snapshot, conflicting)
+
+
 def test_mission_requires_operator_approval_and_verification_before_completion():
     machine = MissionStateMachine()
     current = _snapshot()

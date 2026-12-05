@@ -1643,6 +1643,78 @@ class MissionStateMachine:
         )
         return MissionTransition(event=event, next_snapshot=next_snapshot)
 
+    @staticmethod
+    def _persisted_event_matches_command(
+        event: Mapping[str, Any], command: MissionEventCommand
+    ) -> bool:
+        """Compare stable caller-supplied identity before accepting an event replay."""
+        expected = {
+            "event_type": command.event_type,
+            "idempotency_key": command.idempotency_key,
+            "actor_type": command.actor_type,
+            "actor_id": command.actor_id,
+            "recipient_type": command.recipient_type,
+            "recipient_id": command.recipient_id,
+            "task_id": command.task_id,
+            "message_id": command.message_id,
+            "thread_id": command.thread_id,
+            "round_number": command.round_number,
+            "correlation_id": command.correlation_id,
+            "payload": dict(command.payload or {}),
+            "evidence_refs": list(command.evidence_refs or ()),
+        }
+        for key, value in expected.items():
+            actual = event.get(key)
+            if key == "payload":
+                actual = dict(actual or {})
+            elif key == "evidence_refs":
+                actual = list(actual or [])
+            if actual != value:
+                return False
+        return True
+
+    async def _load_idempotent_replay(
+        self,
+        store: MissionRuntimeStore,
+        current: MissionRuntimeSnapshot,
+        command: MissionEventCommand,
+    ) -> MissionRuntimeSnapshot | None:
+        # Event lookup is scoped to the canonical mission and task. It must run
+        # before transition validation: an exact retry may now violate a
+        # one-time invariant (for example, a question message ID is pending).
+        lookup = getattr(store, "find_event", None)
+        if not command.task_id or not callable(lookup):
+            return None
+        existing = await lookup(
+            mission_id=current.mission_id,
+            scope_type=current.scope_type,
+            workspace_id=current.workspace_id,
+            idempotency_key=command.idempotency_key,
+            event_type=command.event_type,
+            task_id=command.task_id,
+        )
+        if not existing:
+            return None
+        if not self._persisted_event_matches_command(existing, command):
+            raise MissionRuntimeConflict("mission_event_idempotency_conflict")
+        # A replayed start claim is deliberately not success: callers use that
+        # signal to stop before invoking an adapter a second time.
+        if command.event_type == "task.started":
+            raise MissionRuntimeConflict("task_start_claim_already_committed")
+        row = await store.get_mission(
+            mission_id=current.mission_id,
+            scope_type=current.scope_type,
+            workspace_id=current.workspace_id,
+        )
+        if not row:
+            raise MissionRuntimeConflict("mission_state_missing_after_event_replay")
+        if (
+            row.get("scope_type") != current.scope_type
+            or row.get("workspace_id") != current.workspace_id
+        ):
+            raise MissionRuntimeConflict("mission_scope_mismatch_after_event_replay")
+        return MissionRuntimeSnapshot.from_row(row)
+
     async def commit(
         self,
         store: MissionRuntimeStore,
@@ -1658,6 +1730,9 @@ class MissionStateMachine:
         current: MissionRuntimeSnapshot,
         command: MissionEventCommand,
     ) -> tuple[MissionRuntimeSnapshot, bool]:
+        replay = await self._load_idempotent_replay(store, current, command)
+        if replay is not None:
+            return replay, True
         transition = self.prepare(current, command)
         result = await store.append_event(transition.event)
         if not result:
