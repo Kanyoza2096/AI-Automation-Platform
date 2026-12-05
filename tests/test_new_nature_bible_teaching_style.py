@@ -378,6 +378,7 @@ def test_knowledge_base_exact_scripture_lookup_is_tenant_scoped():
         content="Jesus continued.",
         source_id="publisher-source:john-3:2",
         brand_id="another-brand",
+        entry_id="kb-scripture-john-3-wrong-brand",
     )
     wrong_type = SimpleNamespace(
         id="commentary-entry",
