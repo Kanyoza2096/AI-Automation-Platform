@@ -102,10 +102,9 @@ class StrategicMissionAdmissionBody(BaseModel):
 class AdmissionApprovalBody(BaseModel):
     scope: str = Field(
         ...,
-        pattern="^(mission_admission|strategic_plan_approval|sensitive_action)$",
+        pattern="^(mission_admission|strategic_plan_approval)$",
     )
     subject_id: str = Field(..., min_length=1, max_length=128)
-    requested_by: str = Field(default="director", min_length=1, max_length=128)
     reason: str = Field(..., min_length=1, max_length=500)
     ttl_seconds: int = Field(default=3600, ge=60, le=604800)
 
@@ -428,6 +427,17 @@ def create_app(director: Director):
         if principal_id:
             return str(principal_id)[:100]
         return fallback
+
+    def _trusted_human_actor(request) -> str:
+        context = getattr(request.state, "request_context", None) if request is not None else None
+        principal_id = getattr(context, "principal_id", None) if context is not None else None
+        if (
+            not principal_id
+            or context is None
+            or getattr(context, "species_privileges", False)
+        ):
+            raise HTTPException(403, "A trusted human actor identity is required")
+        return str(principal_id)[:128]
 
     def _require_workspace_task_operator(task, request) -> None:
         if not getattr(task, "workspace_id", None):
@@ -2864,6 +2874,7 @@ def create_app(director: Director):
         """Create a validated advisory plan from a platform objective."""
         await _require_auth(request, credentials, write=True)
         _require_platform_scope(request)
+        creator = _trusted_human_actor(request)
         objective = body.dict(exclude_none=True)
         source_run_id = objective.get("source_collaboration_run_id")
         if source_run_id:
@@ -2928,7 +2939,7 @@ def create_app(director: Director):
                 "recommendation_status": recommendation["status"],
             }
         try:
-            plan = await director.create_strategic_plan(objective)
+            plan = await director.create_strategic_plan(objective, created_by=creator)
         except StrategicPlannerUnavailable as exc:
             # Provider failures occur before persistence. Return an explicit
             # no-side-effect retry contract so KCPG can safely reconcile the
@@ -2960,6 +2971,7 @@ def create_app(director: Director):
         """Rebuild an unadmitted advisory proposal in place under platform authority."""
         await _require_auth(request, credentials, write=True)
         _require_platform_scope(request)
+        actor = _trusted_human_actor(request)
         try:
             return await director.revise_strategic_plan(
                 plan_id,
@@ -2969,7 +2981,7 @@ def create_app(director: Director):
                 expected_revision=body.expected_revision,
                 idempotency_key=body.idempotency_key,
                 reason=body.reason,
-                actor=_trusted_actor(request),
+                actor=actor,
             )
         except StrategicPlannerUnavailable as exc:
             raise HTTPException(503, detail={
@@ -3140,16 +3152,26 @@ def create_app(director: Director):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Grant a scoped, time-bounded admission approval for this workspace."""
+        """Grant a scoped approval for an existing plan, with two-person control."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        approver = _trusted_human_actor(request)
+        plan = await director.load_strategic_plan(body.subject_id)
+        if not isinstance(plan, dict):
+            raise HTTPException(404, "Strategic plan not found")
+        # The requester comes only from server-stamped plan provenance. A
+        # request body can never nominate a different requester to bypass
+        # the distinct-approver requirement.
+        requester = str(plan.get("created_by") or "").strip()
+        if not requester:
+            raise HTTPException(409, "Strategic plan requester identity is unavailable")
         try:
-            return director.grant_admission_approval(
+            return await director.grant_admission_approval(
                 scope=body.scope,
                 workspace_id=workspace_id,
                 subject_id=body.subject_id,
-                requested_by=body.requested_by,
-                approved_by=_trusted_actor(request),
+                requested_by=requester,
+                approved_by=approver,
                 reason=body.reason,
                 ttl_seconds=body.ttl_seconds,
             )
@@ -3157,6 +3179,9 @@ def create_app(director: Director):
             raise HTTPException(403, str(exc))
         except AdmissionError as exc:
             raise HTTPException(422, str(exc))
+        except RuntimeError as exc:
+            log.error("Director admission approval persistence unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission approval storage is unavailable")
 
     @app.get("/admission/approvals")
     async def list_admission_approvals(
@@ -3166,7 +3191,11 @@ def create_app(director: Director):
         """List active admission approvals for this workspace only."""
         await _require_auth(request, credentials)
         workspace_id = await _require_workspace_mission(request)
-        return {"approvals": director.active_admission_approvals(workspace_id=workspace_id)}
+        try:
+            return {"approvals": await director.active_admission_approvals(workspace_id=workspace_id)}
+        except RuntimeError as exc:
+            log.error("Director admission approval list unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission approval storage is unavailable")
 
     @app.get("/admission/approvals/audit")
     async def get_admission_audit(
@@ -3176,7 +3205,11 @@ def create_app(director: Director):
         """Export bounded admission audit events for this workspace only."""
         await _require_auth(request, credentials)
         workspace_id = await _require_workspace_mission(request)
-        return {"events": director.admission_audit_events(workspace_id=workspace_id)}
+        try:
+            return {"events": await director.admission_audit_events(workspace_id=workspace_id)}
+        except RuntimeError as exc:
+            log.error("Director admission audit read unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission audit storage is unavailable")
 
     @app.get("/admission/check")
     async def check_admission_approval(
@@ -3189,13 +3222,16 @@ def create_app(director: Director):
         await _require_auth(request, credentials)
         workspace_id = await _require_workspace_mission(request)
         try:
-            return director.check_admission_approval(
+            return await director.check_admission_approval(
                 scope=scope,
                 workspace_id=workspace_id,
                 subject_id=subject_id,
             )
         except AdmissionError as exc:
             raise HTTPException(422, str(exc))
+        except RuntimeError as exc:
+            log.error("Director admission check unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission approval storage is unavailable")
 
     @app.post("/admission/approvals/{approval_id}/revoke")
     async def revoke_admission_approval(
@@ -3204,22 +3240,24 @@ def create_app(director: Director):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Revoke one admission approval owned by this workspace."""
+        """Revoke an approval belonging to this workspace."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        record = director.admission_authority.get(approval_id)
-        if record is None or record.workspace_id != workspace_id:
-            raise HTTPException(404, "Admission approval not found")
+        actor = _trusted_human_actor(request)
         try:
-            return director.revoke_admission_approval(
+            return await director.revoke_admission_approval(
                 approval_id=approval_id,
-                revoked_by=_trusted_actor(request),
+                workspace_id=workspace_id,
+                revoked_by=actor,
                 reason=body.reason,
             )
         except AdmissionDenied as exc:
             raise HTTPException(404, str(exc))
         except AdmissionError as exc:
             raise HTTPException(422, str(exc))
+        except RuntimeError as exc:
+            log.error("Director admission revocation unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission approval storage is unavailable")
 
     @app.get("/missions/graph")
     async def get_mission_graph(
