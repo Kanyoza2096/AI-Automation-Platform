@@ -583,6 +583,15 @@ class MissionStateMachine:
                     or payload.get("verification_provenance") != "operator_attested"
                 ):
                     raise MissionTransitionRejected("task_verification_operator_attestation_invalid")
+                existing_result = task_results.get(task_id)
+                existing_result = existing_result if isinstance(existing_result, Mapping) else {}
+                task_results[task_id] = {
+                    **dict(existing_result),
+                    "verification_provenance": "operator_attested",
+                    "verification_ref": verification_ref[:500],
+                    "verification_attested_by": actor_id,
+                    "verified_at": str(payload.get("verified_at") or "")[:64],
+                }
             elif command.actor_type not in {"director", "system"}:
                 raise MissionTransitionRejected("task_verification_requires_trusted_actor")
             task_status[task_id] = "verified"

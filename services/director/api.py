@@ -753,6 +753,20 @@ def create_app(director: Director):
             raise HTTPException(409, "Persisted mission task context is invalid")
         return task_row, task_payload
 
+    def _persisted_verification_attester(state_snapshot, task_id: str) -> str:
+        """Return the attester stored with a committed task verification, if any.
+
+        An empty string means the snapshot does not carry verification
+        provenance; callers must not treat that as "verified by the current
+        caller".
+        """
+        state = state_snapshot if isinstance(state_snapshot, Mapping) else {}
+        task_results = state.get("task_results")
+        task_result = (task_results or {}).get(task_id) if isinstance(task_results, Mapping) else None
+        if not isinstance(task_result, Mapping):
+            return ""
+        return str(task_result.get("verification_attested_by") or "").strip()
+
     async def _require_workspace_mission(request):
         workspace_id = _workspace_id(request)
         context = getattr(request.state, "request_context", None)
@@ -2108,6 +2122,9 @@ def create_app(director: Director):
                     "task_status": "verified",
                     "verification_recorded": False,
                     "replayed": True,
+                    "verification_actor_id": (
+                        _persisted_verification_attester(current.state_snapshot, task_id) or None
+                    ),
                     "execution_authority_changed": False,
                     "adapter_invoked": False,
                 }
@@ -2122,7 +2139,14 @@ def create_app(director: Director):
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
             )
-            task_status = (snapshot.state_snapshot.get("task_status") or {}).get(task_id)
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            task_status = (state.get("task_status") or {}).get(task_id)
+            # The state machine rejects operator verification unless the committed
+            # event's attested_by equals this trusted actor, so the caller identity
+            # is the persisted attester when the snapshot does not carry it.
+            verification_actor = (
+                _persisted_verification_attester(snapshot.state_snapshot, task_id) or actor_id
+            )
             return {
                 "accepted": True,
                 "mission_id": mission_id,
@@ -2132,7 +2156,7 @@ def create_app(director: Director):
                 "task_status": task_status,
                 "verification_recorded": True,
                 "verification_provenance": "operator_attested",
-                "verification_actor_id": task_result.get("verification_attested_by"),
+                "verification_actor_id": verification_actor,
                 "verification_reference_independently_validated": False,
                 "execution_authority_changed": False,
                 "adapter_invoked": False,
@@ -2195,7 +2219,9 @@ def create_app(director: Director):
                 "task_status": task_status,
                 "verification_recorded": True,
                 "verification_provenance": "operator_attested_advisory",
-                "verification_actor_id": actor_id,
+                "verification_actor_id": (
+                    _persisted_verification_attester(snapshot.state_snapshot, task_id) or actor_id
+                ),
                 "advisory": True,
                 "authority": "none",
                 "execution_authority_changed": False,

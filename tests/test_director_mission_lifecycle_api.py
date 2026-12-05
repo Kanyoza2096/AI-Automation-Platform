@@ -34,13 +34,14 @@ def _app(monkeypatch, role="operator", principal_id="trusted-operator"):
     return app
 
 
-def _snapshot(*, status="running", task_status=None, version=4, task_ids=("task-a",)):
+def _snapshot(*, status="running", task_status=None, version=4, task_ids=("task-a",), task_results=None):
     return SimpleNamespace(
         version=version,
         status=status,
         task_ids=list(task_ids),
         state_snapshot={
             "task_status": dict(task_status or {"task-a": "verified"}),
+            "task_results": dict(task_results or {}),
             "agents": {},
             "pending_questions": {},
             "unresolved_disagreements": [],
@@ -202,6 +203,72 @@ def test_verify_mission_task_replay_does_not_append_again(monkeypatch):
     assert response.json()["replayed"] is True
     assert response.json()["verification_recorded"] is False
     assert response.json()["task_status"] == "verified"
+
+
+def test_verify_mission_task_replay_reports_persisted_attester(monkeypatch):
+    app = _app(monkeypatch, principal_id="operator-2")
+
+    class Runtime:
+        store = _store("present", task_status="verified")
+
+        async def load_snapshot(self, **kwargs):
+            return _snapshot(
+                status="running",
+                task_status={"task-a": "verified"},
+                version=8,
+                task_results={"task-a": {"verification_attested_by": "operator-1"}},
+            )
+
+        async def verify_task(self, **kwargs):
+            raise AssertionError("an already verified task must not be verified again")
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/verify",
+        headers=HEADERS,
+        json={
+            "verification_ref": "receipt:verification-002",
+            "idempotency_key": "verify-task-api-002",
+            "correlation_id": "correlation-api-001",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["replayed"] is True
+    assert payload["verification_actor_id"] == "operator-1"
+
+
+def test_verify_mission_task_reports_committed_attester_over_caller(monkeypatch):
+    app = _app(monkeypatch, principal_id="operator-2")
+
+    class Runtime:
+        store = _store("present", task_status="completed")
+
+        async def load_snapshot(self, **kwargs):
+            return _snapshot(task_status={"task-a": "completed"})
+
+        async def verify_task(self, **kwargs):
+            return _snapshot(
+                version=5,
+                task_results={"task-a": {"verification_attested_by": "operator-1"}},
+            )
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/verify",
+        headers=HEADERS,
+        json={
+            "verification_ref": "receipt:verification-003",
+            "idempotency_key": "verify-task-api-003",
+            "correlation_id": "correlation-api-001",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["verification_recorded"] is True
+    assert payload["verification_actor_id"] == "operator-1"
 
 
 def test_complete_mission_derives_from_verified_task_outcomes(monkeypatch):
