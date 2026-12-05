@@ -98,13 +98,13 @@ The exact-reference lookup is tenant-scoped and independent of vector top-k orde
 
 Range aggregation requires complete verse coverage, distinct source IDs, and consistent book/chapter, translation/version, source name, rights status/basis, trust class, and source host. Missing, stale, forged, unpromoted, duplicate-ID, mixed-provenance, cross-chapter, or oversized requests return no aggregated Scripture evidence. The helper does not create or persist a synthetic passage record.
 
-The workflow preserves each verse's own reference and provenance in the prompt context. If no qualifying Scripture text is found for an explicit reference, the workflow does not substitute an unverified Bible candidate or devotional reflection as the biblical passage.
+The promoted-evidence workflow preserves each verse's own reference and provenance and continues to require the strict verifier. New Nature also has a separate, brand-scoped lightweight WEB path for the 31,098 imported candidate rows: it checks exact archive/dataset digests, source ID and chapter locator, source URL, tenant binding, per-entry content hash, and the existing lightweight integrity report. It does not change verified=false, approval/publishing authority=false, rights_review_status=not_reviewed, trusted_source_capture_status=not_captured, or evidence_review_status=not_submitted. The resulting passage may be used for close reading of the supplied WEB wording and its immediate verse sequence, but it is never described as KDO-verified or promoted and cannot support unrelated historical, linguistic, numerical, or empirical claims.
 
 ## Existing Spurgeon corpus
 
 The existing 732 Spurgeon *Morning and Evening* entries remain devotional commentary. They are not reclassified as Bible translation text and are not included in the verified Scripture evidence set.
 
-When a matching reflection is available, it is labelled as unverified devotional commentary with its source and referenced Scripture. It may support a limited devotional reflection, but it cannot unlock a detailed verse-by-verse exposition. The prompt must distinguish the biblical text from secondary commentary.
+When a matching reflection is available, it remains labelled as unverified devotional commentary with its source and referenced Scripture. It is never treated as the biblical text. The New Nature detailed teaching path does not use commentary as a substitute for a missing WEB passage; commentary-only retrieval fails closed rather than generating a generic Scripture post.
 
 ## Current production database state — 2026-12-05
 
@@ -130,7 +130,7 @@ The `rights_status=public_domain` field records the source-rights basis. The sep
 
 ## New Nature teaching and workflow boundaries
 
-For the New Nature brand, the editorial profile is balanced Bible teaching and devotional reflection, with detailed explanation when qualifying Scripture evidence exists. The prompt must explain the passage in context and distinguish direct textual statements from interpretation and commentary. Existing brand-specific anti-repetition guidance is preserved.
+The production brand row continues to store `style_category=devotional`; no brand-setting mutation was made. PromptBuilder applies the balanced Bible-teaching registry guide at runtime when it sees the exact New Nature name/slug, and the registry merges the existing custom brand guidance. Other brands continue to obey their explicit style selector. Single-verse topics are expanded to a complete five-verse context window where possible, with a complete three-verse window as a fallback; an incomplete window is not presented as context. For New Nature, both the scheduled workflow and the manual AI-generation route now use the same KnowledgeContextStep and receives the recent eight New Nature posts as untrusted anti-repetition context. The route first tries the lightweight WEB corpus and, where available, falls back only to genuinely promoted Scripture evidence through the unchanged strict verifier. If neither source path yields a complete passage, generation stops; it does not fall back to generic encouragement. The prompt can explain the actual supplied WEB passage in detail while explicitly preserving its unverified/unpromoted state, distinguishes textual observation from interpretation and application, avoids unsupported background claims, and ends declaratively rather than with a question. Existing brand-specific anti-repetition guidance is preserved.
 
 The workflow tests cover:
 
@@ -142,8 +142,12 @@ The workflow tests cover:
 - Tenant-scoped exact Scripture lookup.
 - End-to-end `KnowledgeContextStep` construction of a complete passage range.
 - Spurgeon commentary remaining `verified=false` and labelled as commentary.
-- Spurgeon-only context failing to unlock detailed exposition.
-- Prompt gating when no verified passage is available.
+- Retrieval-excluded Spurgeon entries remaining out of context.
+- Lightweight WEB entry eligibility, provenance/hash checks, complete-range assembly, and rejection of mixed or incomplete ranges.
+- New Nature scheduled and manual routes sharing the same Scripture context step.
+- Commentary-only or source-missing New Nature context failing closed.
+- Lightweight WEB prompt instructions allowing close reading without claiming KDO verification.
+- Other brands retaining their existing retrieval and prompt gates.
 
 PR #539 (offline 66-book adapter) and PR #540 (governed exact/range retrieval) are merged. The five hosted workflows for the range-retrieval head completed successfully: Prompt Builder Workspace Scope Tests, Knowledge Indexing Regression Tests, Backend GitHub Connector Contract CI, Post Workflow Evidence Gate Tests, and Verified Evidence Prompt Context Tests.
 
@@ -151,4 +155,4 @@ PR #539 (offline 66-book adapter) and PR #540 (governed exact/range retrieval) a
 
 The evidence system remains in lightweight mode. Full review, trusted-source capture, and promotion write paths remain unavailable while that mode is configured. This work does not switch the mode, modify HMAC secrets or trusted-domain configuration, bypass a review, activate a disabled gate, change brand status or schedules, deploy services, or publish a test post.
 
-**Current acceptance position:** source-rights basis and dataset provenance are documented; candidate rows are imported and checksummed; retrieval and teaching contracts pass the cited CI coverage. The corpus is **not yet approved or available as verified Scripture evidence**. Until the existing governance process is legitimately completed, New Nature must not treat these 31,098 candidate rows as approved teaching sources. No publishing verification was performed.
+**Current acceptance position:** source-rights basis and dataset provenance are documented; candidate rows are imported and checksummed; the New Nature-only lightweight retrieval path can use the retained WEB text for passage-level close reading without changing any governance state. The corpus is **still not KDO-verified, evidence-reviewed, approved, or promoted** and must never be described that way. The strict promoted-evidence verifier remains unchanged for other brands and for promoted New Nature sources. This code change does not activate the full evidence-review gate, deploy services, alter publishing settings, or publish a test post.

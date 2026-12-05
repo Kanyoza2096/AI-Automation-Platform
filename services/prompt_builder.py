@@ -490,22 +490,44 @@ def build_knowledge_block(knowledge_context: Optional[str]) -> str:
     context = knowledge_context.strip()
     verified_count = context.count(";verified=true]")
     unverified_count = context.count(";verified=false]")
-    provenance_policy = (
-        "PROVENANCE POLICY — mandatory:\n"
-        f"- Explicitly verified passages: {verified_count}. They may support "
-        "claims only to the extent the passage actually supports them.\n"
-        f"- Unverified or verification-unspecified passages: {unverified_count}. "
-        "Treat these only as provisional reference material, not independently "
-        "established facts. They may help identify a concept or topic, but must "
-        "not support empirical, numerical, performance, outcome, customer, "
-        "historical, or causal assertions. Do not describe them as verified, "
-        "confirmed, authoritative, or independently checked.\n"
-        "- Never infer verification from the presence of a source ID. A source "
-        "ID establishes traceability, not trust status.\n"
-        "- If a useful claim depends on unverified material, omit the claim or "
-        "state the uncertainty explicitly; do not convert it into a factual "
-        "assertion. Never invent a citation or source ID."
-    )
+    lightweight_web_count = context.count("retrieval_gate=lightweight_web")
+    if lightweight_web_count:
+        provenance_policy = (
+            "WEB SCRIPTURE PROVENANCE — LIGHTWEIGHT RETRIEVAL, NOT KDO VERIFICATION:\n"
+            f"- Supplied WEB verse records: {unverified_count}. Their text is available "
+            "for close reading as the imported World English Bible Classic passage.\n"
+            "- The New Nature lightweight integrity path matched the retained archive "
+            "and dataset identifiers, exact source IDs, verse references, tenant scope, "
+            "and per-entry content hashes. This is not trusted-source capture, evidence "
+            "review, independent verification, approval, or promotion by KDO.\n"
+            "- You may explain what the supplied passage says, how its supplied verses "
+            "fit together, and a clearly labelled interpretation/application grounded "
+            "in those words. Keep the translation identified as World English Bible "
+            "Classic (WEB).\n"
+            "- Do not claim the material is KDO-verified, independently checked, "
+            "evidence-reviewed, approved, or promoted. Do not infer historical, cultural, "
+            "linguistic, archaeological, causal, numerical, or scholarly facts that are "
+            "not present in the supplied passage context.\n"
+            "- A source ID establishes traceability to the retained dataset, not trust "
+            "status. Do not invent a quotation, verse, cross-reference, or source ID."
+        )
+    else:
+        provenance_policy = (
+            "PROVENANCE POLICY — mandatory:\n"
+            f"- Explicitly verified passages: {verified_count}. They may support "
+            "claims only to the extent the passage actually supports them.\n"
+            f"- Unverified or verification-unspecified passages: {unverified_count}. "
+            "Treat these only as provisional reference material, not independently "
+            "established facts. They may help identify a concept or topic, but must "
+            "not support empirical, numerical, performance, outcome, customer, "
+            "historical, or causal assertions. Do not describe them as verified, "
+            "confirmed, authoritative, or independently checked.\n"
+            "- Never infer verification from the presence of a source ID. A source "
+            "ID establishes traceability, not trust status.\n"
+            "- If a useful claim depends on unverified material, omit the claim or "
+            "state the uncertainty explicitly; do not convert it into a factual "
+            "assertion. Never invent a citation or source ID."
+        )
     return (
         f"{_KNOWLEDGE_OPEN}\n"
         f"{context}\n"
@@ -723,6 +745,18 @@ class StyleRegistry:
         return None
 
     def infer_style_for(self, brand: Brand) -> str:
+        # New Nature's stable brand identity takes precedence over its legacy
+        # persisted "devotional" selector. This is a runtime editorial choice;
+        # the database brand settings remain untouched.
+        try:
+            from services.new_nature_scripture_context import (
+                is_new_nature_bible_teaching_brand,
+            )
+            if is_new_nature_bible_teaching_brand(brand):
+                return "bible_teaching"
+        except Exception as exc:
+            logger.warning("New Nature style identity check failed: %s", exc)
+
         explicit = getattr(brand, "style_category", None)
         if explicit and self.get(explicit):
             return explicit.strip().lower()
@@ -1023,7 +1057,29 @@ class PromptBuilder:
                 if isinstance(knowledge_context, str)
                 else 0
             )
-            if verified_passage_sources == 0:
+            lightweight_web_sources = (
+                knowledge_context.count("retrieval_gate=lightweight_web")
+                if isinstance(knowledge_context, str)
+                else 0
+            )
+            if verified_passage_sources == 0 and lightweight_web_sources:
+                scripture_source_guard = """
+LIGHTWEIGHT WEB SCRIPTURE CONTEXT — SUPPLIED TEXT, NOT KDO-VERIFIED:
+The source context contains actual World English Bible Classic verse text
+retrieved through New Nature's lightweight integrity path. KDO has not
+completed trusted-source capture, evidence review, independent verification,
+approval, or promotion for these entries. Do not describe them as KDO-verified.
+You may explain the wording and sequence of the supplied verses in detail,
+identify the translation as WEB, and distinguish textual observation,
+interpretation, and practical application. Keep every interpretation anchored
+to the supplied passage. Do not add unsupported historical, cultural,
+archaeological, original-language, causal, numerical, or scholarly claims.
+Do not invent quotations, cross-references, or source IDs. Avoid generic
+comfort-language that could be attached to any verse; let the passage's
+specific meaning determine the reflection. End with a grounded statement,
+never a question.
+""".strip()
+            elif verified_passage_sources == 0:
                 scripture_source_guard = """
 BIBLE PASSAGE SOURCE GATE — NO VERIFIED PASSAGE SOURCE WAS RETRIEVED:
 The current source context contains no explicitly verified passage source.
