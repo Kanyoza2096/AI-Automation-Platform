@@ -433,12 +433,21 @@ def _assess_dispatch_budget(
         reasons.append("mission_not_accepting_provider_calls")
     if budget.get("exhausted"):
         reasons.append("mission_budget_exhausted")
-    if max_tokens is not None and tokens_used + estimated_tokens > max_tokens:
-        reasons.append("mission_token_budget_would_be_exceeded")
-    if max_calls is not None and provider_calls + estimated_provider_calls > max_calls:
-        reasons.append("mission_provider_call_budget_would_be_exceeded")
-    if max_cost is not None and current_cost + estimated_cost_usd > max_cost:
-        reasons.append("mission_cost_budget_would_be_exceeded")
+    if max_tokens is not None:
+        if tokens_used >= max_tokens:
+            reasons.append("mission_token_budget_exhausted")
+        elif tokens_used + estimated_tokens > max_tokens:
+            reasons.append("mission_token_budget_would_be_exceeded")
+    if max_calls is not None:
+        if provider_calls >= max_calls:
+            reasons.append("mission_provider_call_budget_exhausted")
+        elif provider_calls + estimated_provider_calls > max_calls:
+            reasons.append("mission_provider_call_budget_would_be_exceeded")
+    if max_cost is not None:
+        if current_cost >= max_cost:
+            reasons.append("mission_cost_budget_exhausted")
+        elif current_cost + estimated_cost_usd > max_cost:
+            reasons.append("mission_cost_budget_would_be_exceeded")
 
     warnings: list[str] = []
     if not reasons:
