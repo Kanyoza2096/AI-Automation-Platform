@@ -1794,6 +1794,64 @@ def test_native_mission_handoff_acceptance_replays_after_pending_state_is_cleare
     }]
 
 
+@pytest.mark.parametrize(
+    ("route_suffix", "payload"),
+    [
+        (
+            "handoff",
+            {
+                "to_engine_id": "meta_engine",
+                "reason": "Specialist review required",
+                "idempotency_key": "missing-principal-request",
+                "correlation_id": "missing-principal-correlation",
+            },
+        ),
+        (
+            "handoff/accept",
+            {
+                "idempotency_key": "missing-principal-accept",
+                "correlation_id": "missing-principal-correlation",
+            },
+        ),
+    ],
+)
+def test_native_mission_handoff_requires_trusted_human_principal(
+    monkeypatch, route_suffix, payload
+):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def workspace_without_principal(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", role="owner", species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    director.tasks["task-a"] = SimpleNamespace(
+        id="task-a", workspace_id="ws-a", mission_id="mission-a",
+    )
+
+    class FakeRuntime:
+        async def load_snapshot(self, **kwargs):
+            raise AssertionError("runtime must not be called without trusted human principal")
+
+    app.state.director_mission_runtime = FakeRuntime()
+    response = TestClient(app).post(
+        f"/missions/mission-a/orchestration/tasks/task-a/{route_suffix}",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json=payload,
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Authenticated human operator identity is required"
+
+
 def test_native_mission_handoff_acceptance_requires_pending_handoff(monkeypatch):
     from types import SimpleNamespace
     from services.director import Director, create_app
