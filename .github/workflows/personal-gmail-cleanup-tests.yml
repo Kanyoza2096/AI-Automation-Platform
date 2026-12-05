@@ -1,0 +1,60 @@
+name: Personal Gmail Triage and Cleanup Tests
+
+on:
+  pull_request:
+    paths:
+      - "services/email_triage_*.py"
+      - "services/email_prefilter.py"
+      - "services/email_cleanup_*.py"
+      - "services/gmail_client.py"
+      - "routes/email_triage_routes.py"
+      - "migrations/206_personal_gmail_email_triage.sql"
+      - "migrations/207_personal_gmail_safe_auto_cleanup.sql"
+      - "tests/test_personal_gmail_email_triage.py"
+      - "tests/test_email_cleanup_policy.py"
+      - "tests/test_email_triage_actions.py"
+      - ".github/workflows/personal-gmail-cleanup-tests.yml"
+      - "main.py"
+      - "requirements.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-gmail-cleanup-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  personal-gmail-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-asyncio
+      - name: Compile changed Gmail modules and routes
+        run: |
+          python -m py_compile \
+            services/email_triage_engine.py \
+            services/email_prefilter.py \
+            services/email_cleanup_policy.py \
+            services/email_cleanup_scheduler.py \
+            services/email_triage_actions.py \
+            services/gmail_client.py \
+            routes/email_triage_routes.py
+      - name: Run personal Gmail policy and action tests
+        run: |
+          python -m pytest -q \
+            tests/test_personal_gmail_email_triage.py \
+            tests/test_email_cleanup_policy.py \
+            tests/test_email_triage_actions.py
