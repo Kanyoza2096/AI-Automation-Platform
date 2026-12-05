@@ -98,9 +98,14 @@ class GovernedExecutionRouter:
                 audit_required=True,
             )
         if mode == ExecutionGovernanceMode.ACTION_KERNEL:
+            if not callable(getattr(capability, "action_kernel_handler", None)):
+                return ExecutionDecision(
+                    False, "blocked", mode.value,
+                    "action_kernel_handler_not_configured",
+                )
             return ExecutionDecision(
-                True, "director_task_handler_action_kernel", mode.value,
-                "declared_action_kernel_boundary",
+                True, "canonical_action_kernel_handler", mode.value,
+                "explicit_action_kernel_handler_bound",
                 receipt_expected=True,
             )
         return ExecutionDecision(
