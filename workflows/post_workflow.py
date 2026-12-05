@@ -434,10 +434,13 @@ class KnowledgeContextStep(Step):
                     kb, "find_scripture_entries_by_references", None
                 )
                 if callable(exact_lookup):
-                    results = await exact_lookup([
+                    exact_entries = await exact_lookup([
                         requested_topic_reference,
                         *scripture_verse_references(requested_topic_reference),
                     ])
+                    # The semantic search contract returns (entry, score)
+                    # pairs; exact repository retrieval returns entries.
+                    results = [(entry, 1.0) for entry in (exact_entries or [])]
                 else:
                     # Compatibility for lightweight test adapters and older
                     # repository implementations; production KnowledgeBase
