@@ -198,3 +198,108 @@ def test_find_by_brand_paginates_beyond_the_postgrest_default_row_cap():
     assert results[-1].id == "kb-01204"
     assert all(entry.workspace_id == "workspace-a" for entry in results)
     assert all(entry.brand_id == "brand-shared-id" for entry in results)
+
+
+def test_exact_scripture_repository_lookup_is_tenant_scoped():
+    def scripture_entry(record_id, workspace, brand, reference, doc_type="bible_passage_text"):
+        return KnowledgeEntry(
+            id=record_id,
+            workspace_id=workspace,
+            brand_id=brand,
+            content=f"Text of {reference}",
+            doc_type=doc_type,
+            metadata={
+                "source_type": (
+                    "bible_passage_text"
+                    if doc_type == "bible_passage_text"
+                    else "devotional_commentary"
+                ),
+                "scripture_reference": reference,
+            },
+        )
+
+    repo = KnowledgeRepository()
+    repo.save(scripture_entry(
+        "web-john-316", "workspace-a", "brand-a", "John 3:16"
+    ))
+    repo.save(scripture_entry(
+        "other-workspace", "workspace-b", "brand-a", "John 3:16"
+    ))
+    repo.save(scripture_entry(
+        "other-brand", "workspace-a", "brand-b", "John 3:16"
+    ))
+    repo.save(scripture_entry(
+        "reflection", "workspace-a", "brand-a", "John 3:16",
+        doc_type="scripture_reflection",
+    ))
+    repo.save(scripture_entry(
+        "web-romans-828", "workspace-a", "brand-a", "Romans 8:28"
+    ))
+
+    found = repo.find_scripture_entries_by_references(
+        "brand-a", "workspace-a", ["John 3:16"]
+    )
+
+    assert [entry.id for entry in found] == ["web-john-316"]
+
+
+def test_supabase_exact_scripture_lookup_uses_brand_workspace_and_reference_filters():
+    from types import SimpleNamespace
+
+    selected = {
+        "id": "web-john-316",
+        "workspace_id": "workspace-a",
+        "brand_id": "brand-a",
+        "content": "For God so loved the world.",
+        "doc_type": "bible_passage_text",
+        "metadata": {
+            "source_type": "bible_passage_text",
+            "scripture_reference": "John 3:16",
+        },
+    }
+
+    class Query:
+        def __init__(self):
+            self.filters = []
+            self.references = None
+
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def in_(self, key, values):
+            self.references = (key, values)
+            return self
+
+        def limit(self, _value):
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[selected])
+
+    class Supabase:
+        def __init__(self):
+            self.query = Query()
+
+        def table(self, _name):
+            return self.query
+
+    supabase = Supabase()
+    repo = KnowledgeRepository(supabase_client=supabase)
+    found = repo.find_scripture_entries_by_references(
+        "brand-a", "workspace-a", ["John 3:16", "John 3:17"]
+    )
+
+    assert [entry.id for entry in found] == ["web-john-316"]
+    assert supabase.query.filters == [
+        ("brand_id", "brand-a"),
+        ("workspace_id", "workspace-a"),
+        ("doc_type", "bible_passage_text"),
+        ("metadata->>source_type", "bible_passage_text"),
+    ]
+    assert supabase.query.references == (
+        "metadata->>scripture_reference", ["John 3:16", "John 3:17"]
+    )
