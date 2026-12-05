@@ -53,14 +53,14 @@ def test_summarize_consultations_projects_engine_progress_and_followups():
             }
         },
         "pending_questions": {"q-1": {"to_engine": "research", "task_id": "task-1"}},
-        "pending_handoffs": {"task-1": "writer"},
+        "pending_handoffs": {"task-1": "writer", "task-2": "helper"},
         "collaboration_challenges": [
             {"challenger_engine": "writer", "task_id": "task-1", "status": "open"},
             {"challenger_engine": "research", "task_id": "task-1", "status": "resolved"},
         ],
     })
 
-    assert summary["engine_count"] == 2
+    assert summary["engine_count"] == 3
     by_engine = {item["engine_id"]: item for item in summary["engines"]}
     assert by_engine["research"]["status"] == "executing"
     assert by_engine["research"]["task_count"] == 1
@@ -74,8 +74,19 @@ def test_summarize_consultations_projects_engine_progress_and_followups():
     assert by_engine["writer"]["contribution_count"] == 1
     assert by_engine["writer"]["open_challenge_count"] == 1
     assert by_engine["writer"]["pending_handoff_count"] == 1
-    assert summary["pending_handoff_count"] == 1
+    assert by_engine["helper"]["task_count"] == 0
+    assert by_engine["helper"]["pending_handoff_count"] == 1
+    assert summary["pending_handoff_count"] == 2
     assert summary["execution_authority_granted"] is False
+
+
+def test_engine_status_does_not_hide_a_failed_task_behind_running_work():
+    from services.director.orchestration.mission_control_projection import _engine_status
+
+    assert _engine_status([
+        {"status": "executing"},
+        {"status": "failed"},
+    ]) == "attention"
 
 
 def test_summarize_recommendation_consolidates_advisory_items_only():
