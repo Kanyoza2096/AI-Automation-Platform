@@ -185,12 +185,15 @@ class EmailTriageStore:
     def set_cleanup_enabled(self, owner_id: str, account_id: str, enabled: bool) -> None:
         try:
             now = datetime.now(timezone.utc).isoformat()
-            self.client.table("email_triage_accounts").update({
+            update: dict[str, Any] = {
                 "auto_cleanup_enabled": bool(enabled),
-                "cleanup_enabled_by": owner_id if enabled else self.client.table("email_triage_accounts").select("cleanup_enabled_by").eq("owner_id", owner_id).eq("id", account_id).limit(1).execute().data[0].get("cleanup_enabled_by"),
-                "cleanup_enabled_at": now if enabled else self.client.table("email_triage_accounts").select("cleanup_enabled_at").eq("owner_id", owner_id).eq("id", account_id).limit(1).execute().data[0].get("cleanup_enabled_at"),
                 "updated_at": now,
-            }).eq("owner_id", owner_id).eq("id", account_id).execute()
+            }
+            if enabled:
+                update["cleanup_enabled_by"] = owner_id
+                update["cleanup_enabled_at"] = now
+            self.client.table("email_triage_accounts").update(update) \
+                .eq("owner_id", owner_id).eq("id", account_id).execute()
         except Exception:
             raise EmailTriageError("email_cleanup_policy_update_failed") from None
 
