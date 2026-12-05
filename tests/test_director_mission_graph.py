@@ -344,6 +344,8 @@ async def test_restore_flags_in_flight_task_to_prevent_duplicate_side_effect():
 
 
 class _MissionAdmissionStore:
+    durable = False
+
     def __init__(self):
         self.receipts = {}
         self.brand_checks = []
