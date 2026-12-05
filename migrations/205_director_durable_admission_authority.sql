@@ -360,6 +360,63 @@ BEGIN
 END;
 $$;
 
+-- A final transactional guard closes the gap between the API's approval
+-- checks and the staging RPC. Row locks serialize staging against revocation.
+CREATE OR REPLACE FUNCTION public.require_director_mission_admission_approvals()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public, pg_temp
+AS $
+DECLARE
+    matched_approval UUID;
+BEGIN
+    SELECT approval_id INTO matched_approval
+      FROM public.director_admission_approvals
+     WHERE scope = 'strategic_plan_approval'
+       AND workspace_id = NEW.workspace_id
+       AND subject_id = NEW.plan_id
+       AND revoked_at IS NULL
+       AND expires_at > clock_timestamp()
+     ORDER BY expires_at DESC
+     LIMIT 1
+     FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'strategic_plan_approval_required';
+    END IF;
+
+    SELECT approval_id INTO matched_approval
+      FROM public.director_admission_approvals
+     WHERE scope = 'mission_admission'
+       AND workspace_id = NEW.workspace_id
+       AND subject_id = NEW.plan_id
+       AND revoked_at IS NULL
+       AND expires_at > clock_timestamp()
+     ORDER BY expires_at DESC
+     LIMIT 1
+     FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'mission_admission_approval_required';
+    END IF;
+
+    RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS director_mission_admission_requires_approvals
+    ON public.director_mission_admissions;
+CREATE TRIGGER director_mission_admission_requires_approvals
+    BEFORE INSERT ON public.director_mission_admissions
+    FOR EACH ROW
+    EXECUTE FUNCTION public.require_director_mission_admission_approvals();
+
+REVOKE ALL ON FUNCTION public.require_director_mission_admission_approvals()
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.require_director_mission_admission_approvals()
+    TO service_role;
+
 REVOKE ALL ON FUNCTION public.grant_director_admission_approval(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TIMESTAMPTZ)
     FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.revoke_director_admission_approval(UUID, TEXT, TEXT, TEXT)
