@@ -1812,6 +1812,54 @@ def create_app(director: Director):
             log.warning("Director mission task verification failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task verification could not be confirmed") from exc
 
+    @app.get("/missions/{mission_id}/orchestration/tasks/{task_id}/evidence")
+    async def get_mission_task_evidence(
+        mission_id: str,
+        task_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return canonical task evidence plus indexed advisory swarm contributions."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if task_id not in set(snapshot.task_ids):
+                raise HTTPException(404, "Mission task not found")
+            task_row, task_payload = await _get_workspace_mission_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            task_results = state.get("task_results")
+            task_result = (
+                task_results.get(task_id)
+                if isinstance(task_results, dict) and isinstance(task_results.get(task_id), dict)
+                else {}
+            )
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "mission_version": snapshot.version,
+                "task_id": task_id,
+                "task_status": task_row.get("status"),
+                "task_capability": task_payload.get("capability"),
+                "task_result": task_result,
+                "agent_contributions": list(task_result.get("agent_contributions") or []),
+                "read_only": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except Exception as exc:
+            log.warning("Director mission task evidence read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task evidence is temporarily unavailable") from exc
+
     @app.post("/missions/{mission_id}/orchestration/complete")
     async def complete_workspace_mission(
         mission_id: str,
