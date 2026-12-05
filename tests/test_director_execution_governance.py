@@ -67,7 +67,7 @@ def test_read_only_and_action_kernel_boundaries_allow_handler_execution():
 
     action_kernel = router.preflight(_capability(ExecutionGovernanceMode.ACTION_KERNEL))
     assert action_kernel.allowed is True
-    assert action_kernel.path == "director_task_handler_action_kernel"
+    assert action_kernel.path == "canonical_action_kernel_handler"
     assert action_kernel.receipt_expected is True
 
 
@@ -327,7 +327,7 @@ def test_capability_catalog_exposes_declared_governance_boundaries():
     catalog = director.capability_catalog()
 
     assert catalog["optimize_content_schedule"]["governance_mode"] == "action_kernel"
-    assert catalog["optimize_content_schedule"]["execution_path"] == "director_task_handler_action_kernel"
+    assert catalog["optimize_content_schedule"]["execution_path"] == "canonical_action_kernel_handler"
     assert catalog["restart_failed_service"]["governance_mode"] == "legacy_direct"
     assert catalog["restart_failed_service"]["legacy_direct_audit_required"] is True
     assert "legacy_direct_execution_boundary" in catalog["restart_failed_service"]["issues"]
