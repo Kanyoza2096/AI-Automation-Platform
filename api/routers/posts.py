@@ -247,10 +247,20 @@ async def create_post(
                     from services.new_nature_scripture_context import (
                         is_new_nature_bible_teaching_brand,
                     )
-                    if is_new_nature_bible_teaching_brand(_brand_obj):
-                        if _brand_obj is None or str(
-                            getattr(_brand_obj, "workspace_id", "") or ""
-                        ) != str(workspace_id):
+                    _is_new_nature_target = (
+                        is_new_nature_bible_teaching_brand(_brand_obj)
+                        or (
+                            str(body.brand_id or "") == "brand-f762c6f893b1"
+                            and str(workspace_id or "") == "ws-e6eb6528d5b9"
+                        )
+                    )
+                    if _is_new_nature_target:
+                        if _brand_obj is None:
+                            return _err(
+                                "New Nature brand record could not be loaded; generation refused",
+                                503,
+                            )
+                        if str(getattr(_brand_obj, "workspace_id", "") or "") != str(workspace_id):
                             return _err(
                                 "New Nature brand context is unavailable or not bound to this workspace",
                                 403,
