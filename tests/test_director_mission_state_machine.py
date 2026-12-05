@@ -212,6 +212,40 @@ def test_engine_question_reconciliation_is_operator_only_and_clears_pending():
     assert reconciled["answer"] == "The operator verified the source externally."
 
 
+@pytest.mark.parametrize("invalid_cost", [float("nan"), float("inf"), float("-inf")])
+def test_mission_cost_budget_rejects_non_finite_values(invalid_cost):
+    machine = MissionStateMachine()
+
+    with pytest.raises(ValueError, match="max_cost_usd_must_be_finite_non_negative_number"):
+        MissionStateMachine.initial_state(["task-a"], max_cost_usd=invalid_cost)
+
+    current = _snapshot()
+    with pytest.raises(MissionTransitionRejected, match="provider_cost_estimate_must_be_finite_non_negative"):
+        machine.ensure_budget_available(current, estimated_cost_usd=invalid_cost)
+
+    with pytest.raises(MissionTransitionRejected, match="provider_cost_invalid"):
+        machine.prepare(current, _command(
+            "engine.call.completed",
+            actor_type="system",
+            actor_id="llm_gateway",
+            payload={
+                "usage_tokens": 1,
+                "provider_calls": 1,
+                "cost_usd": invalid_cost,
+            },
+        ))
+
+
+def test_corrupt_non_finite_persisted_mission_cost_budget_fails_closed():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"])
+    state["budget"]["max_cost_usd"] = float("nan")
+    current = _snapshot(state=state)
+
+    with pytest.raises(MissionTransitionRejected, match="mission_cost_budget_invalid"):
+        machine.ensure_budget_available(current, estimated_cost_usd=0.01)
+
+
 def test_mission_budget_preflight_and_usage_pause_are_enforced():
     machine = MissionStateMachine()
     current = _snapshot()
@@ -587,3 +621,43 @@ def test_worker_wave_reconciliation_event_is_operator_only_and_retry_forbidden()
     assert transition.next_snapshot.state_snapshot == current.state_snapshot
     assert transition.event.actor_type == "operator"
     assert transition.event.payload["automatic_retry_permitted"] is False
+
+
+def test_mission_cost_budget_blocks_provider_dispatch():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"], max_cost_usd=0.10)
+    state["budget"]["cost_usd"] = 0.09
+    current = _snapshot(state=state)
+
+    with pytest.raises(MissionTransitionRejected, match="mission_cost_budget_would_be_exceeded"):
+        machine.ensure_budget_available(
+            current,
+            estimated_tokens=0,
+            estimated_provider_calls=1,
+            estimated_cost_usd=0.02,
+        )
+
+
+def test_engine_call_usage_records_cost_and_exhausts_budget():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"], max_cost_usd=0.10)
+    current = _snapshot(state=state)
+
+    updated = _advance(machine, current, _command(
+        "engine.call.completed",
+        actor_type="system",
+        actor_id="system-usage",
+        payload={"usage_tokens": 100, "provider_calls": 1, "cost_usd": 0.10},
+    ))
+
+    budget = updated.state_snapshot["budget"]
+    assert budget["cost_usd"] == pytest.approx(0.10)
+    assert budget["exhausted"] is True
+    assert budget["exhaustion_reason"] == "mission_cost_ceiling_reached"
+    assert updated.status == "awaiting_review"
+    assert updated.phase == "review"
+
+
+def test_mission_cost_budget_rejects_negative_initial_limit():
+    with pytest.raises(ValueError, match="max_cost_usd_must_be_.*non_negative_number"):
+        MissionStateMachine.initial_state(["task-a"], max_cost_usd=-0.01)

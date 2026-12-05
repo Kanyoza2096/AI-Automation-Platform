@@ -779,6 +779,228 @@ def create_app(director: Director):
             log.warning("Director mission health read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission health is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/control")
+    async def get_mission_control(
+        mission_id: str,
+        request: Request,
+        limit: int = 100,
+        stale_after_seconds: float = 300.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return one read-only Mission Control projection for a mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            events = await runtime.timeline(
+                mission_id=mission_id, workspace_id=workspace_id, limit=limit
+            )
+            try:
+                health = (
+                    await runtime.assess_mission_health(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        expected_version=snapshot.version,
+                        stale_after_seconds=stale_after_seconds,
+                    )
+                ).to_dict()
+            except Exception as exc:
+                log.warning(
+                    "Mission control health projection failed: %s", type(exc).__name__
+                )
+                health = {
+                    "classification": "UNESTABLISHED",
+                    "mission_id": mission_id,
+                    "scope_type": "workspace",
+                    "workspace_id": workspace_id,
+                    "mission_version": snapshot.version,
+                    "reason_codes": ["health_projection_unavailable"],
+                    "evidence_event_ids": [],
+                    "task_counts": {},
+                    "read_only": True,
+                    "automatic_retry_permitted": False,
+                    "execution_authority_granted": False,
+                }
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "mission_phase": snapshot.phase,
+                "task_assignments": state.get("task_assignments", {}),
+                "engine_progress": state.get("engine_progress", {}),
+                "task_reconciliations": state.get("task_reconciliations", {}),
+                "agents": state.get("agents", {}),
+                "evidence_refs": state.get("evidence_refs", []),
+                "pending_questions": state.get("pending_questions", {}),
+                "reconciled_questions": state.get("reconciled_questions", []),
+                "unresolved_disagreements": state.get("unresolved_disagreements", []),
+                "budget": state.get("budget", {}),
+                "health": health,
+                "events": events,
+                "read_only": True,
+                "automatic_retry_permitted": False,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director mission control read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission control is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/orchestration/partial-result")
+    async def get_mission_partial_result(
+        mission_id: str,
+        request: Request,
+        allow_partial: bool = False,
+        max_failed_tasks: int = 0,
+        max_blocked_tasks: int = 0,
+        required_task_ids: str = "",
+        stale_after_seconds: float = 300.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only partial-result retention and readiness projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if max_failed_tasks < 0 or max_blocked_tasks < 0:
+            raise HTTPException(422, "task thresholds must be non-negative")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        required = frozenset(
+            item.strip() for item in required_task_ids.split(",") if item.strip()
+        )
+        from .orchestration.partial_result import (
+            PartialResultPolicy,
+            assess_partial_result,
+        )
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            try:
+                health = await runtime.assess_mission_health(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    expected_version=snapshot.version,
+                    stale_after_seconds=stale_after_seconds,
+                )
+                health_classification = health.classification
+            except Exception as exc:
+                log.warning(
+                    "Partial-result health projection failed: %s", type(exc).__name__
+                )
+                health_classification = "UNESTABLISHED"
+            assessment = assess_partial_result(
+                snapshot,
+                health_classification=health_classification,
+                policy=PartialResultPolicy(
+                    allow_partial_completion=allow_partial,
+                    max_failed_tasks=max_failed_tasks,
+                    max_blocked_tasks=max_blocked_tasks,
+                    required_task_ids=required,
+                ),
+            )
+            return assessment.to_dict()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director partial-result read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                503, "Mission partial-result projection is temporarily unavailable"
+            ) from exc
+
+    @app.get("/missions/{mission_id}/orchestration/cost")
+    async def get_mission_cost(
+        mission_id: str,
+        request: Request,
+        model: str = "gpt-4o-mini",
+        max_cost_usd: Optional[float] = None,
+        output_ratio: float = 0.25,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only mission token and cost projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if max_cost_usd is not None and max_cost_usd < 0:
+            raise HTTPException(422, "max_cost_usd must be non-negative")
+        if not 0.0 <= output_ratio <= 1.0:
+            raise HTTPException(422, "output_ratio must be between 0 and 1")
+        from .orchestration.cost import project_mission_cost
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            projection = project_mission_cost(
+                snapshot,
+                model=model,
+                max_cost_usd=max_cost_usd,
+                output_ratio=output_ratio,
+            )
+            return projection.to_dict()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission cost read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                503, "Mission cost projection is temporarily unavailable"
+            ) from exc
+
+
+    @app.get("/missions/{mission_id}/orchestration/scope-audit")
+    async def get_mission_scope_audit(
+        mission_id: str,
+        request: Request,
+        limit: int = 200,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only tenant and workspace scope audit."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        from .orchestration.tenant_boundary import audit_event_scope
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if (
+                snapshot.scope_type == "workspace"
+                and snapshot.workspace_id != workspace_id
+            ):
+                raise HTTPException(403, "mission_workspace_scope_mismatch")
+            events = await runtime.timeline(
+                mission_id=mission_id, workspace_id=workspace_id, limit=limit
+            )
+            audit = audit_event_scope(
+                mission_id=mission_id,
+                scope_type=snapshot.scope_type,
+                workspace_id=snapshot.workspace_id,
+                events=events,
+                task_ids=snapshot.task_ids,
+            )
+            return audit.to_dict()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director scope audit read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                503, "Mission scope audit is temporarily unavailable"
+            ) from exc
+
     @app.get("/missions/{mission_id}/orchestration/worker-waves")
     async def list_mission_worker_waves(
         mission_id: str,
@@ -1044,6 +1266,7 @@ def create_app(director: Director):
                 "spawned_agents": [item.agent_id for item in plan.selected],
                 "deferred_agents": [item.agent_id for item in plan.deferred],
                 "estimated_tokens": plan.estimated_tokens,
+                "selection_rationale": list(plan.rationale),
                 "agents": snapshot.state_snapshot.get("agents", {}),
                 "execution_started": False,
                 "external_action_authority_granted": False,
@@ -1132,6 +1355,7 @@ def create_app(director: Director):
                 "spawned_agents": [item.agent_id for item in plan.selected] if plan else [],
                 "deferred_agents": [item.agent_id for item in plan.deferred] if plan else [],
                 "estimated_tokens": plan.estimated_tokens if plan else 0,
+                "selection_rationale": list(plan.rationale) if plan else [],
                 "agents": snapshot.state_snapshot.get("agents", {}),
                 "llm_provider": assessment.provider,
                 "llm_model": assessment.model,
