@@ -473,7 +473,9 @@ def test_bible_knowledge_context_aggregates_complete_range_from_exact_verse_look
             pass
 
         async def initialize(self):
-            return None
+            raise AssertionError(
+                "explicit Scripture references should not hydrate the full knowledge index"
+            )
 
         async def search(self, _topic, top_k=3):
             return []
