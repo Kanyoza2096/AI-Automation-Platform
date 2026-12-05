@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import uuid
 from typing import Any
 
 ADMISSION_SCOPES = frozenset({
@@ -152,7 +153,7 @@ class AdmissionAuthority:
         expires = issued + timedelta(seconds=ttl_seconds)
         self._sequence += 1
         record = ApprovalRecord(
-            approval_id=f"approval-{self._sequence}",
+            approval_id=str(uuid.uuid4()),
             scope=scope,
             workspace_id=workspace,
             subject_id=subject,
