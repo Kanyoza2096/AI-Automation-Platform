@@ -86,3 +86,24 @@ with `--output /path/to/web_classic_66_candidates.jsonl`. Existing output files
 are not overwritten unless `--force` is supplied. The export is still only a
 local preparation artifact; it is not an import instruction or authority to
 write the database.
+
+## Important retrieval compatibility boundary
+
+This first adapter emits **one candidate per populated single verse**, for
+example `John 3:1`. That is valid for the existing intake schema and its
+explicit-reference validation. It does not by itself produce a candidate for a
+multi-verse passage such as `John 3:1-8`.
+
+The current promoted-passage retrieval helper compares the requested reference
+to the stored `scripture_reference` by normalized exact equality. Therefore,
+a collection of separate verse candidates does not automatically satisfy a
+range request. This adapter does not change that retrieval behavior or add
+range aggregation.
+
+**Do not treat this adapter as a signal to bulk-import the corpus for general
+Bible teaching yet.** Before any database import is considered, KDO needs a
+separate, tested design for either preparing explicitly bounded passage-range
+records or assembling a requested range from individually verified verse
+records in the retrieval layer. Any such range must still pass the existing
+trusted source capture, rights review, evidence review, and promotion
+requirements. No governance gate should be bypassed to solve this limitation.
