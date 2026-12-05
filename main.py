@@ -1353,6 +1353,15 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("autonomous failed-job sweep scheduler failed to start")
 
+    # Personal Gmail cleanup runs on the existing app process. Per-account
+    # database leases prevent duplicate cycles; only owner-enabled accounts
+    # with the granted Gmail modify scope can be mutated.
+    try:
+        from services.email_cleanup_scheduler import start_email_cleanup_scheduler
+        await start_email_cleanup_scheduler()
+    except Exception:
+        logger.exception("personal Gmail cleanup scheduler failed to start")
+
     # ── YIELD: hand control to the application ──
     try:
         yield
@@ -1362,6 +1371,12 @@ async def lifespan(app: FastAPI):
             await stop_failed_job_sweep_scheduler()
         except Exception:
             logger.exception("autonomous failed-job sweep scheduler failed to stop")
+
+        try:
+            from services.email_cleanup_scheduler import stop_email_cleanup_scheduler
+            await stop_email_cleanup_scheduler()
+        except Exception:
+            logger.exception("personal Gmail cleanup scheduler failed to stop")
 
         try:
             from api.routers.knowledge import stop_knowledge_review_sweep_scheduler
