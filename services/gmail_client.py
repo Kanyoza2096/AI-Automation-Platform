@@ -128,18 +128,29 @@ class GmailClient:
         messages = payload.get("messages") or []
         return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]
 
-    async def list_cleanup_candidates(self, access_token: str, *, max_results: int = 10) -> list[dict[str, Any]]:
+    async def list_cleanup_candidates(
+        self, access_token: str, *, max_results: int = 10, page_token: str | None = None
+    ) -> dict[str, Any]:
         limit = max(1, min(int(max_results), 20))
+        params: dict[str, Any] = {
+            "q": "in:anywhere older_than:30d category:promotions -is:starred -is:important -in:spam -in:trash",
+            "maxResults": limit,
+        }
+        if page_token:
+            params["pageToken"] = page_token
         payload = await self._get_json(
             f"{self.GMAIL_API}/users/me/messages",
             access_token=access_token,
-            params={
-                "q": "in:anywhere older_than:30d category:promotions -is:starred -is:important -in:spam -in:trash",
-                "maxResults": limit,
-            },
+            params=params,
         )
         messages = payload.get("messages") or []
-        return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]
+        return {
+            "messages": [
+                item for item in messages
+                if isinstance(item, dict) and item.get("id")
+            ][:limit],
+            "next_page_token": str(payload.get("nextPageToken") or "") or None,
+        }
 
     async def trash_message(self, access_token: str, message_id: str) -> dict[str, Any]:
         if not message_id or len(message_id) > 256:
