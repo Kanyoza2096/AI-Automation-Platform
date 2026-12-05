@@ -833,3 +833,74 @@ def test_promoted_passage_rejects_credential_bearing_source_url_even_with_valid_
         requested_reference="John 3:1-8",
         snapshot_secret=secret,
     )
+
+def test_range_aggregation_rejects_duplicate_source_ids_and_mixed_provenance():
+    from services.scripture_passage_evidence import collect_promoted_scripture_verse_range
+
+    secret = "test-scripture-snapshot-secret"
+
+    duplicate_source = []
+    for number in (1, 2):
+        entry, _ = _promoted_scripture_entry(
+            reference=f"John 3:{number}",
+            content=f"Verified verse {number}.",
+            source_id="publisher-source:kjv:john-3:duplicate",
+            entry_id=f"kb-scripture-duplicate-{number}",
+        )
+        duplicate_source.append(entry)
+
+    assert collect_promoted_scripture_verse_range(
+        duplicate_source,
+        requested_reference="John 3:1-2",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    ) == []
+
+    mixed_host = [
+        _promoted_scripture_entry(
+            reference="John 3:1",
+            content="Verified verse one.",
+            source_id="publisher-source:kjv:john-3:1",
+            entry_id="kb-scripture-host-1",
+        )[0],
+        _promoted_scripture_entry(
+            reference="John 3:2",
+            content="Verified verse two.",
+            source_id="publisher-source:kjv:john-3:2",
+            source_url="https://alternate-scripture.example.org/kjv/john/3",
+            entry_id="kb-scripture-host-2",
+        )[0],
+    ]
+    assert collect_promoted_scripture_verse_range(
+        mixed_host,
+        requested_reference="John 3:1-2",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    ) == []
+
+    mixed_rights_basis = [
+        _promoted_scripture_entry(
+            reference="John 3:1",
+            content="Verified verse one.",
+            source_id="publisher-source:kjv:john-3:1",
+            entry_id="kb-scripture-rights-1",
+        )[0],
+        _promoted_scripture_entry(
+            reference="John 3:2",
+            content="Verified verse two.",
+            source_id="publisher-source:kjv:john-3:2",
+            entry_id="kb-scripture-rights-2",
+        )[0],
+    ]
+    mixed_rights_basis[1].metadata["rights_basis"] = (
+        "A materially different licence statement supplied for this verse edition."
+    )
+    assert collect_promoted_scripture_verse_range(
+        mixed_rights_basis,
+        requested_reference="John 3:1-2",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    ) == []
