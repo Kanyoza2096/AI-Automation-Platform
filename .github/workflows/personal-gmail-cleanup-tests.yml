@@ -13,6 +13,7 @@ on:
       - "tests/test_personal_gmail_email_triage.py"
       - "tests/test_email_cleanup_policy.py"
       - "tests/test_email_triage_actions.py"
+      - "tests/test_email_cleanup_scheduler.py"
       - ".github/workflows/personal-gmail-cleanup-tests.yml"
       - "main.py"
       - "requirements.txt"
@@ -57,4 +58,5 @@ jobs:
           python -m pytest -q \
             tests/test_personal_gmail_email_triage.py \
             tests/test_email_cleanup_policy.py \
-            tests/test_email_triage_actions.py
+            tests/test_email_triage_actions.py \\
+            tests/test_email_cleanup_scheduler.py
