@@ -285,6 +285,10 @@ class Capability:
     # Declared governance boundary. New capabilities must set this explicitly;
     # the default fails closed rather than silently using the legacy handler.
     governance_mode: ExecutionGovernanceMode = ExecutionGovernanceMode.UNCLASSIFIED
+    # The only handler eligible for an ACTION_KERNEL capability. Bound
+    # separately so an ordinary callable cannot inherit that authority merely
+    # by receiving an ACTION_KERNEL label.
+    action_kernel_handler: Optional[Callable[[Dict[str, Any]], Any]] = None
 
 
 @dataclass
