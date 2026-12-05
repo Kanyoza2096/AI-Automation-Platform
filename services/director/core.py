@@ -3213,7 +3213,11 @@ class Director:
                 "capability": cap_name,
                 "effective_authority": self.policy.authority(cap).value,
             }
-        handler = getattr(cap, "handler", None)
+        handler = (
+            getattr(cap, "action_kernel_handler", None)
+            if governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+            else getattr(cap, "handler", None)
+        )
         if handler is None:
             return {"ok": False, "error": f"no_handler:{cap_name}"}
         hname = getattr(handler, "__name__", "") or ""
@@ -3226,14 +3230,23 @@ class Director:
             }
         try:
             result = await self._invoke_capability_handler(handler, params)
-            if (
+            receipt_missing = (
                 governance.receipt_expected
                 and self.execution_router.canonical_receipt(result) is None
-            ):
+            )
+            if receipt_missing:
                 _publish_event("action_kernel_receipt_missing", {
                     "capability": cap_name,
                     "governance_mode": governance.mode,
                 })
+                if self._handler_result_ok(result):
+                    return {
+                        "ok": False,
+                        "status": "outcome_unknown",
+                        "error": "canonical_action_kernel_receipt_missing",
+                        "capability": cap_name,
+                        "result": result,
+                    }
             ok = self._handler_result_ok(result)
             out = {"ok": ok, "capability": cap_name, "result": result}
             if not ok and isinstance(result, dict):
@@ -3345,9 +3358,7 @@ class Director:
                 )
                 task.result = safe(result if result is not None else {"status": "unknown"})
                 has_canonical_receipt = (
-                    isinstance(result, dict)
-                    and bool(result.get("execution_id"))
-                    and bool(result.get("intent_id"))
+                    self.execution_router.canonical_receipt(result) is not None
                 )
                 if (
                     isinstance(result, dict)
@@ -3361,12 +3372,27 @@ class Director:
                     proposal.outcome = "completed"
                     task.executed_at = now()
                 else:
-                    task.status = Status.APPROVAL
                     status = result.get("status") if isinstance(result, dict) else None
                     reason = status or "unknown"
-                    if isinstance(result, dict) and result.get("ok") is True and not has_canonical_receipt:
-                        reason = "missing_canonical_receipt_ids"
-                    task.error = f"governed_handoff_not_confirmed:{reason}"
+                    missing_receipt_after_success = (
+                        isinstance(result, dict)
+                        and result.get("ok") is True
+                        and not has_canonical_receipt
+                    )
+                    if missing_receipt_after_success:
+                        # The Action Kernel may have committed before its receipt
+                        # was lost. Hold for reconciliation; never make it runnable
+                        # again through an ordinary approval transition.
+                        task.status = Status.FLAGGED
+                        task.error = "governed_handoff_outcome_unknown:missing_canonical_receipt"
+                        task.result = safe({
+                            "status": "outcome_unknown",
+                            "reason": "canonical_action_kernel_receipt_missing",
+                            "handler_result": result,
+                        })
+                    else:
+                        task.status = Status.APPROVAL
+                        task.error = f"governed_handoff_not_confirmed:{reason}"
                 await self.store.save_task(task)
                 _publish_event("proposal_governed_handoff_result", {
                     "proposal_id": task.proposal_id,
@@ -3459,10 +3485,53 @@ class Director:
             )
             pre_state = self._snapshot_observations() if needs_verification else {}
 
-            result = await self._invoke_capability_handler(cap.handler, task.params)
+            execution_handler = (
+                cap.action_kernel_handler
+                if governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+                else cap.handler
+            )
+            if execution_handler is None:
+                task.status = Status.APPROVAL
+                task.error = "action_kernel_handler_not_configured"
+                task.result = {"status": "deferred", "reason": task.error}
+                await self.store.save_task(task)
+                return task
+
+            result = await self._invoke_capability_handler(execution_handler, task.params)
             self._audit_receipt_expectation(
                 task=task, governance=governance, result=result,
             )
+
+            receipt_missing_after_success = (
+                governance.receipt_expected
+                and self.execution_router.canonical_receipt(result) is None
+                and self._handler_result_ok(result)
+            )
+            if receipt_missing_after_success:
+                # The handler crossed a possible side-effect boundary but did
+                # not return the Action Kernel's canonical receipt. Preserve an
+                # unknown outcome and prevent ordinary re-execution/reapproval.
+                task.status = Status.FLAGGED
+                task.error = "action_kernel_receipt_missing_outcome_unknown"
+                task.result = safe({
+                    "status": "outcome_unknown",
+                    "reason": "canonical_action_kernel_receipt_missing",
+                    "handler_result": result,
+                })
+                self.history.append(task)
+                await self.store.save_task(task)
+                _publish_event("action_kernel_outcome_unknown", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance_mode": governance.mode,
+                })
+                self._record_decision(
+                    f"Execution outcome unknown: {task.description}",
+                    task.error,
+                    task,
+                    "unknown",
+                )
+                return task
 
             if not self._handler_result_ok(result):
                 err = None
@@ -5418,6 +5487,10 @@ class Director:
                     governance_mode != ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value
                     or governed_bound
                 )
+                and (
+                    governance_mode != ExecutionGovernanceMode.ACTION_KERNEL.value
+                    or callable(getattr(cap, "action_kernel_handler", None))
+                )
             )
             issues = []
             if not cap.enabled:
@@ -5430,6 +5503,11 @@ class Director:
                 issues.append("governed_handoff_missing")
             if governance_mode == ExecutionGovernanceMode.UNCLASSIFIED.value:
                 issues.append("execution_governance_unclassified")
+            if (
+                governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+                and not callable(getattr(cap, "action_kernel_handler", None))
+            ):
+                issues.append("action_kernel_handler_missing")
             if governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
                 issues.append("legacy_direct_execution_boundary")
             if verification_window and not verification_bound:
@@ -5441,8 +5519,8 @@ class Director:
                 execution_path = "proposal_governed_handoff"
                 execution_boundary = "canonical_action_kernel_receipt_required"
             elif governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value:
-                execution_path = "director_task_handler_action_kernel"
-                execution_boundary = "declared_action_kernel_boundary_receipt_expected"
+                execution_path = "canonical_action_kernel_handler"
+                execution_boundary = "canonical_action_kernel_receipt_required"
             elif governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
                 execution_path = "director_task_handler_legacy"
                 execution_boundary = "explicit_migration_state_audit_required"
@@ -5467,6 +5545,7 @@ class Director:
                     "safety_blocked_handler", "governed_handoff_missing",
                     "execution_governance_unclassified", "legacy_direct_execution_boundary",
                     "outcome_verification_missing", "disabled",
+                    "action_kernel_handler_missing",
                 ))
             )
             binding_status = self.capability_binding_report.get(name, "not_run")
@@ -5508,7 +5587,12 @@ class Director:
                 "handler_name": handler_name or None,
                 "binding_status": binding_status,
                 "binding_reported_at": self.capability_binding_at,
-                "runtime_binding_confirmed": binding_status in {"bound", "bound_governed_handoff"},
+                "runtime_binding_confirmed": binding_status in {
+                    "bound", "bound_governed_handoff", "bound_action_kernel",
+                },
+                "action_kernel_handler_bound": callable(
+                    getattr(cap, "action_kernel_handler", None)
+                ),
                 "runtime_dependencies_verified": False,
                 "readiness_scope": "static_wiring_and_contracts_only",
                 "implementation_ready": implementation_ready,

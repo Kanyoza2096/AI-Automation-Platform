@@ -12,6 +12,16 @@ class FakeMissionRuntime:
         self.complete_calls = []
         self.completion_error = None
 
+    async def load_snapshot(self, *, mission_id, workspace_id):
+        return SimpleNamespace(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            version=7,
+            status="running",
+            state_snapshot={"task_status": {"task-1": "verified"}},
+            task_ids=("task-1",),
+        )
+
     async def complete_mission(self, **kwargs):
         self.complete_calls.append(kwargs)
         if self.completion_error is not None:
@@ -22,6 +32,7 @@ class FakeMissionRuntime:
             status="completed",
             phase="completed",
             task_ids=("task-1",),
+            state_snapshot={"task_status": {"task-1": "verified"}},
         )
 
     async def assess_mission_health(self, **kwargs):
@@ -100,48 +111,52 @@ def test_mission_health_endpoint_rejects_negative_expected_version(monkeypatch):
     assert runtime.calls == []
 
 
-def test_mission_completion_endpoint_requires_health_gate_by_default(monkeypatch):
+def test_canonical_mission_completion_uses_mandatory_health_gate(monkeypatch):
     app, runtime = _build_app(monkeypatch)
     response = TestClient(app).post(
-        "/missions/mission-1/complete",
+        "/missions/mission-1/orchestration/complete",
         headers={"Authorization": "Bearer valid-user-session"},
         json={
             "idempotency_key": "complete-mission-1",
             "correlation_id": "correlation-1",
+            # Unknown legacy override is ignored; the canonical runtime contract
+            # has no public switch to disable the mandatory health assessment.
+            "require_healthy": False,
         },
     )
     assert response.status_code == 200
     assert response.json() == {
+        "accepted": True,
         "mission_id": "mission-1",
-        "workspace_id": "workspace-1",
         "mission_version": 8,
         "mission_status": "completed",
-        "mission_phase": "completed",
-        "task_ids": ["task-1"],
+        "completion_derived": True,
         "health_gate_required": True,
-        "capability_execution_permitted": False,
+        "verified_task_count": 1,
+        "task_count": 1,
+        "replayed": False,
+        "execution_authority_changed": False,
+        "adapter_invoked": False,
     }
     assert runtime.complete_calls == [{
         "mission_id": "mission-1",
         "workspace_id": "workspace-1",
         "idempotency_key": "complete-mission-1",
         "correlation_id": "correlation-1",
-        "require_healthy": True,
     }]
 
 
-def test_mission_completion_endpoint_rejects_unhealthy_mission(monkeypatch):
+def test_canonical_mission_completion_rejects_unhealthy_mission(monkeypatch):
     app, runtime = _build_app(monkeypatch)
     runtime.completion_error = MissionTransitionRejected(
         "mission_health_not_healthy:degraded"
     )
     response = TestClient(app).post(
-        "/missions/mission-1/complete",
+        "/missions/mission-1/orchestration/complete",
         headers={"Authorization": "Bearer valid-user-session"},
         json={
             "idempotency_key": "complete-mission-2",
             "correlation_id": "correlation-2",
-            "require_healthy": True,
         },
     )
     assert response.status_code == 409

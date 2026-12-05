@@ -2219,17 +2219,17 @@ class MissionOrchestrationRuntime:
         workspace_id: str,
         idempotency_key: str,
         correlation_id: str,
-        require_healthy: bool = False,
     ) -> MissionRuntimeSnapshot:
-        if require_healthy:
-            assessment = await self.assess_mission_health(
-                mission_id=mission_id, workspace_id=workspace_id,
+        assessment = await self.assess_mission_health(
+            mission_id=mission_id, workspace_id=workspace_id,
+        )
+        if assessment.classification != HEALTHY:
+            raise MissionTransitionRejected(
+                f"mission_health_not_healthy:{assessment.classification.lower()}"
             )
-            if assessment.classification != HEALTHY:
-                raise MissionTransitionRejected(
-                    f"mission_health_not_healthy:{assessment.classification.lower()}"
-                )
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        if current.version != assessment.mission_version:
+            raise MissionRuntimeConflict("mission_changed_during_health_assessment")
         return await self._commit(
             current,
             event_type="mission.completed",

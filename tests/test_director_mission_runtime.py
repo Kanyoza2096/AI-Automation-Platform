@@ -1,5 +1,6 @@
 import asyncio
 import copy
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import pytest
 
@@ -892,7 +893,6 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
             workspace_id=store.workspace_id,
             idempotency_key="mission-complete-degraded",
             correlation_id="corr-runtime-1",
-            require_healthy=True,
         )
     assert str(rejected.value).startswith("mission_health_not_healthy:")
     store.events = saved_events
@@ -902,7 +902,6 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         workspace_id=store.workspace_id,
         idempotency_key="mission-complete-1",
         correlation_id="corr-runtime-1",
-        require_healthy=True,
     )
     assert completed.status == "completed"
 
@@ -2758,3 +2757,36 @@ async def test_runtime_audited_worker_wave_reconciliation_validates_operator_req
             correlation_id="correlation-123",
         )
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_mission_completion_rejects_snapshot_change_after_health_assessment(monkeypatch):
+    store = MemoryMissionStore()
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+    assessed = SimpleNamespace(classification="HEALTHY", mission_version=4)
+    newer_snapshot = SimpleNamespace(version=5)
+    commits = []
+
+    async def assess_health(**kwargs):
+        return assessed
+
+    async def load_snapshot(**kwargs):
+        return newer_snapshot
+
+    async def commit(*args, **kwargs):
+        commits.append(kwargs)
+        return newer_snapshot
+
+    monkeypatch.setattr(runtime, "assess_mission_health", assess_health)
+    monkeypatch.setattr(runtime, "load_snapshot", load_snapshot)
+
+    monkeypatch.setattr(runtime, "_commit", commit)
+
+    with pytest.raises(MissionRuntimeConflict, match="mission_changed_during_health_assessment"):
+        await runtime.complete_mission(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            idempotency_key="mission-complete-race",
+            correlation_id="corr-completion-race",
+        )
+    assert commits == []
