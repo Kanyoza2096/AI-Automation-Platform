@@ -11,7 +11,7 @@ import os
 import re
 from email.header import decode_header, make_header
 from typing import Any, Mapping
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 
@@ -44,6 +44,12 @@ class GmailClient:
         self.redirect_uri = str(redirect_uri or "").strip()
         if not self.client_id or not self.client_secret or not self.redirect_uri:
             raise GmailClientError("google_oauth_not_configured")
+        parsed_redirect = urlparse(self.redirect_uri)
+        local_http = parsed_redirect.scheme == "http" and parsed_redirect.hostname in {"localhost", "127.0.0.1", "::1"}
+        if parsed_redirect.scheme != "https" and not local_http:
+            raise GmailClientError("google_oauth_redirect_uri_invalid")
+        if not parsed_redirect.netloc or parsed_redirect.username or parsed_redirect.password or parsed_redirect.fragment:
+            raise GmailClientError("google_oauth_redirect_uri_invalid")
         self._owns_client = http_client is None
         self._http = http_client or httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0))
 
@@ -70,7 +76,6 @@ class GmailClient:
             "scope": " ".join(self.SCOPES),
             "access_type": "offline",
             "prompt": "consent select_account",
-            "include_granted_scopes": "true",
             "state": state,
         }
         return f"{self.AUTH_ENDPOINT}?{urlencode(params)}"

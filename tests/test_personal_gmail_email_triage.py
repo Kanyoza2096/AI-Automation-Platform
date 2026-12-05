@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
@@ -8,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from api.support import auth_identity_var
-from routes.email_triage_routes import _owner_identity
+from routes.email_triage_routes import _OAuthCallbackAccessLogRedaction, _owner_identity
 from services.email_triage_engine import parse_classification, state_digest
 from services.gmail_client import GmailClient
 
@@ -121,3 +122,16 @@ def test_gmail_client_exposes_no_mailbox_mutation_methods():
     client = _gmail()
     for name in ("send_message", "create_draft", "archive", "delete_message", "modify_labels"):
         assert not hasattr(client, name)
+
+
+def test_oauth_callback_access_log_redacts_code_and_state():
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, "", 1, "%s - %s %s HTTP/%s %d",
+        ("127.0.0.1", "GET", "/api/v1/email-triage/oauth/callback?code=secret-code&state=secret-state", "1.1", 200),
+        None,
+    )
+    assert _OAuthCallbackAccessLogRedaction().filter(record) is True
+    rendered_args = repr(record.args)
+    assert "secret-code" not in rendered_args
+    assert "secret-state" not in rendered_args
+    assert "[REDACTED]" in rendered_args

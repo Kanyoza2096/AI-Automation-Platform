@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -15,6 +16,25 @@ from services.email_triage_engine import EmailTriageEngine, EmailTriageError, Em
 from services.gmail_client import GmailClient, GmailClientError
 
 router = APIRouter(prefix="/api/v1/email-triage", tags=["personal-email-triage"])
+
+
+class _OAuthCallbackAccessLogRedaction(logging.Filter):
+    """Remove OAuth authorization code/state from Uvicorn access-log arguments."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3:
+            request_target = str(args[2])
+            if "/api/v1/email-triage/oauth/callback" in request_target:
+                safe_args = list(args)
+                safe_args[2] = "/api/v1/email-triage/oauth/callback?[REDACTED]"
+                record.args = tuple(safe_args)
+        return True
+
+
+_access_logger = logging.getLogger("uvicorn.access")
+if not any(isinstance(item, _OAuthCallbackAccessLogRedaction) for item in _access_logger.filters):
+    _access_logger.addFilter(_OAuthCallbackAccessLogRedaction())
 
 
 def _owner_identity():
@@ -119,8 +139,9 @@ async def gmail_oauth_callback(
             return _callback_page("The registered callback URI changed during authorisation. Start again.", success=False)
         tokens = await gmail.exchange_code(code)
         scope_set = set(str(tokens.get("scope") or "").split())
-        if "https://www.googleapis.com/auth/gmail.readonly" not in scope_set:
-            return _callback_page("The required read-only Gmail permission was not granted.", success=False)
+        allowed_scopes = set(GmailClient.SCOPES) | {"https://www.googleapis.com/auth/userinfo.email"}
+        if "https://www.googleapis.com/auth/gmail.readonly" not in scope_set or not scope_set.issubset(allowed_scopes):
+            return _callback_page("Google did not grant only the requested read-only Gmail permissions.", success=False)
         profile = await gmail.user_info(str(tokens["access_token"]))
         owner_id = str(state_row.get("owner_id") or "")
         google_subject = str(profile["sub"])
