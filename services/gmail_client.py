@@ -24,7 +24,7 @@ class GmailClient:
     SCOPES = (
         "openid",
         "email",
-        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.modify",
     )
     AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
     TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -128,7 +128,7 @@ class GmailClient:
         messages = payload.get("messages") or []
         return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]
 
-    async def get_message(self, access_token: str, message_id: str) -> dict[str, Any]:
+    async def list_cleanup_candidates(self, access_token: str, *, max_results: int = 10) -> list[dict[str, Any]]:\n        limit = max(1, min(int(max_results), 20))\n        payload = await self._get_json(\n            f"{self.GMAIL_API}/users/me/messages",\n            access_token=access_token,\n            params={\n                "q": "in:anywhere older_than:30d category:promotions -is:starred -is:important -in:spam -in:trash",\n                "maxResults": limit,\n            },\n        )\n        messages = payload.get("messages") or []\n        return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]\n\n    async def trash_message(self, access_token: str, message_id: str) -> dict[str, Any]:\n        if not message_id or len(message_id) > 256:\n            raise GmailClientError("gmail_message_id_invalid")\n        return await self._post_json(\n            f"{self.GMAIL_API}/users/me/messages/{message_id}/trash",\n            access_token=access_token,\n        )\n\n    async def untrash_message(self, access_token: str, message_id: str) -> dict[str, Any]:\n        if not message_id or len(message_id) > 256:\n            raise GmailClientError("gmail_message_id_invalid")\n        return await self._post_json(\n            f"{self.GMAIL_API}/users/me/messages/{message_id}/untrash",\n            access_token=access_token,\n        )\n\n    async def get_message(self, access_token: str, message_id: str) -> dict[str, Any]:
         if not message_id or len(message_id) > 256:
             raise GmailClientError("gmail_message_id_invalid")
         return await self._get_json(
