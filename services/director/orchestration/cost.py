@@ -380,6 +380,8 @@ def _assess_dispatch_budget(
     estimated_tokens: int,
     estimated_provider_calls: int,
     estimated_cost_usd: float,
+    current_cost_usd: float,
+    configured_max_cost: float | None,
     status: str,
 ) -> DispatchBudget:
     if estimated_cost_usd <= 0 and estimated_tokens > 0:
@@ -388,20 +390,18 @@ def _assess_dispatch_budget(
         )
     tokens_used = _non_negative_int(budget.get("tokens_used"))
     provider_calls = _non_negative_int(budget.get("provider_calls"))
-    recorded_cost = budget.get("cost_usd", 0.0)
-    if recorded_cost is None:
-        recorded_cost = 0.0
-    if not _is_finite_non_negative_number(recorded_cost):
+    if not _is_finite_non_negative_number(current_cost_usd):
         raise ValueError("mission_recorded_cost_invalid")
-    current_cost = float(recorded_cost)
+    current_cost = float(current_cost_usd)
     max_tokens = _optional_non_negative_int(budget.get("max_tokens"))
     max_calls = _optional_non_negative_int(budget.get("max_provider_calls"))
-    max_cost_value = budget.get("max_cost_usd")
-    if max_cost_value is not None and not _is_finite_non_negative_number(
-        max_cost_value
+    if configured_max_cost is not None and not _is_finite_non_negative_number(
+        configured_max_cost
     ):
         raise ValueError("mission_cost_ceiling_invalid")
-    max_cost = float(max_cost_value) if max_cost_value is not None else None
+    max_cost = (
+        float(configured_max_cost) if configured_max_cost is not None else None
+    )
 
     remaining_tokens_before = (
         max_tokens - tokens_used if max_tokens is not None else None
@@ -599,6 +599,8 @@ def project_mission_cost(
         estimated_tokens=estimated_tokens,
         estimated_provider_calls=estimated_provider_calls,
         estimated_cost_usd=estimated_cost_usd,
+        current_cost_usd=estimated_cost,
+        configured_max_cost=configured_max_cost,
         status=_text(getattr(snapshot, "status", "")),
     )
 
