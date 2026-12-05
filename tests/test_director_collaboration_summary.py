@@ -62,6 +62,7 @@ def test_summarize_collaboration_counts_provenance_and_limits():
             }
         ],
         "unresolved_disagreements": ["d-1", "d-2"],
+        "pending_handoffs": {"task-a": "engine-b", "task-b": "engine-a"},
         "evidence_refs": [
             {
                 "ref": "e-1",
@@ -84,6 +85,9 @@ def test_summarize_collaboration_counts_provenance_and_limits():
     assert summary["side_effect_class"] == "advisory_only"
     assert summary["questions"]["pending_count"] == 2
     assert summary["questions"]["by_resolution"] == {"answered": 1, "timed_out": 1}
+    assert summary["handoffs"]["pending_count"] == 2
+    assert summary["handoffs"]["by_target_engine"] == {"engine-a": 1, "engine-b": 1}
+    assert {"task_id": "task-a", "to_engine": "engine-b"} in summary["handoffs"]["pending"]
     assert summary["challenges"]["count"] == 2
     assert summary["challenges"]["open_count"] == 2
     assert summary["challenges"]["by_task"] == {"task-a": 1, "task-b": 1}
@@ -139,6 +143,8 @@ def test_summarize_collaboration_handles_empty_state():
     summary = summarize_collaboration({})
 
     assert summary["questions"]["pending_count"] == 0
+    assert summary["handoffs"]["pending_count"] == 0
+    assert summary["handoffs"]["pending"] == []
     assert summary["challenges"]["count"] == 0
     assert summary["disagreements"]["unresolved_count"] == 0
     assert summary["disagreements"]["recent"] == []

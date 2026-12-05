@@ -72,6 +72,13 @@ from .orchestration.director_swarm import (
     assess_swarm_roster,
 )
 from .orchestration.collaboration_summary import summarize_collaboration
+from .orchestration.mission_control_projection import (
+    summarize_consultations,
+    summarize_objective,
+    summarize_recommendation,
+    summarize_recovery_history,
+    summarize_task_graph,
+)
 from .orchestration.recovery_summary import summarize_recovery
 from .orchestration.swarm_summary import summarize_swarm
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
@@ -952,19 +959,53 @@ def create_app(director: Director):
                     "execution_authority_granted": False,
                 }
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            plan_id = getattr(snapshot, "plan_id", None)
+            if plan_id:
+                try:
+                    plan = await director.load_strategic_plan(plan_id)
+                    objective = summarize_objective(plan, plan_id=plan_id)
+                except Exception as exc:
+                    log.warning(
+                        "Mission control objective projection failed: %s",
+                        type(exc).__name__,
+                    )
+                    objective = summarize_objective(
+                        None,
+                        plan_id=plan_id,
+                        reason="plan_projection_unavailable",
+                    )
+            else:
+                objective = summarize_objective(
+                    None, reason="mission_plan_not_recorded"
+                )
+            try:
+                graph = await director.canonical_mission_graph(
+                    workspace_id=workspace_id, mission_id=mission_id, limit=500
+                )
+            except Exception as exc:
+                log.warning(
+                    "Mission control task graph projection failed: %s",
+                    type(exc).__name__,
+                )
+                graph = None
             return {
                 "mission_id": mission_id,
                 "workspace_id": workspace_id,
+                "plan_id": plan_id,
                 "mission_version": snapshot.version,
                 "mission_status": snapshot.status,
                 "mission_phase": snapshot.phase,
+                "objective": objective,
+                "task_graph": summarize_task_graph(snapshot, graph),
                 "task_assignments": state.get("task_assignments", {}),
                 "engine_progress": state.get("engine_progress", {}),
                 "task_reconciliations": state.get("task_reconciliations", {}),
                 "agents": state.get("agents", {}),
                 "task_results": state.get("task_results", {}),
                 "swarm": summarize_swarm(state),
+                "consultations": summarize_consultations(state),
                 "collaboration": summarize_collaboration(state),
+                "recommendation": summarize_recommendation(state),
                 "evidence_refs": state.get("evidence_refs", []),
                 "pending_questions": state.get("pending_questions", {}),
                 "reconciled_questions": state.get("reconciled_questions", []),
@@ -972,7 +1013,19 @@ def create_app(director: Director):
                 "budget": state.get("budget", {}),
                 "health": health,
                 "recovery": recovery,
+                "recovery_history": summarize_recovery_history(events),
                 "events": events,
+                "admission": {
+                    "recommendation_is_not_admission": True,
+                    "strategic_plan_approval_required": True,
+                    "mission_admission_approval_required": True,
+                    "recommendation_to_strategic_plan": "separate_governed_action",
+                    "strategic_plan_to_mission_admission": "separate_governed_action",
+                    "approval_endpoint": "/admission/approvals",
+                    "check_endpoint": "/admission/check",
+                    "read_only": True,
+                    "execution_authority_granted": False,
+                },
                 "read_only": True,
                 "automatic_retry_permitted": False,
                 "execution_authority_granted": False,

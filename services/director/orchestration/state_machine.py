@@ -51,6 +51,7 @@ class MissionRuntimeSnapshot:
     version: int
     status: str
     phase: str
+    plan_id: str | None = None
     task_ids: Sequence[str] = field(default_factory=tuple)
     state_snapshot: Mapping[str, Any] = field(default_factory=dict)
 
@@ -63,6 +64,7 @@ class MissionRuntimeSnapshot:
             version=int(row.get("version") or 0),
             status=str(row["status"]),
             phase=str(row["phase"]),
+            plan_id=str(row["plan_id"]) if row.get("plan_id") else None,
             task_ids=tuple(str(value) for value in (row.get("task_ids") or [])),
             state_snapshot=copy.deepcopy(row.get("state_snapshot") or {}),
         )
@@ -1626,6 +1628,7 @@ class MissionStateMachine:
             version=current.version + 1,
             status=next_status,
             phase=next_phase,
+            plan_id=current.plan_id,
             task_ids=tuple(current.task_ids),
             state_snapshot=state,
         )
