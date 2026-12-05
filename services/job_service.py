@@ -304,10 +304,16 @@ class JobService:
         except Exception as e:
             raise DatabaseQueryError(message=f"Failed to find job: {job_id}", cause=e)
 
-    async def find_archived_by_job_id(self, job_id: str) -> Optional[dict]:
-        """Return an archived terminal job by its original public job id."""
+    async def find_archived_by_job_id(
+        self, job_id: str, *, brand_id: str, workspace_id: str
+    ) -> Optional[dict]:
+        """Return an archived terminal job only inside its owning tenant scope."""
         if not job_id or not str(job_id).strip():
             raise ValueError("job_id is required")
+        if not brand_id or not str(brand_id).strip():
+            raise ValueError("brand_id is required")
+        if not workspace_id or not str(workspace_id).strip():
+            raise ValueError("workspace_id is required")
         client = self._require_client()
         try:
             loop = asyncio.get_running_loop()
@@ -319,6 +325,8 @@ class JobService:
                     "max_attempts,last_error_code,last_error,archive_reason,archived_at"
                 )
                 .eq("job_id", job_id)
+                .eq("brand_id", brand_id)
+                .eq("workspace_id", workspace_id)
                 .limit(1)
                 .execute(),
             )
@@ -326,38 +334,12 @@ class JobService:
         except Exception as exc:
             raise DatabaseQueryError(
                 message="Failed to check archived automation job id",
-                context={"job_id": job_id},
-                cause=exc,
-            )
-
-    async def find_archived_by_job_id(self, job_id: str) -> Optional[dict]:
-        """Return an archived terminal job by its original public job id."""
-        if not job_id or not str(job_id).strip():
-            raise ValueError("job_id is required")
-        client = self._require_client()
-        try:
-            loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(
-                None,
-                lambda: client.table("automation_job_recovery_archive")
-                .select(
-                    "job_id,idempotency_key,workspace_id,brand_id,attempt_count,"
-                    "max_attempts,last_error_code,last_error,archive_reason,archived_at"
-                )
-                .eq("job_id", job_id)
-                .limit(1)
-                .execute(),
-            )
-            return dict(result.data[0]) if result.data else None
-        except Exception as exc:
-            raise DatabaseQueryError(
-                message="Failed to check archived automation job id",
-                context={"job_id": job_id},
+                context={"job_id": job_id, "brand_id": brand_id, "workspace_id": workspace_id},
                 cause=exc,
             )
 
     async def find_archived_by_idempotency_key(
-        self, idempotency_key: str
+        self, idempotency_key: str, *, brand_id: str, workspace_id: str
     ) -> Optional[dict]:
         """Return the immutable terminal archive row for a scheduled slot.
 
@@ -367,6 +349,10 @@ class JobService:
         """
         if not idempotency_key or not str(idempotency_key).strip():
             raise ValueError("idempotency_key is required")
+        if not brand_id or not str(brand_id).strip():
+            raise ValueError("brand_id is required")
+        if not workspace_id or not str(workspace_id).strip():
+            raise ValueError("workspace_id is required")
         client = self._require_client()
         try:
             loop = asyncio.get_running_loop()
@@ -378,6 +364,8 @@ class JobService:
                     "max_attempts,last_error_code,last_error,archive_reason,archived_at"
                 )
                 .eq("idempotency_key", idempotency_key)
+                .eq("brand_id", brand_id)
+                .eq("workspace_id", workspace_id)
                 .limit(1)
                 .execute(),
             )
@@ -385,7 +373,7 @@ class JobService:
         except Exception as exc:
             raise DatabaseQueryError(
                 message="Failed to check archived automation job idempotency",
-                context={"idempotency_key": idempotency_key},
+                context={"idempotency_key": idempotency_key, "brand_id": brand_id, "workspace_id": workspace_id},
                 cause=exc,
             )
 
