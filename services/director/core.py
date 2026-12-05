@@ -5514,8 +5514,8 @@ class Director:
                 execution_path = "proposal_governed_handoff"
                 execution_boundary = "canonical_action_kernel_receipt_required"
             elif governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value:
-                execution_path = "director_task_handler_action_kernel"
-                execution_boundary = "declared_action_kernel_boundary_receipt_expected"
+                execution_path = "canonical_action_kernel_handler"
+                execution_boundary = "canonical_action_kernel_receipt_required"
             elif governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
                 execution_path = "director_task_handler_legacy"
                 execution_boundary = "explicit_migration_state_audit_required"
