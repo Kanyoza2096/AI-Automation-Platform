@@ -434,6 +434,8 @@ def create_app(director: Director):
         if (
             not principal_id
             or context is None
+            or str(getattr(context, "principal_type", "") or "").lower() != "human"
+            or str(getattr(context, "auth_method", "") or "").lower() != "supabase_jwt"
             or getattr(context, "species_privileges", False)
         ):
             raise HTTPException(403, "A trusted human actor identity is required")
