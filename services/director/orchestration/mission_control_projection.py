@@ -59,14 +59,14 @@ def _progress_view(value: Any, *, status: Any = None) -> dict[str, Any]:
 
 def _engine_status(tasks: list[Mapping[str, Any]]) -> str:
     statuses = {_text(task.get("status")) for task in tasks}
+    if statuses & {"failed", "blocked", "cancelled", "ineffective"}:
+        return "attention"
     if statuses & {"executing", "running", "started"}:
         return "executing"
     if statuses & {"approval_required", "assigned", "approved", "queued"}:
         return "waiting"
     if tasks and statuses <= {"completed", "verified"}:
         return "complete"
-    if statuses & {"failed", "blocked", "cancelled", "ineffective"}:
-        return "attention"
     return "unknown"
 
 
@@ -192,7 +192,13 @@ def summarize_consultations(state: Mapping[str, Any] | None) -> dict[str, Any]:
         if engine_id:
             handoffs_by_engine[engine_id] += 1
 
-    engine_ids = set(task_engine.values()) | set(agents_by_engine)
+    engine_ids = (
+        set(task_engine.values())
+        | set(agents_by_engine)
+        | set(questions_by_engine)
+        | set(challenges_by_engine)
+        | set(handoffs_by_engine)
+    )
     for key in progress_by_task:
         key = _text(key)
         if key and key not in task_ids and key not in task_engine:
