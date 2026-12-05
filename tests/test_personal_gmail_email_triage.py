@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from fastapi import HTTPException
 
-from api.support import auth_identity_var
+from core.request_context import RequestContext
 from routes.email_triage_routes import _OAuthCallbackAccessLogRedaction, _owner_identity
 from services.email_triage_engine import parse_classification, state_digest
 from services.gmail_client import GmailClient
@@ -88,34 +88,29 @@ def test_classifier_output_is_validated_and_uncertain_results_require_review(dat
 
 
 def test_personal_email_requires_human_supabase_super_admin_identity():
-    identity = SimpleNamespace(
-        valid=True, method="supabase_jwt", is_species=False,
-        platform_role="super_admin", user_id="11111111-1111-4111-8111-111111111111",
+    identity = RequestContext(
+        principal_id="11111111-1111-4111-8111-111111111111",
         workspace_id="workspace-a",
+        role="owner",
+        platform_role="super_admin",
+        principal_type="human",
+        auth_method="supabase_jwt",
     )
-    token = auth_identity_var.set(identity)
-    try:
-        assert _owner_identity() is identity
-    finally:
-        auth_identity_var.reset(token)
+    assert _owner_identity(identity) is identity
 
 
 @pytest.mark.parametrize(
     "identity",
     [
-        SimpleNamespace(valid=True, method="workspace_token", is_species=False, platform_role="super_admin", user_id="11111111-1111-4111-8111-111111111111", workspace_id="workspace-a"),
-        SimpleNamespace(valid=True, method="python_service", is_species=True, platform_role="", user_id=None, workspace_id=None),
-        SimpleNamespace(valid=True, method="supabase_jwt", is_species=False, platform_role="operator", user_id="11111111-1111-4111-8111-111111111111", workspace_id="workspace-a"),
+        RequestContext(principal_id="11111111-1111-4111-8111-111111111111", workspace_id="workspace-a", role="owner", principal_type="machine", auth_method="python_service", species_privileges=True),
+        RequestContext(principal_id="11111111-1111-4111-8111-111111111111", workspace_id="workspace-a", role="operator", principal_type="human", auth_method="supabase_jwt"),
+        RequestContext(principal_id="not-a-uuid", workspace_id="workspace-a", role="owner", platform_role="super_admin", principal_type="human", auth_method="supabase_jwt"),
     ],
 )
-def test_personal_email_rejects_machine_and_non_owner_identities(identity):
-    token = auth_identity_var.set(identity)
-    try:
-        with pytest.raises(HTTPException) as exc:
-            _owner_identity()
-        assert exc.value.status_code == 403
-    finally:
-        auth_identity_var.reset(token)
+def test_personal_email_rejects_machine_non_owner_and_invalid_owner_identities(identity):
+    with pytest.raises(HTTPException) as exc:
+        _owner_identity(identity)
+    assert exc.value.status_code == 403
 
 
 def test_gmail_client_exposes_no_mailbox_mutation_methods():

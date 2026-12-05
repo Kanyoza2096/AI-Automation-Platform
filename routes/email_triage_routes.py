@@ -10,8 +10,8 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
 
-from api.v1 import require_auth
-from api.support import auth_identity_var
+from core.security.deps import require_auth_context
+from core.request_context import RequestContext
 from services.email_triage_engine import EmailTriageEngine, EmailTriageError, EmailTriageStore, state_digest
 from services.gmail_client import GmailClient, GmailClientError
 
@@ -37,24 +37,24 @@ if not any(isinstance(item, _OAuthCallbackAccessLogRedaction) for item in _acces
     _access_logger.addFilter(_OAuthCallbackAccessLogRedaction())
 
 
-def _owner_identity():
-    identity = auth_identity_var.get()
-    if identity is None or not getattr(identity, "valid", False):
-        raise HTTPException(status_code=401, detail="Authentication required")
+def _owner_identity(context: RequestContext) -> RequestContext:
+    """Accept only a KCPG-signed, authenticated human platform owner."""
     if (
-        getattr(identity, "method", "") != "supabase_jwt"
-        or bool(getattr(identity, "is_species", False))
-        or str(getattr(identity, "platform_role", "") or "") != "super_admin"
-        or not str(getattr(identity, "user_id", "") or "").strip()
-        or not str(getattr(identity, "workspace_id", "") or "").strip()
+        getattr(context, "principal_type", "") != "human"
+        or getattr(context, "auth_method", "") != "supabase_jwt"
+        or bool(getattr(context, "species_privileges", False))
+        or str(getattr(context, "platform_role", "") or "") != "super_admin"
+        or not context.has_permission("platform:control_plane:access")
+        or not str(getattr(context, "principal_id", "") or "").strip()
+        or not str(getattr(context, "workspace_id", "") or "").strip()
     ):
         raise HTTPException(status_code=403, detail="Personal Email Triage is restricted to the authenticated human owner")
     try:
         from uuid import UUID
-        UUID(str(identity.user_id))
+        UUID(str(context.principal_id))
     except (TypeError, ValueError):
         raise HTTPException(status_code=403, detail="Owner identity is not a valid user identifier") from None
-    return identity
+    return context
 
 
 def _store() -> EmailTriageStore:
@@ -77,18 +77,18 @@ def _callback_page(message: str, *, success: bool) -> HTMLResponse:
     )
 
 
-@router.get("/accounts", dependencies=[Depends(require_auth)])
-async def list_personal_email_accounts():
-    identity = _owner_identity()
+@router.get("/accounts")
+async def list_personal_email_accounts(context: RequestContext = Depends(require_auth_context)):
+    identity = _owner_identity(context)
     try:
-        return {"accounts": _store().list_accounts(str(identity.user_id))}
+        return {"accounts": _store().list_accounts(str(identity.principal_id))}
     except EmailTriageError:
         raise HTTPException(status_code=503, detail="Email account list is unavailable") from None
 
 
-@router.post("/oauth/start", dependencies=[Depends(require_auth)])
-async def start_gmail_oauth():
-    identity = _owner_identity()
+@router.post("/oauth/start")
+async def start_gmail_oauth(context: RequestContext = Depends(require_auth_context)):
+    identity = _owner_identity(context)
     store = _store()
     try:
         gmail = GmailClient.from_env()
@@ -98,7 +98,7 @@ async def start_gmail_oauth():
         state = secrets.token_urlsafe(32)
         store.create_oauth_state({
             "state_hash": state_digest(state),
-            "owner_id": str(identity.user_id),
+            "owner_id": str(identity.principal_id),
             "workspace_id": str(identity.workspace_id),
             "redirect_uri": gmail.redirect_uri,
             "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
@@ -173,28 +173,29 @@ async def gmail_oauth_callback(
         await gmail.aclose()
 
 
-@router.get("/entries", dependencies=[Depends(require_auth)])
+@router.get("/entries")
 async def list_triage_entries(
     account_id: str | None = Query(default=None, max_length=64),
     limit: int = Query(default=50, ge=1, le=100),
+    context: RequestContext = Depends(require_auth_context),
 ):
-    identity = _owner_identity()
+    identity = _owner_identity(context)
     try:
-        return {"entries": _store().list_entries(str(identity.user_id), account_id=account_id, limit=limit)}
+        return {"entries": _store().list_entries(str(identity.principal_id), account_id=account_id, limit=limit)}
     except EmailTriageError:
         raise HTTPException(status_code=503, detail="Email triage history is unavailable") from None
 
 
-@router.post("/accounts/{account_id}/triage", dependencies=[Depends(require_auth)])
-async def run_manual_triage(account_id: str):
-    identity = _owner_identity()
+@router.post("/accounts/{account_id}/triage")
+async def run_manual_triage(account_id: str, context: RequestContext = Depends(require_auth_context)):
+    identity = _owner_identity(context)
     try:
         engine = EmailTriageEngine()
     except (EmailTriageError, GmailClientError):
         raise HTTPException(status_code=503, detail="Email Triage is not configured") from None
     try:
         result = await engine.process_account(
-            owner_id=str(identity.user_id),
+            owner_id=str(identity.principal_id),
             workspace_id=str(identity.workspace_id),
             account_id=account_id,
         )
