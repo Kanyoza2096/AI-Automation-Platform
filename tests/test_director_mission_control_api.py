@@ -116,6 +116,7 @@ def test_mission_control_projection_consolidates_read_only_state(monkeypatch):
     assert any(
         name == "assess_mission_health"
         and kwargs["workspace_id"] == "workspace-1"
+        and kwargs["expected_version"] == 7
         and kwargs["stale_after_seconds"] == 300.0
         for name, kwargs in runtime.calls
     )
