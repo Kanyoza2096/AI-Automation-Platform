@@ -590,6 +590,9 @@ _DETERMINISTIC_WORKFLOW_FAILURE_CODES = {
     "AI_VALIDATION_ERROR",
     "content_validation_failed",
     "editorial_quality_gate_rejected",
+    # A verified/promoted source or eligible lightweight passage is a
+    # content prerequisite, not a transient provider/database outage.
+    "new_nature_scripture_context_unavailable",
 }
 
 
@@ -995,23 +998,57 @@ class BrandScheduler:
                 # If the slot has already resolved, ack the DLQ entry
                 # without retrying. This prevents re-publishing a
                 # PUBLISHED slot and re-failing a terminal-FAILED slot.
+                source_kind = str(meta.get("source") or "scheduled").strip().lower()
                 manual_job_id = meta.get("automation_job_id")
-                if manual_job_id and self._job_service:
-                    manual_job = _job_call(self._job_service, "find_by_id", str(manual_job_id))
-                    if not manual_job or str(getattr(manual_job, "brand_id", "")) != str(self.brand.id) or str(getattr(manual_job, "workspace_id", "")) != str(getattr(self.brand, "workspace_id", "")):
-                        self._dead_letter_queue.ack(entry.get("id"))
+                if source_kind == "manual" and manual_job_id and self._job_service:
+                    manual_job = _job_call(
+                        self._job_service, "find_by_id", str(manual_job_id)
+                    )
+                    if not manual_job:
+                        # Absence from the live table is not proof of success or
+                        # terminal failure. Retain the DLQ evidence with bounded
+                        # backoff instead of silently deleting it.
+                        self._dead_letter_queue.reschedule(
+                            entry, "manual automation job is not present in the live job table"
+                        )
                         continue
-                    manual_status = getattr(getattr(manual_job, "status", None), "value", getattr(manual_job, "status", None))
+                    if (
+                        str(getattr(manual_job, "brand_id", "")) != str(self.brand.id)
+                        or str(getattr(manual_job, "workspace_id", ""))
+                        != str(getattr(self.brand, "workspace_id", ""))
+                    ):
+                        self._dead_letter_queue.resolve(
+                            entry, "manual job scope did not match this brand/workspace"
+                        )
+                        continue
+                    manual_status = getattr(
+                        getattr(manual_job, "status", None),
+                        "value",
+                        getattr(manual_job, "status", None),
+                    )
                     if manual_status == JobStatus.RETRY_PENDING.value:
-                        manual_job = _job_call(self._job_service, "reset_to_pending", manual_job.job_id)
+                        manual_job = _job_call(
+                            self._job_service, "reset_to_pending", manual_job.job_id
+                        )
                     elif manual_status != JobStatus.QUEUED.value:
-                        self._dead_letter_queue.ack(entry.get("id"))
+                        if manual_status in {
+                            JobStatus.PUBLISHED.value, JobStatus.FAILED.value,
+                        }:
+                            self._dead_letter_queue.ack(entry.get("id"))
+                        else:
+                            self._dead_letter_queue.defer(
+                                entry, f"manual job is currently {manual_status}", delay_seconds=300
+                            )
                         continue
                     accepted = bool(manual_job) and self._trigger_workflow(
-                        source="manual", existing_job=manual_job,
+                        source="dead_letter_retry", existing_job=manual_job,
                     )
                     if accepted:
                         self._dead_letter_queue.ack(entry.get("id"))
+                    else:
+                        self._dead_letter_queue.reschedule(
+                            entry, "manual DLQ workflow was not accepted"
+                        )
                     continue
 
                 if today_date is not None and hour_int is not None and self._job_service:
@@ -1030,11 +1067,16 @@ class BrandScheduler:
                             "[%s] Provider cooldown lookup failed during DLQ recovery; retaining entry without retry: %s",
                             self.brand.name, gate_error,
                         )
+                        self._dead_letter_queue.defer(
+                            entry, "provider cooldown lookup failed", delay_seconds=300
+                        )
                         continue
                     if cooldown_active:
-                        self._dead_letter_queue.ack(entry.get("id"))
+                        self._dead_letter_queue.defer(
+                            entry, "provider cooldown is active", delay_seconds=1800
+                        )
                         logger.info(
-                            "[%s] Acknowledged stale DLQ retry during active provider cooldown; failed-job evidence remains durable",
+                            "[%s] Deferred DLQ retry during active provider cooldown",
                             self.brand.name,
                         )
                         continue
@@ -1065,8 +1107,11 @@ class BrandScheduler:
                 if accepted:
                     self._dead_letter_queue.ack(entry.get("id"))
                 else:
+                    self._dead_letter_queue.reschedule(
+                        entry, "scheduled DLQ workflow was not accepted"
+                    )
                     logger.warning(
-                        "[%s] Dead letter entry %s not accepted; retaining for retry",
+                        "[%s] Dead letter entry %s was not accepted; rescheduled with bounded backoff",
                         self.brand.name, entry.get("id"),
                     )
             except Exception as e:
@@ -1074,14 +1119,7 @@ class BrandScheduler:
                     "[%s] Dead letter retry failed: %s — re-queueing",
                     self.brand.name, e,
                 )
-                meta = self._dead_letter_queue._extract_meta(entry)
-                self._dead_letter_queue.push(
-                    brand_id=self.brand.id,
-                    error=str(e),
-                    payload=meta,
-                    retry_count=int(meta.get("retry_count", 0)) + 1,
-                    workspace_id=getattr(self.brand, "workspace_id", None),
-                )
+                self._dead_letter_queue.reschedule(entry, str(e))
 
     def _process_queued_automation_jobs(self, limit: int = 50) -> int:
         """Drain due, brand-scoped scheduled jobs returned to QUEUED.
@@ -1368,6 +1406,23 @@ class BrandScheduler:
             return None, f"{brand_id}-{slot_date}-{slot_hour:02d}-content"
 
         idempotency_key = f"{brand_id}-{slot_date}-{slot_hour:02d}-content"
+
+        # The failed-job sweep removes terminal rows from automation_jobs but
+        # retains their idempotency keys in the recovery archive. Consult that
+        # durable record before attempting to recreate a terminal slot.
+        archive_lookup = getattr(
+            self._job_service, "find_archived_by_idempotency_key", None
+        )
+        if callable(archive_lookup):
+            archived = _job_call(
+                self._job_service, "find_archived_by_idempotency_key", idempotency_key,
+            )
+            if archived:
+                logger.info(
+                    "[%s] job=%s — slot was previously archived; treating as terminal",
+                    self.brand.name, job_id,
+                )
+                return None, "SLOT_TERMINAL"
 
         existing = _job_call(
             self._job_service, "find_by_idempotency_key", idempotency_key,
@@ -1942,7 +1997,7 @@ class BrandScheduler:
                 self._posts_failed += 1
                 self._metrics.record_publish_failure(duration_ms)
 
-                if retryable:
+                if retryable and source != "dead_letter_retry":
                     self._dead_letter_queue.push(
                         brand_id=self.brand.id,
                         error=f"Steps failed: {failed}",
@@ -1994,7 +2049,7 @@ class BrandScheduler:
             self._posts_failed += 1
             self._metrics.record_publish_failure(duration_ms)
 
-            if not provider_outage:
+            if not provider_outage and source != "dead_letter_retry":
                 self._dead_letter_queue.push(
                     brand_id=self.brand.id,
                     error=str(e),
