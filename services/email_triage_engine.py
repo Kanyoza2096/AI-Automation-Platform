@@ -506,7 +506,7 @@ class EmailTriageEngine:
                 continue
             existing = self.store.get_cleanup_action(owner_id, account_id, message_id)
             if existing and existing.get("status") in {
-                "trashed", "restored", "pending", "reconciliation_required"
+                "trashed", "restored", "pending", "reconciliation_required", "skipped", "failed"
             }:
                 stats["already_processed"] += 1
                 continue
