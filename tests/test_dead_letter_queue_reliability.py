@@ -32,7 +32,7 @@ def test_dlq_claim_is_leased_until_released(tmp_path):
     path.write_text(json.dumps([_ready_entry()]), encoding="utf-8")
     queue = DeadLetterQueue(file_path=str(path))
 
-    claimed = queue.pop_retryable(limit=1)
+    claimed = queue.pop_retryable(limit=1, brand_id="brand-a", workspace_id="workspace-a")
 
     assert len(claimed) == 1
     assert claimed[0]["payload"]["claim_token"]
@@ -118,8 +118,10 @@ def test_scheduled_dlq_with_job_id_uses_slot_reconciliation_not_manual_job_looku
             self.acked = []
             self.deferred = []
 
-        def pop_retryable(self, limit=3):
+        def pop_retryable(self, limit=3, *, brand_id, workspace_id):
             assert limit == 3
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
             return [entry]
 
         def ack(self, value):
@@ -298,3 +300,12 @@ def test_file_dlq_claims_are_isolated_to_brand_and_workspace(tmp_path):
     stored = _read_entries(path)
     assert "claim_token" not in stored[0]["payload"]
     assert stored[1]["payload"]["claim_token"]
+
+
+def test_dlq_refuses_unscoped_retrieval(tmp_path):
+    path = tmp_path / "dlq.json"
+    path.write_text(json.dumps([_ready_entry()]), encoding="utf-8")
+    queue = DeadLetterQueue(file_path=str(path))
+
+    assert queue.pop_retryable(limit=1) == []
+    assert "claim_token" not in _read_entries(path)[0]["payload"]
