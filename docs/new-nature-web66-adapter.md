@@ -91,24 +91,36 @@ write the database.
 
 The adapter itself remains an offline **candidate-preparation** tool and emits
 one candidate per populated verse, for example `John 3:1`. It does not create
-range records or perform retrieval. The separate retrieval implementation in
-`services/scripture_passage_evidence.py` and
-`workflows/post_workflow.py` now supports:
+range records or perform retrieval. The separate retrieval implementation now has two intentionally distinct paths:
 
-- Exact whole-passage records that independently pass the existing promoted
-  Scripture verifier.
-- Complete same-chapter ranges of up to 50 verses assembled all-or-nothing
-  from individual verse records that each independently pass that verifier.
-- Tenant/brand binding, unique source IDs, and consistent book/chapter,
-  translation/version, source name, rights basis/status, trust class, and
-  source host across an aggregated range.
+- The existing promoted-evidence path in `services/scripture_passage_evidence.py`
+  still requires the signed snapshot, review, rights, and promotion fields.
+  Its all-or-nothing same-chapter range limit remains 50 verses.
+- The New Nature-only lightweight WEB path in
+  `services/new_nature_scripture_context.py` checks the retained archive and
+  dataset SHA-256 values, per-verse source ID and chapter locator, exact eBible
+  URL, workspace/brand binding, and each entry's content hash through
+  `check_knowledge_entry`. It requires a complete same-chapter range, unique
+  IDs, and consistent translation, edition, dataset, archive, and rights-basis
+  metadata. It rejects `retrieval_excluded=true` entries.
+- `KnowledgeBase.search` gained opt-in document-type and retrieval-exclusion
+  filters so old devotional commentary cannot crowd WEB verses out of search.
+- Scheduled New Nature posts and the manual `POST /posts` AI-generation path
+  both use the same `KnowledgeContextStep`; the manual route supplies the
+  resulting context to PromptBuilder and records source IDs in the publish
+  trace.
 
-Missing verses, unpromoted or stale records, invalid attestations, duplicate
-source IDs, mixed provenance, cross-chapter requests, and ranges over 50 verses
-do not produce aggregated Scripture evidence. The workflow retains each
-verse's individual reference and provenance; it does not create a synthetic
-promoted passage record. This retrieval feature does not change review or
-promotion authority.
+The lightweight path keeps every governance field unchanged:
+`verified=false`, `approval_granted=false`,
+`publishing_evidence_authorized=false`, rights review
+`not_reviewed`, trusted source capture `not_captured`, and evidence review
+`not_submitted`. It allows close reading of the supplied WEB passage text,
+not claims that KDO independently verified, reviewed, approved, or promoted
+the corpus. Missing verses, mixed provenance, an excluded record, or absent
+context does not create a synthetic passage. If New Nature has neither a
+complete lightweight WEB passage nor a qualifying promoted passage, generation
+fails closed rather than reverting to generic devotional copy. Other brands
+retain their existing source and prompt gates.
 
 ## Retained dataset checksums
 
@@ -145,9 +157,11 @@ pre-import snapshot; their statement that no KDO import had yet occurred is
 historical and is superseded by the production-state record in
 `docs/new-nature-scripture-passage-evidence.md`.
 
-This adapter is not an import instruction or an authority to approve, promote,
-or publish the candidate rows. Full teaching from these 31,098 rows remains
-blocked until the existing governed source-capture, evidence-review, and
-promotion process is completed. This work does not enable disabled gates,
-change the evidence-review mode, alter brand/publishing settings, deploy
-services, or publish a test post.
+This adapter is not an import instruction or an authority to approve,
+promote, or mark the candidate rows verified. New Nature's narrowly scoped
+lightweight path may use the imported WEB text for close reading while it
+remains explicitly unverified and unpromoted; that use does not grant evidence
+trust or publishing-evidence authority. Any future verification or promotion
+must still use the existing governed source-capture and evidence-review
+process. This work does not enable disabled gates, change the evidence-review
+mode, alter brand/publishing settings, deploy services, or publish a test post.
