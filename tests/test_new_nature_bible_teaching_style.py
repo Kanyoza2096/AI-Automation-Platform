@@ -1215,6 +1215,8 @@ def test_manual_posts_generation_routes_new_nature_through_shared_scripture_cont
     assert "knowledge_context=_knowledge_context.get(\"knowledge_context\")" in route
     assert "base_prompt=_base_prompt" in route
     assert "scripture_context_audit=_scripture_context_audit" in route
+    assert "_recent_rows = _knowledge_context.get(\"recent_posts\") or []" in route
+    assert "RECENT PUBLISHED NEW NATURE POSTS — ANTI-REPETITION ONLY" in route
     assert 'str(body.brand_id or "") == "brand-f762c6f893b1"' in route
     assert 'str(workspace_id or "") == "ws-e6eb6528d5b9"' in route
     assert "_brand_obj is None" in route
