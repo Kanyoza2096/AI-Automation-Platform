@@ -1005,7 +1005,8 @@ def test_lightweight_web_scripture_accepts_only_exact_unverified_import_provenan
     assert entry.metadata["evidence_review_status"] == "not_submitted"
 
     wrong_workspace = _new_nature_web_entry(workspace_id="another-workspace")
-    wrong_hash = _new_nature_web_entry(content="Text with a mismatched retained digest.")
+    wrong_hash = _new_nature_web_entry()
+    wrong_hash.content = "Text with a mismatched retained digest."
     forged_verified = _new_nature_web_entry()
     forged_verified.metadata["verified"] = True
     excluded = _new_nature_web_entry(retrieval_excluded=True)
