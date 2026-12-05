@@ -521,6 +521,13 @@ def test_spurgeon_legacy_record_is_classified_as_devotional_commentary_not_scrip
     )
 
     assert is_legacy_devotional_commentary(entry)
+
+    # Reversible metadata exclusion suppresses this entry from retrieval
+    # without deleting it or changing its lightweight-review state.
+    entry.metadata["retrieval_excluded"] = True
+    assert not is_legacy_devotional_commentary(entry)
+    entry.metadata.pop("retrieval_excluded")
+
     context = format_legacy_devotional_context(entry)
     assert ";verified=false]" in context
     assert "source_type=devotional_commentary" in context
