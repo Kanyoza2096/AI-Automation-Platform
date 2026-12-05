@@ -421,8 +421,11 @@ def test_proposal_scheduler_does_not_claim_success_without_canonical_receipt_ids
 
     d.capabilities[task.capability].governed_handoff = receiptless_handoff
     result = asyncio.run(d._execute_async(task.id))
-    assert result.status == Status.APPROVAL
-    assert result.error == "governed_handoff_not_confirmed:missing_canonical_receipt_ids"
+    # A side effect may have committed even though the Action Kernel receipt
+    # was lost. Hold the task as unknown; do not make it ordinarily re-approvable.
+    assert result.status == Status.FLAGGED
+    assert result.error == "governed_handoff_outcome_unknown:missing_canonical_receipt"
+    assert result.result["status"] == "outcome_unknown"
 
 
 def test_proposal_capability_has_explicit_governed_handoff_slot():

@@ -744,6 +744,41 @@ def create_app(director: Director):
             log.warning("Director mission timeline read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission timeline is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/health")
+    async def get_mission_health(
+        mission_id: str,
+        request: Request,
+        expected_version: Optional[int] = None,
+        stale_after_seconds: float = 300.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only, version-bound mission health projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if expected_version is not None and expected_version < 0:
+            raise HTTPException(422, "expected_version must be non-negative")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        try:
+            assessment = await runtime.assess_mission_health(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                expected_version=expected_version,
+                stale_after_seconds=stale_after_seconds,
+            )
+            return assessment.to_dict()
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, str(exc)[:200]) from exc
+        except MissionRuntimeConflict as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission health read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission health is temporarily unavailable") from exc
+
     @app.get("/missions/{mission_id}/orchestration/worker-waves")
     async def list_mission_worker_waves(
         mission_id: str,
@@ -1600,6 +1635,7 @@ def create_app(director: Director):
                 "mission_version": snapshot.version,
                 "mission_status": snapshot.status,
                 "completion_derived": snapshot.status == "completed",
+                "health_gate_required": True,
                 "verified_task_count": sum(
                     1 for value in task_status.values() if value == "verified"
                 ),

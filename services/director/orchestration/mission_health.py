@@ -47,6 +47,21 @@ class MissionHealthAssessment:
     automatic_retry_permitted: bool = False
     execution_authority_granted: bool = False
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "classification": self.classification,
+            "mission_id": self.mission_id,
+            "scope_type": self.scope_type,
+            "workspace_id": self.workspace_id,
+            "mission_version": int(self.mission_version),
+            "reason_codes": list(self.reason_codes),
+            "evidence_event_ids": list(self.evidence_event_ids),
+            "task_counts": {key: int(value) for key, value in self.task_counts},
+            "read_only": bool(self.read_only),
+            "automatic_retry_permitted": bool(self.automatic_retry_permitted),
+            "execution_authority_granted": bool(self.execution_authority_granted),
+        }
+
 
 def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
@@ -352,13 +367,13 @@ def assess_mission_health(
         reasons.append("canonical_mission_failed")
         return result(FAILED)
 
-    if mission_status == "completed" and all_verified:
+    if mission_status in {"completed", "running", "awaiting_review"} and all_verified:
         if (
             _mapping(state.get("pending_handoffs"))
             or _mapping(state.get("pending_questions"))
             or bool(state.get("unresolved_disagreements"))
         ):
-            reasons.append("completed_mission_has_unresolved_collaboration")
+            reasons.append("mission_has_unresolved_collaboration")
             return result(UNESTABLISHED)
         active_agents = [
             agent for agent in _mapping(state.get("agents")).values()

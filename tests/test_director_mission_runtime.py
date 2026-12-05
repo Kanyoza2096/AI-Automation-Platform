@@ -1,5 +1,6 @@
 import asyncio
 import copy
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import pytest
 
@@ -216,6 +217,10 @@ class MemoryMissionStore:
             "state_snapshot": copy.deepcopy(dict(event.state_snapshot)),
         })
         self.events.append({
+            "event_id": f"event-{version}",
+            "mission_id": self.mission_id,
+            "scope_type": "workspace",
+            "workspace_id": self.workspace_id,
             "sequence_number": version,
             "event_type": event.event_type,
             "idempotency_key": event.idempotency_key,
@@ -831,6 +836,19 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
     assert verification_event["payload"]["verification_provenance"] == "operator_attested"
     assert verification_event["payload"]["verification_attested_by"] == "operator-runtime-test"
     assert [status for _, status in task_state_changes] == ["approved", "executing", "completed", "verified"]
+
+    saved_events = copy.deepcopy(store.events)
+    store.events = []
+    with pytest.raises(MissionTransitionRejected) as rejected:
+        await runtime.complete_mission(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            idempotency_key="mission-complete-degraded",
+            correlation_id="corr-runtime-1",
+        )
+    assert str(rejected.value).startswith("mission_health_not_healthy:")
+    store.events = saved_events
+
     completed = await runtime.complete_mission(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -838,6 +856,25 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         correlation_id="corr-runtime-1",
     )
     assert completed.status == "completed"
+
+    event_count = len(store.events)
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+    )
+    assert health.classification == "HEALTHY"
+    assert health.read_only is True
+    assert health.automatic_retry_permitted is False
+    assert health.execution_authority_granted is False
+    assert len(store.events) == event_count
+
+    stale_health = await runtime.assess_mission_health(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        expected_version=completed.version + 1,
+    )
+    assert stale_health.classification == "UNESTABLISHED"
+    assert "canonical_snapshot_identity_or_version_invalid" in stale_health.reason_codes
 
     event_types = [event["event_type"] for event in store.events]
     assert "task.started" in event_types
@@ -2648,3 +2685,36 @@ async def test_runtime_audited_worker_wave_reconciliation_validates_operator_req
             correlation_id="correlation-123",
         )
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_mission_completion_rejects_snapshot_change_after_health_assessment(monkeypatch):
+    store = MemoryMissionStore()
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+    assessed = SimpleNamespace(classification="HEALTHY", mission_version=4)
+    newer_snapshot = SimpleNamespace(version=5)
+    commits = []
+
+    async def assess_health(**kwargs):
+        return assessed
+
+    async def load_snapshot(**kwargs):
+        return newer_snapshot
+
+    async def commit(*args, **kwargs):
+        commits.append(kwargs)
+        return newer_snapshot
+
+    monkeypatch.setattr(runtime, "assess_mission_health", assess_health)
+    monkeypatch.setattr(runtime, "load_snapshot", load_snapshot)
+
+    monkeypatch.setattr(runtime, "_commit", commit)
+
+    with pytest.raises(MissionRuntimeConflict, match="mission_changed_during_health_assessment"):
+        await runtime.complete_mission(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            idempotency_key="mission-complete-race",
+            correlation_id="corr-completion-race",
+        )
+    assert commits == []
