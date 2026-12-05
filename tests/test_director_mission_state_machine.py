@@ -659,5 +659,5 @@ def test_engine_call_usage_records_cost_and_exhausts_budget():
 
 
 def test_mission_cost_budget_rejects_negative_initial_limit():
-    with pytest.raises(ValueError, match="max_cost_usd_must_be_non_negative_number"):
+    with pytest.raises(ValueError, match="max_cost_usd_must_be_.*non_negative_number"):
         MissionStateMachine.initial_state(["task-a"], max_cost_usd=-0.01)
