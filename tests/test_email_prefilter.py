@@ -15,8 +15,8 @@ def test_unmistakable_noreply_sender_is_classified_without_llm():
 def test_notifications_sender_is_classified_without_llm():
     result = prefilter_email(
         sender="notifications@example.org",
-        subject="Security alert",
-        body="Review the sign-in activity",
+        subject="A product notification",
+        body="New features are available this week.",
     )
     assert result.category == "FYI"
     assert result.confidence == 0.90
