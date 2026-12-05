@@ -97,6 +97,7 @@ async def run_email_cleanup_once() -> dict[str, int]:
         return totals
     finally:
         await engine.aclose()
+        await gmail.aclose()
 
 
 async def _periodic_email_cleanup() -> None:
