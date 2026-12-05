@@ -187,8 +187,8 @@ class EmailTriageStore:
             now = datetime.now(timezone.utc).isoformat()
             self.client.table("email_triage_accounts").update({
                 "auto_cleanup_enabled": bool(enabled),
-                "cleanup_enabled_by": owner_id if enabled else None,
-                "cleanup_enabled_at": now if enabled else None,
+                "cleanup_enabled_by": owner_id if enabled else self.client.table("email_triage_accounts").select("cleanup_enabled_by").eq("owner_id", owner_id).eq("id", account_id).limit(1).execute().data[0].get("cleanup_enabled_by"),
+                "cleanup_enabled_at": now if enabled else self.client.table("email_triage_accounts").select("cleanup_enabled_at").eq("owner_id", owner_id).eq("id", account_id).limit(1).execute().data[0].get("cleanup_enabled_at"),
                 "updated_at": now,
             }).eq("owner_id", owner_id).eq("id", account_id).execute()
         except Exception:
