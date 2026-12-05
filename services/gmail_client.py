@@ -1,4 +1,4 @@
-"""Read-only Gmail API client and Google OAuth helpers for personal Email Triage.
+"""Least-privilege Gmail API client for personal Email Triage and safe cleanup.
 
 This module deliberately exposes no send, draft, archive, label or delete methods.
 All message content is treated as untrusted input by the classifier.
@@ -128,7 +128,36 @@ class GmailClient:
         messages = payload.get("messages") or []
         return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]
 
-    async def list_cleanup_candidates(self, access_token: str, *, max_results: int = 10) -> list[dict[str, Any]]:\n        limit = max(1, min(int(max_results), 20))\n        payload = await self._get_json(\n            f"{self.GMAIL_API}/users/me/messages",\n            access_token=access_token,\n            params={\n                "q": "in:anywhere older_than:30d category:promotions -is:starred -is:important -in:spam -in:trash",\n                "maxResults": limit,\n            },\n        )\n        messages = payload.get("messages") or []\n        return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]\n\n    async def trash_message(self, access_token: str, message_id: str) -> dict[str, Any]:\n        if not message_id or len(message_id) > 256:\n            raise GmailClientError("gmail_message_id_invalid")\n        return await self._post_json(\n            f"{self.GMAIL_API}/users/me/messages/{message_id}/trash",\n            access_token=access_token,\n        )\n\n    async def untrash_message(self, access_token: str, message_id: str) -> dict[str, Any]:\n        if not message_id or len(message_id) > 256:\n            raise GmailClientError("gmail_message_id_invalid")\n        return await self._post_json(\n            f"{self.GMAIL_API}/users/me/messages/{message_id}/untrash",\n            access_token=access_token,\n        )\n\n    async def get_message(self, access_token: str, message_id: str) -> dict[str, Any]:
+    async def list_cleanup_candidates(self, access_token: str, *, max_results: int = 10) -> list[dict[str, Any]]:
+        limit = max(1, min(int(max_results), 20))
+        payload = await self._get_json(
+            f"{self.GMAIL_API}/users/me/messages",
+            access_token=access_token,
+            params={
+                "q": "in:anywhere older_than:30d category:promotions -is:starred -is:important -in:spam -in:trash",
+                "maxResults": limit,
+            },
+        )
+        messages = payload.get("messages") or []
+        return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]
+
+    async def trash_message(self, access_token: str, message_id: str) -> dict[str, Any]:
+        if not message_id or len(message_id) > 256:
+            raise GmailClientError("gmail_message_id_invalid")
+        return await self._post_json(
+            f"{self.GMAIL_API}/users/me/messages/{message_id}/trash",
+            access_token=access_token,
+        )
+
+    async def untrash_message(self, access_token: str, message_id: str) -> dict[str, Any]:
+        if not message_id or len(message_id) > 256:
+            raise GmailClientError("gmail_message_id_invalid")
+        return await self._post_json(
+            f"{self.GMAIL_API}/users/me/messages/{message_id}/untrash",
+            access_token=access_token,
+        )
+
+    async def get_message(self, access_token: str, message_id: str) -> dict[str, Any]:
         if not message_id or len(message_id) > 256:
             raise GmailClientError("gmail_message_id_invalid")
         return await self._get_json(
@@ -151,6 +180,21 @@ class GmailClient:
                 url,
                 params=dict(params or {}),
                 headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise GmailClientError("google_api_request_failed") from None
+        if not isinstance(payload, dict):
+            raise GmailClientError("google_api_response_invalid")
+        return payload
+
+    async def _post_json(self, url: str, *, access_token: str) -> dict[str, Any]:
+        if not access_token:
+            raise GmailClientError("google_access_token_missing")
+        try:
+            response = await self._http.post(
+                url, headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
             )
             response.raise_for_status()
             payload = response.json()
@@ -224,4 +268,6 @@ class GmailClient:
             "date": values.get("date", "")[:120],
             "body": body[:max_body_chars],
             "body_truncated": len(body) > max_body_chars,
+            "label_ids": [str(item) for item in (message.get("labelIds") or []) if str(item)],
+            "internal_date_ms": str(message.get("internalDate") or ""),
         }
