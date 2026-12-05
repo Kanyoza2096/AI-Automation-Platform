@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 import pytest
 
@@ -42,7 +43,7 @@ def test_approval_is_scoped_and_time_bounded():
     authority = AdmissionAuthority()
     record = approve(authority)
 
-    assert record.approval_id == "approval-1"
+    assert str(UUID(record.approval_id)) == record.approval_id
     assert check(authority).allowed is True
     assert check(authority, now=NOW + timedelta(seconds=3599)).allowed is True
 
