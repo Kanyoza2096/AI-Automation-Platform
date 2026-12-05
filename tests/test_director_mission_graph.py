@@ -522,7 +522,7 @@ async def test_strategic_mission_admission_requires_active_scoped_approvals(monk
     with pytest.raises(AdmissionDenied, match="strategic_plan_approval_required:approval_missing"):
         await stage("operator-request-no-approval")
 
-    director.grant_admission_approval(
+    await director.grant_admission_approval(
         scope="strategic_plan_approval",
         workspace_id="workspace-a",
         subject_id="plan-health-1",
@@ -546,6 +546,7 @@ async def test_strategic_mission_admission_requires_active_scoped_approvals(monk
 
     await director.revoke_admission_approval(
         approval_id=mission_approval["approval_id"],
+        workspace_id="workspace-a",
         revoked_by="operator-2",
         reason="scope changed",
     )
@@ -644,7 +645,7 @@ async def test_strategic_mission_admission_can_use_v2_runtime_atomically(monkeyp
         return {"verdict": "verified_for_governance_review"}
 
     monkeypatch.setattr(director, "verify_strategic_plan", verified)
-    _grant_stage_approvals(director)
+    await _grant_stage_approvals(director)
 
     result = await director.stage_strategic_mission(
         plan_id="plan-health-1",
