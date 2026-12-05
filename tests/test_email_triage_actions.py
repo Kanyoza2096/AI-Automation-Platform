@@ -124,7 +124,7 @@ async def test_trash_action_moves_only_preapproved_pending_message_to_trash():
 
     result = await contract.handler(
         {"owner_id": OWNER, "account_id": ACCOUNT, "message_id": "message-1"},
-        None,
+        FakeIntent(),
     )
     assert result["outcome"] == "succeeded"
     assert result["object_id"] == "message-1"
@@ -141,7 +141,7 @@ async def test_restore_action_requires_audited_trashed_message():
 
     result = await contract.handler(
         {"owner_id": OWNER, "account_id": ACCOUNT, "message_id": "message-1"},
-        None,
+        FakeIntent(),
     )
     assert result["outcome"] == "succeeded"
     assert gmail.untrashed == [("access", "message-1")]
