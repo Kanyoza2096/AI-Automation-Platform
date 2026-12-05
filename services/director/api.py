@@ -780,6 +780,83 @@ def create_app(director: Director):
             log.warning("Director mission health read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission health is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/control")
+    async def get_mission_control(
+        mission_id: str,
+        request: Request,
+        limit: int = 100,
+        stale_after_seconds: float = 300.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return one read-only Mission Control projection for a mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            events = await runtime.timeline(
+                mission_id=mission_id, workspace_id=workspace_id, limit=limit
+            )
+            try:
+                health = (
+                    await runtime.assess_mission_health(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        expected_version=None,
+                        stale_after_seconds=stale_after_seconds,
+                    )
+                ).to_dict()
+            except Exception as exc:
+                log.warning(
+                    "Mission control health projection failed: %s", type(exc).__name__
+                )
+                health = {
+                    "classification": "UNESTABLISHED",
+                    "mission_id": mission_id,
+                    "scope_type": "workspace",
+                    "workspace_id": workspace_id,
+                    "mission_version": snapshot.version,
+                    "reason_codes": ["health_projection_unavailable"],
+                    "evidence_event_ids": [],
+                    "task_counts": {},
+                    "read_only": True,
+                    "automatic_retry_permitted": False,
+                    "execution_authority_granted": False,
+                }
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "mission_phase": snapshot.phase,
+                "task_assignments": state.get("task_assignments", {}),
+                "engine_progress": state.get("engine_progress", {}),
+                "task_reconciliations": state.get("task_reconciliations", {}),
+                "agents": state.get("agents", {}),
+                "evidence_refs": state.get("evidence_refs", []),
+                "pending_questions": state.get("pending_questions", {}),
+                "reconciled_questions": state.get("reconciled_questions", []),
+                "unresolved_disagreements": state.get("unresolved_disagreements", []),
+                "budget": state.get("budget", {}),
+                "health": health,
+                "events": events,
+                "read_only": True,
+                "automatic_retry_permitted": False,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director mission control read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission control is temporarily unavailable") from exc
+
     @app.post("/missions/{mission_id}/complete")
     async def complete_mission(
         mission_id: str,
