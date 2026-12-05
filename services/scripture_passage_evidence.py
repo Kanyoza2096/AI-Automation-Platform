@@ -70,6 +70,11 @@ def is_legacy_devotional_commentary(entry: Any) -> bool:
     """Identify New Nature's legacy Spurgeon entries as commentary, never Scripture text."""
     metadata = getattr(entry, "metadata", None)
     metadata = metadata if isinstance(metadata, dict) else {}
+    # A brand-scoped retrieval exclusion is reversible and does not alter
+    # verification, promotion, or lightweight-gate state. Excluded legacy
+    # material remains stored but is not supplied as devotional context.
+    if metadata.get("retrieval_excluded") is True:
+        return False
     return (
         str(getattr(entry, "doc_type", "") or "").casefold() == "scripture_reflection"
         and str(metadata.get("source") or "").casefold() == "spurgeon_morneve"
