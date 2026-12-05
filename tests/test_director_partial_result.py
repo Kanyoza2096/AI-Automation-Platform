@@ -50,6 +50,10 @@ def test_verified_mission_is_complete_and_retains_results():
     assert assessment.verified_task_ids == ("t1", "t2")
     assert len(assessment.retained_results) == 2
     assert assessment.retained_results[0].evidence_refs == ("evidence-1",)
+    assert assessment.completeness_ratio == 1.0
+    assert assessment.confidence_limit == 1.0
+    assert assessment.synthesis_permitted is True
+    assert assessment.synthesis_limits == ()
     payload = assessment.to_dict()
     assert payload["read_only"] is True
     assert payload["automatic_retry_permitted"] is False
@@ -72,6 +76,10 @@ def test_degraded_mission_is_blocked_by_default_and_preserves_successful_work():
     assert len(assessment.retained_results) == 1
     assert "failed_task_threshold_exceeded" in assessment.reason_codes
     assert "failed_task:t2" in assessment.gaps
+    assert assessment.completeness_ratio == 0.5
+    assert assessment.confidence_limit == 0.0
+    assert assessment.synthesis_permitted is False
+    assert assessment.synthesis_limits == ("synthesis_blocked",)
 
 
 def test_partial_completion_requires_explicit_permission():
@@ -102,6 +110,10 @@ def test_partial_completion_is_allowed_only_with_explicit_policy():
     assert assessment.readiness_blocked is False
     assert assessment.failed_task_ids == ("t2",)
     assert assessment.retained_results[0].task_id == "t1"
+    assert assessment.completeness_ratio == 0.5
+    assert assessment.confidence_limit == 0.5
+    assert assessment.synthesis_permitted is True
+    assert "partial_evidence_only" in assessment.synthesis_limits
 
 
 def test_failed_task_threshold_blocks_partial_completion():

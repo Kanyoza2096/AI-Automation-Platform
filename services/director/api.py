@@ -71,6 +71,7 @@ from .orchestration.director_swarm import (
     assess_swarm_roster,
 )
 from .orchestration.collaboration_summary import summarize_collaboration
+from .orchestration.recovery_summary import summarize_recovery
 from .orchestration.swarm_summary import summarize_swarm
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
 log = logging.getLogger("kanyoza.director")
@@ -887,6 +888,39 @@ def create_app(director: Director):
                     "automatic_retry_permitted": False,
                     "execution_authority_granted": False,
                 }
+            try:
+                recovery = summarize_recovery(
+                    snapshot,
+                    health_classification=str(
+                        health.get("classification") or "UNESTABLISHED"
+                    ),
+                )
+            except Exception as exc:
+                log.warning(
+                    "Mission control recovery projection failed: %s",
+                    type(exc).__name__,
+                )
+                recovery = {
+                    "authority": "none",
+                    "side_effect_class": "advisory_only",
+                    "partial_result": {
+                        "classification": "blocked",
+                        "readiness_blocked": True,
+                        "reason_codes": ["recovery_projection_unavailable"],
+                    },
+                    "synthesis": {
+                        "permitted": False,
+                        "confidence_limit": 0.0,
+                        "completeness_ratio": 0.0,
+                        "limits": ["synthesis_blocked"],
+                    },
+                    "tasks": [],
+                    "failure_categories": {},
+                    "retry_policy": {"automatic_retry_permitted": False},
+                    "read_only": True,
+                    "automatic_retry_permitted": False,
+                    "execution_authority_granted": False,
+                }
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
             return {
                 "mission_id": mission_id,
@@ -907,6 +941,7 @@ def create_app(director: Director):
                 "unresolved_disagreements": state.get("unresolved_disagreements", []),
                 "budget": state.get("budget", {}),
                 "health": health,
+                "recovery": recovery,
                 "events": events,
                 "read_only": True,
                 "automatic_retry_permitted": False,
@@ -979,6 +1014,93 @@ def create_app(director: Director):
             log.warning("Director partial-result read failed: %s", type(exc).__name__)
             raise HTTPException(
                 503, "Mission partial-result projection is temporarily unavailable"
+            ) from exc
+
+    @app.get("/missions/{mission_id}/orchestration/recovery")
+    async def get_mission_recovery(
+        mission_id: str,
+        request: Request,
+        allow_partial: bool = False,
+        max_failed_tasks: int = 0,
+        max_blocked_tasks: int = 0,
+        required_task_ids: str = "",
+        stale_after_seconds: float = 300.0,
+        max_retry_attempts: int = 3,
+        base_backoff_seconds: float = 5.0,
+        max_backoff_seconds: float = 60.0,
+        max_elapsed_seconds: float = 300.0,
+        max_cost_usd: Optional[float] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only recovery, failure-classification, and synthesis projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if max_failed_tasks < 0 or max_blocked_tasks < 0:
+            raise HTTPException(422, "task thresholds must be non-negative")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        if not 1 <= max_retry_attempts <= 10:
+            raise HTTPException(422, "max_retry_attempts must be between 1 and 10")
+        if (
+            base_backoff_seconds < 0
+            or max_backoff_seconds < base_backoff_seconds
+            or max_elapsed_seconds <= 0
+        ):
+            raise HTTPException(422, "retry policy bounds are invalid")
+        if max_cost_usd is not None and max_cost_usd < 0:
+            raise HTTPException(422, "max_cost_usd must be non-negative")
+        required = frozenset(
+            item.strip() for item in required_task_ids.split(",") if item.strip()
+        )
+        from .orchestration.failure_policy import RetryPolicy
+        from .orchestration.partial_result import PartialResultPolicy
+        from .orchestration.recovery_summary import summarize_recovery
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            try:
+                health = await runtime.assess_mission_health(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    expected_version=snapshot.version,
+                    stale_after_seconds=stale_after_seconds,
+                )
+                health_classification = health.classification
+            except Exception as exc:
+                log.warning(
+                    "Recovery health projection failed: %s", type(exc).__name__
+                )
+                health_classification = "UNESTABLISHED"
+            return summarize_recovery(
+                snapshot,
+                health_classification=health_classification,
+                partial_policy=PartialResultPolicy(
+                    allow_partial_completion=allow_partial,
+                    max_failed_tasks=max_failed_tasks,
+                    max_blocked_tasks=max_blocked_tasks,
+                    required_task_ids=required,
+                ),
+                retry_policy=RetryPolicy(
+                    max_attempts=max_retry_attempts,
+                    base_backoff_seconds=base_backoff_seconds,
+                    max_backoff_seconds=max_backoff_seconds,
+                    max_elapsed_seconds=max_elapsed_seconds,
+                    max_cost_usd=max_cost_usd,
+                ),
+            )
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning(
+                "Director recovery projection read failed: %s", type(exc).__name__
+            )
+            raise HTTPException(
+                503, "Mission recovery projection is temporarily unavailable"
             ) from exc
 
     @app.get("/missions/{mission_id}/orchestration/cost")
