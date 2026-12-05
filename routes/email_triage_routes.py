@@ -245,7 +245,7 @@ async def restore_trashed_email(
         status_code = 409 if result.get("status") == "reconciliation_required" else 503
         raise HTTPException(status_code=status_code, detail="Gmail restore did not complete with a confirmed receipt")
     except EmailTriageError as exc:
-        status_code = 404 if str(exc) in {"email_account_not_found", "email_cleanup_restore_not_available"} else 409 if str(exc) == "email_account_not_connected" else 503
+        status_code = 404 if str(exc) in {"email_account_not_found", "email_account_workspace_mismatch", "email_cleanup_restore_not_available"} else 409 if str(exc) == "email_account_not_connected" else 503
         raise HTTPException(status_code=status_code, detail=str(exc)) from None
     except GmailClientError:
         raise HTTPException(status_code=503, detail="Gmail could not restore this message") from None
@@ -281,7 +281,7 @@ async def run_manual_triage(account_id: str, context: RequestContext = Depends(r
         )
         return {"ok": True, "account_id": account_id, "mode": "read_only_manual", "stats": result}
     except EmailTriageError as exc:
-        status_code = 404 if str(exc) == "email_account_not_found" else 409 if str(exc) in {
+        status_code = 404 if str(exc) in {"email_account_not_found", "email_account_workspace_mismatch"} else 409 if str(exc) in {
             "email_account_not_connected", "email_account_requires_reauthentication"
         } else 503
         raise HTTPException(status_code=status_code, detail=str(exc)) from None
