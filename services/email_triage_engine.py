@@ -97,12 +97,12 @@ class EmailTriageStore:
         except Exception:
             raise EmailTriageError("email_account_persistence_failed") from None
 
-    def list_accounts(self, owner_id: str) -> list[dict[str, Any]]:
+    def list_accounts(self, owner_id: str, workspace_id: str) -> list[dict[str, Any]]:
         try:
             result = (
                 self.client.table("email_triage_accounts")
                 .select("id,email,display_name,status,scopes,token_expires_at,created_at,last_triaged_at,auto_cleanup_enabled,last_cleanup_at,cleanup_min_age_days")
-                .eq("owner_id", owner_id).order("created_at", desc=True).execute()
+                .eq("owner_id", owner_id).eq("workspace_id", workspace_id).order("created_at", desc=True).execute()
             )
             return [dict(row) for row in (result.data or []) if isinstance(row, dict)]
         except Exception:
@@ -157,12 +157,12 @@ class EmailTriageStore:
         except Exception:
             raise EmailTriageError("email_triage_history_persistence_failed") from None
 
-    def list_entries(self, owner_id: str, *, account_id: str | None, limit: int) -> list[dict[str, Any]]:
+    def list_entries(self, owner_id: str, *, workspace_id: str, account_id: str | None, limit: int) -> list[dict[str, Any]]:
         try:
             query = (
                 self.client.table("email_triage_entries")
                 .select("id,account_id,gmail_message_id,thread_id,sender,subject,category,confidence,reason,classification_status,processed_at")
-                .eq("owner_id", owner_id)
+                .eq("owner_id", owner_id).eq("workspace_id", workspace_id)
             )
             if account_id:
                 query = query.eq("account_id", account_id)
@@ -182,7 +182,7 @@ class EmailTriageStore:
 
 
 
-    def set_cleanup_enabled(self, owner_id: str, account_id: str, enabled: bool) -> None:
+    def set_cleanup_enabled(self, owner_id: str, workspace_id: str, account_id: str, enabled: bool) -> None:
         try:
             now = datetime.now(timezone.utc).isoformat()
             update: dict[str, Any] = {
@@ -193,7 +193,7 @@ class EmailTriageStore:
                 update["cleanup_enabled_by"] = owner_id
                 update["cleanup_enabled_at"] = now
             self.client.table("email_triage_accounts").update(update) \
-                .eq("owner_id", owner_id).eq("id", account_id).execute()
+                .eq("owner_id", owner_id).eq("workspace_id", workspace_id).eq("id", account_id).execute()
         except Exception:
             raise EmailTriageError("email_cleanup_policy_update_failed") from None
 
@@ -285,13 +285,13 @@ class EmailTriageStore:
             raise EmailTriageError("email_cleanup_history_update_failed") from None
 
     def list_cleanup_actions(
-        self, owner_id: str, *, account_id: str | None, limit: int = 50
+        self, owner_id: str, *, workspace_id: str, account_id: str | None, limit: int = 50
     ) -> list[dict[str, Any]]:
         try:
             query = (
                 self.client.table("email_triage_cleanup_actions")
                 .select("id,account_id,gmail_message_id,thread_id,sender,subject,category,confidence,reason,status,action_intent_id,processed_at,trashed_at,restored_at")
-                .eq("owner_id", owner_id)
+                .eq("owner_id", owner_id).eq("workspace_id", workspace_id)
             )
             if account_id:
                 query = query.eq("account_id", account_id)
@@ -381,6 +381,8 @@ class EmailTriageEngine:
         account = self.store.get_account(owner_id, account_id)
         if not account:
             raise EmailTriageError("email_account_not_found")
+        if str(account.get("workspace_id") or "") != str(workspace_id):
+            raise EmailTriageError("email_account_workspace_mismatch")
         if account.get("status") != "connected":
             raise EmailTriageError("email_account_not_connected")
 
@@ -476,6 +478,8 @@ class EmailTriageEngine:
         account = self.store.get_account(owner_id, account_id)
         if not account:
             raise EmailTriageError("email_account_not_found")
+        if str(account.get("workspace_id") or "") != str(workspace_id):
+            raise EmailTriageError("email_account_workspace_mismatch")
         if account.get("status") != "connected":
             raise EmailTriageError("email_account_not_connected")
         if account.get("auto_cleanup_enabled") is not True:
@@ -686,7 +690,11 @@ class EmailTriageEngine:
         except (TypeError, ValueError):
             raise EmailTriageError("email_account_identity_invalid") from None
         account = self.store.get_account(owner_id, account_id)
-        if not account or account.get("status") != "connected":
+        if not account:
+            raise EmailTriageError("email_account_not_found")
+        if str(account.get("workspace_id") or "") != str(workspace_id):
+            raise EmailTriageError("email_account_workspace_mismatch")
+        if account.get("status") != "connected":
             raise EmailTriageError("email_account_not_connected")
         audit = self.store.get_cleanup_action(owner_id, account_id, message_id)
         if not audit or audit.get("status") != "trashed":
