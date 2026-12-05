@@ -223,6 +223,7 @@ def _promoted_scripture_entry(
     translation="KJV",
     translation_version="1769 edition",
     entry_id="kb-scripture-john-3",
+    trust_class="publisher_primary",
 ):
     import hashlib
     from services.autonomous_knowledge_evidence_reviewer import (
@@ -231,7 +232,6 @@ def _promoted_scripture_entry(
 
     secret = "test-scripture-snapshot-secret"
     snapshot_text = f"{reference} — {content}"
-    trust_class = "publisher_primary"
     attestation = build_source_snapshot_attestation(
         secret=secret,
         workspace_id=workspace_id,
@@ -357,6 +357,23 @@ def test_range_aggregation_requires_every_individually_promoted_verse_and_same_s
     mixed_edition[-1] = entry
     assert collect_promoted_scripture_verse_range(
         mixed_edition,
+        requested_reference="John 3:1-4",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    ) == []
+
+    mixed_trust_class = list(verses)
+    entry, _ = _promoted_scripture_entry(
+        reference="John 3:4",
+        content="Same verse from a separately classified source.",
+        source_id="publisher-source:kjv:john-3:4-other-trust",
+        trust_class="secondary_reference",
+        entry_id="kb-scripture-john-3-other-trust-4",
+    )
+    mixed_trust_class[-1] = entry
+    assert collect_promoted_scripture_verse_range(
+        mixed_trust_class,
         requested_reference="John 3:1-4",
         workspace_id="workspace-new-nature",
         brand_id="brand-new-nature-test",
