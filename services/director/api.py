@@ -1661,13 +1661,33 @@ def create_app(director: Director):
             pending = (
                 current.state_snapshot.get("pending_handoffs") or {}
             ).get(task_id)
-            if not pending:
-                raise HTTPException(409, "No pending handoff exists for this task")
+            recipient_engine_id = str(pending or "").strip()
+            if not recipient_engine_id:
+                # Acceptance may have committed while the response was lost.
+                # Recover the recipient from the exact durable event identified
+                # by this idempotency key, then let the runtime verify replay
+                # identity. Never infer a recipient from the caller.
+                find_event = getattr(getattr(runtime, "store", None), "find_event", None)
+                prior_acceptance = None
+                if callable(find_event):
+                    prior_acceptance = await find_event(
+                        mission_id=mission_id,
+                        scope_type="workspace",
+                        workspace_id=workspace_id,
+                        idempotency_key=body.idempotency_key,
+                        event_type="task.handoff.accepted",
+                        task_id=task_id,
+                    )
+                recipient_engine_id = str(
+                    (prior_acceptance or {}).get("actor_id") or ""
+                ).strip()
+                if not recipient_engine_id:
+                    raise HTTPException(409, "No pending handoff or matching prior acceptance exists")
             snapshot = await runtime.accept_handoff(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 task_id=task_id,
-                actor_engine_id=str(pending),
+                actor_engine_id=recipient_engine_id,
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
             )
@@ -1678,7 +1698,7 @@ def create_app(director: Director):
                 "task_id": task_id,
                 "mission_version": snapshot.version,
                 "mission_status": snapshot.status,
-                "to_engine": str(pending),
+                "to_engine": recipient_engine_id,
                 "task_status": (state.get("task_status") or {}).get(task_id),
                 "handoff_accepted": True,
                 "execution_authority_changed": False,
