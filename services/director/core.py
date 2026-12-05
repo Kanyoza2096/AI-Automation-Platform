@@ -3213,7 +3213,11 @@ class Director:
                 "capability": cap_name,
                 "effective_authority": self.policy.authority(cap).value,
             }
-        handler = getattr(cap, "handler", None)
+        handler = (
+            getattr(cap, "action_kernel_handler", None)
+            if governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+            else getattr(cap, "handler", None)
+        )
         if handler is None:
             return {"ok": False, "error": f"no_handler:{cap_name}"}
         hname = getattr(handler, "__name__", "") or ""
@@ -3476,7 +3480,19 @@ class Director:
             )
             pre_state = self._snapshot_observations() if needs_verification else {}
 
-            result = await self._invoke_capability_handler(cap.handler, task.params)
+            execution_handler = (
+                cap.action_kernel_handler
+                if governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+                else cap.handler
+            )
+            if execution_handler is None:
+                task.status = Status.APPROVAL
+                task.error = "action_kernel_handler_not_configured"
+                task.result = {"status": "deferred", "reason": task.error}
+                await self.store.save_task(task)
+                return task
+
+            result = await self._invoke_capability_handler(execution_handler, task.params)
             self._audit_receipt_expectation(
                 task=task, governance=governance, result=result,
             )
@@ -5466,6 +5482,10 @@ class Director:
                     governance_mode != ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value
                     or governed_bound
                 )
+                and (
+                    governance_mode != ExecutionGovernanceMode.ACTION_KERNEL.value
+                    or callable(getattr(cap, "action_kernel_handler", None))
+                )
             )
             issues = []
             if not cap.enabled:
@@ -5478,6 +5498,11 @@ class Director:
                 issues.append("governed_handoff_missing")
             if governance_mode == ExecutionGovernanceMode.UNCLASSIFIED.value:
                 issues.append("execution_governance_unclassified")
+            if (
+                governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+                and not callable(getattr(cap, "action_kernel_handler", None))
+            ):
+                issues.append("action_kernel_handler_missing")
             if governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
                 issues.append("legacy_direct_execution_boundary")
             if verification_window and not verification_bound:
@@ -5515,6 +5540,7 @@ class Director:
                     "safety_blocked_handler", "governed_handoff_missing",
                     "execution_governance_unclassified", "legacy_direct_execution_boundary",
                     "outcome_verification_missing", "disabled",
+                    "action_kernel_handler_missing",
                 ))
             )
             binding_status = self.capability_binding_report.get(name, "not_run")
@@ -5556,7 +5582,12 @@ class Director:
                 "handler_name": handler_name or None,
                 "binding_status": binding_status,
                 "binding_reported_at": self.capability_binding_at,
-                "runtime_binding_confirmed": binding_status in {"bound", "bound_governed_handoff"},
+                "runtime_binding_confirmed": binding_status in {
+                    "bound", "bound_governed_handoff", "bound_action_kernel",
+                },
+                "action_kernel_handler_bound": callable(
+                    getattr(cap, "action_kernel_handler", None)
+                ),
                 "runtime_dependencies_verified": False,
                 "readiness_scope": "static_wiring_and_contracts_only",
                 "implementation_ready": implementation_ready,
