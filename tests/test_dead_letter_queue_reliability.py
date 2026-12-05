@@ -307,7 +307,7 @@ def test_dlq_refuses_unscoped_retrieval(tmp_path):
     path.write_text(json.dumps([_ready_entry()]), encoding="utf-8")
     queue = DeadLetterQueue(file_path=str(path))
 
-    assert queue.pop_retryable(limit=1, brand_id="brand-a", workspace_id="workspace-a") == []
+    assert queue.pop_retryable(limit=1) == []
     assert "claim_token" not in _read_entries(path)[0]["payload"]
 
 
