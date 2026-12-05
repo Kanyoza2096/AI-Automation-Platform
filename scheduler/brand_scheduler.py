@@ -443,7 +443,13 @@ class DeadLetterQueue:
         brand_id: Optional[str] = None,
         workspace_id: Optional[str] = None,
     ) -> List[dict]:
-        """Claim due entries, optionally restricted to one tenant brand/workspace."""
+        """Claim due entries for exactly one tenant brand and workspace."""
+        if not brand_id or not str(brand_id).strip():
+            logger.error("DLQ retrieval refused without a brand_id")
+            return []
+        if not workspace_id or not str(workspace_id).strip():
+            logger.error("DLQ retrieval refused without a workspace_id")
+            return []
         now = datetime.now(timezone.utc)
         retryable: List[dict] = []
         seen_ids: set[str] = set()
@@ -473,11 +479,13 @@ class DeadLetterQueue:
                             .select("*")
                             .eq("kind", "publish_failure")
                         )
-                        if brand_id:
-                            query = query.eq("payload->>brand_id", str(brand_id))
-                        if workspace_id:
-                            query = query.eq("workspace_id", str(workspace_id))
-                        query = query.order("id", desc=False).limit(page_size)
+                        query = (
+                            query
+                            .eq("payload->>brand_id", str(brand_id))
+                            .eq("workspace_id", str(workspace_id))
+                            .order("id", desc=False)
+                            .limit(page_size)
+                        )
                         if last_id is not None:
                             query = query.gt("id", last_id)
                         result = query.execute()
