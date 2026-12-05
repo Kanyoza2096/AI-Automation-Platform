@@ -1,0 +1,41 @@
+name: Personal Email Pre-filter Tests
+
+on:
+  pull_request:
+    paths:
+      - "services/email_prefilter.py"
+      - "services/email_triage_engine.py"
+      - "tests/test_email_prefilter.py"
+      - "tests/test_email_prefilter_engine.py"
+      - ".github/workflows/personal-email-prefilter-tests.yml"
+      - "requirements.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-email-prefilter-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prefilter-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-asyncio
+      - name: Compile email pre-filter modules
+        run: |
+          python -m py_compile services/email_prefilter.py services/email_triage_engine.py
+      - name: Run deterministic pre-filter tests
+        run: |
+          python -m pytest -q tests/test_email_prefilter.py tests/test_email_prefilter_engine.py
