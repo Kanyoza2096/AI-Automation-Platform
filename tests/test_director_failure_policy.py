@@ -23,6 +23,9 @@ from services.director.orchestration.failure_policy import (
         ({"error": "connection reset by peer"}, TRANSIENT),
         ({"error": "permanent validation failure"}, PERMANENT),
         ({"reason_code": "POLICY_DENIED"}, POLICY),
+        ({"error": "permission denied by workspace policy"}, POLICY),
+        ({"reason_code": "ACCESS_DENIED"}, POLICY),
+        ({"error": "unauthorized operator"}, POLICY),
         ({"error": "deadline exceeded while waiting"}, TIMEOUT),
         ({"error": "provider quota exhausted"}, PROVIDER),
         ({"dependency_failed": True}, DEPENDENCY),
@@ -48,6 +51,26 @@ def test_retryable_and_reconciliation_flags_follow_category():
     assert classify_failure(error="provider quota exhausted").requires_reconciliation is True
     assert classify_failure(reason_code="POLICY_DENIED").retryable is False
     assert classify_failure(error="unexpected opaque failure").retryable is False
+
+
+def test_failure_classification_rejects_inconsistent_retry_flags():
+    with pytest.raises(ValueError, match="failure_retryability_inconsistent"):
+        FailureClassification(
+            category=TRANSIENT,
+            reason_code="transient_failure",
+            retryable=False,
+            requires_reconciliation=False,
+            requires_operator_review=True,
+        )
+
+    with pytest.raises(ValueError, match="failure_reconciliation_requirement_inconsistent"):
+        FailureClassification(
+            category=TIMEOUT,
+            reason_code="timeout_failure",
+            retryable=True,
+            requires_reconciliation=False,
+            requires_operator_review=True,
+        )
 
 
 def test_retry_policy_rejects_invalid_bounds():

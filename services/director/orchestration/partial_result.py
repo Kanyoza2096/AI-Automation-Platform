@@ -249,7 +249,44 @@ def assess_partial_result(
         reasons.append("blocked_task_threshold_exceeded")
 
     all_verified = len(verified) == len(task_ids)
-    if all_verified and health == HEALTHY:
+    mission_status = _text(getattr(snapshot, "status", "")).lower()
+    pending_questions = _mapping(state.get("pending_questions"))
+    pending_handoffs = _mapping(state.get("pending_handoffs"))
+    unresolved_disagreements = tuple(
+        item for item in (state.get("unresolved_disagreements") or ())
+        if _text(item)
+    )
+    collaboration_unresolved = bool(
+        pending_questions or pending_handoffs or unresolved_disagreements
+    )
+    terminal_failure_mission = mission_status in {
+        "failed", "cancelled", "needs_reconciliation"
+    }
+    completed_mission_inconsistent = mission_status == "completed" and not all_verified
+
+    if unverified:
+        reasons.append("unverified_task_remaining")
+    if collaboration_unresolved:
+        reasons.append("mission_has_unresolved_collaboration")
+        if pending_questions:
+            gaps.append("pending_engine_questions")
+        if pending_handoffs:
+            gaps.append("pending_engine_handoffs")
+        if unresolved_disagreements:
+            gaps.append("unresolved_disagreements")
+    if terminal_failure_mission:
+        reasons.append("mission_status_not_eligible_for_synthesis")
+    if completed_mission_inconsistent:
+        reasons.append("completed_mission_has_unverified_tasks")
+
+    if (
+        terminal_failure_mission
+        or completed_mission_inconsistent
+        or unverified
+        or collaboration_unresolved
+    ):
+        classification = BLOCKED
+    elif all_verified and health == HEALTHY:
         classification = COMPLETE
     elif health not in {HEALTHY, DEGRADED}:
         classification = BLOCKED

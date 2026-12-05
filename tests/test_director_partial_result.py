@@ -7,20 +7,22 @@ from services.director.orchestration.partial_result import (
 from services.director.orchestration.state_machine import MissionRuntimeSnapshot
 
 
-def snapshot(statuses, results=None, assignments=None):
+def snapshot(statuses, results=None, assignments=None, mission_status="running", state_updates=None):
+    state = {
+        "task_status": dict(statuses),
+        "task_results": dict(results or {}),
+        "task_assignments": dict(assignments or {}),
+    }
+    state.update(state_updates or {})
     return MissionRuntimeSnapshot(
         mission_id="mission-1",
         scope_type="workspace",
         workspace_id="workspace-1",
         version=7,
-        status="running",
+        status=mission_status,
         phase="execution",
         task_ids=tuple(statuses),
-        state_snapshot={
-            "task_status": dict(statuses),
-            "task_results": dict(results or {}),
-            "task_assignments": dict(assignments or {}),
-        },
+        state_snapshot=state,
     )
 
 
@@ -114,6 +116,79 @@ def test_partial_completion_is_allowed_only_with_explicit_policy():
     assert assessment.confidence_limit == 0.5
     assert assessment.synthesis_permitted is True
     assert "partial_evidence_only" in assessment.synthesis_limits
+
+
+def test_partial_synthesis_is_blocked_while_any_task_is_unverified():
+    assessment = assess_partial_result(
+        snapshot(
+            {"t1": "verified", "t2": "failed", "t3": "executing"},
+            results={
+                "t1": verified_result(),
+                "t2": {"status": "failed", "reason": "provider unavailable"},
+            },
+        ),
+        health_classification="DEGRADED",
+        policy=PartialResultPolicy(
+            allow_partial_completion=True,
+            max_failed_tasks=1,
+        ),
+    )
+
+    assert assessment.classification == "blocked"
+    assert assessment.unverified_task_ids == ("t3",)
+    assert assessment.synthesis_permitted is False
+    assert "unverified_task_remaining" in assessment.reason_codes
+
+
+def test_partial_synthesis_is_blocked_while_collaboration_is_unresolved():
+    assessment = assess_partial_result(
+        snapshot(
+            {"t1": "verified", "t2": "failed"},
+            results={
+                "t1": verified_result(),
+                "t2": {"status": "failed", "reason": "provider unavailable"},
+            },
+            state_updates={
+                "pending_questions": {"question-1": {"task_id": "t2"}},
+                "pending_handoffs": {},
+                "unresolved_disagreements": ["disagreement-1"],
+            },
+        ),
+        health_classification="DEGRADED",
+        policy=PartialResultPolicy(
+            allow_partial_completion=True,
+            max_failed_tasks=1,
+        ),
+    )
+
+    assert assessment.classification == "blocked"
+    assert assessment.synthesis_permitted is False
+    assert "mission_has_unresolved_collaboration" in assessment.reason_codes
+    assert "pending_engine_questions" in assessment.gaps
+    assert "unresolved_disagreements" in assessment.gaps
+
+
+@pytest.mark.parametrize("mission_status", ["failed", "cancelled", "needs_reconciliation"])
+def test_terminal_failed_or_unreconciled_mission_never_allows_synthesis(mission_status):
+    assessment = assess_partial_result(
+        snapshot(
+            {"t1": "verified", "t2": "failed"},
+            results={
+                "t1": verified_result(),
+                "t2": {"status": "failed", "reason": "provider unavailable"},
+            },
+            mission_status=mission_status,
+        ),
+        health_classification="DEGRADED",
+        policy=PartialResultPolicy(
+            allow_partial_completion=True,
+            max_failed_tasks=1,
+        ),
+    )
+
+    assert assessment.classification == "blocked"
+    assert assessment.synthesis_permitted is False
+    assert "mission_status_not_eligible_for_synthesis" in assessment.reason_codes
 
 
 def test_failed_task_threshold_blocks_partial_completion():

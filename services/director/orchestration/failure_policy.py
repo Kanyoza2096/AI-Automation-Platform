@@ -62,7 +62,10 @@ def _category_for_code(value: str) -> str | None:
         return TIMEOUT
     if any(
         token in normalized
-        for token in ("POLICY", "APPROVAL", "GOVERNANCE", "PERMISSION")
+        for token in (
+            "POLICY", "APPROVAL", "GOVERNANCE", "PERMISSION",
+            "FORBIDDEN", "ACCESS_DENIED", "UNAUTHORIZED",
+        )
     ):
         return POLICY
     if any(
@@ -91,7 +94,10 @@ def _category_for_text(value: str) -> str:
         return TIMEOUT
     if any(
         token in lowered
-        for token in ("policy", "approval required", "governance", "forbidden by policy")
+        for token in (
+            "policy", "approval required", "governance", "forbidden",
+            "permission", "access denied", "unauthorized",
+        )
     ):
         return POLICY
     if any(
@@ -105,7 +111,7 @@ def _category_for_text(value: str) -> str:
         token in lowered
         for token in (
             "permanent", "validation", "invalid", "auth", "unauthorized",
-            "not found", "permission", "forbidden",
+            "not found",
         )
     ):
         return PERMANENT
@@ -130,6 +136,19 @@ class FailureClassification:
     read_only: bool = True
     automatic_retry_permitted: bool = False
     execution_authority_granted: bool = False
+
+    def __post_init__(self) -> None:
+        if self.category not in CATEGORIES:
+            raise ValueError("failure_category_invalid")
+        if not isinstance(self.retryable, bool) or self.retryable != (self.category in _RETRYABLE):
+            raise ValueError("failure_retryability_inconsistent")
+        if (
+            not isinstance(self.requires_reconciliation, bool)
+            or self.requires_reconciliation != (self.category in _RECONCILIATION_REQUIRED)
+        ):
+            raise ValueError("failure_reconciliation_requirement_inconsistent")
+        if self.requires_operator_review is not True:
+            raise ValueError("failure_operator_review_required")
 
     def to_dict(self) -> dict[str, Any]:
         return {

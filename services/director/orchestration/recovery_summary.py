@@ -40,11 +40,7 @@ def summarize_recovery(
     task_results = _mapping(state.get("task_results"))
 
     tasks: list[dict[str, Any]] = []
-    for task_id in (
-        *partial.failed_task_ids,
-        *partial.blocked_task_ids,
-        *partial.unverified_task_ids,
-    ):
+    for task_id in (*partial.failed_task_ids, *partial.blocked_task_ids):
         result = _mapping(task_results.get(task_id))
         reason = _text(result.get("reason") or result.get("error"))
         status = _text(task_status.get(task_id)) or _text(result.get("status"))
@@ -63,6 +59,27 @@ def summarize_recovery(
             "execution_authority_granted": False,
         })
 
+    unverified_tasks: list[dict[str, Any]] = []
+    for task_id in partial.unverified_task_ids:
+        result = _mapping(task_results.get(task_id))
+        status = _text(task_status.get(task_id)) or _text(result.get("status"))
+        reason = _text(result.get("reason") or result.get("error"))
+        if status.lower() == "verified":
+            reason_code = "verified_task_missing_result_evidence"
+        elif status.lower() == "completed":
+            reason_code = "task_verification_pending"
+        else:
+            reason_code = "task_not_terminal_or_verified"
+        unverified_tasks.append({
+            "task_id": task_id,
+            "status": status,
+            "reason": reason[:500] or reason_code,
+            "reason_code": reason_code,
+            "read_only": True,
+            "automatic_retry_permitted": False,
+            "execution_authority_granted": False,
+        })
+
     return {
         "authority": "none",
         "side_effect_class": "advisory_only",
@@ -74,6 +91,7 @@ def summarize_recovery(
             "limits": list(partial.synthesis_limits),
         },
         "tasks": tasks,
+        "unverified_tasks": unverified_tasks,
         "failure_categories": _bounded_counter(
             [item["failure_category"] for item in tasks]
         ),
