@@ -745,6 +745,18 @@ class StyleRegistry:
         return None
 
     def infer_style_for(self, brand: Brand) -> str:
+        # New Nature's stable brand identity takes precedence over its legacy
+        # persisted "devotional" selector. This is a runtime editorial choice;
+        # the database brand settings remain untouched.
+        try:
+            from services.new_nature_scripture_context import (
+                is_new_nature_bible_teaching_brand,
+            )
+            if is_new_nature_bible_teaching_brand(brand):
+                return "bible_teaching"
+        except Exception as exc:
+            logger.warning("New Nature style identity check failed: %s", exc)
+
         explicit = getattr(brand, "style_category", None)
         if explicit and self.get(explicit):
             return explicit.strip().lower()
