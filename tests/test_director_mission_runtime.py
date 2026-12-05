@@ -2692,14 +2692,21 @@ async def test_mission_completion_rejects_snapshot_change_after_health_assessmen
     store = MemoryMissionStore()
     runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
     assessed = SimpleNamespace(classification="HEALTHY", mission_version=4)
-    monkeypatch.setattr(runtime, "assess_mission_health", _async_value(assessed))
     newer_snapshot = SimpleNamespace(version=5)
-    monkeypatch.setattr(runtime, "load_snapshot", _async_value(newer_snapshot))
     commits = []
+
+    async def assess_health(**kwargs):
+        return assessed
+
+    async def load_snapshot(**kwargs):
+        return newer_snapshot
 
     async def commit(*args, **kwargs):
         commits.append(kwargs)
         return newer_snapshot
+
+    monkeypatch.setattr(runtime, "assess_mission_health", assess_health)
+    monkeypatch.setattr(runtime, "load_snapshot", load_snapshot)
 
     monkeypatch.setattr(runtime, "_commit", commit)
 
@@ -2711,7 +2718,3 @@ async def test_mission_completion_rejects_snapshot_change_after_health_assessmen
             correlation_id="corr-completion-race",
         )
     assert commits == []
-
-
-async def _async_value(value, *args, **kwargs):
-    return value
