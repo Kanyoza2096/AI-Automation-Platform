@@ -281,6 +281,11 @@ def test_legacy_disagreement_remains_accepted_with_explicit_unstructured_provena
 def test_structured_disagreement_rejects_unrelated_engine_position_and_missing_position_evidence():
     machine = MissionStateMachine()
     current = _assigned(machine)
+    current.state_snapshot["pending_questions"]["question-engine-b"] = {
+        "task_id": "task-a",
+        "from_engine": "engine-a",
+        "to_engine": "engine-b",
+    }
     payload = {
         "disagreement_id": "disagreement-scope-1",
         "summary": "Unrelated engine position.",
@@ -289,6 +294,10 @@ def test_structured_disagreement_rejects_unrelated_engine_position_and_missing_p
             "engine-unrelated": {
                 "position": "An asserted position.",
                 "evidence_refs": ["evidence-unrelated"],
+            },
+            "engine-a": {
+                "position": "A known position.",
+                "evidence_refs": ["evidence-a"],
             },
         },
     }
@@ -306,7 +315,8 @@ def test_structured_disagreement_rejects_unrelated_engine_position_and_missing_p
 
     payload["disagreement_id"] = "disagreement-no-evidence"
     payload["positions"] = {
-        "engine-a": {"position": "No supporting reference.", "evidence_refs": []}
+        "engine-a": {"position": "A known position.", "evidence_refs": ["evidence-a"]},
+        "engine-b": {"position": "No supporting reference.", "evidence_refs": []},
     }
     with pytest.raises(
         MissionTransitionRejected,
@@ -321,15 +331,47 @@ def test_structured_disagreement_rejects_unrelated_engine_position_and_missing_p
         ))
 
 
+def test_structured_disagreement_requires_two_engine_positions():
+    machine = MissionStateMachine()
+    current = _assigned(machine)
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="disagreement_requires_multiple_engine_positions",
+    ):
+        machine.prepare(current, _command(
+            "engine.disagreement.detected",
+            actor_type="operator",
+            actor_id="operator-1",
+            task_id="task-a",
+            payload={
+                "disagreement_id": "disagreement-single-position",
+                "summary": "Only one engine position was supplied.",
+                "claim_ids": ["claim-1"],
+                "positions": {
+                    "engine-a": {
+                        "position": "One position is not a disagreement.",
+                        "evidence_refs": ["evidence-a"],
+                    }
+                },
+            },
+        ))
+
+
 def test_structured_disagreement_rejects_duplicate_id_and_oversized_positions():
     machine = MissionStateMachine()
     current = _assigned(machine)
+    current.state_snapshot["pending_questions"]["question-engine-b"] = {
+        "task_id": "task-a",
+        "from_engine": "engine-a",
+        "to_engine": "engine-b",
+    }
     payload = {
         "disagreement_id": "disagreement-1",
         "summary": "Conflict.",
         "claim_ids": ["claim-1"],
         "positions": {
             "engine-a": {"position": "A", "evidence_refs": ["evidence-a"]},
+            "engine-b": {"position": "B", "evidence_refs": ["evidence-b"]},
         },
     }
     current = _advance(machine, current, _command(

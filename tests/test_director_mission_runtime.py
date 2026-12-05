@@ -2912,6 +2912,10 @@ async def test_runtime_requires_evidence_for_structured_disagreement():
                     "position": "A",
                     "evidence_refs": [],
                 },
+                "meta_engine": {
+                    "position": "B",
+                    "evidence_refs": [],
+                },
             },
             evidence_refs=[],
             actor_id="operator-1",

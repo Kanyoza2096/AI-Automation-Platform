@@ -1227,6 +1227,8 @@ class MissionStateMachine:
                     raise MissionTransitionRejected("disagreement_positions_invalid")
                 if len(positions_raw) > 4:
                     raise MissionTransitionRejected("disagreement_position_limit_exceeded")
+                if len(positions_raw) < 2:
+                    raise MissionTransitionRejected("disagreement_requires_multiple_engine_positions")
                 if not claim_ids:
                     raise MissionTransitionRejected("disagreement_claim_ids_required")
                 if command.actor_type == "engine" and command.task_id is None:
