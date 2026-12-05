@@ -54,3 +54,33 @@ def test_transient_knowledge_context_failure_remains_retryable():
         ]
     }
     assert _workflow_failure_is_retryable(evidence) is True
+
+
+def test_archived_scheduled_slot_is_terminal_before_job_recreation():
+    from types import SimpleNamespace
+
+    from scheduler.brand_scheduler import BrandScheduler
+
+    class ArchiveAwareJobService:
+        async def find_archived_by_idempotency_key(self, idempotency_key):
+            assert idempotency_key == "brand-a-2026-12-05-16-content"
+            return {"job_id": "pub_20261205_archived"}
+
+        async def find_by_idempotency_key(self, _idempotency_key):
+            raise AssertionError("archived slot must not be queried as a live job")
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
+    scheduler._job_service = ArchiveAwareJobService()
+
+    job, signal = scheduler._get_or_create_automation_job(
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        slot_date="2026-12-05",
+        slot_hour=16,
+        job_id="dlq-retry",
+        source="dead_letter_retry",
+    )
+
+    assert job is None
+    assert signal == "SLOT_TERMINAL"
