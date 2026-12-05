@@ -51,6 +51,25 @@ def _planner(**kwargs):
     }
 
 
+
+def _platform_client(director):
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def canonical_platform_human(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            principal_id="platform-operator-1",
+            workspace_id="platform",
+            role="owner",
+            species_privileges=False,
+            platform_role="super_admin",
+            principal_type="human",
+            auth_method="supabase_jwt",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    return TestClient(app), {"Authorization": "Bearer valid-user-session"}
 def test_in_memory_store_round_trips_bounded_strategic_plans():
     import asyncio
     from services.director.stores import InMemoryStore
@@ -68,8 +87,7 @@ def test_in_memory_store_round_trips_bounded_strategic_plans():
 def test_strategic_plan_api_creates_and_reads_advisory_plan(monkeypatch):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
     director = Director(supabase_client=None, strategic_planner=_planner)
-    client = TestClient(create_app(director))
-    headers = {"Authorization": "Bearer master-test-token"}
+    client, headers = _platform_client(director)
 
     created = client.post("/strategic-plans", headers=headers, json=_objective())
     assert created.status_code == 200
@@ -78,6 +96,7 @@ def test_strategic_plan_api_creates_and_reads_advisory_plan(monkeypatch):
     assert plan["authority"] == "none"
     assert plan["execution_started"] is False
     assert plan["tasks_created"] is False
+    assert plan["created_by"] == "platform-operator-1"
 
     fetched = client.get(f"/strategic-plans/{plan['plan_id']}", headers=headers)
     assert fetched.status_code == 200
@@ -109,10 +128,10 @@ def test_strategic_plan_api_rejects_tenant_scope(monkeypatch):
 
 def test_strategic_plan_api_fails_closed_when_planner_is_not_configured(monkeypatch):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
-    client = TestClient(create_app(Director(supabase_client=None)))
+    client, headers = _platform_client(Director(supabase_client=None))
     response = client.post(
         "/strategic-plans",
-        headers={"Authorization": "Bearer master-test-token"},
+        headers=headers,
         json=_objective(),
     )
     assert response.status_code == 503
@@ -122,8 +141,7 @@ def test_strategic_plan_api_fails_closed_when_planner_is_not_configured(monkeypa
 def test_strategic_plan_revision_updates_same_proposal_and_is_idempotent(monkeypatch):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
     director = Director(supabase_client=None, strategic_planner=_planner)
-    client = TestClient(create_app(director))
-    headers = {"Authorization": "Bearer master-test-token"}
+    client, headers = _platform_client(director)
 
     created = client.post("/strategic-plans", headers=headers, json=_objective())
     assert created.status_code == 200
