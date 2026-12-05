@@ -148,7 +148,9 @@ async def gmail_oauth_callback(
         existing = store.find_account_by_google_subject(owner_id, google_subject)
         refresh_token = str(tokens.get("refresh_token") or "")
         if not refresh_token and existing:
-            refresh_token = store.vault.decrypt(str(existing.get("refresh_token_ciphertext") or ""))
+            existing_scopes = set(existing.get("scopes") or [])
+            if "https://www.googleapis.com/auth/gmail.modify" in existing_scopes:
+                refresh_token = store.vault.decrypt(str(existing.get("refresh_token_ciphertext") or ""))
         if not refresh_token:
             return _callback_page("Google did not issue a refresh token. Reconnect and approve offline access.", success=False)
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=max(60, int(tokens.get("expires_in") or 3600)))
