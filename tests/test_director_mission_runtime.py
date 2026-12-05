@@ -1,5 +1,6 @@
 import asyncio
 import copy
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import pytest
 
@@ -853,7 +854,6 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         workspace_id=store.workspace_id,
         idempotency_key="mission-complete-1",
         correlation_id="corr-runtime-1",
-        require_healthy=True,
     )
     assert completed.status == "completed"
 
