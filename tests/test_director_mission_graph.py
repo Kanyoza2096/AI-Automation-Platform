@@ -533,7 +533,7 @@ async def test_strategic_mission_admission_requires_active_scoped_approvals(monk
     with pytest.raises(AdmissionDenied, match="mission_admission_approval_required:approval_missing"):
         await stage("operator-request-plan-approved")
 
-    mission_approval = director.grant_admission_approval(
+    mission_approval = await director.grant_admission_approval(
         scope="mission_admission",
         workspace_id="workspace-a",
         subject_id="plan-health-1",
