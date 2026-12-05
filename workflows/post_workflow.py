@@ -434,9 +434,10 @@ class KnowledgeContextStep(Step):
                     kb, "find_scripture_entries_by_references", None
                 )
                 if callable(exact_lookup):
-                    results = await exact_lookup(
-                        scripture_verse_references(requested_topic_reference)
-                    )
+                    results = await exact_lookup([
+                        requested_topic_reference,
+                        *scripture_verse_references(requested_topic_reference),
+                    ])
                 else:
                     # Compatibility for lightweight test adapters and older
                     # repository implementations; production KnowledgeBase
