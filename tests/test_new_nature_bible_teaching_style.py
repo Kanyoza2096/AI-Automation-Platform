@@ -930,7 +930,7 @@ def _new_nature_web_entry(
         2: "The same came to him by night, and said to him, Rabbi, we know that you are a teacher come from God.",
         3: "Jesus answered him, Most certainly, I tell you, unless one is born anew, he can't see God's Kingdom.",
     }[verse]
-    archive_file = f"{book_code}{chapter}.htm"
+    archive_file = f"{book_code}{chapter:02d}.htm"
     source_id = (
         f"ebible:web-classic-2020:{archive_file}:{book_code}:{chapter}:{verse}"
     )
