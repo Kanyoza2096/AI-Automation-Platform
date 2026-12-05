@@ -780,6 +780,69 @@ def create_app(director: Director):
             log.warning("Director mission health read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission health is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/orchestration/partial-result")
+    async def get_mission_partial_result(
+        mission_id: str,
+        request: Request,
+        allow_partial: bool = False,
+        max_failed_tasks: int = 0,
+        max_blocked_tasks: int = 0,
+        required_task_ids: str = "",
+        stale_after_seconds: float = 300.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only partial-result retention and readiness projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if max_failed_tasks < 0 or max_blocked_tasks < 0:
+            raise HTTPException(422, "task thresholds must be non-negative")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        required = frozenset(
+            item.strip() for item in required_task_ids.split(",") if item.strip()
+        )
+        from .orchestration.partial_result import (
+            PartialResultPolicy,
+            assess_partial_result,
+        )
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            try:
+                health = await runtime.assess_mission_health(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    expected_version=snapshot.version,
+                    stale_after_seconds=stale_after_seconds,
+                )
+                health_classification = health.classification
+            except Exception as exc:
+                log.warning(
+                    "Partial-result health projection failed: %s", type(exc).__name__
+                )
+                health_classification = "UNESTABLISHED"
+            assessment = assess_partial_result(
+                snapshot,
+                health_classification=health_classification,
+                policy=PartialResultPolicy(
+                    allow_partial_completion=allow_partial,
+                    max_failed_tasks=max_failed_tasks,
+                    max_blocked_tasks=max_blocked_tasks,
+                    required_task_ids=required,
+                ),
+            )
+            return assessment.to_dict()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director partial-result read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                503, "Mission partial-result projection is temporarily unavailable"
+            ) from exc
+
     @app.post("/missions/{mission_id}/complete")
     async def complete_mission(
         mission_id: str,
