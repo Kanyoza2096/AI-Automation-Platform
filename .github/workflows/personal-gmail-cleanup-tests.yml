@@ -1,0 +1,87 @@
+name: Personal Gmail Triage and Cleanup Tests
+
+on:
+  pull_request:
+    paths:
+      - "services/email_triage_*.py"
+      - "services/email_prefilter.py"
+      - "services/email_cleanup_*.py"
+      - "services/gmail_client.py"
+      - "routes/email_triage_routes.py"
+      - "migrations/206_personal_gmail_email_triage.sql"
+      - "migrations/207_personal_gmail_safe_auto_cleanup.sql"
+      - "tests/test_email_prefilter.py"
+      - "tests/test_email_prefilter_engine.py"
+      - "tests/test_personal_gmail_email_triage.py"
+      - "tests/test_email_cleanup_policy.py"
+      - "tests/test_email_triage_actions.py"
+      - "tests/test_email_cleanup_scheduler.py"
+      - "tests/test_email_cleanup_engine.py"
+      - "tests/test_email_cleanup_migration_postgres.py"
+      - ".github/workflows/personal-gmail-cleanup-tests.yml"
+      - "main.py"
+      - "requirements.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: personal-gmail-cleanup-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  personal-gmail-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kdo_email_cleanup_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kdo_email_cleanup_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      KDO_EMAIL_CLEANUP_TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/kdo_email_cleanup_test
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-asyncio "psycopg[binary]"
+      - name: Compile changed Gmail modules and routes
+        run: |
+          python -m py_compile \
+            services/email_triage_engine.py \
+            services/email_prefilter.py \
+            services/email_cleanup_policy.py \
+            services/email_cleanup_scheduler.py \
+            services/email_triage_actions.py \
+            services/gmail_client.py \
+            routes/email_triage_routes.py \
+            main.py
+      - name: Run personal Gmail policy and action tests
+        run: |
+          python -m pytest -q \
+            tests/test_email_prefilter.py \
+            tests/test_email_prefilter_engine.py \
+            tests/test_personal_gmail_email_triage.py \
+            tests/test_email_cleanup_policy.py \
+            tests/test_email_triage_actions.py \
+            tests/test_email_cleanup_scheduler.py \
+            tests/test_email_cleanup_engine.py \
+            tests/test_email_cleanup_migration_postgres.py

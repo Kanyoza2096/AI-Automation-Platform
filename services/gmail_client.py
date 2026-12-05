@@ -1,6 +1,6 @@
-"""Read-only Gmail API client and Google OAuth helpers for personal Email Triage.
+"""Least-privilege Gmail API client for personal Email Triage and safe cleanup.
 
-This module deliberately exposes no send, draft, archive, label or delete methods.
+Only message reads and reversible Trash/Untrash operations are exposed; sending, drafting, archiving, permanent deletion and label editing are intentionally unavailable.
 All message content is treated as untrusted input by the classifier.
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ class GmailClient:
     SCOPES = (
         "openid",
         "email",
-        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/gmail.modify",
     )
     AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
     TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
@@ -128,6 +128,46 @@ class GmailClient:
         messages = payload.get("messages") or []
         return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]
 
+    async def list_cleanup_candidates(
+        self, access_token: str, *, max_results: int = 10, page_token: str | None = None
+    ) -> dict[str, Any]:
+        limit = max(1, min(int(max_results), 20))
+        params: dict[str, Any] = {
+            "q": "in:anywhere older_than:30d category:promotions -is:starred -is:important -in:spam -in:trash",
+            "maxResults": limit,
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        payload = await self._get_json(
+            f"{self.GMAIL_API}/users/me/messages",
+            access_token=access_token,
+            params=params,
+        )
+        messages = payload.get("messages") or []
+        return {
+            "messages": [
+                item for item in messages
+                if isinstance(item, dict) and item.get("id")
+            ][:limit],
+            "next_page_token": str(payload.get("nextPageToken") or "") or None,
+        }
+
+    async def trash_message(self, access_token: str, message_id: str) -> dict[str, Any]:
+        if not message_id or len(message_id) > 256:
+            raise GmailClientError("gmail_message_id_invalid")
+        return await self._post_json(
+            f"{self.GMAIL_API}/users/me/messages/{message_id}/trash",
+            access_token=access_token,
+        )
+
+    async def untrash_message(self, access_token: str, message_id: str) -> dict[str, Any]:
+        if not message_id or len(message_id) > 256:
+            raise GmailClientError("gmail_message_id_invalid")
+        return await self._post_json(
+            f"{self.GMAIL_API}/users/me/messages/{message_id}/untrash",
+            access_token=access_token,
+        )
+
     async def get_message(self, access_token: str, message_id: str) -> dict[str, Any]:
         if not message_id or len(message_id) > 256:
             raise GmailClientError("gmail_message_id_invalid")
@@ -151,6 +191,21 @@ class GmailClient:
                 url,
                 params=dict(params or {}),
                 headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError):
+            raise GmailClientError("google_api_request_failed") from None
+        if not isinstance(payload, dict):
+            raise GmailClientError("google_api_response_invalid")
+        return payload
+
+    async def _post_json(self, url: str, *, access_token: str) -> dict[str, Any]:
+        if not access_token:
+            raise GmailClientError("google_access_token_missing")
+        try:
+            response = await self._http.post(
+                url, headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
             )
             response.raise_for_status()
             payload = response.json()
@@ -224,4 +279,6 @@ class GmailClient:
             "date": values.get("date", "")[:120],
             "body": body[:max_body_chars],
             "body_truncated": len(body) > max_body_chars,
+            "label_ids": [str(item) for item in (message.get("labelIds") or []) if str(item)],
+            "internal_date_ms": str(message.get("internalDate") or ""),
         }
