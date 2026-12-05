@@ -62,8 +62,12 @@ def test_archived_scheduled_slot_is_terminal_before_job_recreation():
     from scheduler.brand_scheduler import BrandScheduler
 
     class ArchiveAwareJobService:
-        async def find_archived_by_idempotency_key(self, idempotency_key):
+        async def find_archived_by_idempotency_key(
+            self, idempotency_key, *, brand_id, workspace_id
+        ):
             assert idempotency_key == "brand-a-2026-12-05-16-content"
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
             return {"job_id": "pub_20261205_archived"}
 
         async def find_by_idempotency_key(self, _idempotency_key):
