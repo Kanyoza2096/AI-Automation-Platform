@@ -128,6 +128,10 @@ class MissionStateMachine:
                 "rounds_used": 0,
                 "tokens_used": 0,
                 "provider_calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_tokens": 0,
+                "reasoning_tokens": 0,
                 "max_tokens": max_tokens,
                 "max_provider_calls": max_provider_calls,
                 "cost_usd": 0.0,
@@ -147,6 +151,29 @@ class MissionStateMachine:
     def _require_active(status: str) -> None:
         if status not in {"admitted", "queued", "running"}:
             raise MissionTransitionRejected("mission_not_accepting_work")
+
+    @staticmethod
+    def _optional_token_breakdown(
+        payload: Mapping[str, Any], usage_tokens: int
+    ) -> dict[str, int] | None:
+        keys = ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
+        if not any(key in payload for key in keys):
+            return None
+        if not {"input_tokens", "output_tokens"}.issubset(payload):
+            raise MissionTransitionRejected("provider_token_breakdown_incomplete")
+        values: dict[str, int] = {}
+        for key in keys:
+            value = payload.get(key, 0)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise MissionTransitionRejected("provider_token_breakdown_invalid")
+            values[key] = value
+        if values["input_tokens"] + values["output_tokens"] != usage_tokens:
+            raise MissionTransitionRejected("provider_token_breakdown_mismatch")
+        if values["cached_tokens"] > values["input_tokens"]:
+            raise MissionTransitionRejected("provider_cached_tokens_exceed_input")
+        if values["reasoning_tokens"] > values["output_tokens"]:
+            raise MissionTransitionRejected("provider_reasoning_tokens_exceed_output")
+        return values
 
     @staticmethod
     def _record_evidence_ref(
@@ -890,6 +917,7 @@ class MissionStateMachine:
                 or provider_calls < 0 or provider_calls > 12
             ):
                 raise MissionTransitionRejected("agent_provider_call_usage_invalid")
+            token_breakdown = self._optional_token_breakdown(payload, usage_tokens)
             if int(budget.get("tokens_used", 0)) + usage_tokens > int(budget.get("max_tokens") or 10**12):
                 raise MissionTransitionRejected("mission_token_budget_would_be_exceeded")
             if int(budget.get("provider_calls", 0)) + provider_calls > int(budget.get("max_provider_calls") or 10**12):
@@ -929,6 +957,7 @@ class MissionStateMachine:
                 "confidence": float(payload["confidence"]) if payload.get("confidence") is not None else None,
                 "usage_tokens": usage_tokens,
                 "provider_calls": provider_calls,
+                **(token_breakdown or {}),
                 "recorded_at": str(payload.get("recorded_at") or "")[:64],
                 "authority": "none",
                 "side_effect_class": "advisory_only",
@@ -1386,6 +1415,10 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("mission_cost_budget_invalid")
             if budget.get("max_cost_usd") is not None and not _is_finite_non_negative_number(budget.get("max_cost_usd")):
                 raise MissionTransitionRejected("mission_cost_budget_invalid")
+            token_breakdown = self._optional_token_breakdown(payload, usage)
+            if token_breakdown:
+                for key, value in token_breakdown.items():
+                    budget[key] = int(budget.get(key, 0)) + value
             budget["tokens_used"] = int(budget["tokens_used"]) + usage
             budget["provider_calls"] = int(budget["provider_calls"]) + calls
             budget["cost_usd"] = float(budget.get("cost_usd", 0.0)) + float(cost_usd)
@@ -1503,6 +1536,10 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("mission_cost_budget_invalid")
             if budget.get("max_cost_usd") is not None and not _is_finite_non_negative_number(budget.get("max_cost_usd")):
                 raise MissionTransitionRejected("mission_cost_budget_invalid")
+            token_breakdown = self._optional_token_breakdown(payload, usage)
+            if token_breakdown:
+                for key, value in token_breakdown.items():
+                    budget[key] = int(budget.get(key, 0)) + value
             budget["tokens_used"] = int(budget["tokens_used"]) + usage
             budget["provider_calls"] = int(budget["provider_calls"]) + calls
             budget["cost_usd"] = float(budget.get("cost_usd", 0.0)) + float(cost_usd)
