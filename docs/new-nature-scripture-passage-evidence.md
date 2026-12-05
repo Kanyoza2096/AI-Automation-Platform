@@ -90,3 +90,76 @@ create migrations, enqueue work, or activate a pipeline gate. A candidate
 cannot qualify for passage retrieval until the existing independently governed
 evidence process has legitimately produced the required provenance and
 promotion record. No gate is enabled by this intake implementation.
+
+## WEB source-rights assessment — 2026-12-05
+
+### Source and edition evidence
+
+The selected source distribution for this integration is the eBible.org
+World English Bible HTML distribution (`eng-web_html.zip`), from which the
+66-book canonical selection was extracted. The source rights statement is:
+
+- Official source rights page: https://ebible.org/eng-web/copyright.htm
+- Source edition statement: the page identifies the **2020 stable text edition**
+  of the World English Bible.
+- Corroborating archived source copy: 
+  https://github.com/BibleNLP/ebible/blob/2bde52b4c2cfd7056cf4ed07c48969647df79744/metadata/licenses/eng-eng-web-copr.htm
+
+The rights statement expressly says the World English Bible is dedicated to
+the **Public Domain**. It expressly permits copying, publishing, distributing,
+redistributing, selling, quoting, posting on the Internet, reproducing,
+preaching, teaching from, and using the text. The permission language contains
+no geographic restriction, and it expressly includes online publication,
+storage/back-up, quotation, redistribution, and commercial use. On the face
+of that source statement, no separate licence fee or individual permission is
+required for those uses of the WEB text.
+
+### Conditions and scope
+
+The rights statement also says that **“World English Bible” is a trademark of
+eBible.org** and asks that if the actual Bible wording is changed, the changed
+text must no longer be called the World English Bible. Therefore:
+
+- Keep the verse wording verbatim. Structural extraction into verse records,
+  indexing, hashing, and omitting source-marked absent text do not by themselves
+  rewrite the wording.
+- Identify the source accurately as World English Bible (WEB), 2020 stable
+  text edition, eBible.org. Do not imply that KDO owns the translation or its
+  name.
+- Keep the five source-marked omissions excluded; do not fill or reconstruct
+  missing text.
+- This assessment covers the Bible text only. It does not grant rights to
+  unrelated introductions, notes, commentary, illustrations, site design, or
+  other third-party material. Those materials are not part of the imported
+  verse-text corpus.
+- A brief source attribution is recommended as good provenance practice even
+  though the cited public-domain dedication does not make attribution a
+  condition of reuse.
+
+### Determination and limitations
+
+**Source-rights basis established for the imported WEB verse text:** the
+publisher/source's express public-domain dedication and broad permission
+statement support KDO storing the verbatim text, retrieving and quoting it,
+using it in detailed teaching, and publishing quotations on the New Nature
+Facebook page, including commercial or monetised contexts, subject to the
+trademark and no-altered-text conditions above.
+
+This is a documented source-rights assessment, not a legal opinion from
+Malawian counsel. The source statement is not territorially limited; however,
+KDO should obtain local legal advice if it needs a formal jurisdiction-specific
+legal opinion. This assessment does not change the technical evidence status
+of any database row.
+
+### Required provenance for KDO use
+
+Use a visible source note such as:
+
+> Scripture quotations are from the World English Bible (WEB), 2020 stable
+> text edition, eBible.org. The World English Bible is in the public domain.
+
+Retain the official rights URL, source archive identity/checksum, edition label,
+and per-passage content hashes with the dataset provenance. Do not mark
+`verified=true`, create a review decision, sign a source snapshot, promote
+records, or change evidence-review mode as a consequence of this rights
+assessment alone. All intentionally disabled pipeline gates remain disabled.
