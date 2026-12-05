@@ -248,6 +248,17 @@ def test_supabase_dlq_scan_pages_past_old_delayed_entries():
                     row for row in candidates
                     if row["kind"] == self.filters["kind"]
                 ]
+            if self.filters.get("workspace_id"):
+                candidates = [
+                    row for row in candidates
+                    if row["workspace_id"] == self.filters["workspace_id"]
+                ]
+            if self.filters.get("payload->>brand_id"):
+                candidates = [
+                    row for row in candidates
+                    if row["payload"].get("brand_id")
+                    == self.filters["payload->>brand_id"]
+                ]
             if self.cursor is not None:
                 candidates = [row for row in candidates if row["id"] > self.cursor]
             candidates = sorted(candidates, key=lambda row: row["id"])
@@ -261,8 +272,29 @@ def test_supabase_dlq_scan_pages_past_old_delayed_entries():
             return Query(self)
 
     queue = DeadLetterQueue(supabase_client=Client(rows))
-    claimed = queue.pop_retryable(limit=1)
+    claimed = queue.pop_retryable(
+        limit=1, brand_id="brand-a", workspace_id="workspace-a"
+    )
 
     assert len(claimed) == 1
     assert claimed[0]["id"] == 501
     assert claimed[0]["payload"]["claim_token"]
+
+
+def test_file_dlq_claims_are_isolated_to_brand_and_workspace(tmp_path):
+    path = tmp_path / "dlq.json"
+    own = _ready_entry("own-brand")
+    foreign = _ready_entry("foreign-brand")
+    foreign["payload"]["brand_id"] = "brand-b"
+    foreign["workspace_id"] = "workspace-b"
+    path.write_text(json.dumps([foreign, own]), encoding="utf-8")
+
+    queue = DeadLetterQueue(file_path=str(path))
+    claimed = queue.pop_retryable(
+        limit=10, brand_id="brand-a", workspace_id="workspace-a"
+    )
+
+    assert [entry["id"] for entry in claimed] == ["own-brand"]
+    stored = _read_entries(path)
+    assert "claim_token" not in stored[0]["payload"]
+    assert stored[1]["payload"]["claim_token"]
