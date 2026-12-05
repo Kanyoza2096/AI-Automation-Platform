@@ -13,6 +13,15 @@ from typing import Any
 
 from .state_machine import MissionRuntimeSnapshot
 
+def _is_finite_non_negative_number(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value)) and value >= 0
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
 DEFAULT_MODEL = "gpt-4o-mini"
 DEFAULT_OUTPUT_RATIO = 0.25
 
@@ -25,16 +34,7 @@ class ModelPrice:
     def __post_init__(self) -> None:
         for name in ("input_per_million_usd", "output_per_million_usd"):
             value = getattr(self, name)
-            try:
-                valid = (
-                    not isinstance(value, bool)
-                    and isinstance(value, (int, float))
-                    and math.isfinite(float(value))
-                    and value >= 0
-                )
-            except (OverflowError, TypeError, ValueError):
-                valid = False
-            if not valid:
+            if not _is_finite_non_negative_number(value):
                 raise ValueError(f"{name}_must_be_finite_non_negative_number")
 
 
@@ -161,12 +161,7 @@ def project_mission_cost(
         or not 0.0 <= output_ratio <= 1.0
     ):
         raise ValueError("output_ratio_must_be_finite_and_between_0_and_1")
-    if max_cost_usd is not None and (
-        isinstance(max_cost_usd, bool)
-        or not isinstance(max_cost_usd, (int, float))
-        or not math.isfinite(float(max_cost_usd))
-        or max_cost_usd < 0
-    ):
+    if max_cost_usd is not None and not _is_finite_non_negative_number(max_cost_usd):
         raise ValueError("max_cost_usd_must_be_finite_non_negative_number")
     model_name = _text(model) or DEFAULT_MODEL
     price = (prices or DEFAULT_MODEL_PRICES).get(model_name)
@@ -185,12 +180,9 @@ def project_mission_cost(
     provider_calls = _non_negative_int(budget.get("provider_calls"))
 
     recorded_cost = budget.get("cost_usd")
-    if (
-        recorded_cost is not None
-        and not isinstance(recorded_cost, bool)
-        and isinstance(recorded_cost, (int, float))
-        and recorded_cost >= 0
-    ):
+    if recorded_cost is not None:
+        if not _is_finite_non_negative_number(recorded_cost):
+            raise ValueError("mission_recorded_cost_invalid")
         estimated_cost = float(recorded_cost)
         cost_source = "recorded"
         input_tokens = _non_negative_int(budget.get("input_tokens"))
@@ -223,12 +215,8 @@ def project_mission_cost(
     max_tokens = _optional_non_negative_int(budget.get("max_tokens"))
     max_calls = _optional_non_negative_int(budget.get("max_provider_calls"))
     configured_max_cost = max_cost_usd if max_cost_usd is not None else budget.get("max_cost_usd")
-    if (
-        isinstance(configured_max_cost, bool)
-        or not isinstance(configured_max_cost, (int, float))
-        or configured_max_cost < 0
-    ):
-        configured_max_cost = None
+    if configured_max_cost is not None and not _is_finite_non_negative_number(configured_max_cost):
+        raise ValueError("mission_cost_ceiling_invalid")
 
     remaining_tokens = (
         max_tokens - tokens_used if max_tokens is not None else None
