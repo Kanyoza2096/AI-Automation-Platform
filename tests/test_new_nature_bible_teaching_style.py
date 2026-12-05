@@ -1420,3 +1420,125 @@ def test_new_nature_scripture_search_ignores_weekly_scheduling_filler():
     assert _scripture_search_query_for_topic("prayer for peace this week") == "prayer for peace"
     assert _scripture_search_query_for_topic("daily prayer") == "prayer"
     assert _scripture_search_query_for_topic("faith for the week") == "faith"
+
+
+def test_persisted_new_nature_devotional_style_uses_scripture_retrieval_fallback(monkeypatch):
+    import asyncio
+    import services.knowledge_base as knowledge_base
+    from workflows.post_workflow import KnowledgeContextStep
+
+    secret = "test-scripture-snapshot-secret"
+    passage, _ = _promoted_scripture_entry(
+        reference="John 3:16",
+        content="For God so loved the world.",
+        source_id="publisher-source:kjv:john-3:16",
+    )
+    search_calls = []
+
+    class FallbackKnowledgeBase:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def initialize(self):
+            return None
+
+        async def find_scripture_entries_by_references(self, _references):
+            return []
+
+        async def search(self, topic, top_k=3, **_kwargs):
+            search_calls.append({"topic": topic, "top_k": top_k})
+            return [(passage, 0.9)]
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", FallbackKnowledgeBase)
+    monkeypatch.setenv("KDO_KB_SOURCE_SNAPSHOT_HMAC_SECRET", secret)
+    brand = _new_nature_brand(
+        style_category="devotional",
+        workspace_id="workspace-new-nature",
+    )
+    step = KnowledgeContextStep(brand, knowledge_repo=object())
+
+    async def no_recent_posts():
+        return []
+
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "God's faithfulness and love"}
+    evidence = asyncio.run(step.async_run(context))
+
+    assert search_calls == [
+        {"topic": "God's faithfulness and love", "top_k": 20}
+    ]
+    assert len(evidence) == 1
+    assert evidence[0]["source_id"] == "publisher-source:kjv:john-3:16"
+    assert "verified_passage" in context["knowledge_context"]
+
+
+def test_scheduled_dlq_with_job_id_uses_slot_reconciliation_not_manual_job_lookup():
+    from datetime import date
+    from types import SimpleNamespace
+
+    from scheduler.brand_scheduler import BrandScheduler, DeadLetterQueue
+
+    entry = {
+        "id": 55,
+        "kind": "publish_failure",
+        "payload": {
+            "source": "scheduled",
+            "automation_job_id": "pub_20261205_archived",
+            "today": "2026-12-05",
+            "hour": 16,
+            "retry_count": 0,
+        },
+    }
+
+    class Queue:
+        _extract_meta = staticmethod(DeadLetterQueue._extract_meta)
+
+        def __init__(self):
+            self.acked = []
+            self.deferred = []
+
+        def pop_retryable(self, limit=3):
+            assert limit == 3
+            return [entry]
+
+        def ack(self, value):
+            self.acked.append(value)
+            return True
+
+        def defer(self, *args, **kwargs):
+            self.deferred.append((args, kwargs))
+            return True
+
+        def reschedule(self, *args, **kwargs):
+            self.deferred.append((args, kwargs))
+            return True
+
+        def resolve(self, *args, **kwargs):
+            self.deferred.append((args, kwargs))
+            return True
+
+    class JobService:
+        def find_by_id(self, _job_id):
+            raise AssertionError(
+                "scheduled entries must use slot idempotency, not manual job lookup"
+            )
+
+        def has_recent_provider_outage(self, **_kwargs):
+            return False
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(
+        id="brand-a", name="Brand A", workspace_id="workspace-a"
+    )
+    scheduler._job_service = JobService()
+    scheduler._dead_letter_queue = Queue()
+    scheduler._metrics = SimpleNamespace(retry_attempts_total=0)
+    scheduler._get_or_create_automation_job = lambda **_kwargs: (
+        None, "SLOT_TERMINAL"
+    )
+
+    scheduler._retry_dead_letter_queue()
+
+    assert scheduler._metrics.retry_attempts_total == 1
+    assert scheduler._dead_letter_queue.acked == [entry]
+    assert scheduler._dead_letter_queue.deferred == []
