@@ -327,34 +327,6 @@ class KnowledgeContextStep(Step):
 
         if self._repo is None:
             if is_new_nature:
-                raise StepFailure(
-                    message="New Nature Scripture retrieval is unavailable; refusing generic fallback",
-                    code="new_nature_scripture_context_unavailable",
-                    detail={"brand_id": getattr(self._brand, "id", None)},
-                )
-            logger.warning(
-                "PostWorkflow: knowledge repository unavailable for brand='%s'; "
-                "continuing without trusted KB context",
-                self._brand.name,
-            )
-            context["knowledge_context"] = ""
-            context["knowledge_evidence"] = []
-            context["recent_posts"] = await self._load_recent_posts()
-            return []
-
-        try:
-            from services.knowledge_base import KnowledgeBase
-            kb = KnowledgeBase(
-                brand_id=self._brand.id,
-                workspace_id=self._brand.workspace_id,
-                repository=self._repo,
-            )
-            await kb.initialize()
-
-            # New Nature's known WEB corpus is consumed through its existing
-            # lightweight integrity gate. This is separate from promoted
-            # evidence and deliberately leaves every governance flag unchanged.
-            if is_new_nature:
                 from services.new_nature_scripture_context import (
                     load_new_nature_scripture_context,
                 )
@@ -379,21 +351,21 @@ class KnowledgeContextStep(Step):
 
                 if scripture_context is not None:
                     context["knowledge_context"] = scripture_context["knowledge_context"]
-                context["knowledge_evidence"] = scripture_context["knowledge_evidence"]
-                context["scripture_context_status"] = {
-                    "retrieval_gate": "lightweight_web",
-                    "verified": False,
-                    "passage_reference": scripture_context["passage_reference"],
-                    "translation": scripture_context["translation"],
-                    "translation_version": scripture_context["translation_version"],
-                }
-                context["recent_posts"] = await self._load_recent_posts()
-                logger.info(
-                    "PostWorkflow: New Nature WEB passage retrieved reference='%s' "
-                    "verses=%d verified=false gate=lightweight_web",
-                    scripture_context["passage_reference"],
-                    len(scripture_context["knowledge_evidence"]),
-                )
+                    context["knowledge_evidence"] = scripture_context["knowledge_evidence"]
+                    context["scripture_context_status"] = {
+                        "retrieval_gate": "lightweight_web",
+                        "verified": False,
+                        "passage_reference": scripture_context["passage_reference"],
+                        "translation": scripture_context["translation"],
+                        "translation_version": scripture_context["translation_version"],
+                    }
+                    context["recent_posts"] = await self._load_recent_posts()
+                    logger.info(
+                        "PostWorkflow: New Nature WEB passage retrieved reference='%s' "
+                        "verses=%d verified=false gate=lightweight_web",
+                        scripture_context["passage_reference"],
+                        len(scripture_context["knowledge_evidence"]),
+                    )
                     return scripture_context["knowledge_evidence"]
 
             is_bible_teaching = (
