@@ -1583,6 +1583,9 @@ def create_app(director: Director):
         workspace_id = await _require_workspace_mission(request)
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
+        operator_id = _trusted_actor(request, fallback="")
+        if not operator_id:
+            raise HTTPException(403, "Authenticated human operator identity is required")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
         from .orchestration.state_machine import MissionRuntimeConflict, MissionTransitionRejected
@@ -1600,7 +1603,7 @@ def create_app(director: Director):
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 task_id=task_id,
-                operator_id=_trusted_actor(request),
+                operator_id=operator_id,
                 actor_engine_id=actor_engine_id,
                 to_engine_id=body.to_engine_id,
                 reason=body.reason,
@@ -1617,7 +1620,7 @@ def create_app(director: Director):
                 "mission_status": snapshot.status,
                 "from_engine": actor_engine_id,
                 "to_engine": body.to_engine_id,
-                "requested_by": _trusted_actor(request),
+                "requested_by": operator_id,
                 "pending_handoff": pending or None,
                 "handoff_accepted": False,
                 "execution_authority_changed": False,
@@ -1655,6 +1658,9 @@ def create_app(director: Director):
         workspace_id = await _require_workspace_mission(request)
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
+        operator_id = _trusted_actor(request, fallback="")
+        if not operator_id:
+            raise HTTPException(403, "Authenticated human operator identity is required")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
         from .orchestration.state_machine import MissionRuntimeConflict, MissionTransitionRejected
@@ -1693,7 +1699,7 @@ def create_app(director: Director):
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 task_id=task_id,
-                operator_id=_trusted_actor(request),
+                operator_id=operator_id,
                 actor_engine_id=recipient_engine_id,
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
@@ -1706,7 +1712,7 @@ def create_app(director: Director):
                 "mission_version": snapshot.version,
                 "mission_status": snapshot.status,
                 "to_engine": recipient_engine_id,
-                "accepted_by": _trusted_actor(request),
+                "accepted_by": operator_id,
                 "task_status": (state.get("task_status") or {}).get(task_id),
                 "handoff_accepted": True,
                 "execution_authority_changed": False,
