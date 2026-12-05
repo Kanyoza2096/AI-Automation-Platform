@@ -1600,6 +1600,7 @@ def create_app(director: Director):
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 task_id=task_id,
+                operator_id=_trusted_actor(request),
                 actor_engine_id=actor_engine_id,
                 to_engine_id=body.to_engine_id,
                 reason=body.reason,
@@ -1616,6 +1617,7 @@ def create_app(director: Director):
                 "mission_status": snapshot.status,
                 "from_engine": actor_engine_id,
                 "to_engine": body.to_engine_id,
+                "requested_by": _trusted_actor(request),
                 "pending_handoff": pending or None,
                 "handoff_accepted": False,
                 "execution_authority_changed": False,
@@ -1679,7 +1681,9 @@ def create_app(director: Director):
                         task_id=task_id,
                     )
                 recipient_engine_id = str(
-                    (prior_acceptance or {}).get("actor_id") or ""
+                    (prior_acceptance or {}).get("recipient_id")
+                    or ((prior_acceptance or {}).get("payload") or {}).get("engine_id")
+                    or ""
                 ).strip()
                 if not recipient_engine_id:
                     raise HTTPException(409, "No pending handoff or matching prior acceptance exists")
@@ -1687,6 +1691,7 @@ def create_app(director: Director):
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 task_id=task_id,
+                operator_id=_trusted_actor(request),
                 actor_engine_id=recipient_engine_id,
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
@@ -1699,6 +1704,7 @@ def create_app(director: Director):
                 "mission_version": snapshot.version,
                 "mission_status": snapshot.status,
                 "to_engine": recipient_engine_id,
+                "accepted_by": _trusted_actor(request),
                 "task_status": (state.get("task_status") or {}).get(task_id),
                 "handoff_accepted": True,
                 "execution_authority_changed": False,
