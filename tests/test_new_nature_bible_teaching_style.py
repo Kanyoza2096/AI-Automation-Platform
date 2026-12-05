@@ -1411,3 +1411,12 @@ def test_publish_step_requires_new_nature_scripture_alignment_result():
     with pytest.raises(StepFailure) as raised:
         asyncio.run(step.async_run({"topic": "prayer for the week", "caption": "A draft."}))
     assert raised.value.code == "new_nature_scripture_reference_mismatch"
+
+
+def test_new_nature_scripture_search_ignores_weekly_scheduling_filler():
+    from services.new_nature_scripture_context import _scripture_search_query_for_topic
+
+    assert _scripture_search_query_for_topic("prayer for the week") == "prayer"
+    assert _scripture_search_query_for_topic("prayer for peace this week") == "prayer for peace"
+    assert _scripture_search_query_for_topic("daily prayer") == "prayer"
+    assert _scripture_search_query_for_topic("faith for the week") == "faith"
