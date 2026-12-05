@@ -32,6 +32,10 @@ Precedence is intentional:
 
 An empty worker-wave observation is not itself a failure. A missing critical task status, incomplete event history, or absent verification evidence is not an empty-success observation; it prevents HEALTHY.
 
+### Verified task evidence chain
+
+A task contributes to HEALTHY only when its canonical journal proves the lifecycle in order: assignment (including a later reassignment or accepted handoff), governed approval, start, completion, and verification. The latest assignment event must agree with the canonical engine/capability; the start event must bind its attempt ID and assignment; the completion event must bind to that same attempt through its idempotency-key suffix and correlation ID, identify the assigned engine, and agree with the canonical result summary/completion timestamp. A verification event must be authored by the Director/system and contain a non-empty `verification_ref` or evidence reference. A terminal status alone is not sufficient proof.
+
 ## 3. Recovery classifications and retry safety
 
 The existing native task recovery classifier in recovery.py is consumed as evidence, not reimplemented or mutated by the projection.
@@ -57,6 +61,10 @@ The classification outcome_unknown is the safe default for missing, stale, contr
 - If the acknowledgement of a durable write is uncertain, read authoritative state before deciding what happened.
 - If canonical evidence cannot be read completely, report uncertainty rather than manufacturing a terminal state.
 
+### Terminal event attempt binding
+
+The current event schema stores `attempt_id` in `task.started.payload`. Runtime `task.completed` and `task.failed` events bind to the attempt through the attempt-specific idempotency-key suffix and the matching correlation ID; they do not necessarily repeat `attempt_id` in their payload. The projection therefore requires the payload ID on the start event, accepts an absent terminal payload ID, and rejects a terminal payload ID that is present but conflicts. This matches the live runtime contract rather than a synthetic payload shape.
+
 ## 4. Worker-wave evidence
 
 The existing worker-wave assessment vocabulary includes:
@@ -68,11 +76,19 @@ The existing worker-wave assessment vocabulary includes:
 
 The projection validates wave identity against the mission/workspace and validates an assessment against the matching wave. It does not call the store reconciliation RPC. Agent B retains ownership of durable wave claims, persistence, and reconciliation mechanics.
 
+The live stale-wave assessor can report `partial_not_dispatched` while the parent wave still has status `running`: some agents may have completed/failed while other agents remain `reserved`. The projection treats that shape as UNESTABLISHED until the matching authoritative assessment is supplied; with a matching assessment it is DEGRADED, never retryable. A `running` wave with dispatching/running/outcome-unknown agents remains UNESTABLISHED.
+
 ## 5. Governance interaction
 
 The projection may observe scoped facts such as approval expiry/revocation and uncertain in-flight cancellation. It reports uncertainty; it does not decide policy.
 
 Agent E retains ownership of actor provenance, admission, approval, expiry, revocation, and governance policy. The projection must never approve, admit, authorize, cancel, retry, replay, or execute work.
+
+The current `governance_observations` input is a provisional mapping envelope; no canonical typed/versioned governance-observation DTO was found in the live repository. These observations are advisory only and cannot prove current authorization or grant authority. Agent E must publish the scoped observation contract (including the relevant approval/authorization identity and freshness or policy-version provenance) before the projection can make stronger claims about governance state. Missing or adverse authorization evidence must remain fail-closed at the governed dispatch boundary.
+
+### Collaboration answer-timeout semantics
+
+If the recipient adapter may have been invoked but no durable answer/evidence acknowledgement exists, classify the attempt as `outcome_unknown` and the mission health as UNESTABLISHED; hold for authoritative reconciliation and never retry/replay automatically. A pending question by itself does not prove whether the adapter was invoked, so it cannot distinguish `not_started` from an uncertain side effect. The current `MissionOrchestrationRuntime.answer_engine_question()` path invokes the recipient adapter before appending answer/evidence events. The durable attempt-receipt work found on staging is wired to the legacy `api/routers/ai_chat.py` path, not this mission answer path. Agent C owns this classification/evidence rule; Agent B/D own the durable claim/receipt and collaboration mechanics.
 
 ## 6. Ownership boundaries
 
