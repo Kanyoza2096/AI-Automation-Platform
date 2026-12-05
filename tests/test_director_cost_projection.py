@@ -1,0 +1,106 @@
+import pytest
+
+from services.director.orchestration.cost import project_mission_cost
+from services.director.orchestration.state_machine import MissionRuntimeSnapshot
+
+
+def snapshot(budget=None, agents=None):
+    return MissionRuntimeSnapshot(
+        mission_id="mission-1",
+        scope_type="workspace",
+        workspace_id="workspace-1",
+        version=7,
+        status="running",
+        phase="execution",
+        task_ids=("t1",),
+        state_snapshot={"budget": dict(budget or {}), "agents": dict(agents or {})},
+    )
+
+
+def test_known_model_cost_is_estimated_from_tokens():
+    projection = project_mission_cost(
+        snapshot({
+            "tokens_used": 1_000_000,
+            "provider_calls": 3,
+            "max_tokens": 2_000_000,
+            "max_provider_calls": 10,
+        }),
+        model="gpt-4o-mini",
+        output_ratio=0.25,
+    )
+
+    assert projection.tokens_used == 1_000_000
+    assert projection.estimated_input_tokens == 750_000
+    assert projection.estimated_output_tokens == 250_000
+    assert projection.estimated_cost_usd == pytest.approx(0.2625)
+    assert projection.cost_source == "estimated"
+    assert projection.budget["remaining_tokens"] == 1_000_000
+    assert projection.budget["remaining_provider_calls"] == 7
+    assert projection.budget["exhausted"] is False
+
+
+def test_recorded_cost_is_authoritative():
+    projection = project_mission_cost(
+        snapshot({
+            "tokens_used": 1000,
+            "input_tokens": 800,
+            "output_tokens": 200,
+            "cost_usd": 1.23,
+        }),
+        model="gpt-4o",
+    )
+
+    assert projection.cost_source == "recorded"
+    assert projection.estimated_cost_usd == pytest.approx(1.23)
+    assert projection.estimated_input_tokens == 800
+    assert projection.estimated_output_tokens == 200
+
+
+def test_per_agent_costs_are_reported():
+    projection = project_mission_cost(
+        snapshot(
+            {"tokens_used": 750_000},
+            agents={
+                "a1": {"task_id": "t1", "contribution": {"usage_tokens": 500_000}},
+                "a2": {"task_id": "t2", "contribution": {"usage_tokens": 250_000}},
+            },
+        ),
+        model="gpt-4o-mini",
+    )
+
+    assert [item.agent_id for item in projection.per_agent] == ["a1", "a2"]
+    assert projection.per_agent[0].usage_tokens == 500_000
+    assert projection.per_agent[1].task_id == "t2"
+    assert sum(item.estimated_cost_usd for item in projection.per_agent) == pytest.approx(
+        projection.estimated_cost_usd
+    )
+
+
+def test_cost_ceiling_marks_budget_exhausted():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 1_000_000}),
+        model="gpt-4o-mini",
+        max_cost_usd=0.10,
+    )
+
+    assert projection.budget["exhausted"] is True
+    assert projection.budget["exhaustion_reason"] == "mission_cost_ceiling_reached"
+    assert projection.budget["remaining_cost_usd"] < 0
+    assert "budget_exhausted" in projection.rationale
+
+
+def test_unknown_model_price_is_rejected():
+    with pytest.raises(ValueError, match="model_price_unknown"):
+        project_mission_cost(snapshot({"tokens_used": 1}), model="unknown-model")
+
+
+def test_invalid_output_ratio_is_rejected():
+    with pytest.raises(ValueError, match="output_ratio_must_be_between_0_and_1"):
+        project_mission_cost(snapshot({"tokens_used": 1}), output_ratio=1.5)
+
+
+def test_projection_never_grants_execution_authority():
+    payload = project_mission_cost(snapshot({"tokens_used": 1})).to_dict()
+    assert payload["read_only"] is True
+    assert payload["automatic_retry_permitted"] is False
+    assert payload["execution_authority_granted"] is False
