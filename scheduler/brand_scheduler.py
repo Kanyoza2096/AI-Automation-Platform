@@ -453,25 +453,52 @@ class DeadLetterQueue:
         with self._lock:
             if self.supabase:
                 try:
-                    result = (
-                        self.supabase.table("dead_letter_queue")
-                        .select("*")
-                        .eq("kind", "publish_failure")
-                        .order("created_at", desc=False)
-                        .limit(500)
-                        .execute()
-                    )
-                    for row in (result.data or []):
-                        if len(retryable) >= limit:
+                    # Page a bounded window instead of repeatedly inspecting
+                    # only the oldest rows. Old delayed entries must not starve
+                    # newer entries that are already due.
+                    page_size = 500
+                    max_scan_rows = 5000
+                    scanned = 0
+                    last_id = None
+                    while scanned < max_scan_rows and len(retryable) < limit:
+                        query = (
+                            self.supabase.table("dead_letter_queue")
+                            .select("*")
+                            .eq("kind", "publish_failure")
+                            .order("id", desc=False)
+                            .limit(page_size)
+                        )
+                        if last_id is not None:
+                            query = query.gt("id", last_id)
+                        result = query.execute()
+                        rows = result.data or []
+                        if not rows:
                             break
-                        if self._is_ready(dict(row), now):
-                            try:
-                                add_claimed(self._claim_supabase_entry(dict(row), now))
-                            except Exception as exc:
-                                logger.warning(
-                                    "DLQ claim failed for entry %s: %s",
-                                    row.get("id"), exc,
-                                )
+                        for row in rows:
+                            if len(retryable) >= limit:
+                                break
+                            if self._is_ready(dict(row), now):
+                                try:
+                                    add_claimed(
+                                        self._claim_supabase_entry(dict(row), now)
+                                    )
+                                except Exception as exc:
+                                    logger.warning(
+                                        "DLQ claim failed for entry %s: %s",
+                                        row.get("id"), exc,
+                                    )
+                        scanned += len(rows)
+                        next_id = rows[-1].get("id")
+                        if next_id is None or (
+                            last_id is not None and next_id <= last_id
+                        ):
+                            logger.error(
+                                "DLQ pagination did not advance; stopping bounded scan"
+                            )
+                            break
+                        last_id = next_id
+                        if len(rows) < page_size:
+                            break
                 except Exception as exc:
                     logger.warning("DLQ Supabase read failed: %s", exc)
 
