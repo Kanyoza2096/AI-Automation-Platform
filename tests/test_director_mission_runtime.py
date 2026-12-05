@@ -2713,6 +2713,7 @@ async def test_handoff_transfers_ownership_only_after_recipient_acceptance():
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
         task_id=store.task_id,
+        operator_id="operator-1",
         actor_engine_id="content_intelligence",
         to_engine_id="meta_engine",
         reason="Specialist review required",
@@ -2724,11 +2725,19 @@ async def test_handoff_transfers_ownership_only_after_recipient_acceptance():
     assert requested.state_snapshot["task_status"][store.task_id] == "executing"
     assert store.task["status"] == "executing"
     assert owner.calls and recipient.calls == []
+    requested_event = next(
+        event for event in store.events if event["event_type"] == "task.handoff.requested"
+    )
+    assert requested_event["actor_type"] == "operator"
+    assert requested_event["actor_id"] == "operator-1"
+    assert requested_event["payload"]["from_engine"] == "content_intelligence"
+    assert requested_event["recipient_id"] == "meta_engine"
 
     accepted = await runtime.accept_handoff(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
         task_id=store.task_id,
+        operator_id="operator-1",
         actor_engine_id="meta_engine",
         idempotency_key="handoff-accept-1",
         correlation_id="corr-handoff-test",
@@ -2738,6 +2747,12 @@ async def test_handoff_transfers_ownership_only_after_recipient_acceptance():
     assert accepted.state_snapshot["task_status"][store.task_id] == "approval_required"
     assert store.task["status"] == "approval_required"
     assert recipient.calls == []
+    accepted_event = next(
+        event for event in store.events if event["event_type"] == "task.handoff.accepted"
+    )
+    assert accepted_event["actor_type"] == "operator"
+    assert accepted_event["actor_id"] == "operator-1"
+    assert accepted_event["recipient_id"] == "meta_engine"
 
     with pytest.raises(MissionTaskNotReady, match="canonical_director_approval_not_persisted"):
         await runtime.execute_approved_task(
@@ -2765,6 +2780,7 @@ async def test_handoff_rejects_self_unknown_engine_and_capability_mismatch():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="content_intelligence",
             to_engine_id="content_intelligence",
             reason="Self handoff",
@@ -2776,6 +2792,7 @@ async def test_handoff_rejects_self_unknown_engine_and_capability_mismatch():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="meta_engine",
             to_engine_id="content_intelligence",
             reason="Not the owner",
@@ -2787,6 +2804,7 @@ async def test_handoff_rejects_self_unknown_engine_and_capability_mismatch():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="content_intelligence",
             to_engine_id="unknown_engine",
             reason="Unregistered recipient",
@@ -2798,6 +2816,7 @@ async def test_handoff_rejects_self_unknown_engine_and_capability_mismatch():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="content_intelligence",
             to_engine_id="meta_engine",
             reason="Recipient cannot perform the capability",
@@ -2843,6 +2862,7 @@ async def test_handoff_requires_executing_task_and_pending_acceptance():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="content_intelligence",
             to_engine_id="meta_engine",
             reason="Premature handoff",
@@ -2854,6 +2874,7 @@ async def test_handoff_requires_executing_task_and_pending_acceptance():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="meta_engine",
             idempotency_key="handoff-accept-without-request",
             correlation_id="corr-handoff-test",
@@ -2871,6 +2892,7 @@ async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
         task_id=store.task_id,
+        operator_id="operator-1",
         actor_engine_id="content_intelligence",
         to_engine_id="meta_engine",
         reason="Specialist review required",
@@ -2881,6 +2903,7 @@ async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
         task_id=store.task_id,
+        operator_id="operator-1",
         actor_engine_id="content_intelligence",
         to_engine_id="meta_engine",
         reason="Specialist review required",
@@ -2895,6 +2918,7 @@ async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="content_intelligence",
             to_engine_id="condition_engine",
             reason="Specialist review required",
@@ -2906,6 +2930,7 @@ async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="content_intelligence",
             to_engine_id="condition_engine",
             reason="Second recipient",
@@ -2917,6 +2942,7 @@ async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
             mission_id=store.mission_id,
             workspace_id=store.workspace_id,
             task_id=store.task_id,
+            operator_id="operator-1",
             actor_engine_id="condition_engine",
             idempotency_key="handoff-accept-wrong-engine",
             correlation_id="corr-handoff-test",
@@ -2926,6 +2952,7 @@ async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
         task_id=store.task_id,
+        operator_id="operator-1",
         actor_engine_id="meta_engine",
         idempotency_key="handoff-accept-replay",
         correlation_id="corr-handoff-test",
@@ -2934,6 +2961,7 @@ async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
         task_id=store.task_id,
+        operator_id="operator-1",
         actor_engine_id="meta_engine",
         idempotency_key="handoff-accept-replay",
         correlation_id="corr-handoff-test",
