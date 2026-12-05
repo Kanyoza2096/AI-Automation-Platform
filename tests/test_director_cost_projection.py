@@ -99,6 +99,17 @@ def test_invalid_output_ratio_is_rejected():
         project_mission_cost(snapshot({"tokens_used": 1}), output_ratio=1.5)
 
 
+@pytest.mark.parametrize("invalid_ratio", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_cost_projection_inputs_are_rejected(invalid_ratio):
+    with pytest.raises(ValueError, match="output_ratio_must_be_finite"):
+        project_mission_cost(snapshot({"tokens_used": 1}), output_ratio=invalid_ratio)
+    with pytest.raises(ValueError, match="max_cost_usd_must_be_finite"):
+        project_mission_cost(
+            snapshot({"tokens_used": 1}),
+            max_cost_usd=invalid_ratio,
+        )
+
+
 def test_projection_never_grants_execution_authority():
     payload = project_mission_cost(snapshot({"tokens_used": 1})).to_dict()
     assert payload["read_only"] is True
