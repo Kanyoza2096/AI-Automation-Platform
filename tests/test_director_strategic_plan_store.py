@@ -69,6 +69,7 @@ def sample_plan():
         ],
         "limitations": ["Planning only."],
         "source_context_fingerprint": "fingerprint-test",
+        "revision_version": 0,
     }
 
 
