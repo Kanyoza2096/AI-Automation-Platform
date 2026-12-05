@@ -300,7 +300,7 @@ class EmailTriageStore:
 
 
 class EmailTriageEngine:
-    """Classify unread messages; this engine has no mailbox mutation capability."""
+    """Classify personal email and perform only policy-gated, reversible cleanup."""
 
     def __init__(
         self, *, store: EmailTriageStore | None = None,
