@@ -6,6 +6,7 @@ execution authority.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -24,8 +25,17 @@ class ModelPrice:
     def __post_init__(self) -> None:
         for name in ("input_per_million_usd", "output_per_million_usd"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-                raise ValueError(f"{name}_must_be_non_negative_number")
+            try:
+                valid = (
+                    not isinstance(value, bool)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(float(value))
+                    and value >= 0
+                )
+            except (OverflowError, TypeError, ValueError):
+                valid = False
+            if not valid:
+                raise ValueError(f"{name}_must_be_finite_non_negative_number")
 
 
 # Approximate list prices for visibility only. Override via the prices argument
@@ -144,14 +154,20 @@ def project_mission_cost(
     output_ratio: float = DEFAULT_OUTPUT_RATIO,
 ) -> CostProjection:
     """Estimate mission cost without mutating state or calling a provider."""
-    if not 0.0 <= output_ratio <= 1.0:
-        raise ValueError("output_ratio_must_be_between_0_and_1")
+    if (
+        isinstance(output_ratio, bool)
+        or not isinstance(output_ratio, (int, float))
+        or not math.isfinite(float(output_ratio))
+        or not 0.0 <= output_ratio <= 1.0
+    ):
+        raise ValueError("output_ratio_must_be_finite_and_between_0_and_1")
     if max_cost_usd is not None and (
         isinstance(max_cost_usd, bool)
         or not isinstance(max_cost_usd, (int, float))
+        or not math.isfinite(float(max_cost_usd))
         or max_cost_usd < 0
     ):
-        raise ValueError("max_cost_usd_must_be_non_negative_number")
+        raise ValueError("max_cost_usd_must_be_finite_non_negative_number")
     model_name = _text(model) or DEFAULT_MODEL
     price = (prices or DEFAULT_MODEL_PRICES).get(model_name)
     if price is None:
