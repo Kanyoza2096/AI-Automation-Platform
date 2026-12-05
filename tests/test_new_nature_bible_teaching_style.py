@@ -19,7 +19,7 @@ def _new_nature_brand(**overrides):
         "tone": "warm",
         "language": "en",
         "audience_description": "Christian community seeking Scripture understanding",
-        "style_category": "devotional",
+        "style_category": "bible_teaching",
         "custom_style_guide": (
             "ANTI-REPETITION: vary passages and avoid repeating the same central claim."
         ),
@@ -40,6 +40,20 @@ def test_bible_teaching_registry_extends_existing_brand_guide():
     assert "BALANCED BIBLE TEACHING AND DEVOTIONAL REFLECTION" in guide
     assert "ANTI-REPETITION" in guide
     assert "EXISTING BRAND-SPECIFIC EDITORIAL GUIDANCE (preserved)" in guide
+
+
+def test_new_nature_runtime_style_override_applies_to_persisted_devotional_profile():
+    brand = _new_nature_brand(
+        style_category="devotional",
+        custom_style_guide="Keep this New Nature custom instruction.",
+    )
+
+    guide, source = StyleRegistry().resolve_for_brand(brand)
+
+    assert StyleRegistry().infer_style_for(brand) == "bible_teaching"
+    assert source == "registry:bible_teaching+custom"
+    assert "BALANCED BIBLE TEACHING AND DEVOTIONAL REFLECTION" in guide
+    assert "Keep this New Nature custom instruction." in guide
 
 
 def test_other_custom_brand_guides_remain_full_overrides():
