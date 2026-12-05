@@ -1,0 +1,46 @@
+name: Synapse Boot Regression
+
+on:
+  pull_request:
+    branches: [staging]
+    paths:
+      - "core/synapses.py"
+      - "services/business_automation_event_bridge.py"
+      - "tests/test_business_automation_event_bridge_polling.py"
+      - "tests/test_synapse_boot_announcement.py"
+      - "core/decision_gate.py"
+      - "services/action_kernel.py"
+      - "tests/test_action_kernel_inline_decision_gate.py"
+      - ".github/workflows/synapse-boot-regression.yml"
+  push:
+    branches: [staging]
+    paths:
+      - "core/synapses.py"
+      - "services/business_automation_event_bridge.py"
+      - "tests/test_business_automation_event_bridge_polling.py"
+      - "tests/test_synapse_boot_announcement.py"
+      - "core/decision_gate.py"
+      - "services/action_kernel.py"
+      - "tests/test_action_kernel_inline_decision_gate.py"
+      - ".github/workflows/synapse-boot-regression.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  synapse-boot-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install focused test dependencies
+        run: python -m pip install --disable-pip-version-check pytest pytest-asyncio
+      - name: Run synapse boot regression
+        run: python -m pytest -q tests/test_synapse_boot_announcement.py tests/test_business_automation_event_bridge_polling.py
+      - name: Run inline Action Kernel authorization regression
+        run: python -m pytest -q tests/test_action_kernel_inline_decision_gate.py

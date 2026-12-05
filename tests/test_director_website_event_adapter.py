@@ -289,7 +289,8 @@ def test_duplicate_replay_after_restart_hydrates_observer_without_duplicate_rows
         ).hexdigest()[:24]
         db.rows["director_decisions"].append({
             "id": decision_id,
-            "payload": {"outcome": "observed"},
+            "workspace_id": "ws-1",
+            "payload": {"outcome": "observed", "workspace_id": "ws-1"},
         })
         db.rows["director_observations"].append({
             "id": 1,
@@ -361,6 +362,10 @@ def test_start_hydrates_persisted_observations_after_process_restart():
 
 def test_process_wide_observer_never_exposes_cross_workspace_identifiers():
     adapter, _director, _bus, _db = build_adapter()
+    adapter._remember_event(
+        "ws-1", "site-demo", "evt-growthbridge-0001", "blog.created",
+        "2026-11-14T10:00:00+00:00", "brand-demo",
+    )
     adapter._remember_event(
         "ws-2", "site-other", "evt-other", "blog.published",
         "2026-11-14T11:00:00+00:00", "brand-other",
@@ -606,6 +611,7 @@ def test_legacy_website_event_decision_is_excluded_from_global_restore():
     assert Director._is_process_global_decision_record(legacy) is False
     assert Director._is_process_global_decision_record({
         "id": "normal-global-decision",
+        "record_scope": "platform",
         "observed_state": [{"source": "health_monitor"}],
     }) is True
 

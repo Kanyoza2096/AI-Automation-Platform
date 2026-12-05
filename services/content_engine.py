@@ -455,6 +455,20 @@ class ContentEngine:
     def _brand_name(brand) -> str:
         return str(getattr(brand, "name", None) or getattr(brand, "brand_name", None) or "Default")
 
+    @staticmethod
+    def _max_output_tokens(brand) -> int:
+        """Give Bible teaching enough room using runtime identity, not stale DB style."""
+        try:
+            from services.new_nature_scripture_context import (
+                is_new_nature_bible_teaching_brand,
+            )
+            if is_new_nature_bible_teaching_brand(brand):
+                return 900
+        except Exception:
+            pass
+        style_category = str(getattr(brand, "style_category", "") or "").strip().lower()
+        return 900 if style_category == "bible_teaching" else 400
+
     # ═══════════════════════════════════════════════════════════════
     # FREE-FORM DETECTION (default True)
     # ═══════════════════════════════════════════════════════════════
@@ -498,8 +512,33 @@ class ContentEngine:
         )
         normalized_topic = " ".join(str(topic).lower().split())
         suffix = "structured" if structured else "prose"
+        style_category = str(getattr(brand, "style_category", "") or "").strip().lower()
+        custom_guide = str(getattr(brand, "custom_style_guide", "") or "")
+        profile_fields = (
+            "system_prompt_override", "prompt_template", "expertise", "tone",
+            "style", "cta_style", "emoji_level", "complexity", "writing_style",
+        )
+        profile_fingerprint_source = "\x1f".join(
+            str(getattr(ai_profile, field, "") or "") for field in profile_fields
+        )
+        try:
+            from services.prompt_builder import get_style_registry
+            registry = get_style_registry()
+            style_category = registry.infer_style_for(brand)
+            registry_version = registry.version
+            registry_guide, style_source = registry.resolve_for_brand(brand)
+        except Exception:
+            registry_version = 0
+            registry_guide = ""
+            style_source = "fallback"
+        style_fingerprint = hashlib.sha256(
+            (
+                f"{style_category}::{style_source}::{custom_guide}::"
+                f"{registry_version}::{registry_guide}::{profile_fingerprint_source}"
+            ).encode("utf-8")
+        ).hexdigest()[:12]
         digest = hashlib.sha256(
-            f"{normalized_topic}::{suffix}".encode("utf-8")
+            f"{normalized_topic}::{suffix}::{style_fingerprint}".encode("utf-8")
         ).hexdigest()[:24]
         return f"kanyoza:prompt:{brand_id}:{profile_id}:{suffix}:{digest}"
 
@@ -995,6 +1034,7 @@ class ContentEngine:
                 if prompt_prose:
                     text_body, intel_mode = self._llm_generate_text(
                         prompt_prose,
+                        max_tokens=self._max_output_tokens(brand),
                         workspace_id=str(brand_id or "platform"),
                     )
                     if text_body:
@@ -1063,7 +1103,9 @@ class ContentEngine:
                 )
                 axis_used = self._axis_from_builder()
                 text_body, intel_mode = self._llm_generate_text(
-                    prompt_prose, workspace_id=str(brand_id or "platform"),
+                    prompt_prose,
+                    max_tokens=self._max_output_tokens(brand),
+                    workspace_id=str(brand_id or "platform"),
                 )
                 if text_body:
                     result = await self._handle_unstructured_content(

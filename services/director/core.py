@@ -52,6 +52,7 @@ from .models import (
     Capability,
     Decision,
     DirectorSignal,
+    ExecutionGovernanceMode,
     Goal,
     Health,
     LearningSignal,
@@ -67,6 +68,7 @@ from .models import (
     Task,
 )
 from .stores import AsyncSupabaseStore, InMemoryStore
+from .admission import AdmissionAuthority, AdmissionDenied
 from .analysis import (
     AdaptiveThresholds,
     CascadingFailurePredictor,
@@ -87,6 +89,14 @@ from .proposals import (
 )
 from .planning import build_strategic_plan
 from .plan_verifier import verify_strategic_plan as verify_plan_contract
+from .governance import GovernedExecutionRouter
+from .cognition import (
+    COGNITION_MODES,
+    DecisionEvaluator,
+    DecisionTrace,
+    DirectorCognitionEngine,
+    EvaluationThresholds,
+)
 
 log = logging.getLogger("kanyoza.director")
 
@@ -120,7 +130,12 @@ def _verify_restart(
     pre_state: dict,
     post_state: dict,
 ) -> Optional[bool]:
-    """Return True/False only with comparable evidence; None means unknown."""
+    """Verify a fresh, newer health observation shows actual recovery.
+
+    A handler acknowledgement is not proof of recovery. The post-action
+    observation must be newer than the pre-action baseline and both must be
+    fresh. Unchanged health is ineffective; missing/stale evidence is unknown.
+    """
     service_name = str(task_params.get("service_name") or "").strip()
     if not service_name:
         return None
@@ -128,19 +143,46 @@ def _verify_restart(
     post = post_state.get(service_name)
     if not isinstance(pre, dict) or not isinstance(post, dict):
         return None
+
+    def observed_at(snapshot: dict) -> Optional[datetime]:
+        raw = snapshot.get("observed_at")
+        if not raw:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    pre_at = observed_at(pre)
+    post_at = observed_at(post)
+    if pre_at is None or post_at is None or post_at <= pre_at:
+        return None
+
+    current = datetime.now(timezone.utc)
+    for stamp in (pre_at, post_at):
+        age_seconds = (current - stamp).total_seconds()
+        if age_seconds < -30 or age_seconds > 300:
+            return None
+
     pre_status = str(pre.get("status") or "").lower()
     post_status = str(post.get("status") or "").lower()
     known = {"nominal", "healthy", "ok", "degraded", "critical", "offline"}
     if pre_status not in known or post_status not in known:
         return None
+
     healthy = ("nominal", "healthy", "ok")
     if pre_status in healthy:
-        return post_status in healthy
+        # A restart requested for an already healthy service is not a
+        # successful recovery outcome, even when the service stays healthy.
+        return False
     if pre_status in ("critical", "offline"):
         return post_status in (*healthy, "degraded")
     if pre_status == "degraded":
-        return post_status in (*healthy, "degraded")
-    return False
+        return post_status in healthy
+    return None
 
 
 def _authoritative_resource_state(
@@ -444,9 +486,12 @@ class Director:
     MAX_TASKS = 1000
     MAX_CONCURRENT_EXECUTIONS = 5
     DETECTOR_INTERVAL_SECONDS = 6 * 3600
+    PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS = 60
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
+        self.execution_router = GovernedExecutionRouter()
+        self.admission_authority = AdmissionAuthority()
         log.info("Director storage: %s", "Supabase" if supabase_client else "In-Memory")
 
         self.interval = max(10, interval)
@@ -458,6 +503,8 @@ class Director:
 
         self._loop_task: Optional[asyncio.Task] = None
         self._event_task: Optional[asyncio.Task] = None
+        self._cognition_persistence_tasks: set[asyncio.Task] = set()
+        self._cognition_memory_persistence_tails: Dict[str, asyncio.Task] = {}
         self._execution_semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_EXECUTIONS)
         self._executing: set = set()
         self._lock = asyncio.Lock()
@@ -487,6 +534,10 @@ class Director:
 
         self.history: deque = deque(maxlen=5000)
         self.decisions: deque = deque(maxlen=2000)
+        self.decision_traces: deque = deque(maxlen=200)
+        self.last_decision_trace = None
+        self.last_cognition_cycle = None
+        self._last_manual_cognition_assessment_monotonic = 0.0
         self.observations: Dict[str, Observation] = {}
         self.briefings: deque = deque(maxlen=200)
         self._alert_history: deque = deque(maxlen=500)
@@ -499,6 +550,14 @@ class Director:
         self.strategic_planner = strategic_planner
         self.strategic_plans: Dict[str, dict] = {}
         self._platform_state_reader = platform_state_reader
+        # Persistent supervision reuses the existing Director loop and is
+        # disabled unless a trusted deployment explicitly opts in.
+        self._persistent_supervision_runner = None
+        self._persistent_supervision_identity = None
+        self._persistent_supervision_initialization_failed = False
+        self._persistent_supervision_circuit_open = False
+        self._persistent_supervision_failures = 0
+        self._persistent_supervision_last_attempt_monotonic: Optional[float] = None
         if self._platform_state_reader is None and supabase_client is not None:
             try:
                 from core.platform_state_reader import PlatformStateReader
@@ -520,6 +579,25 @@ class Director:
         self._observation_circuit_reset_time: float = 0.0
 
         self.topology = SystemTopology()
+        self.cognition = DirectorCognitionEngine(topology=self.topology)
+        self._cognition_mode_source = (
+            "environment"
+            if str(os.getenv("KDO_DIRECTOR_CONTROL_PLANE_MODE", "") or "").strip()
+            else "default"
+        )
+        try:
+            refresh_seconds = float(
+                os.getenv("KDO_DIRECTOR_COGNITION_MODE_REFRESH_SECONDS", "15") or 15
+            )
+        except (TypeError, ValueError):
+            refresh_seconds = 15.0
+        self._cognition_mode_refresh_seconds = max(0.0, min(3600.0, refresh_seconds))
+        self._cognition_mode_revision = 0
+        self._cognition_mode_last_refresh_monotonic = 0.0
+        self._cognition_mode_last_refresh_at: Optional[datetime] = None
+        self._cognition_mode_refresh_retry_after = 0.0
+        self._cognition_mode_refresh_failures = 0
+        self.decision_policy = self.cognition
         self.root_cause_analyzer = RootCauseAnalyzer(self.topology)
         self.impact_assessor = ImpactAssessor(self.topology)
         self.cascading_predictor = CascadingFailurePredictor(self.topology)
@@ -729,6 +807,104 @@ class Director:
         }
         return dict(self._platform_state_context)
 
+    async def _run_persistent_supervision_if_enabled(self) -> Optional[dict]:
+        """Run one platform-scoped read-only supervision cycle inside the main loop.
+
+        This is an opt-in hook, not a separate scheduler. It never enumerates
+        workspaces, admits missions, dispatches workers, calls providers or
+        invokes Action Kernel. Persistent writes are only supervisor checkpoints
+        and evidence receipts through migration 197's narrow RPCs.
+        """
+        enabled = os.environ.get("KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED", "")
+        if str(enabled).strip().lower() not in {"1", "true", "yes", "on"}:
+            return None
+        if self._persistent_supervision_initialization_failed or self._persistent_supervision_circuit_open:
+            return None
+
+        try:
+            if (
+                not hasattr(self.store, "supabase")
+                or not callable(getattr(self.store, "_execute_with_retry", None))
+            ):
+                raise RuntimeError("canonical_supabase_director_store_required")
+            if self._platform_state_reader is None or not callable(
+                getattr(self._platform_state_reader, "get_snapshot", None)
+            ):
+                raise RuntimeError("canonical_platform_state_reader_required")
+
+            if self._persistent_supervision_runner is None:
+                from services.director.supervision.contracts import (
+                    ScopeType,
+                    SupervisorIdentity,
+                    SupervisorScope,
+                )
+                from services.director.supervision.observation_adapters import (
+                    PlatformStateObservationAdapter,
+                )
+                from services.director.supervision.runner import PersistentSupervisionCycleRunner
+                from services.director.supervision.store import PersistentSupervisorStore
+
+                policy_version = str(
+                    os.environ.get("KDO_DIRECTOR_SUPERVISION_POLICY_VERSION", "supervision/v1")
+                ).strip()
+                if not policy_version or len(policy_version) > 80:
+                    raise RuntimeError("persistent_supervision_policy_version_invalid")
+                identity = SupervisorIdentity(
+                    scope=SupervisorScope(ScopeType.PLATFORM, "platform"),
+                    supervisor_id="director-platform-supervisor",
+                    policy_version=policy_version,
+                )
+                supervisor_store = PersistentSupervisorStore(self.store)
+                runner = PersistentSupervisionCycleRunner(
+                    store=supervisor_store,
+                    platform_state=PlatformStateObservationAdapter(self._platform_state_reader),
+                    read_timeout_seconds=8.0,
+                    cycle_window_seconds=self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS,
+                    max_receipts=100,
+                )
+                self._persistent_supervision_identity = identity
+                self._persistent_supervision_runner = runner
+
+            attempted_at = time.monotonic()
+            last_attempt = self._persistent_supervision_last_attempt_monotonic
+            if (
+                last_attempt is not None
+                and attempted_at - last_attempt < self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS
+            ):
+                return None
+            # Bound observation reads to the same cadence as the durable cycle
+            # identity. The hook is called by every Director loop iteration,
+            # but must not reread sources repeatedly inside a single cycle window.
+            self._persistent_supervision_last_attempt_monotonic = attempted_at
+            result = await self._persistent_supervision_runner.run_cycle(
+                self._persistent_supervision_identity,
+            )
+            self._persistent_supervision_failures = 0
+            status = str(result.get("status") or "unknown") if isinstance(result, dict) else "unknown"
+            log.info("Director persistent platform supervision cycle: %s", status)
+            return result if isinstance(result, dict) else None
+        except Exception as exc:
+            self._persistent_supervision_failures += 1
+            if self._persistent_supervision_failures >= 3:
+                self._persistent_supervision_circuit_open = True
+                log.error(
+                    "Director persistent supervision circuit opened after repeated failures: %s",
+                    sanitize_error_message(exc),
+                )
+            else:
+                log.warning(
+                    "Director persistent supervision cycle failed closed (%d/3): %s",
+                    self._persistent_supervision_failures,
+                    sanitize_error_message(exc),
+                )
+            if self._persistent_supervision_runner is None:
+                # A missing schema or unavailable canonical dependency requires
+                # a controlled process restart after remediation, not hot-loop
+                # retries on every Director iteration.
+                if self._persistent_supervision_failures >= 1:
+                    self._persistent_supervision_initialization_failed = True
+            return None
+
     async def start(self) -> None:
         if self.running:
             return
@@ -753,6 +929,19 @@ class Director:
                     pass
         self._loop_task = None
         self._event_task = None
+        pending_cognition_writes = set(self._cognition_persistence_tasks)
+        if pending_cognition_writes:
+            _, pending_cognition_writes = await asyncio.wait(
+                pending_cognition_writes, timeout=5.0,
+            )
+        if pending_cognition_writes:
+            log.warning(
+                "Director shutdown timed out waiting for %d cognition persistence task(s)",
+                len(pending_cognition_writes),
+            )
+            for task in pending_cognition_writes:
+                task.cancel()
+            await asyncio.gather(*pending_cognition_writes, return_exceptions=True)
         timed_out_publications = await flush_pending_event_tasks(timeout_seconds=2.0)
         if timed_out_publications:
             log.warning(
@@ -790,6 +979,10 @@ class Director:
                     continue
             try:
                 await self._observe_async()
+                await self._refresh_cognition_mode()
+                # Reuse this loop; persistent supervision has no independent
+                # task, timer, event subscription or workspace-enumeration path.
+                await self._run_persistent_supervision_if_enabled()
                 self._consecutive_failures = 0
                 if self.last_plan is None or (now() - self.last_plan).total_seconds() >= 1800:
                     await self._build_plan_async()
@@ -918,9 +1111,17 @@ class Director:
             from .orchestration.store import MissionRuntimeStore
             from .orchestration.registry_factory import build_default_adapter_registry
 
+            def _resolve_capability_mode(capability_name: str) -> str | None:
+                capability = self.capabilities.get(capability_name)
+                if capability is None:
+                    return None
+                mode = getattr(capability, "governance_mode", None)
+                return str(getattr(mode, "value", mode) or "")
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(self.store),
                 adapters=build_default_adapter_registry(director_store=self.store),
+                advisory_capability_resolver=_resolve_capability_mode,
             )
         except Exception as exc:
             self._mission_approval_reconciliation_pending.update(task.id for task in candidates)
@@ -956,6 +1157,7 @@ class Director:
         await asyncio.sleep(2)
         try:
             await self._restore_decisions()
+            await self._restore_cognition()
             await self._restore_tasks()
             await self._reconcile_mission_approvals(include_all=True)
             await self._replay_learning_history()
@@ -966,6 +1168,438 @@ class Director:
         except Exception as exc:
             log.exception("Startup failed: %s", sanitize_error_message(exc))
 
+    def cognition_authority_state(self) -> dict:
+        """Read-only authority projection for platform operators."""
+        trace = self.last_decision_trace
+        return {
+            "configured_mode": self.cognition.mode,
+            "mode_source": self._cognition_mode_source,
+            "mode_persistence": (
+                "restart_durable" if getattr(self.store, "durable", False) else "in_memory"
+            ),
+            "mode_refresh_seconds": self._cognition_mode_refresh_seconds,
+            "mode_last_checked_at": (
+                self._cognition_mode_last_refresh_at.isoformat()
+                if self._cognition_mode_last_refresh_at is not None else None
+            ),
+            "execution_authority": False,
+            "governor": self.cognition.authority_governor.describe(),
+            "last_decision": dict(trace.authority) if trace is not None else {},
+            "last_trace_id": trace.trace_id if trace is not None else None,
+            "last_trace_at": (
+                trace.created_at.isoformat() if trace is not None else None
+            ),
+            "calibration": self.cognition.calibrator.evaluate().to_dict(),
+        }
+
+    async def assess_cognition(self, *, actor: str = "platform-operator") -> dict:
+        """Build one platform-scoped cognition trace without creating or dispatching work.
+
+        This operator-triggered path deliberately bypasses decide(): it reuses
+        current platform observations, supplies an empty task set, and never
+        calls task creation, mission admission, worker dispatch, or Action Kernel.
+        """
+        current = time.monotonic()
+        cooldown_seconds = 10.0
+        elapsed = current - self._last_manual_cognition_assessment_monotonic
+        if self._last_manual_cognition_assessment_monotonic and elapsed < cooldown_seconds:
+            raise RuntimeError("cognition_assessment_rate_limited")
+
+        observations = self._platform_observations()
+        health = self.health(observations=observations)
+        world_model = self.cognition.build_world_model(observations, health)
+        # Manual diagnostics read existing forecast history only. They must not
+        # append duplicate observations or change future runtime readiness gates.
+        forecast = self.cognition.forecaster.forecast(horizon=3)
+        goal_gaps = self.cognition.detect_goal_gaps(
+            self.goals, world_model, forecast_model=self.cognition.forecaster,
+        )
+        cycle = self.cognition.build_cycle(
+            tasks=(),
+            observations=observations,
+            health=health,
+            engine_signals=[],
+            base_priority_fn=self._priority,
+            target_resolver=self._extract_target,
+            goals=self.goals,
+            world_model=world_model,
+            goal_gaps=goal_gaps,
+            task_universe={},
+            forecast=forecast,
+            advance_authority_hysteresis=False,
+            record_runtime_state=False,
+        )
+
+        assessment_metadata = {
+            "trigger": "manual_platform_operator",
+            "actor": str(actor or "platform-operator")[:100],
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+            "scope_type": "platform",
+            "execution_authority": False,
+        }
+        persisted_trace = cycle.trace.to_dict()
+        persisted_trace["assessment_metadata"] = dict(assessment_metadata)
+        persisted_trace["scope_type"] = "platform"
+        persisted_trace["workspace_id"] = None
+        save_trace = getattr(self.store, "save_decision_trace", None)
+        if not callable(save_trace):
+            raise RuntimeError("cognition_assessment_persistence_unavailable")
+        saved = await save_trace(persisted_trace)
+        if saved is not True:
+            raise RuntimeError("cognition_assessment_persistence_failed")
+
+        self.last_cognition_cycle = cycle
+        self.last_decision_trace = cycle.trace
+        self.decision_traces.append(cycle.trace)
+        _publish_event("director_decision_trace", cycle.trace.to_summary())
+        _publish_event("director_cognition_cycle", {
+            "mode": cycle.mode,
+            "authoritative": cycle.authoritative,
+            "authority": cycle.authority.to_dict() if cycle.authority else {},
+            "world_model": cycle.world_model.to_dict(),
+            "calibration": cycle.calibration.to_dict(),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "admitted_task_count": 0,
+            "suppressed_task_count": 0,
+            "forecast": cycle.forecast.to_dict() if cycle.forecast else {},
+            "plan": cycle.plan.to_dict() if cycle.plan else {},
+            "meta": cycle.meta.to_dict() if cycle.meta else {},
+            "assessment_only": True,
+        })
+        _publish_event("director_cognition_assessment_requested", {
+            **assessment_metadata,
+            "trace_id": cycle.trace.trace_id,
+            "assessment_only": True,
+            "dispatch_performed": False,
+        })
+        self._last_manual_cognition_assessment_monotonic = time.monotonic()
+
+        return {
+            "assessment_only": True,
+            "execution_authority": False,
+            "requested_by": assessment_metadata["actor"],
+            "requested_at": assessment_metadata["requested_at"],
+            "task_creation_performed": False,
+            "dispatch_performed": False,
+            "action_kernel_invoked": False,
+            "task_candidate_count": sum(
+                1 for candidate in cycle.trace.candidates
+                if getattr(candidate, "kind", "") == "task"
+            ),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "trace": cycle.trace.to_summary(),
+            "authority": self.cognition_authority_state(),
+        }
+
+    async def set_cognition_mode(
+        self, mode: str, *, reason: str, actor: str = "",
+    ) -> dict:
+        """Persist and apply a platform operator authority mode with an audit reason."""
+        normalized = str(mode or "").strip().lower()
+        if normalized not in COGNITION_MODES:
+            raise ValueError("invalid_cognition_mode")
+        audit_reason = str(reason or "").strip()
+        if not audit_reason:
+            raise ValueError("cognition_mode_reason_required")
+        persist = getattr(self.store, "save_runtime_state", None)
+        if not callable(persist):
+            raise RuntimeError("cognition_mode_persistence_unavailable")
+        self._cognition_mode_revision += 1
+        persisted = await persist(
+            "cognition_mode",
+            {
+                "mode": normalized,
+                "reason": audit_reason,
+                "updated_at": now().isoformat(),
+            },
+            updated_by=str(actor or "")[:200],
+        )
+        if not persisted:
+            raise RuntimeError("cognition_mode_persistence_failed")
+        previous = self.cognition.mode
+        updated = self.cognition.set_mode(normalized)
+        self._cognition_mode_source = "operator"
+        change = {
+            "previous_mode": previous,
+            "mode": updated,
+            "reason": audit_reason,
+            "actor": str(actor or "")[:200],
+            "mode_source": self._cognition_mode_source,
+            "execution_authority": False,
+        }
+        _publish_event("director_cognition_mode_changed", change)
+        return change
+
+    async def _refresh_cognition_mode(self, *, force: bool = False) -> Optional[str]:
+        """Apply a mode persisted by another Director process without restart."""
+        if self._cognition_mode_refresh_seconds <= 0 and not force:
+            return None
+        mono = time.monotonic()
+        if not force:
+            if mono < self._cognition_mode_refresh_retry_after:
+                return None
+            if (
+                mono - self._cognition_mode_last_refresh_monotonic
+                < self._cognition_mode_refresh_seconds
+            ):
+                return None
+        self._cognition_mode_last_refresh_monotonic = mono
+        self._cognition_mode_last_refresh_at = now()
+        revision = self._cognition_mode_revision
+        try:
+            state = await self.store.get_runtime_state("cognition_mode")
+        except Exception as exc:
+            self._cognition_mode_refresh_failures += 1
+            delay = min(
+                300.0,
+                15.0 * (2 ** min(5, self._cognition_mode_refresh_failures)),
+            )
+            self._cognition_mode_refresh_retry_after = time.monotonic() + delay
+            log.warning(
+                "Director cognition mode refresh failed: %s",
+                sanitize_error_message(exc),
+            )
+            return None
+        self._cognition_mode_refresh_failures = 0
+        self._cognition_mode_refresh_retry_after = 0.0
+        if revision != self._cognition_mode_revision or not isinstance(state, dict):
+            return None
+        persisted_mode = str(state.get("mode") or "").strip().lower()
+        if persisted_mode not in COGNITION_MODES:
+            self._cognition_mode_refresh_retry_after = time.monotonic() + 300.0
+            log.warning("Ignoring invalid persisted Director cognition mode")
+            return None
+        if persisted_mode == self.cognition.mode:
+            return persisted_mode
+        previous = self.cognition.mode
+        self.cognition.set_mode(persisted_mode)
+        self._cognition_mode_source = "persisted_operator"
+        self._cognition_mode_revision += 1
+        change = {
+            "previous_mode": previous,
+            "mode": persisted_mode,
+            "reason": str(state.get("reason") or ""),
+            "actor": str(state.get("updated_by") or "")[:200],
+            "mode_source": self._cognition_mode_source,
+            "execution_authority": False,
+        }
+        _publish_event("director_cognition_mode_reconciled", change)
+        log.info(
+            "Director cognition mode reconciled from durable operator state: %s -> %s",
+            previous,
+            persisted_mode,
+        )
+        return persisted_mode
+
+    async def _restore_cognition(self) -> dict:
+        """Restore durable decision traces, memory and calibration state."""
+        summary = {
+            "traces_restored": 0,
+            "memory_records_restored": 0,
+            "calibration_samples_restored": 0,
+            "cognition_mode_restored": None,
+            "authority_state_restored": False,
+            "authority_promotion_streak": 0,
+            "errors": 0,
+        }
+        try:
+            rows = await self.store.list_decision_traces(
+                limit=200, scope_type="platform",
+            )
+        except Exception as exc:
+            summary["errors"] += 1
+            log.warning("Director cognition trace restore failed: %s", sanitize_error_message(exc))
+            rows = []
+        for row in rows or []:
+            try:
+                raw = row.get("payload", row) if isinstance(row, dict) else row
+                if isinstance(raw, str):
+                    raw = json.loads(raw)
+                if not isinstance(raw, dict):
+                    raise ValueError("trace payload is not an object")
+                trace = DecisionTrace.from_dict(raw)
+                self.decision_traces.append(trace)
+                summary["traces_restored"] += 1
+            except Exception as exc:
+                summary["errors"] += 1
+                log.warning("Skipping invalid persisted Director trace: %s", sanitize_error_message(exc))
+
+        try:
+            records = await self.store.list_memory_records(
+                limit=2000, scope_type="platform",
+            )
+        except Exception as exc:
+            summary["errors"] += 1
+            log.warning("Director decision memory restore failed: %s", sanitize_error_message(exc))
+            records = []
+        loaded = self.cognition.load_memory(records or [])
+        summary["memory_records_restored"] = loaded.get("memory_records", 0)
+        summary["calibration_samples_restored"] = loaded.get("calibration_samples", 0)
+        summary["learned_weight_samples_restored"] = loaded.get("learned_weight_samples", 0)
+
+        # load_memory resets process-local cognition state. Rebuild only the
+        # health observations explicitly represented by persisted platform
+        # traces; do not count repeated manual assessments as new samples.
+        forecast_samples = []
+        for trace in reversed(self.decision_traces):
+            forecast = trace.forecast if isinstance(trace.forecast, dict) else {}
+            world_model = (
+                trace.world_model if isinstance(trace.world_model, dict) else {}
+            )
+            health_score = forecast.get("current_health")
+            if health_score is None:
+                health_score = world_model.get("health_score")
+            forecast_samples.append({
+                "observed_at": forecast.get("health_last_observed_at"),
+                "health_score": health_score,
+                "sectors": world_model.get("sectors"),
+            })
+        summary["forecast_samples_restored"] = (
+            self.cognition.forecaster.restore_health_history(forecast_samples)
+        )
+
+        try:
+            mode_state = await self.store.get_runtime_state("cognition_mode")
+        except Exception as exc:
+            summary["errors"] += 1
+            log.warning(
+                "Director cognition mode restore failed: %s",
+                sanitize_error_message(exc),
+            )
+            mode_state = None
+        if isinstance(mode_state, dict):
+            persisted_mode = str(mode_state.get("mode") or "").strip().lower()
+            if persisted_mode in COGNITION_MODES:
+                self.cognition.set_mode(persisted_mode)
+                self._cognition_mode_source = "persisted_operator"
+                summary["cognition_mode_restored"] = persisted_mode
+            else:
+                summary["errors"] += 1
+                log.warning("Ignoring invalid persisted Director cognition mode")
+
+        if self.decision_traces:
+            # Stores return newest first; restore preserves that order.
+            self.last_decision_trace = self.decision_traces[0]
+            try:
+                authority_state = self.cognition.restore_authority_state(
+                    self.last_decision_trace,
+                )
+                summary["authority_state_restored"] = bool(
+                    authority_state.get("restored")
+                )
+                summary["authority_promotion_streak"] = int(
+                    authority_state.get("promotion_streak") or 0
+                )
+            except Exception as exc:
+                summary["errors"] += 1
+                log.warning(
+                    "Director authority state restore failed: %s",
+                    sanitize_error_message(exc),
+                )
+        log.info("Director cognition restore: %s", summary)
+        return summary
+
+    def _schedule_cognition_persistence(self, coroutine, *, ordering_key: Optional[str] = None) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if inspect.iscoroutine(coroutine):
+                coroutine.close()
+            log.warning("Director cognition persistence skipped: no running event loop")
+            return
+
+        if ordering_key:
+            previous = self._cognition_memory_persistence_tails.get(ordering_key)
+
+            async def run_in_order():
+                if previous is not None:
+                    try:
+                        await previous
+                    except Exception as exc:
+                        log.warning(
+                            "Prior Director cognition persistence failed: %s",
+                            sanitize_error_message(exc),
+                        )
+                await coroutine
+
+            task = loop.create_task(run_in_order())
+            self._cognition_memory_persistence_tails[ordering_key] = task
+
+            def finish_ordered(completed):
+                self._cognition_persistence_tasks.discard(completed)
+                if self._cognition_memory_persistence_tails.get(ordering_key) is completed:
+                    self._cognition_memory_persistence_tails.pop(ordering_key, None)
+
+            task.add_done_callback(finish_ordered)
+        else:
+            task = loop.create_task(coroutine)
+            task.add_done_callback(self._cognition_persistence_tasks.discard)
+        self._cognition_persistence_tasks.add(task)
+
+    def _persist_memory_record(self, record) -> None:
+        try:
+            payload = record.to_dict() if hasattr(record, "to_dict") else dict(record)
+        except Exception:
+            return
+        record_id = str(payload.get("record_id") or "").strip()
+        ordering_key = f"memory:{record_id}" if record_id else None
+        self._schedule_cognition_persistence(
+            self._save_memory_record_safe(payload),
+            ordering_key=ordering_key,
+        )
+
+    async def _save_memory_record_safe(self, payload: dict) -> None:
+        try:
+            await self.store.save_memory_record(payload)
+        except Exception as exc:
+            log.warning(
+                "Director cognition memory persistence failed: %s",
+                sanitize_error_message(exc),
+            )
+
+    async def _save_decision_trace_safe(self, payload: dict) -> None:
+        try:
+            await self.store.save_decision_trace(payload)
+        except Exception as exc:
+            log.warning(
+                "Director cognition trace persistence failed: %s",
+                sanitize_error_message(exc),
+            )
+
+    def _persist_cognition(self, cycle) -> None:
+        payload = cycle.trace.to_dict()
+        task_candidates = [
+            item for item in cycle.trace.candidates
+            if getattr(item, "kind", "") == "task"
+        ]
+        scopes = {
+            (
+                str(getattr(item, "scope_type", "legacy_unclassified") or "legacy_unclassified"),
+                str(getattr(item, "workspace_id", "") or "").strip() or None,
+            )
+            for item in task_candidates
+        }
+        if not scopes or scopes == {("platform", None)}:
+            scope_type, workspace_id = "platform", None
+        elif len(scopes) == 1:
+            scope_type, workspace_id = next(iter(scopes))
+            if scope_type != "workspace" or not workspace_id:
+                scope_type, workspace_id = "legacy_unclassified", None
+        else:
+            # A mixed-scope cycle cannot safely be attributed to one tenant.
+            scope_type, workspace_id = "legacy_unclassified", None
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
+        self._schedule_cognition_persistence(
+            self._save_decision_trace_safe(payload)
+        )
+        # Persist selected tasks as pending outcome records immediately. This
+        # gives a later verified result a durable trace/cycle origin even after
+        # process restart; keyed writes ensure a subsequent outcome upsert
+        # cannot be overtaken by this initial pending write.
+        for record in self.cognition.last_pending_records:
+            self._persist_memory_record(record)
+
     @staticmethod
     def _is_process_global_decision_record(raw: dict) -> bool:
         """Exclude workspace-scoped integration audit records from global state.
@@ -973,7 +1607,10 @@ class Director:
         Legacy website-event decisions predate the explicit record_scope marker;
         identify those by their observation source as well.
         """
-        if raw.get("record_scope") == "workspace":
+        if (
+            str(raw.get("record_scope") or "legacy_unclassified") != "platform"
+            or raw.get("workspace_id")
+        ):
             return False
         if raw.get("director_global_restore") is False:
             return False
@@ -1022,6 +1659,73 @@ class Director:
         summary = {"restored": restored, "errors": errors}
         log.info("Director decision restore: %s", summary)
         return summary
+
+    async def hydrate_task(
+        self,
+        task_id: str,
+        *,
+        workspace_id: str,
+        mission_id: Optional[str] = None,
+    ) -> Optional[Task]:
+        """Load one workspace task from durable storage into the request projection.
+
+        Startup restore intentionally loads only platform tasks. Workspace tasks
+        are hydrated on demand and only after exact workspace/mission validation.
+        """
+        existing = self.tasks.get(task_id)
+        if existing is not None:
+            if str(getattr(existing, "workspace_id", "") or "") != str(workspace_id):
+                return None
+            if mission_id is not None and str(getattr(existing, "mission_id", "") or "") != str(mission_id):
+                return None
+            return existing
+        if not workspace_id:
+            return None
+        try:
+            record = await self.store.get_task(task_id)
+        except Exception as exc:
+            log.warning("Director task hydration failed for %s: %s", task_id, sanitize_error_message(exc))
+            return None
+        if not isinstance(record, dict):
+            return None
+        raw = record.get("payload", record)
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(raw, dict):
+            return None
+        record_workspace = str(record.get("workspace_id") or raw.get("workspace_id") or "")
+        if record_workspace != str(workspace_id):
+            return None
+        record_mission = str(raw.get("mission_id") or "")
+        if mission_id is not None and record_mission != str(mission_id):
+            return None
+        if isinstance(record.get("scope_type"), str):
+            raw["scope_type"] = record["scope_type"]
+        if not raw.get("capability"):
+            return None
+        try:
+            fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
+            fields["sector"] = Sector(fields.get("sector", Sector.SELF.value))
+            fields["authority"] = Authority(fields.get("authority", Authority.SUGGEST.value))
+            fields["risk"] = Risk(fields.get("risk", Risk.MEDIUM.value))
+            fields["status"] = Status(fields.get("status", Status.PLANNED.value))
+            for key in ("created_at", "executed_at", "approved_at", "evidence_observed_at"):
+                value = fields.get(key)
+                if isinstance(value, str) and value:
+                    fields[key] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            task = Task(**fields)
+        except Exception as exc:
+            log.warning("Director task hydration rejected invalid record %s: %s", task_id, sanitize_error_message(exc))
+            return None
+        if str(task.workspace_id or "") != str(workspace_id):
+            return None
+        if mission_id is not None and str(task.mission_id or "") != str(mission_id):
+            return None
+        self.tasks[task.id] = task
+        return task
 
     async def _restore_tasks(self) -> dict:
         try:
@@ -1117,7 +1821,8 @@ class Director:
             return False
         context = signal.get("context")
         return bool(
-            signal.get("id")
+            signal.get("record_scope") == "platform"
+            and signal.get("id")
             and signal.get("task_id")
             and signal.get("outcome") == "success"
             and isinstance(context, dict)
@@ -1307,9 +2012,13 @@ class Director:
         async with self._lock:
             self.observations = new_observations
         self.last_observation = now()
-        for name, obs in new_observations.items():
+        platform_observations = {
+            name: obs for name, obs in new_observations.items()
+            if self._is_platform_observation(obs)
+        }
+        for name, obs in platform_observations.items():
             self.topology.update_health(name, obs.status)
-        self._run_diagnosis(new_observations)
+        self._run_diagnosis(platform_observations)
         return self.observations
 
     def _snapshot_observations(self) -> Dict[str, Dict[str, Any]]:
@@ -1321,7 +2030,7 @@ class Director:
                 "metrics": dict(obs.metrics or {}),
                 "issues": list(obs.issues or []),
             }
-            for name, obs in self.observations.items()
+            for name, obs in self._platform_observations().items()
         }
 
     def _trusted_diagnosis_observations(
@@ -1333,6 +2042,10 @@ class Director:
         sector_statuses: Dict[str, set] = defaultdict(set)
         sector_members: Dict[str, list] = defaultdict(list)
 
+        observations = {
+            name: obs for name, obs in (observations or {}).items()
+            if self._is_platform_observation(obs)
+        }
         for name, obs in observations.items():
             stamp = getattr(obs, "timestamp", None)
             if not isinstance(stamp, datetime) or not getattr(obs, "timestamp_valid", True):
@@ -1369,6 +2082,10 @@ class Director:
         }
 
     def _run_diagnosis(self, observations: Dict[str, Observation]) -> None:
+        observations = {
+            name: obs for name, obs in (observations or {}).items()
+            if self._is_platform_observation(obs)
+        }
         trusted_observations, evidence_gate = self._trusted_diagnosis_observations(observations)
         self.last_diagnosis_evidence = evidence_gate
         if not trusted_observations:
@@ -1481,17 +2198,165 @@ class Director:
         plan = self.strategic_plans.get(str(plan_id))
         return dict(plan) if plan is not None else None
 
-    async def create_strategic_plan(self, objective: dict, planner=None) -> dict:
+    async def create_strategic_plan(
+        self, objective: dict, planner=None, *, created_by: str = "",
+    ) -> dict:
         """Create and persist a validated advisory plan; never execute it."""
         await self.refresh_platform_state_context()
         plan = await asyncio.to_thread(self.plan_objective, objective, planner)
         if plan.get("status") == "unavailable":
             return plan
+        plan["created_by"] = str(created_by or "").strip()[:128]
+        plan["revision_version"] = 0
         saved = await self.store.save_strategic_plan(plan)
         if not saved:
             self.strategic_plans.pop(plan["plan_id"], None)
             raise RuntimeError("strategic_plan_persistence_unavailable")
         return plan
+
+    async def revise_strategic_plan(
+        self, plan_id: str, *, success_criteria: list[str], constraints: list[str],
+        expected_source_context_fingerprint: str, expected_revision: int,
+        idempotency_key: str, reason: str, actor: str,
+    ) -> dict:
+        """Regenerate an unadmitted proposal in place; never stage or execute it."""
+        import re
+        from .planning import StrategicPlannerUnavailable
+
+        plan_id = str(plan_id or "").strip()
+        expected = str(expected_source_context_fingerprint or "").strip()
+        idempotency_key = str(idempotency_key or "").strip()
+        reason = str(reason or "").strip()
+        actor = str(actor or "platform-operator").strip()[:100]
+        if (
+            not plan_id
+            or not re.fullmatch(r"[0-9a-f]{64}", expected)
+            or not isinstance(expected_revision, int)
+            or isinstance(expected_revision, bool)
+            or expected_revision < 0
+        ):
+            raise ValueError("strategic_plan_revision_input_invalid")
+        if not 8 <= len(idempotency_key) <= 128:
+            raise ValueError("strategic_plan_revision_idempotency_key_invalid")
+        if not 8 <= len(reason) <= 500:
+            raise ValueError("strategic_plan_revision_reason_invalid")
+        if not isinstance(success_criteria, list) or not 1 <= len(success_criteria) <= 20:
+            raise ValueError("strategic_plan_revision_success_criteria_invalid")
+        if any(
+            not isinstance(item, str) or not item.strip() or len(item.strip()) > 1500
+            for item in success_criteria
+        ):
+            raise ValueError("strategic_plan_revision_success_criteria_invalid")
+        if not isinstance(constraints, list) or len(constraints) > 20:
+            raise ValueError("strategic_plan_revision_constraints_invalid")
+        if any(
+            not isinstance(item, str) or not item.strip() or len(item.strip()) > 1500
+            for item in constraints
+        ):
+            raise ValueError("strategic_plan_revision_constraints_invalid")
+
+        revision_request_fingerprint = hashlib.sha256(json.dumps({
+            "plan_id": plan_id,
+            "success_criteria": [item.strip() for item in success_criteria],
+            "constraints": [item.strip() for item in constraints],
+            "expected_source_context_fingerprint": expected,
+            "expected_revision": expected_revision,
+            "reason": reason,
+        }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+        current = await self.load_strategic_plan(plan_id)
+        if not isinstance(current, dict):
+            raise KeyError("strategic_plan_not_found")
+        history = current.get("revision_history")
+        history = history if isinstance(history, list) else []
+        replay = next((
+            item for item in history
+            if isinstance(item, dict) and item.get("idempotency_key") == idempotency_key
+        ), None)
+        if replay is not None:
+            if replay.get("request_fingerprint") != revision_request_fingerprint:
+                raise ValueError("strategic_plan_revision_idempotency_conflict")
+            return current
+
+        if (
+            current.get("status") != "proposed"
+            or current.get("authority") != "none"
+            or current.get("advisory_only") is not True
+            or current.get("execution_started") is not False
+            or current.get("tasks_created") is not False
+        ):
+            raise ValueError("strategic_plan_not_revisable")
+        if (
+            current.get("source_context_fingerprint") != expected
+            or int(current.get("revision_version", 0)) != expected_revision
+        ):
+            raise ValueError("strategic_plan_revision_conflict")
+        if await self.store.has_strategic_plan_admission(plan_id):
+            raise ValueError("strategic_plan_already_admitted")
+
+        old_objective = current.get("objective")
+        if not isinstance(old_objective, dict):
+            raise ValueError("strategic_plan_objective_unavailable")
+        objective = dict(old_objective)
+        objective["success_criteria"] = [item.strip() for item in success_criteria]
+        objective["constraints"] = [item.strip() for item in constraints]
+
+        # A new bounded platform snapshot is the basis for re-planning. Provider
+        # failure happens before the durable compare-and-swap, leaving the
+        # existing proposal untouched.
+        await self.refresh_platform_state_context()
+        revised = await asyncio.to_thread(self.plan_objective, objective)
+        if revised.get("status") == "unavailable":
+            raise StrategicPlannerUnavailable("strategic_planner_not_configured")
+        generated_plan_id = revised.get("plan_id")
+        if generated_plan_id:
+            self.strategic_plans.pop(str(generated_plan_id), None)
+        revised["plan_id"] = plan_id
+        revised["created_by"] = actor
+        revised["status"] = "proposed"
+        revised["authority"] = "none"
+        revised["advisory_only"] = True
+        revised["execution_started"] = False
+        revised["tasks_created"] = False
+        revised["revision_version"] = expected_revision + 1
+        revised["revision_history"] = (history + [{
+            "idempotency_key": idempotency_key,
+            "request_fingerprint": revision_request_fingerprint,
+            "reason": reason,
+            "revised_by": actor,
+            "revised_at": datetime.now(timezone.utc).isoformat(),
+            "previous_source_context_fingerprint": expected,
+            "source_context_fingerprint": revised["source_context_fingerprint"],
+        }])[-20:]
+
+        # Revoke prior approvals before publishing the revised plan. If
+        # revocation cannot be persisted, fail closed and do not revise.
+        for scope in ("strategic_plan_approval", "mission_admission"):
+            await self.revoke_admission_subject(
+                scope=scope,
+                subject_id=plan_id,
+                revoked_by=actor,
+                reason="strategic_plan_revised",
+            )
+
+        saved = await self.store.update_strategic_plan(
+            revised,
+            expected_source_context_fingerprint=expected,
+        )
+        if not saved:
+            latest = await self.load_strategic_plan(plan_id)
+            latest_history = latest.get("revision_history", []) if isinstance(latest, dict) else []
+            matching_replay = next((
+                item for item in (latest_history if isinstance(latest_history, list) else [])
+                if isinstance(item, dict) and item.get("idempotency_key") == idempotency_key
+            ), None)
+            if matching_replay is not None:
+                if matching_replay.get("request_fingerprint") != revision_request_fingerprint:
+                    raise ValueError("strategic_plan_revision_idempotency_conflict")
+                return latest
+            raise ValueError("strategic_plan_revision_conflict")
+        self.strategic_plans[plan_id] = revised
+        return revised
 
     async def load_strategic_plan(self, plan_id: str) -> Optional[dict]:
         """Load a plan from durable storage, falling back to the bounded cache."""
@@ -1505,6 +2370,160 @@ class Director:
         if not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
         return await self.store.list_strategic_plans(limit=limit)
+
+    async def grant_admission_approval(
+        self,
+        *,
+        scope: str,
+        workspace_id: str,
+        subject_id: str,
+        requested_by: str,
+        approved_by: str,
+        reason: str,
+        ttl_seconds: int = 3600,
+        now: datetime | None = None,
+    ) -> dict:
+        """Grant an approval, persisting it before acknowledging success."""
+        if self.store.durable:
+            candidate = AdmissionAuthority().approve(
+                scope=scope,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
+                requested_by=requested_by,
+                approved_by=approved_by,
+                reason=reason,
+                ttl_seconds=ttl_seconds,
+                now=now,
+            )
+            return await self.store.save_director_admission_approval(candidate.to_dict())
+        return self.admission_authority.approve(
+            scope=scope,
+            workspace_id=workspace_id,
+            subject_id=subject_id,
+            requested_by=requested_by,
+            approved_by=approved_by,
+            reason=reason,
+            ttl_seconds=ttl_seconds,
+            now=now,
+        ).to_dict()
+
+    async def revoke_admission_approval(
+        self,
+        *,
+        approval_id: str,
+        workspace_id: str,
+        revoked_by: str,
+        reason: str,
+        now: datetime | None = None,
+    ) -> dict:
+        """Revoke only an approval belonging to the caller's workspace."""
+        try:
+            uuid.UUID(str(approval_id))
+        except (TypeError, ValueError, AttributeError):
+            raise AdmissionDenied("approval_not_found")
+        if self.store.durable:
+            record = await self.store.revoke_director_admission_approval(
+                approval_id=approval_id,
+                workspace_id=workspace_id,
+                revoked_by=revoked_by,
+                reason=reason,
+            )
+            if record is None:
+                raise AdmissionDenied("approval_not_found")
+            return record
+        current = self.admission_authority.get(approval_id)
+        if current is None or current.workspace_id != workspace_id:
+            raise AdmissionDenied("approval_not_found")
+        return self.admission_authority.revoke(
+            approval_id=approval_id,
+            revoked_by=revoked_by,
+            reason=reason,
+            now=now,
+        ).to_dict()
+
+    async def check_admission_approval(
+        self,
+        *,
+        scope: str,
+        workspace_id: str,
+        subject_id: str,
+        now: datetime | None = None,
+        audit: bool = True,
+    ) -> dict:
+        if self.store.durable:
+            # The database function uses its clock and records each decision
+            # in the same transaction.
+            return await self.store.check_director_admission_approval(
+                scope=scope,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
+            )
+        decision = self.admission_authority.check(
+            scope=scope,
+            workspace_id=workspace_id,
+            subject_id=subject_id,
+            now=now,
+            audit=audit,
+        )
+        return decision.to_dict()
+
+    async def active_admission_approvals(
+        self,
+        *,
+        now: datetime | None = None,
+        workspace_id: str | None = None,
+    ) -> list[dict]:
+        if self.store.durable:
+            if not workspace_id:
+                raise ValueError("workspace_id_required_for_admission_listing")
+            return await self.store.list_director_admission_approvals(
+                workspace_id=workspace_id,
+            )
+        return [
+            record.to_dict()
+            for record in self.admission_authority.active_approvals(
+                now=now, workspace_id=workspace_id
+            )
+        ]
+
+    async def admission_audit_events(
+        self, *, workspace_id: str | None = None
+    ) -> list[dict]:
+        if self.store.durable:
+            if not workspace_id:
+                raise ValueError("workspace_id_required_for_admission_audit")
+            return await self.store.list_director_admission_audit(
+                workspace_id=workspace_id,
+            )
+        return list(self.admission_authority.audit_events(workspace_id=workspace_id))
+
+    async def revoke_admission_subject(
+        self,
+        *,
+        scope: str,
+        subject_id: str,
+        revoked_by: str,
+        reason: str,
+        workspace_id: str | None = None,
+    ) -> list[dict]:
+        if self.store.durable:
+            return await self.store.revoke_director_admission_subject(
+                scope=scope,
+                subject_id=subject_id,
+                revoked_by=revoked_by,
+                reason=reason,
+                workspace_id=workspace_id,
+            )
+        return [
+            record.to_dict()
+            for record in self.admission_authority.revoke_subject(
+                scope=scope,
+                subject_id=subject_id,
+                revoked_by=revoked_by,
+                reason=reason,
+                workspace_id=workspace_id,
+            )
+        ]
 
     async def stage_strategic_mission(
         self, *, plan_id: str, workspace_id: str, idempotency_key: str,
@@ -1524,6 +2543,27 @@ class Director:
         verification = await self.verify_strategic_plan(plan, max_age_seconds=300)
         if verification.get("verdict") != "verified_for_governance_review":
             raise ValueError("strategic_plan_requires_reverification:" + str(verification.get("verdict")))
+
+        plan_approval = await self.check_admission_approval(
+            scope="strategic_plan_approval",
+            workspace_id=workspace_id,
+            subject_id=str(plan_id),
+            audit=True,
+        )
+        if not plan_approval.get("allowed"):
+            raise AdmissionDenied(
+                "strategic_plan_approval_required:" + str(plan_approval.get("reason"))
+            )
+        mission_approval = await self.check_admission_approval(
+            scope="mission_admission",
+            workspace_id=workspace_id,
+            subject_id=str(plan_id),
+            audit=True,
+        )
+        if not mission_approval.get("allowed"):
+            raise AdmissionDenied(
+                "mission_admission_approval_required:" + str(mission_approval.get("reason"))
+            )
 
         source_collaboration_run_id = plan.get("objective", {}).get("source_collaboration_run_id") if isinstance(plan.get("objective"), dict) else None
         if source_collaboration_run_id is not None and (
@@ -1640,12 +2680,14 @@ class Director:
                 condition_fingerprint=str(plan.get("source_context_fingerprint") or ""),
             )
             tasks.append(task)
+            task_payload = safe(asdict(task))
+            task_payload["strategic_plan_revision_version"] = int(plan.get("revision_version", 0))
             persisted_rows.append({
                 "id": task.id,
                 "workspace_id": workspace_id,
                 "status": task.status.value,
                 "created_at": iso(task.created_at),
-                "payload": safe(asdict(task)),
+                "payload": task_payload,
             })
 
         request_fingerprint = hashlib.sha256(json.dumps({
@@ -1724,6 +2766,10 @@ class Director:
             "execution_permitted": False,
             "approval_required": True,
             "governance_required": True,
+            "admission": {
+                "strategic_plan_approval": plan_approval,
+                "mission_admission": mission_approval,
+            },
             "durable_runtime": "v2" if runtime_v2_enabled else "legacy",
         }
 
@@ -1745,13 +2791,16 @@ class Director:
             "decision_context": strategic_context["evidence"],
             "strategic_context": strategic_context,
             "tasks": [safe(asdict(t)) for t in tasks],
+            "decision_trace": (
+                self.last_decision_trace.to_summary()
+                if self.last_decision_trace is not None else None
+            ),
+            "cognition": self.cognition.summary(),
         }
 
     async def add_task_dependency(self, task_id: str, dependency_id: str) -> dict:
         if task_id == dependency_id:
             raise ValueError("a task cannot depend on itself")
-        # Validate the graph only while holding the same lock used for writes;
-        # otherwise two concurrent opposite edges can both pass cycle checks.
         async with self._dependency_lock:
             task = self.tasks.get(task_id)
             dependency = self.tasks.get(dependency_id)
@@ -1759,12 +2808,80 @@ class Director:
                 raise KeyError("task and dependency must both exist")
             if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
                 raise ValueError("dependencies can only be changed before execution")
-            if dependency_id in (getattr(task, "depends_on", []) or []):
-                return {"task_id": task_id, "depends_on": list(task.depends_on), "changed": False}
+
+            task_workspace = str(getattr(task, "workspace_id", None) or "").strip() or None
+            dependency_workspace = str(getattr(dependency, "workspace_id", None) or "").strip() or None
+            task_scope = "workspace" if task_workspace else str(getattr(task, "scope_type", "platform") or "platform")
+            dependency_scope = (
+                "workspace" if dependency_workspace
+                else str(getattr(dependency, "scope_type", "platform") or "platform")
+            )
+            if task_scope != dependency_scope or task_workspace != dependency_workspace:
+                raise ValueError("tasks must belong to the same ownership scope")
+            if task_scope not in {"workspace", "platform"}:
+                raise ValueError("task dependency requires a canonical ownership scope")
+
             task_mission = getattr(task, "mission_id", None)
             dependency_mission = getattr(dependency, "mission_id", None)
             if task_mission and dependency_mission and task_mission != dependency_mission:
                 raise ValueError("tasks already belong to different missions")
+            new_mission_id = (
+                task_mission or dependency_mission or f"mission_{uuid.uuid4().hex[:12]}"
+            )
+
+            # The durable store owns cycle detection, scope binding, mission identity,
+            # and both row updates under one database transaction. Do not trust the
+            # process-local task map as the canonical graph in production.
+            atomic_add = getattr(self.store, "add_task_dependency_atomic", None)
+            if callable(atomic_add):
+                try:
+                    persisted = await atomic_add(
+                        task_id=task_id,
+                        dependency_id=dependency_id,
+                        scope_type=task_scope,
+                        workspace_id=task_workspace,
+                        new_mission_id=new_mission_id,
+                    )
+                except Exception as exc:
+                    message = str(exc).lower()
+                    if "task_dependency_would_create_cycle" in message:
+                        raise ValueError("dependency would create a cycle") from exc
+                    if "task_dependency_mission_mismatch" in message:
+                        raise ValueError("tasks already belong to different missions") from exc
+                    if "task_dependency_dependent_already_executing" in message:
+                        raise ValueError("dependencies can only be changed before execution") from exc
+                    if "task_dependency_scope_invalid" in message or "not_found_in_scope" in message:
+                        raise ValueError("task dependency is not valid in this ownership scope") from exc
+                    raise RuntimeError("task_dependency_persistence_uncertain") from exc
+
+                task_row = persisted.get("task") if isinstance(persisted, dict) else None
+                dependency_row = persisted.get("dependency") if isinstance(persisted, dict) else None
+                task_payload = task_row.get("payload") if isinstance(task_row, dict) else None
+                dependency_payload = (
+                    dependency_row.get("payload") if isinstance(dependency_row, dict) else None
+                )
+                if not isinstance(task_payload, dict) or not isinstance(dependency_payload, dict):
+                    raise RuntimeError("task_dependency_persistence_uncertain")
+
+                task.depends_on = list(task_payload.get("depends_on") or [])
+                task.mission_id = task_payload.get("mission_id")
+                dependency.mission_id = dependency_payload.get("mission_id")
+                return {
+                    "task_id": task_id,
+                    "depends_on": list(task.depends_on),
+                    "mission_id": task.mission_id,
+                    "changed": bool(persisted.get("changed")),
+                }
+
+            # In-memory/test stores do not expose a transactional RPC. Keep their
+            # behavior isolated from the production durable path.
+            if dependency_id in (getattr(task, "depends_on", []) or []):
+                return {
+                    "task_id": task_id,
+                    "depends_on": list(task.depends_on),
+                    "mission_id": task.mission_id,
+                    "changed": False,
+                }
 
             stack, visited = [dependency_id], set()
             while stack:
@@ -1778,50 +2895,57 @@ class Director:
                 if current_task is not None:
                     stack.extend(getattr(current_task, "depends_on", []) or [])
 
-            original_task_dependencies = list(task.depends_on or [])
-            original_task_mission = task.mission_id
-            original_dependency_mission = dependency.mission_id
+            previous_depends_on = list(getattr(task, "depends_on", []) or [])
+            previous_task_mission = task.mission_id
+            previous_dependency_mission = dependency.mission_id
             task.depends_on.append(dependency_id)
-            if task.mission_id is None:
-                task.mission_id = dependency.mission_id or f"mission_{uuid.uuid4().hex[:12]}"
-            if dependency.mission_id is None:
-                dependency.mission_id = task.mission_id
+            task.mission_id = new_mission_id
+            dependency.mission_id = new_mission_id
 
-            async def restore_memory() -> None:
-                task.depends_on = original_task_dependencies
-                task.mission_id = original_task_mission
-                dependency.mission_id = original_dependency_mission
+            def _rollback_memory() -> None:
+                task.depends_on = previous_depends_on
+                task.mission_id = previous_task_mission
+                dependency.mission_id = previous_dependency_mission
 
-            async def compensate_original_pair() -> None:
-                # A failed acknowledgement/exception can occur after a remote
-                # write committed. Restore both original records best-effort.
-                await restore_memory()
-                try:
-                    restored_task = await self.store.save_task(task)
-                    restored_dependency = await self.store.save_task(dependency)
-                except Exception as exc:
-                    raise RuntimeError("dependency_persistence_uncertain:compensation_unconfirmed") from exc
-                if restored_task is not True or restored_dependency is not True:
-                    raise RuntimeError("dependency_persistence_uncertain:compensation_unconfirmed")
+            async def _compensate(*records: Task) -> bool:
+                ok = True
+                for record in records:
+                    try:
+                        ok = bool(await self.store.save_task(record)) and ok
+                    except Exception:
+                        ok = False
+                return ok
 
             try:
-                first_saved = await self.store.save_task(task)
+                dependency_saved = await self.store.save_task(dependency)
             except Exception as exc:
-                await compensate_original_pair()
-                raise RuntimeError("dependency_persistence_unconfirmed:dependent_task") from exc
-            if first_saved is not True:
-                await compensate_original_pair()
-                raise RuntimeError("dependency_persistence_unconfirmed:dependent_task")
+                _rollback_memory()
+                if not await _compensate(dependency):
+                    raise RuntimeError("task_dependency_persistence_uncertain") from exc
+                raise RuntimeError("task_dependency_persistence_failed") from exc
+            if not dependency_saved:
+                _rollback_memory()
+                raise RuntimeError("task_dependency_persistence_failed")
 
             try:
-                second_saved = await self.store.save_task(dependency)
+                task_saved = await self.store.save_task(task)
             except Exception as exc:
-                await compensate_original_pair()
-                raise RuntimeError("dependency_persistence_unconfirmed:prerequisite_task") from exc
-            if second_saved is not True:
-                await compensate_original_pair()
-                raise RuntimeError("dependency_persistence_unconfirmed:prerequisite_task")
-            return {"task_id": task_id, "depends_on": list(task.depends_on), "mission_id": task.mission_id, "changed": True}
+                _rollback_memory()
+                if not await _compensate(task, dependency):
+                    raise RuntimeError("task_dependency_persistence_uncertain") from exc
+                raise RuntimeError("task_dependency_persistence_failed") from exc
+            if not task_saved:
+                _rollback_memory()
+                if not await _compensate(dependency):
+                    raise RuntimeError("task_dependency_persistence_uncertain")
+                raise RuntimeError("task_dependency_persistence_failed")
+
+            return {
+                "task_id": task_id,
+                "depends_on": list(task.depends_on),
+                "mission_id": task.mission_id,
+                "changed": True,
+            }
 
     async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or not 1 <= max_age_seconds <= 86400:
@@ -1855,6 +2979,15 @@ class Director:
             if obs is None:
                 unknown = True
                 results.append({"index": index, "outcome": "unknown", "reason": "observer_missing", "observer": observer_name})
+                continue
+            if not self._task_observation_scope_matches(task, obs):
+                unknown = True
+                results.append({
+                    "index": index,
+                    "outcome": "unknown",
+                    "reason": "observer_scope_mismatch",
+                    "observer": observer_name,
+                })
                 continue
             stamp = getattr(obs, "timestamp", None)
             if not isinstance(stamp, datetime):
@@ -1950,6 +3083,85 @@ class Director:
             for dep_id in getattr(task, "depends_on", []) or []:
                 edges.append({"prerequisite": dep_id, "dependent": tid, "resolved": dep_id in self.tasks})
         return {"version": 1, "storage_scope": "current_memory_with_startup_restore", "mission_id": mission_id, "nodes": nodes, "edges": edges}
+
+    async def canonical_mission_graph(
+        self, *, workspace_id: str, mission_id: Optional[str] = None, limit: int = 2000,
+    ) -> dict:
+        """Project the persisted workspace task graph after a process restart.
+
+        Read-only by design: it never hydrates the legacy in-memory scheduling
+        map and never widens beyond the requested workspace. An unreadable store
+        raises instead of returning an empty graph that could be mistaken for
+        "this mission has no tasks".
+        """
+        scoped_workspace_id = str(workspace_id or "").strip()
+        if not scoped_workspace_id:
+            raise ValueError("workspace_id is required for the canonical mission graph")
+        graph_limit = max(1, min(int(limit), 2000))
+        try:
+            rows = await self.store.list_workspace_tasks(
+                workspace_id=scoped_workspace_id, limit=graph_limit + 1
+            )
+        except Exception as exc:
+            raise RuntimeError("mission_graph_unavailable") from exc
+
+        rows = list(rows or [])
+        truncated = len(rows) > graph_limit
+        rows = rows[:graph_limit]
+
+        selected: List[dict] = []
+        for row in rows:
+            payload = row.get("payload", row) if isinstance(row, dict) else None
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except ValueError:
+                    continue
+            if not isinstance(payload, dict) or not payload.get("id"):
+                continue
+            if payload.get("scope_type") != "workspace":
+                continue
+            if str(payload.get("workspace_id") or "").strip() != scoped_workspace_id:
+                continue
+            if mission_id is not None and payload.get("mission_id") != mission_id:
+                continue
+            selected.append(payload)
+
+        known_ids = {str(item["id"]) for item in selected}
+        nodes = []
+        edges = []
+        for payload in selected:
+            task_id = str(payload["id"])
+            nodes.append({
+                "task_id": task_id,
+                "mission_id": payload.get("mission_id"),
+                "capability": payload.get("capability"),
+                "description": payload.get("description"),
+                "status": payload.get("status"),
+                "success_criteria": list(payload.get("success_criteria") or []),
+                "recovery_policy": payload.get("recovery_policy", "require_review"),
+                "impact_score": float(payload.get("impact_score") or 50.0),
+                "mission_priority": float(payload.get("mission_priority") or 50.0),
+            })
+            for dependency_id in payload.get("depends_on") or []:
+                edges.append({
+                    "prerequisite": dependency_id,
+                    "dependent": task_id,
+                    "resolved": dependency_id in known_ids,
+                })
+        return {
+            "version": 1,
+            "storage_scope": "canonical_workspace_tasks",
+            "workspace_id": scoped_workspace_id,
+            "mission_id": mission_id,
+            "task_count": len(nodes),
+            "limit": graph_limit,
+            "truncated": truncated,
+            "complete": not truncated,
+            "has_more": truncated,
+            "nodes": nodes,
+            "edges": edges,
+        }
 
     def assess_task_recovery(self, task_id: str) -> dict:
         task = self.tasks.get(task_id)
@@ -2092,17 +3304,24 @@ class Director:
                 if dep_task is not None and dep_task.status in terminal_unsuccessful
             ]
             if missing or failed:
-                previous_status, previous_error, previous_result = task.status, task.error, task.result
+                previous_state = (task.status, task.error, task.result)
                 task.status = Status.BLOCKED
                 task.error = "mission_dependency_unavailable:" + ",".join(missing + failed)
                 task.result = {"status": "blocked", "missing_dependencies": missing, "unsuccessful_dependencies": failed}
                 try:
-                    persisted = await self.store.save_task(task)
-                except Exception:
-                    persisted = False
-                if persisted is not True:
-                    task.status, task.error, task.result = previous_status, previous_error, previous_result
-                    log.error("Director dependency block state was not persisted; task remains eligible for reconciliation: %s", tid)
+                    saved = await self.store.save_task(task)
+                except Exception as exc:
+                    saved = False
+                    log.warning(
+                        "Director dependency block persistence failed for %s: %s",
+                        tid, sanitize_error_message(exc),
+                    )
+                if not saved:
+                    task.status, task.error, task.result = previous_state
+                    log.error(
+                        "Director dependency block for %s was not durably acknowledged; deferring state change",
+                        tid,
+                    )
                     continue
                 _publish_event("task_blocked", {"task_id": tid, "dependencies": missing + failed})
                 continue
@@ -2110,6 +3329,16 @@ class Director:
                 due.append(tid)
         if not due:
             return
+        cycle = self.last_cognition_cycle
+        if cycle is not None and getattr(cycle, "authoritative", False):
+            order = {
+                task_id: index
+                for index, task_id in enumerate(cycle.trace.chosen_task_ids)
+            }
+            due.sort(key=lambda task_id: (
+                0 if task_id in order else 1,
+                order.get(task_id, 0),
+            ))
         await asyncio.gather(
             *[self._execute_with_semaphore(tid) for tid in due],
             return_exceptions=True,
@@ -2130,6 +3359,20 @@ class Director:
         if inspect.isawaitable(result):
             return await result
         return result
+
+    def _audit_receipt_expectation(
+        self, *, task: Task, governance: Any, result: Any,
+    ) -> None:
+        if not getattr(governance, "receipt_expected", False):
+            return
+        if self.execution_router.canonical_receipt(result) is not None:
+            return
+        _publish_event("action_kernel_receipt_missing", {
+            "task_id": task.id,
+            "capability": task.capability,
+            "proposal_id": task.proposal_id,
+            "governance_mode": getattr(governance, "mode", "unknown"),
+        })
 
     def set_authority_fence(self, fence: Any) -> None:
         self._authority_fence = fence
@@ -2153,6 +3396,20 @@ class Director:
                 "error": "proposal_governed_handoff_required",
                 "capability": cap_name,
             }
+        governance = self.execution_router.preflight(cap)
+        if not governance.allowed:
+            return {
+                "ok": False,
+                "status": "governance_required",
+                "error": governance.reason,
+                "capability": cap_name,
+                "governance": governance.to_dict(),
+            }
+        if governance.audit_required:
+            _publish_event("legacy_direct_execution", {
+                "capability": cap_name,
+                "governance": governance.to_dict(),
+            })
         if self.policy.requires_approval(cap):
             return {
                 "ok": False,
@@ -2161,7 +3418,11 @@ class Director:
                 "capability": cap_name,
                 "effective_authority": self.policy.authority(cap).value,
             }
-        handler = getattr(cap, "handler", None)
+        handler = (
+            getattr(cap, "action_kernel_handler", None)
+            if governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+            else getattr(cap, "handler", None)
+        )
         if handler is None:
             return {"ok": False, "error": f"no_handler:{cap_name}"}
         hname = getattr(handler, "__name__", "") or ""
@@ -2174,6 +3435,23 @@ class Director:
             }
         try:
             result = await self._invoke_capability_handler(handler, params)
+            receipt_missing = (
+                governance.receipt_expected
+                and self.execution_router.canonical_receipt(result) is None
+            )
+            if receipt_missing:
+                _publish_event("action_kernel_receipt_missing", {
+                    "capability": cap_name,
+                    "governance_mode": governance.mode,
+                })
+                if self._handler_result_ok(result):
+                    return {
+                        "ok": False,
+                        "status": "outcome_unknown",
+                        "error": "canonical_action_kernel_receipt_missing",
+                        "capability": cap_name,
+                        "result": result,
+                    }
             ok = self._handler_result_ok(result)
             out = {"ok": ok, "capability": cap_name, "result": result}
             if not ok and isinstance(result, dict):
@@ -2237,6 +3515,33 @@ class Director:
                 })
                 return task
 
+            governance = self.execution_router.preflight(
+                cap, proposal=proposal, proposal_id=task.proposal_id,
+            )
+            if not governance.allowed:
+                task.status = Status.APPROVAL
+                task.error = f"execution_governance_denied:{governance.reason}"
+                task.result = {
+                    "status": "deferred",
+                    "reason": governance.reason,
+                    "governance": governance.to_dict(),
+                }
+                await self.store.save_task(task)
+                _publish_event("execution_governance_denied", {
+                    "proposal_id": task.proposal_id,
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    **governance.to_dict(),
+                })
+                return task
+            if governance.audit_required:
+                _publish_event("legacy_direct_execution", {
+                    "proposal_id": task.proposal_id,
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance": governance.to_dict(),
+                })
+
             async with self._lock:
                 if task_id in self._executing:
                     return task
@@ -2253,11 +3558,12 @@ class Director:
                 result = governed_handoff(task=task, proposal=proposal, actor=task.approved_by or "")
                 if inspect.isawaitable(result):
                     result = await result
+                self._audit_receipt_expectation(
+                    task=task, governance=governance, result=result,
+                )
                 task.result = safe(result if result is not None else {"status": "unknown"})
                 has_canonical_receipt = (
-                    isinstance(result, dict)
-                    and bool(result.get("execution_id"))
-                    and bool(result.get("intent_id"))
+                    self.execution_router.canonical_receipt(result) is not None
                 )
                 if (
                     isinstance(result, dict)
@@ -2271,12 +3577,27 @@ class Director:
                     proposal.outcome = "completed"
                     task.executed_at = now()
                 else:
-                    task.status = Status.APPROVAL
                     status = result.get("status") if isinstance(result, dict) else None
                     reason = status or "unknown"
-                    if isinstance(result, dict) and result.get("ok") is True and not has_canonical_receipt:
-                        reason = "missing_canonical_receipt_ids"
-                    task.error = f"governed_handoff_not_confirmed:{reason}"
+                    missing_receipt_after_success = (
+                        isinstance(result, dict)
+                        and result.get("ok") is True
+                        and not has_canonical_receipt
+                    )
+                    if missing_receipt_after_success:
+                        # The Action Kernel may have committed before its receipt
+                        # was lost. Hold for reconciliation; never make it runnable
+                        # again through an ordinary approval transition.
+                        task.status = Status.FLAGGED
+                        task.error = "governed_handoff_outcome_unknown:missing_canonical_receipt"
+                        task.result = safe({
+                            "status": "outcome_unknown",
+                            "reason": "canonical_action_kernel_receipt_missing",
+                            "handler_result": result,
+                        })
+                    else:
+                        task.status = Status.APPROVAL
+                        task.error = f"governed_handoff_not_confirmed:{reason}"
                 await self.store.save_task(task)
                 _publish_event("proposal_governed_handoff_result", {
                     "proposal_id": task.proposal_id,
@@ -2312,7 +3633,36 @@ class Director:
                 _publish_event("legacy_action_fenced", task.result)
                 return task
 
-            cap = self.capabilities[task.capability]
+            cap = self.capabilities.get(task.capability)
+            if cap is None:
+                task.status = Status.FAILED
+                task.error = "unknown_capability"
+                task.result = {"status": "failed", "reason": "unknown_capability"}
+                await self.store.save_task(task)
+                return task
+
+            governance = self.execution_router.preflight(cap)
+            if not governance.allowed:
+                task.status = Status.APPROVAL
+                task.error = f"execution_governance_denied:{governance.reason}"
+                task.result = {
+                    "status": "deferred",
+                    "reason": governance.reason,
+                    "governance": governance.to_dict(),
+                }
+                await self.store.save_task(task)
+                _publish_event("execution_governance_denied", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    **governance.to_dict(),
+                })
+                return task
+            if governance.audit_required:
+                _publish_event("legacy_direct_execution", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance": governance.to_dict(),
+                })
 
             if not cap.enabled:
                 task.status = Status.SKIPPED
@@ -2340,7 +3690,53 @@ class Director:
             )
             pre_state = self._snapshot_observations() if needs_verification else {}
 
-            result = await self._invoke_capability_handler(cap.handler, task.params)
+            execution_handler = (
+                cap.action_kernel_handler
+                if governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+                else cap.handler
+            )
+            if execution_handler is None:
+                task.status = Status.APPROVAL
+                task.error = "action_kernel_handler_not_configured"
+                task.result = {"status": "deferred", "reason": task.error}
+                await self.store.save_task(task)
+                return task
+
+            result = await self._invoke_capability_handler(execution_handler, task.params)
+            self._audit_receipt_expectation(
+                task=task, governance=governance, result=result,
+            )
+
+            receipt_missing_after_success = (
+                governance.receipt_expected
+                and self.execution_router.canonical_receipt(result) is None
+                and self._handler_result_ok(result)
+            )
+            if receipt_missing_after_success:
+                # The handler crossed a possible side-effect boundary but did
+                # not return the Action Kernel's canonical receipt. Preserve an
+                # unknown outcome and prevent ordinary re-execution/reapproval.
+                task.status = Status.FLAGGED
+                task.error = "action_kernel_receipt_missing_outcome_unknown"
+                task.result = safe({
+                    "status": "outcome_unknown",
+                    "reason": "canonical_action_kernel_receipt_missing",
+                    "handler_result": result,
+                })
+                self.history.append(task)
+                await self.store.save_task(task)
+                _publish_event("action_kernel_outcome_unknown", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance_mode": governance.mode,
+                })
+                self._record_decision(
+                    f"Execution outcome unknown: {task.description}",
+                    task.error,
+                    task,
+                    "unknown",
+                )
+                return task
 
             if not self._handler_result_ok(result):
                 err = None
@@ -2472,6 +3868,7 @@ class Director:
         evidence_observed_at: Optional[datetime] = None,
         condition_fingerprint: Optional[str] = None,
         workspace_id: Optional[str] = None,
+        goal_ids: Optional[List[str]] = None,
     ) -> Task:
         cap = self.capabilities[cap_name]
         normalized_params = params or {}
@@ -2486,8 +3883,18 @@ class Director:
                 Status.COMPLETED, Status.VERIFIED, Status.INEFFECTIVE,
                 Status.FAILED, Status.CANCELLED, Status.SKIPPED, Status.BLOCKED, Status.FLAGGED,
             }
+            requested_workspace_id = str(workspace_id or "").strip() or None
+            requested_scope_type = "workspace" if requested_workspace_id else "platform"
             for existing in self.tasks.values():
-                same_intent = existing.capability == cap_name and existing.params == normalized_params
+                same_scope = (
+                    getattr(existing, "scope_type", "legacy_unclassified") == requested_scope_type
+                    and getattr(existing, "workspace_id", None) == requested_workspace_id
+                )
+                same_intent = (
+                    existing.capability == cap_name
+                    and existing.params == normalized_params
+                    and same_scope
+                )
                 if not same_intent:
                     continue
                 if existing.status in active_statuses:
@@ -2528,6 +3935,7 @@ class Director:
             success_criteria=list(success_criteria or []),
             impact_score=max(0.0, min(100.0, float(impact_score))),
             mission_priority=max(0.0, min(100.0, float(mission_priority))),
+            goal_ids=list(goal_ids or []),
             evidence_observed_at=evidence_observed_at,
             condition_fingerprint=condition_fingerprint,
             workspace_id=str(workspace_id).strip() if workspace_id else None,
@@ -2560,19 +3968,100 @@ class Director:
     def _condition_fingerprint(capability: str, params: dict, source: Optional[str] = None) -> str:
         return capability + "|" + json.dumps(params or {}, sort_keys=True, separators=(",", ":"), default=str) + "|" + str(source or "")
 
+    @staticmethod
+    def _is_platform_observation(observation: Observation) -> bool:
+        """Only explicitly platform-owned observations may feed global cognition."""
+        return bool(
+            str(getattr(observation, "scope_type", "") or "") == "platform"
+            and not getattr(observation, "workspace_id", None)
+        )
+
+    def _platform_observations(self) -> Dict[str, Observation]:
+        return {
+            name: observation
+            for name, observation in self.observations.items()
+            if self._is_platform_observation(observation)
+        }
+
+    @staticmethod
+    def _is_platform_task(task: Task) -> bool:
+        return bool(
+            str(getattr(task, "scope_type", "") or "") == "platform"
+            and not getattr(task, "workspace_id", None)
+        )
+
+    @classmethod
+    def _task_observation_scope_matches(cls, task: Task, observation: Observation) -> bool:
+        workspace_id = str(getattr(task, "workspace_id", "") or "").strip()
+        if workspace_id:
+            return bool(
+                getattr(observation, "scope_type", None) == "workspace"
+                and str(getattr(observation, "workspace_id", "") or "").strip() == workspace_id
+            )
+        return cls._is_platform_task(task) and cls._is_platform_observation(observation)
+
     def decide(self) -> List[Task]:
         decisions = []
-        health = self.health()
-        if health["score"] < 90:
+        platform_observations = self._platform_observations()
+        health = self.health(observations=platform_observations)
+        health_score = health.get("score")
+        world_model = self.cognition.build_world_model(platform_observations, health)
+        forecast = self.cognition.observe_forecast(world_model, health)
+        goal_gaps = self.cognition.detect_goal_gaps(
+            self.goals, world_model, forecast_model=self.cognition.forecaster,
+        )
+        for gap in goal_gaps:
+            capability = self.capabilities.get(gap.capability)
+            if capability is None or not capability.enabled:
+                continue
+            observed_at = None
+            if gap.observed_at:
+                try:
+                    observed_at = datetime.fromisoformat(gap.observed_at.replace("Z", "+00:00"))
+                except ValueError:
+                    observed_at = None
+            decisions.append(self._create_task(
+                capability.sector,
+                f"Close goal gap: {gap.goal_name}",
+                capability.name,
+                (
+                    f"Goal {gap.goal_id} metric {gap.metric_path}={gap.current_value} "
+                    f"misses target {gap.target_value}"
+                    + (
+                        f" (forecast {gap.forecast_value} in {gap.forecast_horizon} cycles)"
+                        if gap.forecasted else ""
+                    )
+                ),
+                gap.confidence,
+                gap.params,
+                f"goal_gap:{gap.goal_id}",
+                impact_score=min(100.0, 50.0 + gap.severity * 50.0),
+                mission_priority=gap.priority,
+                evidence_observed_at=observed_at,
+                condition_fingerprint=self._condition_fingerprint(
+                    capability.name,
+                    gap.params,
+                    f"goal_gap:{gap.goal_id}:{gap.current_value}:{'forecast' if gap.forecasted else 'current'}",
+                ),
+                goal_ids=[gap.goal_id],
+            ))
+        # An unknown aggregate score is not evidence of a problem. Treat it as
+        # missing evidence and let the trace recommend evidence collection
+        # rather than crashing or inventing a health scan.
+        if (
+            isinstance(health_score, (int, float))
+            and not isinstance(health_score, bool)
+            and health_score < 90
+        ):
             decisions.append(self._create_task(
                 Sector.HEALTH,
                 "Run complete platform health scan",
                 "run_health_scan",
-                f"Health score is {health['score']}",
+                f"Health score is {health_score}",
                 0.99,
             ))
         decision_now = datetime.now(timezone.utc)
-        for obs in self.observations.values():
+        for obs in platform_observations.values():
             stamp = getattr(obs, "timestamp", None)
             if not isinstance(stamp, datetime):
                 continue
@@ -2608,7 +4097,9 @@ class Director:
                         0.88, issue, obs.source, evidence_observed_at=obs.timestamp,
                         condition_fingerprint=self._condition_fingerprint("optimize_content_schedule", issue, obs.source),
                     ))
-        engine_signals = self._engine_decision_signals().get("accepted", [])
+        engine_signals = self._engine_decision_signals(
+            observations=platform_observations,
+        ).get("accepted", [])
         for signal in engine_signals:
             capability = self.capabilities.get(signal["capability"])
             if capability is None or not capability.enabled:
@@ -2624,7 +4115,7 @@ class Director:
                 success_criteria=signal["success_criteria"],
                 impact_score=signal["impact_score"],
                 mission_priority=signal["mission_priority"],
-                evidence_observed_at=getattr(self.observations.get(signal["observer"]), "timestamp", None),
+                evidence_observed_at=getattr(platform_observations.get(signal["observer"]), "timestamp", None),
                 condition_fingerprint=self._condition_fingerprint(capability.name, signal["params"], "engine_signal:" + str(signal["observer"])),
             )
             if capability.authority == Authority.AUTO and task.status not in (
@@ -2664,7 +4155,72 @@ class Director:
                 task.status = Status.APPROVAL
                 suffix = f" for {target}" if target else ""
                 task.reason += f" (recurring failures detected{suffix})"
-        return sorted(unique, key=self._priority, reverse=True)
+        ordered = sorted(unique, key=self._priority, reverse=True)
+        cycle = self.cognition.build_cycle(
+            tasks=ordered,
+            observations=platform_observations,
+            health=health,
+            engine_signals=engine_signals,
+            base_priority_fn=self._priority,
+            target_resolver=self._extract_target,
+            goals=self.goals,
+            world_model=world_model,
+            goal_gaps=goal_gaps,
+            task_universe={
+                task_id: task for task_id, task in self.tasks.items()
+                if self._is_platform_task(task)
+            },
+            forecast=forecast,
+        )
+        self.last_cognition_cycle = cycle
+        self.last_decision_trace = cycle.trace
+        self.decision_traces.append(cycle.trace)
+        _publish_event("director_decision_trace", cycle.trace.to_summary())
+        _publish_event("director_cognition_cycle", {
+            "mode": cycle.mode,
+            "authoritative": cycle.authoritative,
+            "authority": cycle.authority.to_dict() if cycle.authority else {},
+            "world_model": cycle.world_model.to_dict(),
+            "calibration": cycle.calibration.to_dict(),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "admitted_task_count": len(cycle.admitted_task_ids),
+            "suppressed_task_count": len(cycle.suppressed_task_ids),
+            "forecast": cycle.forecast.to_dict() if cycle.forecast else {},
+            "plan": cycle.plan.to_dict() if cycle.plan else {},
+            "meta": cycle.meta.to_dict() if cycle.meta else {},
+        })
+        self._persist_cognition(cycle)
+        if cycle.authoritative:
+            suppressed = set(cycle.suppressed_task_ids)
+            for task in ordered:
+                if task.id not in suppressed:
+                    continue
+                candidate = next(
+                    (item for item in cycle.trace.candidates if item.task_id == task.id),
+                    None,
+                )
+                reason = (
+                    getattr(candidate, "admission_reason", None)
+                    or "utility_below_admission_threshold"
+                )
+                task.status = Status.SKIPPED
+                task.error = f"cognition_admission_rejected:{reason}"
+                _publish_event("task_admission_rejected", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "reason": reason,
+                    "utility_score": getattr(candidate, "utility_score", None),
+                })
+                self._record_decision(
+                    f"Skipped: {task.description}", reason, task,
+                    outcome="skipped", stage="admission",
+                )
+            admitted = set(cycle.admitted_task_ids)
+            return [
+                self.tasks[task_id] for task_id in cycle.trace.chosen_task_ids
+                if task_id in admitted and task_id in self.tasks
+            ]
+        return ordered
 
     def _priority(self, task: Task) -> float:
         impact = max(0.0, min(100.0, float(getattr(task, "impact_score", 50.0))))
@@ -2706,7 +4262,7 @@ class Director:
         fresh_count = stale_count = unknown_count = invalid_count = 0
         observed_statuses = []
 
-        for name, obs in sorted(self.observations.items()):
+        for name, obs in sorted(self._platform_observations().items()):
             stamp = getattr(obs, "timestamp", None)
             age_seconds = None
             freshness = "invalid_timestamp"
@@ -2783,15 +4339,22 @@ class Director:
             "observations": entries,
         }
 
-    def _engine_decision_signals(self, max_age_seconds: int = 300) -> dict:
+    def _engine_decision_signals(
+        self, max_age_seconds: int = 300,
+        observations: Optional[Mapping[str, Observation]] = None,
+    ) -> dict:
         now_utc = datetime.now(timezone.utc)
+        observation_set = (
+            dict(observations) if observations is not None
+            else self._platform_observations()
+        )
         max_age = max(1, int(max_age_seconds))
         accepted, rejected = [], []
         candidate_signals = defaultdict(lambda: {"observers": set(), "sectors": set(), "descriptions": set(), "observations": 0})
         coverage = []
         fresh_statuses_by_sector: Dict[str, set] = defaultdict(set)
         fresh_observations = {}
-        for candidate_name, candidate in self.observations.items():
+        for candidate_name, candidate in observation_set.items():
             candidate_stamp = getattr(candidate, "timestamp", None)
             if not isinstance(candidate_stamp, datetime):
                 continue
@@ -2806,7 +4369,7 @@ class Director:
         conflicted_sectors = {sector for sector, statuses in fresh_statuses_by_sector.items() if len(statuses) > 1}
         healthy_statuses = {"healthy", "nominal", "ok", "ready"}
 
-        for observer_name, obs in sorted(self.observations.items()):
+        for observer_name, obs in sorted(observation_set.items()):
             metrics_for_coverage = getattr(obs, "metrics", {}) or {}
             raw_for_coverage = metrics_for_coverage.get("director_signals") if isinstance(metrics_for_coverage, dict) else None
             declared_contract = metrics_for_coverage.get("director_signal_contract") if isinstance(metrics_for_coverage, dict) else None
@@ -3066,6 +4629,11 @@ class Director:
             "unknowns": unknowns,
             "conflicts": conflicts,
             "observer_discovery": self._observer_discovery_evidence(),
+            "decision_trace": (
+                self.last_decision_trace.to_summary()
+                if self.last_decision_trace is not None else None
+            ),
+            "cognition": self.cognition.summary(),
         }
 
     def _observer_discovery_evidence(self) -> dict:
@@ -3285,8 +4853,14 @@ class Director:
             ],
         }
 
-    def health(self) -> dict:
-        """Aggregate only fresh, explicit health evidence; unknown is not a score."""
+    def health(
+        self, *, observations: Optional[Mapping[str, Observation]] = None,
+    ) -> dict:
+        """Aggregate fresh platform health evidence; unknown is not a score."""
+        observation_set = (
+            dict(observations) if observations is not None
+            else self._platform_observations()
+        )
         weights = {
             Health.NOMINAL: 100, Health.DEGRADED: 70, Health.CRITICAL: 25,
             Health.OFFLINE: 0,
@@ -3294,7 +4868,7 @@ class Director:
         max_age_seconds = 300
         current = now()
         groups: Dict[str, List[Observation]] = {}
-        for obs in self.observations.values():
+        for obs in observation_set.values():
             groups.setdefault(obs.sector.value, []).append(obs)
         sectors = {}
         scores = []
@@ -3340,9 +4914,9 @@ class Director:
         overall = sum(scores) / len(scores) if scores else None
         status_counts = Counter(
             str(getattr(item.status, "value", item.status)).lower()
-            for item in self.observations.values()
+            for item in observation_set.values()
         )
-        issue_count = sum(len(item.issues) for item in self.observations.values())
+        issue_count = sum(len(item.issues) for item in observation_set.values())
         non_nominal_count = sum(
             count for status, count in status_counts.items()
             if status not in {"nominal", "healthy", "ok", "ready"}
@@ -3362,7 +4936,7 @@ class Director:
             "freshness_window_seconds": max_age_seconds,
             "known_observer_count": known_count,
             "observer_count": len(self.observers),
-            "observed_record_count": len(self.observations),
+            "observed_record_count": len(observation_set),
             "stale_observer_count": stale_count,
             "unknown_observer_count": unknown_evidence_count,
             "sectors": sectors,
@@ -3380,6 +4954,27 @@ class Director:
         if score > 0:
             return Health.CRITICAL
         return Health.OFFLINE
+
+    def evaluate_decisions(
+        self,
+        *,
+        limit: int = 200,
+        outcomes: Any = None,
+        thresholds: Optional[EvaluationThresholds] = None,
+    ) -> dict:
+        """Score persisted decision traces without executing or mutating tasks."""
+        traces = [
+            trace for trace in list(self.decision_traces)
+            if isinstance(trace, DecisionTrace)
+        ]
+        traces.sort(key=lambda trace: trace.created_at)
+        if limit is not None:
+            traces = traces[-max(1, int(limit)):]
+        evaluator = DecisionEvaluator(thresholds or EvaluationThresholds())
+        return evaluator.evaluate_traces(
+            traces,
+            self.cognition.memory.records if outcomes is None else outcomes,
+        ).to_dict()
 
     def status(self) -> dict:
         health = self.health()
@@ -3454,11 +5049,17 @@ class Director:
                 "learning_signals": len(self.learning_loop.signals),
                 "adaptive_thresholds": dict(self.adaptive_thresholds.thresholds),
                 "learning_report": self.learning_loop.get_learning_report(),
+                "decision_trace_count": len(self.decision_traces),
+                "decision_trace": (
+                    self.last_decision_trace.to_summary()
+                    if self.last_decision_trace is not None else None
+                ),
+                "control_plane": self.cognition.summary(),
             },
         }
 
     def generate_strategic_outlook(self, horizon_days: int = 7) -> Optional[StrategicOutlook]:
-        task_history = list(self.history)
+        task_history = [task for task in self.history if self._is_platform_task(task)]
         if len(task_history) < 10:
             return None
         daily_tasks = defaultdict(int)
@@ -3489,7 +5090,7 @@ class Director:
                 risks.append(f"Recurring failure in {cap}: {count} failures")
         opportunities = []
         sectors_with_issues = Counter(
-            obs.sector.value for obs in self.observations.values() if obs.issues
+            obs.sector.value for obs in self._platform_observations().values() if obs.issues
         )
         for sector, count in sectors_with_issues.most_common(2):
             opportunities.append(f"Address {count} issues in {sector}")
@@ -3631,7 +5232,7 @@ class Director:
     def correlate_observations(self) -> List[Dict[str, Any]]:
         correlations = []
         time_windows = defaultdict(list)
-        for name, obs in self.observations.items():
+        for name, obs in self._platform_observations().items():
             bucket = obs.timestamp.replace(second=0, microsecond=0)
             bucket = bucket - timedelta(minutes=bucket.minute % 5)
             time_windows[bucket].append((name, obs))
@@ -3662,7 +5263,10 @@ class Director:
                 "priority": "medium",
                 "suggested_capabilities": ["optimize_infrastructure"],
             })
-        used_capabilities = set(t.capability for t in self.history if t.status == Status.COMPLETED)
+        used_capabilities = set(
+            t.capability for t in self.history
+            if self._is_platform_task(t) and t.status == Status.COMPLETED
+        )
         unused = (
             set(self.capabilities.keys())
             - used_capabilities
@@ -3680,7 +5284,10 @@ class Director:
 
     def briefing(self, kind: Briefing = Briefing.CHECKPOINT) -> dict:
         health = self.health()
-        pending = [safe(asdict(t)) for t in self.tasks.values() if t.status == Status.APPROVAL]
+        pending = [
+            safe(asdict(t)) for t in self.tasks.values()
+            if self._is_platform_task(t) and t.status == Status.APPROVAL
+        ]
         pending_props = [safe(asdict(p)) for p in self.proposals.values() if p.status == ProposalStatus.PENDING]
         failures = [t for t in self.history if t.status == Status.FAILED]
         brief = {
@@ -3764,6 +5371,8 @@ class Director:
         evidence_sources = []
         direct_sources = set(getattr(task, "sources", []) or [])
         for observer_name, observation in self.observations.items():
+            if not self._task_observation_scope_matches(task, observation):
+                continue
             source = str(getattr(observation, "source", observer_name) or observer_name)
             direct_match = (
                 observer_name in direct_sources
@@ -3854,8 +5463,27 @@ class Director:
                 "fresh_evidence_source_count": fresh_evidence_count,
                 "fresh_known_evidence_source_count": fresh_evidence_count,
             },
+            record_scope=(
+                "workspace" if getattr(task, "workspace_id", None)
+                else str(getattr(task, "scope_type", "legacy_unclassified") or "legacy_unclassified")
+            ),
+            workspace_id=(str(task.workspace_id).strip() if getattr(task, "workspace_id", None) else None),
         )
         self.decisions.append(d)
+        if outcome in {"verified", "ineffective", "completed", "failed", "unknown", "skipped"}:
+            try:
+                memory_record = self.cognition.record_task_outcome(
+                    task,
+                    outcome=str(outcome),
+                    evidence_state=evidence_state,
+                    target=self._extract_target(task),
+                )
+                self._persist_memory_record(memory_record)
+            except Exception as exc:
+                log.warning(
+                    "Director cognition outcome record failed: %s",
+                    sanitize_error_message(exc),
+                )
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -3866,7 +5494,15 @@ class Director:
     async def _learn(self, task: Task, signal: Optional[LearningSignal] = None) -> bool:
         # Learning is deliberately narrower than execution telemetry. Only
         # VERIFIED signals emitted by the outcome-verification path are eligible.
-        if signal is None or task.status != Status.VERIFIED:
+        task_scope = "workspace" if getattr(task, "workspace_id", None) else str(
+            getattr(task, "scope_type", "platform") or "legacy_unclassified"
+        )
+        if (
+            signal is None
+            or task.status != Status.VERIFIED
+            or task_scope != "platform"
+            or getattr(task, "workspace_id", None)
+        ):
             return False
         if task.id in self._learning_recorded_task_ids:
             return False
@@ -3877,6 +5513,7 @@ class Director:
         entry["id"] = f"learn_{task_digest}"
         entry["task_id"] = task.id
         entry["verification_status"] = "verified"
+        entry["record_scope"] = "platform"
         try:
             persisted = await self.store.save_learning(entry)
         except Exception:
@@ -3892,7 +5529,12 @@ class Director:
 
     async def _record_verified_learning(self, task: Task, duration_ms: float = 0.0) -> bool:
         """Record learning only after a task has authoritative VERIFIED status."""
-        if task.status != Status.VERIFIED or task.id in self._learning_recorded_task_ids:
+        if (
+            task.status != Status.VERIFIED
+            or task.id in self._learning_recorded_task_ids
+            or getattr(task, "workspace_id", None)
+            or str(getattr(task, "scope_type", "platform") or "legacy_unclassified") != "platform"
+        ):
             return False
         target = self._extract_target(task)
         signal = self.learning_loop.prepare_outcome(task, duration_ms, target=target)
@@ -4033,6 +5675,28 @@ class Director:
             approval_required = self.policy.requires_approval(cap)
             verification_bound = callable(getattr(cap, "outcome_predicate", None))
             verification_window = int(getattr(cap, "verification_window_seconds", 0) or 0)
+            raw_governance_mode = getattr(
+                cap, "governance_mode", ExecutionGovernanceMode.UNCLASSIFIED
+            )
+            governance_mode = (
+                raw_governance_mode.value
+                if isinstance(raw_governance_mode, ExecutionGovernanceMode)
+                else str(raw_governance_mode)
+            )
+            governance_ready = (
+                governance_mode not in {
+                    ExecutionGovernanceMode.BLOCKED.value,
+                    ExecutionGovernanceMode.UNCLASSIFIED.value,
+                }
+                and (
+                    governance_mode != ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value
+                    or governed_bound
+                )
+                and (
+                    governance_mode != ExecutionGovernanceMode.ACTION_KERNEL.value
+                    or callable(getattr(cap, "action_kernel_handler", None))
+                )
+            )
             issues = []
             if not cap.enabled:
                 issues.append("disabled")
@@ -4042,30 +5706,51 @@ class Director:
                 issues.append("safety_blocked_handler")
             if cap.proposal_capable and not governed_bound:
                 issues.append("governed_handoff_missing")
+            if governance_mode == ExecutionGovernanceMode.UNCLASSIFIED.value:
+                issues.append("execution_governance_unclassified")
+            if (
+                governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+                and not callable(getattr(cap, "action_kernel_handler", None))
+            ):
+                issues.append("action_kernel_handler_missing")
+            if governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
+                issues.append("legacy_direct_execution_boundary")
             if verification_window and not verification_bound:
                 issues.append("outcome_verification_missing")
             if cap.risk == Risk.CRITICAL and effective_authority == Authority.AUTO:
                 issues.append("critical_risk_auto_authority")
 
-            if cap.proposal_capable:
+            if governance_mode == ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value:
                 execution_path = "proposal_governed_handoff"
                 execution_boundary = "canonical_action_kernel_receipt_required"
-            elif intentionally_blocked:
+            elif governance_mode == ExecutionGovernanceMode.ACTION_KERNEL.value:
+                execution_path = "canonical_action_kernel_handler"
+                execution_boundary = "canonical_action_kernel_receipt_required"
+            elif governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value:
+                execution_path = "director_task_handler_legacy"
+                execution_boundary = "explicit_migration_state_audit_required"
+            elif governance_mode == ExecutionGovernanceMode.BLOCKED.value:
                 execution_path = "safety_blocked"
                 execution_boundary = "human_review_and_explicit_safe_handler_required"
-            else:
+            elif governance_mode == ExecutionGovernanceMode.READ_ONLY.value:
                 execution_path = "director_task_handler"
-                execution_boundary = "policy_approval_and_authority_fence"
+                execution_boundary = "read_only_handler_boundary"
+            else:
+                execution_path = "blocked_unclassified"
+                execution_boundary = "explicit_execution_governance_mode_required"
 
             implementation_ready = handler_bound and not intentionally_blocked
             ready = bool(
                 cap.enabled and implementation_ready
+                and governance_ready
                 and (not cap.proposal_capable or governed_bound)
                 and (not verification_window or verification_bound)
                 and not any(issue in issues for issue in (
                     "critical_risk_auto_authority", "production_handler_missing",
                     "safety_blocked_handler", "governed_handoff_missing",
+                    "execution_governance_unclassified", "legacy_direct_execution_boundary",
                     "outcome_verification_missing", "disabled",
+                    "action_kernel_handler_missing",
                 ))
             )
             binding_status = self.capability_binding_report.get(name, "not_run")
@@ -4085,6 +5770,7 @@ class Director:
                     "director_policy_approval": bool(approval_required),
                     "proposal_approval": bool(cap.proposal_capable),
                     "authority_fence": "enforced_when_configured",
+                    "execution_governance_mode": governance_mode,
                 },
                 "risk": cap.risk.value,
                 "target_param": cap.target_param,
@@ -4106,11 +5792,25 @@ class Director:
                 "handler_name": handler_name or None,
                 "binding_status": binding_status,
                 "binding_reported_at": self.capability_binding_at,
-                "runtime_binding_confirmed": binding_status in {"bound", "bound_governed_handoff"},
+                "runtime_binding_confirmed": binding_status in {
+                    "bound", "bound_governed_handoff", "bound_action_kernel",
+                },
+                "action_kernel_handler_bound": callable(
+                    getattr(cap, "action_kernel_handler", None)
+                ),
                 "runtime_dependencies_verified": False,
                 "readiness_scope": "static_wiring_and_contracts_only",
                 "implementation_ready": implementation_ready,
                 "governed_handoff_bound": governed_bound,
+                "governance_mode": governance_mode,
+                "governance_ready": bool(governance_ready),
+                "legacy_direct_audit_required": (
+                    governance_mode == ExecutionGovernanceMode.LEGACY_DIRECT.value
+                ),
+                "canonical_receipt_expected": governance_mode in {
+                    ExecutionGovernanceMode.ACTION_KERNEL.value,
+                    ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL.value,
+                },
                 "execution_path": execution_path,
                 "execution_boundary": execution_boundary,
                 "has_verification": verification_bound,
@@ -4241,7 +5941,37 @@ class Director:
                 name, sector, name.replace("_", " ").title(),
                 self._blocked, Authority.SUGGEST, Risk.CRITICAL,
                 target_param=None,
+                governance_mode=ExecutionGovernanceMode.BLOCKED,
             )
+
+        governance_modes = {
+            "optimize_content_schedule": ExecutionGovernanceMode.ACTION_KERNEL,
+            "queue_brand_revival": ExecutionGovernanceMode.ACTION_KERNEL,
+            "update_brand_posting_schedule": ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL,
+            "scale_worker_pool": ExecutionGovernanceMode.PROPOSAL_ACTION_KERNEL,
+            # Explicit migration state: the handler performs recovery directly
+            # and does not yet return a canonical Action Kernel receipt.
+            "restart_failed_service": ExecutionGovernanceMode.LEGACY_DIRECT,
+            "quarantine_security_issue": ExecutionGovernanceMode.LEGACY_DIRECT,
+            "prepare_security_remediation": ExecutionGovernanceMode.READ_ONLY,
+            "optimize_infrastructure": ExecutionGovernanceMode.READ_ONLY,
+            "generate_client_report": ExecutionGovernanceMode.READ_ONLY,
+            "prepare_client_message": ExecutionGovernanceMode.READ_ONLY,
+            "analyze_growth_opportunity": ExecutionGovernanceMode.READ_ONLY,
+            "run_health_scan": ExecutionGovernanceMode.READ_ONLY,
+            "run_guardian_scan": ExecutionGovernanceMode.READ_ONLY,
+            "run_learning_cycle": ExecutionGovernanceMode.READ_ONLY,
+            "self_diagnostic": ExecutionGovernanceMode.READ_ONLY,
+            "web_search": ExecutionGovernanceMode.READ_ONLY,
+            "web_fetch": ExecutionGovernanceMode.READ_ONLY,
+            "ask_with_tools": ExecutionGovernanceMode.READ_ONLY,
+            "calculate_brand_health": ExecutionGovernanceMode.READ_ONLY,
+            "review_content_quality": ExecutionGovernanceMode.READ_ONLY,
+        }
+        for name, mode in governance_modes.items():
+            capability = self.capabilities.get(name)
+            if capability is not None:
+                capability.governance_mode = mode
 
     def _placeholder(self, name: str) -> Callable:
         def _unbound(p: dict) -> dict:

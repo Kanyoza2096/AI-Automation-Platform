@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
+import uuid
 
 from ..utils import safe
 
@@ -86,6 +87,70 @@ class MissionRuntimeStore:
         if isinstance(payload, list) and payload:
             payload = payload[0]
         return payload if isinstance(payload, dict) else None
+
+    async def reserve_engine_capacity(
+        self,
+        *,
+        engine_id: str,
+        scope_type: str,
+        workspace_id: str | None,
+        mission_id: str,
+        task_id: str,
+        attempt_id: str,
+        max_concurrency: int,
+        lease_seconds: int,
+    ) -> dict[str, Any]:
+        """Reserve one shared engine slot using an idempotent lease token."""
+        if scope_type not in {"workspace", "platform"}:
+            raise ValueError("engine_capacity_scope_invalid")
+        if scope_type == "workspace" and not str(workspace_id or "").strip():
+            raise ValueError("engine_capacity_workspace_required")
+        if scope_type == "platform" and workspace_id is not None:
+            raise ValueError("engine_capacity_platform_workspace_must_be_null")
+        if not all(str(value or "").strip() for value in (engine_id, mission_id, task_id, attempt_id)):
+            raise ValueError("engine_capacity_identity_required")
+        if not 1 <= int(max_concurrency) <= 64 or not 1 <= int(lease_seconds) <= 900:
+            raise ValueError("engine_capacity_limits_invalid")
+
+        # The token is stable across the pooled store's bounded transport retry:
+        # the SQL RPC can safely return the already reserved lease after a lost
+        # response without creating a second active slot.
+        lease_token = str(uuid.uuid4())
+        params = {
+            "p_engine_id": engine_id,
+            "p_scope_type": scope_type,
+            "p_workspace_id": workspace_id,
+            "p_mission_id": mission_id,
+            "p_task_id": task_id,
+            "p_attempt_id": attempt_id,
+            "p_max_concurrency": int(max_concurrency),
+            "p_lease_token": lease_token,
+            "p_lease_seconds": int(lease_seconds),
+        }
+        response = await self._execute(
+            "reserve shared Director native-engine capacity",
+            lambda: self._store.supabase.rpc("reserve_director_engine_capacity", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("engine_capacity_reservation_unacknowledged")
+        return payload
+
+    async def release_engine_capacity(
+        self, *, lease_id: str, lease_token: str
+    ) -> bool:
+        """Release exactly the lease identified by its opaque id and token."""
+        if not str(lease_id or "").strip() or not str(lease_token or "").strip():
+            raise ValueError("engine_capacity_release_identity_required")
+        params = {"p_lease_id": lease_id, "p_lease_token": lease_token}
+        response = await self._execute(
+            "release shared Director native-engine capacity",
+            lambda: self._store.supabase.rpc("release_director_engine_capacity", params).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("engine_capacity_release_unacknowledged")
+        return bool(payload.get("released"))
 
     async def admit_workspace_mission(
         self,
@@ -297,6 +362,45 @@ class MissionRuntimeStore:
             raise MissionRuntimeStoreError("worker_wave_reconciliation_unacknowledged")
         return payload
 
+    async def reconcile_worker_wave_audited(
+        self, *, workspace_id: str, mission_id: str, wave_id: str,
+        expected_version: int, idempotency_key: str, request_fingerprint: str,
+        actor_id: str, correlation_id: str, reason: str,
+    ) -> dict[str, Any]:
+        """Atomically journal an operator reconciliation request with wave recovery."""
+        if not all(str(value or "").strip() for value in (
+            workspace_id, mission_id, wave_id, idempotency_key, actor_id,
+            correlation_id, reason,
+        )):
+            raise ValueError("worker_wave_audited_reconciliation_identity_required")
+        if isinstance(expected_version, bool) or not isinstance(expected_version, int) or expected_version < 0:
+            raise ValueError("worker_wave_audited_reconciliation_version_invalid")
+        if len(idempotency_key) > 160 or len(actor_id) > 128 or len(correlation_id) > 128 or len(reason) > 1000:
+            raise ValueError("worker_wave_audited_reconciliation_field_too_long")
+        if len(request_fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in request_fingerprint):
+            raise ValueError("worker_wave_audited_reconciliation_fingerprint_invalid")
+        params = {
+            "p_workspace_id": workspace_id,
+            "p_mission_id": mission_id,
+            "p_wave_id": wave_id,
+            "p_expected_version": expected_version,
+            "p_idempotency_key": idempotency_key,
+            "p_request_fingerprint": request_fingerprint,
+            "p_actor_id": actor_id,
+            "p_correlation_id": correlation_id,
+            "p_reason": reason[:1000],
+        }
+        response = await self._execute(
+            "audit and reconcile expired Director worker wave",
+            lambda: self._store.supabase.rpc(
+                "reconcile_director_worker_wave_audited", params
+            ).execute(),
+        )
+        payload = self._payload(response)
+        if payload is None:
+            raise MissionRuntimeStoreError("worker_wave_audited_reconciliation_unacknowledged")
+        return payload
+
     async def assess_stale_worker_waves(
         self, *, workspace_id: str, mission_id: str | None = None, limit: int = 20,
     ) -> list[dict[str, Any]]:
@@ -353,6 +457,28 @@ class MissionRuntimeStore:
             wave["automatic_retry_permitted"] = False
             assessments.append(wave)
         return assessments
+
+    async def find_worker_wave_by_idempotency_key(
+        self, *, workspace_id: str, mission_id: str, idempotency_key: str,
+    ) -> dict[str, Any] | None:
+        """Read an existing wave receipt before running new-wave preflight checks."""
+        if not all(str(value or "").strip() for value in (
+            workspace_id, mission_id, idempotency_key,
+        )):
+            raise ValueError("worker_wave_replay_lookup_identity_required")
+        query = (
+            self._store.supabase.table("director_worker_waves")
+            .select("wave_id,mission_id,workspace_id,status,request_fingerprint")
+            .eq("workspace_id", workspace_id)
+            .eq("mission_id", mission_id)
+            .eq("idempotency_key", idempotency_key)
+            .limit(1)
+        )
+        response = await self._execute(
+            "read Director worker wave by idempotency key", lambda: query.execute()
+        )
+        rows = getattr(response, "data", None) or []
+        return dict(rows[0]) if rows else None
 
     async def list_worker_waves(
         self, *, workspace_id: str, mission_id: str, limit: int = 25,
@@ -558,6 +684,42 @@ class MissionRuntimeStore:
             return None
         row["payload"] = payload
         return row
+
+    async def find_event_by_message_id(
+        self,
+        *,
+        mission_id: str,
+        scope_type: str,
+        workspace_id: str | None,
+        event_type: str,
+        message_id: str,
+    ) -> dict[str, Any] | None:
+        """Find the latest durable event for a message identity within one mission."""
+        if not all(str(value or "").strip() for value in (mission_id, event_type, message_id)):
+            raise ValueError("mission_message_event_lookup_identity_required")
+        query = self._store.supabase.table("director_mission_events").select("*")
+        query = (
+            query.eq("mission_id", mission_id)
+            .eq("scope_type", scope_type)
+            .eq("event_type", event_type)
+            .eq("message_id", message_id)
+        )
+        if scope_type == "workspace":
+            if not workspace_id:
+                raise ValueError("workspace_id_required_for_mission_event_lookup")
+            query = query.eq("workspace_id", workspace_id)
+        elif scope_type == "platform":
+            if workspace_id is not None:
+                raise ValueError("platform_mission_event_lookup_cannot_include_workspace_id")
+            query = query.is_("workspace_id", "null")
+        else:
+            raise ValueError("invalid_mission_scope_type")
+        response = await self._execute(
+            "find Director mission event by message identity",
+            lambda: query.order("sequence_number", desc=True).limit(1).execute(),
+        )
+        rows = getattr(response, "data", None) or []
+        return dict(rows[0]) if rows else None
 
     async def find_event(
         self,

@@ -1,5 +1,6 @@
 import asyncio
 import copy
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import pytest
 
@@ -10,6 +11,7 @@ from services.director.orchestration import (
     AdapterRegistry,
     EngineContribution,
     MissionOrchestrationRuntime,
+    MissionRuntimeConflict,
     MissionRuntimeStore,
     MissionRuntimeStoreError,
     MissionRuntimeNotFound,
@@ -55,6 +57,7 @@ class MemoryMissionStore:
         }
         self.events = []
         self.idempotency = {}
+        self.extra_tasks: dict[str, dict] = {}
         self.fail_atomic_approval = False
         # Model the database row-lock boundary for concurrent approval tests.
         self._approval_lock = asyncio.Lock()
@@ -69,13 +72,12 @@ class MemoryMissionStore:
         return copy.deepcopy(self.row)
 
     async def get_workspace_task(self, *, task_id, workspace_id, mission_id):
-        if (
-            task_id != self.task_id
-            or workspace_id != self.workspace_id
-            or mission_id != self.mission_id
-        ):
+        if workspace_id != self.workspace_id or mission_id != self.mission_id:
             return None
-        return copy.deepcopy(self.task)
+        if task_id == self.task_id:
+            return copy.deepcopy(self.task)
+        extra = self.extra_tasks.get(task_id)
+        return copy.deepcopy(extra) if extra else None
 
     async def find_event(self, *, mission_id, scope_type, workspace_id, idempotency_key, event_type, task_id):
         if mission_id != self.mission_id or scope_type != "workspace" or workspace_id != self.workspace_id:
@@ -182,6 +184,10 @@ class MemoryMissionStore:
             if existing["fingerprint"] != event.request_fingerprint:
                 return {"error": "director_mission_event_idempotency_conflict"}
             return {"replayed": True, "version": self.row["version"]}
+        if event.message_id and any(
+            item.get("message_id") == event.message_id for item in self.events
+        ):
+            return {"error": "director_mission_event_message_id_conflict"}
         if event.expected_version != self.row["version"]:
             return {"error": "director_mission_version_conflict"}
         # Mirror the production RPC transaction: validate and update the
@@ -211,6 +217,10 @@ class MemoryMissionStore:
             "state_snapshot": copy.deepcopy(dict(event.state_snapshot)),
         })
         self.events.append({
+            "event_id": f"event-{version}",
+            "mission_id": self.mission_id,
+            "scope_type": "workspace",
+            "workspace_id": self.workspace_id,
             "sequence_number": version,
             "event_type": event.event_type,
             "idempotency_key": event.idempotency_key,
@@ -249,6 +259,19 @@ class MemoryMissionStore:
                 return copy.deepcopy(event)
         return None
 
+    async def find_event_by_message_id(
+        self, *, mission_id, scope_type, workspace_id, event_type, message_id
+    ):
+        if mission_id != self.mission_id or workspace_id != self.workspace_id:
+            return None
+        for event in reversed(self.events):
+            if (
+                event.get("event_type") == event_type
+                and event.get("message_id") == message_id
+            ):
+                return copy.deepcopy(event)
+        return None
+
     async def list_events(self, *, mission_id, scope_type, workspace_id=None, limit=100):
         if mission_id != self.mission_id or workspace_id != self.workspace_id:
             return []
@@ -281,6 +304,358 @@ class FakeNativeAdapter:
             confidence=0.84,
             source_metadata={"providers": ["test-provider"], "usage_tokens": 125},
             correlation_id=context.correlation_id,
+        )
+
+
+async def _prepare_pending_engine_question(store, reviewer, *, default_timeout_seconds=5.0):
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter("content_intelligence", "Research completed with evidence.")
+    registry.register(researcher)
+    registry.register(reviewer)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+        default_timeout_seconds=default_timeout_seconds,
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="assign-replay-test",
+        correlation_id="corr-replay-test",
+    )
+    approved_at = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id="corr-replay-test",
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "workspace growth"},
+        operator_id="operator-1",
+        idempotency_prefix="execute-replay-test",
+        correlation_id="corr-replay-test",
+    )
+    await runtime.ask_engine(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        actor_engine_id="content_intelligence",
+        recipient_engine_id="meta_engine",
+        question="Independently challenge the source quality.",
+        message_id="question-1",
+        idempotency_key="question-event-1",
+        correlation_id="corr-replay-test",
+        round_number=1,
+        context="Compare the cited evidence with the finding.",
+        recipient_capability="review.analyze",
+    )
+    return runtime, researcher
+
+
+@pytest.mark.asyncio
+async def test_engine_question_and_answer_replays_do_not_invoke_adapters_again():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "Independent review supports the finding.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    replayed_question = await runtime.ask_engine(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        actor_engine_id="content_intelligence",
+        recipient_engine_id="meta_engine",
+        question="Independently challenge the source quality.",
+        message_id="question-1",
+        idempotency_key="question-event-1",
+        correlation_id="corr-replay-test",
+        round_number=1,
+        context="Compare the cited evidence with the finding.",
+        recipient_capability="review.analyze",
+    )
+    assert replayed_question.version == store.row["version"]
+    assert sum(event["event_type"] == "engine.question.asked" for event in store.events) == 1
+
+    with pytest.raises(MissionRuntimeConflict, match="engine_question_message_id_already_used"):
+        await runtime.ask_engine(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            actor_engine_id="content_intelligence",
+            recipient_engine_id="meta_engine",
+            question="A different question under the same message identity.",
+            message_id="question-1",
+            idempotency_key="question-event-1",
+            correlation_id="corr-replay-test",
+            round_number=1,
+            context="Compare the cited evidence with the finding.",
+            recipient_capability="review.analyze",
+        )
+
+    answer = await runtime.answer_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        answer_message_id="answer-1",
+        correlation_id="corr-replay-test",
+        idempotency_prefix="answer-event-1",
+    )
+    assert answer.summary == "Independent review supports the finding."
+    assert len(reviewer.calls) == 1
+    assert sum(event["event_type"] == "engine.answer.dispatching" for event in store.events) == 1
+    assert sum(event["event_type"] == "engine.answer.received" for event in store.events) == 1
+
+    replayed_answer = await runtime.answer_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        answer_message_id="answer-1",
+        correlation_id="corr-replay-test",
+        idempotency_prefix="answer-event-1",
+    )
+    assert replayed_answer.summary == answer.summary
+    assert replayed_answer.source_metadata["replayed"] is True
+    assert len(reviewer.calls) == 1
+    assert sum(event["event_type"] == "engine.answer.received" for event in store.events) == 1
+
+    with pytest.raises(MissionTaskNotReady, match="engine_question_not_pending"):
+        await runtime.answer_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            answer_message_id="answer-2",
+            correlation_id="corr-replay-test",
+            idempotency_prefix="answer-event-2",
+        )
+    assert len(reviewer.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_engine_answer_timeout_persists_dispatch_marker_and_holds_retry():
+    import asyncio
+
+    class SlowAdapter(FakeNativeAdapter):
+        async def invoke(self, context):
+            self.calls.append(context)
+            await asyncio.sleep(1)
+            raise AssertionError("timeout should cancel the adapter invocation")
+
+    store = MemoryMissionStore()
+    reviewer = SlowAdapter(
+        "meta_engine", "This answer must not be replayed.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(
+        store, reviewer, default_timeout_seconds=0.01
+    )
+
+    with pytest.raises(asyncio.TimeoutError):
+        await runtime.answer_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            answer_message_id="answer-timeout",
+            correlation_id="corr-replay-test",
+            idempotency_prefix="answer-timeout",
+        )
+
+    assert len(reviewer.calls) == 1
+    assert sum(event["event_type"] == "engine.answer.dispatching" for event in store.events) == 1
+    assert not any(event["event_type"] == "engine.answer.received" for event in store.events)
+
+    with pytest.raises(MissionTaskNotReady, match="engine_answer_outcome_unknown"):
+        await runtime.answer_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            answer_message_id="answer-timeout",
+            correlation_id="corr-replay-test",
+            idempotency_prefix="answer-timeout",
+        )
+    assert len(reviewer.calls) == 1
+    assert "question-1" in store.row["state_snapshot"]["pending_questions"]
+
+    reconciled = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="answered",
+        operator_id="operator-1",
+        reason="Operator resolved the timed-out answer from external evidence.",
+        answer="The timeout was resolved externally without re-dispatching.",
+        idempotency_key="reconcile-timeout-answer",
+        correlation_id="corr-replay-test",
+    )
+    assert "question-1" not in reconciled.state_snapshot["pending_questions"]
+    assert len(reviewer.calls) == 1
+
+    with pytest.raises(MissionTaskNotReady, match="engine_answer_outcome_unknown"):
+        await runtime.answer_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            answer_message_id="answer-timeout",
+            correlation_id="corr-replay-test",
+            idempotency_prefix="answer-timeout",
+        )
+    assert len(reviewer.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_engine_question_reconciliation_records_operator_answer_without_dispatch():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "This adapter must not be called.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    updated = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="answered",
+        operator_id="operator-1",
+        reason="External verification completed and evidence checked by the operator.",
+        answer="The source quality was verified externally.",
+        idempotency_key="reconcile-question-1",
+        correlation_id="corr-reconcile-test",
+    )
+
+    assert "question-1" not in updated.state_snapshot["pending_questions"]
+    assert len(reviewer.calls) == 0
+    event = next(event for event in store.events if event["event_type"] == "engine.question.reconciled")
+    assert event["actor_type"] == "operator"
+    assert event["actor_id"] == "operator-1"
+    assert event["payload"]["resolution"] == "answered"
+    assert event["payload"]["answer"] == "The source quality was verified externally."
+    assert updated.state_snapshot["reconciled_questions"][-1]["operator_id"] == "operator-1"
+
+    replayed = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="answered",
+        operator_id="operator-1",
+        reason="External verification completed and evidence checked by the operator.",
+        answer="The source quality was verified externally.",
+        idempotency_key="reconcile-question-1",
+        correlation_id="corr-reconcile-test",
+    )
+    assert replayed.version == store.row["version"]
+    assert sum(event["event_type"] == "engine.question.reconciled" for event in store.events) == 1
+    assert len(reviewer.calls) == 0
+
+    with pytest.raises(MissionRuntimeConflict, match="engine_question_reconciliation_conflict"):
+        await runtime.reconcile_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            resolution="abandoned",
+            operator_id="operator-1",
+            reason="A different outcome under the same question identity.",
+            idempotency_key="reconcile-question-1",
+            correlation_id="corr-reconcile-test",
+        )
+    assert len(reviewer.calls) == 0
+
+
+@pytest.mark.asyncio
+async def test_engine_question_reconciliation_can_abandon_without_answer():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "This adapter must not be called.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    updated = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="abandoned",
+        operator_id="operator-1",
+        reason="The external provider is permanently unavailable for this question.",
+        idempotency_key="abandon-question-1",
+        correlation_id="corr-reconcile-test",
+    )
+
+    assert "question-1" not in updated.state_snapshot["pending_questions"]
+    assert len(reviewer.calls) == 0
+    event = next(event for event in store.events if event["event_type"] == "engine.question.reconciled")
+    assert event["payload"]["resolution"] == "abandoned"
+    assert event["payload"]["answer"] == ""
+    assert updated.state_snapshot["reconciled_questions"][-1]["resolution"] == "abandoned"
+
+    with pytest.raises(MissionTransitionRejected, match="question_reconciliation_answer_required"):
+        await runtime.reconcile_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            resolution="answered",
+            operator_id="operator-1",
+            reason="Answered without providing an answer.",
+            idempotency_key="bad-answer-question-1",
+            correlation_id="corr-reconcile-test",
+        )
+
+
+@pytest.mark.asyncio
+async def test_engine_question_reconciliation_can_time_out_without_dispatch():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "This adapter must not be called.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    updated = await runtime.reconcile_engine_question(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        question_message_id="question-1",
+        resolution="timed_out",
+        operator_id="operator-1",
+        reason="Question exceeded its response window.",
+        timeout_at="2026-11-19T12:05:00+00:00",
+        idempotency_key="timeout-question-1",
+        correlation_id="corr-timeout-test",
+    )
+
+    assert "question-1" not in updated.state_snapshot["pending_questions"]
+    assert len(reviewer.calls) == 0
+    event = next(
+        event for event in store.events
+        if event["event_type"] == "engine.question.reconciled"
+    )
+    assert event["payload"]["resolution"] == "timed_out"
+    assert event["payload"]["timeout_at"] == "2026-11-19T12:05:00+00:00"
+    assert event["payload"]["answer"] == ""
+    reconciled = updated.state_snapshot["reconciled_questions"][-1]
+    assert reconciled["resolution"] == "timed_out"
+    assert reconciled["automatic_retry_permitted"] is False
+
+    with pytest.raises(
+        MissionTransitionRejected, match="question_reconciliation_timeout_required"
+    ):
+        await runtime.reconcile_engine_question(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            question_message_id="question-1",
+            resolution="timed_out",
+            operator_id="operator-1",
+            reason="No timeout provided.",
+            idempotency_key="timeout-question-1-missing",
+            correlation_id="corr-timeout-test",
         )
 
 
@@ -503,11 +878,36 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         workspace_id=store.workspace_id,
         task_id=store.task_id,
         verification_ref="director-verification-1",
+        actor_id="operator-runtime-test",
         idempotency_key="verify-1",
         correlation_id="corr-runtime-1",
     )
     assert store.task["status"] == "verified"
+    verification_event = next(event for event in store.events if event["event_type"] == "task.verified")
+    assert verification_event["actor_type"] == "operator"
+    assert verification_event["actor_id"] == "operator-runtime-test"
+    assert verification_event["payload"]["verification_provenance"] == "operator_attested"
+    assert verification_event["payload"]["verification_attested_by"] == "operator-runtime-test"
+    verified_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    assert verified_result["verification_provenance"] == "operator_attested"
+    assert verified_result["verification_ref"] == "director-verification-1"
+    assert verified_result["verification_attested_by"] == "operator-runtime-test"
+    assert verified_result["summary"] == result.summary
+    assert verified_result["evidence_refs"] == task_evidence
     assert [status for _, status in task_state_changes] == ["approved", "executing", "completed", "verified"]
+
+    saved_events = copy.deepcopy(store.events)
+    store.events = []
+    with pytest.raises(MissionTransitionRejected) as rejected:
+        await runtime.complete_mission(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            idempotency_key="mission-complete-degraded",
+            correlation_id="corr-runtime-1",
+        )
+    assert str(rejected.value).startswith("mission_health_not_healthy:")
+    store.events = saved_events
+
     completed = await runtime.complete_mission(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -515,6 +915,25 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         correlation_id="corr-runtime-1",
     )
     assert completed.status == "completed"
+
+    event_count = len(store.events)
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+    )
+    assert health.classification == "HEALTHY"
+    assert health.read_only is True
+    assert health.automatic_retry_permitted is False
+    assert health.execution_authority_granted is False
+    assert len(store.events) == event_count
+
+    stale_health = await runtime.assess_mission_health(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        expected_version=completed.version + 1,
+    )
+    assert stale_health.classification == "UNESTABLISHED"
+    assert "canonical_snapshot_identity_or_version_invalid" in stale_health.reason_codes
 
     event_types = [event["event_type"] for event in store.events]
     assert "task.started" in event_types
@@ -1411,6 +1830,7 @@ def test_recovery_assessment_requires_explicit_no_side_effects_evidence():
         stale_after=timedelta(minutes=5),
     )
     assert result.classification == "failed_reconsiderable"
+    assert result.failure_category is None
 
     events[1]["payload"] = {"reason": "timeout"}
     result = assess_execution_recovery(
@@ -1422,6 +1842,29 @@ def test_recovery_assessment_requires_explicit_no_side_effects_evidence():
         stale_after=timedelta(minutes=5),
     )
     assert result.classification == "outcome_unknown"
+
+
+def test_recovery_assessment_classifies_failed_task_error():
+    events = [
+        _recovery_event("task.started", "attempt-1:started"),
+        _recovery_event(
+            "task.failed", "attempt-1:failed",
+            payload={"reason": "timeout"},
+            actor_type="system", actor_id="director_recovery_reconciler",
+        ),
+    ]
+    result = assess_execution_recovery(
+        task=_recovery_task("failed"),
+        events=events,
+        assigned_engine_id="content_intelligence",
+        assigned_capability="research.analyze",
+        mission_id="mission-recovery",
+        workspace_id="workspace-recovery",
+        now=datetime(2026, 11, 19, 12, tzinfo=timezone.utc),
+        stale_after=timedelta(minutes=5),
+    )
+    assert result.classification == "outcome_unknown"
+    assert result.failure_category == "NETWORK_TIMEOUT"
 
 
 def test_recovery_assessment_fails_closed_on_scope_mismatch_or_missing_start():
@@ -1913,6 +2356,229 @@ async def test_registered_swarm_agent_invokes_native_adapter_and_persists_adviso
     ]
 
 
+@pytest.mark.asyncio
+async def test_registered_swarm_agent_replays_persisted_contribution_without_dispatch():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter(
+        "content_intelligence",
+        "Three evidence-backed findings were collected.",
+    )
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-replay",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-replay",
+        correlation_id="corr-swarm-replay",
+    )
+
+    first = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-replay",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-replay",
+        correlation_id="corr-swarm-replay",
+    )
+    assert len(researcher.calls) == 1
+
+    replayed = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-replay",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-replay",
+        correlation_id="corr-swarm-replay",
+    )
+    assert len(researcher.calls) == 1
+    assert replayed.source_metadata["replayed"] is True
+    assert replayed.summary == first.summary
+    assert replayed.evidence[0]["ref"] == "source:content_intelligence"
+    assert store.row["state_snapshot"]["agents"]["swarm-researcher-replay"]["status"] == "completed"
+
+    # Simulate a crash after the contribution committed but before the agent
+    # reached its completed state. Replay must repair the lifecycle without
+    # invoking the adapter again.
+    store.events.pop()
+    store.idempotency.pop("swarm-agent-run-replay:completed", None)
+    store.row["version"] -= 1
+    store.row["state_snapshot"]["agents"]["swarm-researcher-replay"]["status"] = "running"
+    repaired = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-replay",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-replay",
+        correlation_id="corr-swarm-replay",
+    )
+    assert repaired.source_metadata["replayed"] is True
+    assert store.row["state_snapshot"]["agents"]["swarm-researcher-replay"]["status"] == "completed"
+    assert len(researcher.calls) == 1
+
+    with pytest.raises(MissionRuntimeConflict, match="agent_execution_replay_conflict"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-replay",
+            objective="A different objective under the same attempt identity.",
+            inputs={"topic": "Malawi SME digital adoption"},
+            idempotency_prefix="swarm-agent-run-replay",
+            correlation_id="corr-swarm-replay",
+        )
+    assert len(researcher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_registered_swarm_agent_holds_dispatch_until_dependencies_complete():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter(
+        "content_intelligence",
+        "Three evidence-backed findings were collected.",
+    )
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-dependent",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-dependent",
+        correlation_id="corr-swarm-dependent",
+    )
+    store.task["payload"]["depends_on"] = ["task-prerequisite"]
+    store.extra_tasks["task-prerequisite"] = {
+        "id": "task-prerequisite",
+        "scope_type": "workspace",
+        "workspace_id": store.workspace_id,
+        "status": "executing",
+        "payload": {"id": "task-prerequisite"},
+    }
+
+    with pytest.raises(MissionTaskNotReady, match="mission_dependency_not_completed"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-dependent",
+            objective="Research the admitted mission topic.",
+            inputs={"topic": "Malawi SME digital adoption"},
+            idempotency_prefix="swarm-agent-run-dependent",
+            correlation_id="corr-swarm-dependent",
+        )
+    assert len(researcher.calls) == 0
+    assert store.row["state_snapshot"]["agents"]["swarm-researcher-dependent"]["status"] == "spawned"
+
+    store.extra_tasks["task-prerequisite"]["status"] = "completed"
+    contribution = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-dependent",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-dependent",
+        correlation_id="corr-swarm-dependent",
+    )
+    assert len(researcher.calls) == 1
+    assert contribution.status == "completed"
+
+    store.extra_tasks["task-prerequisite"]["status"] = "executing"
+    replayed = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-dependent",
+        objective="Research the admitted mission topic.",
+        inputs={"topic": "Malawi SME digital adoption"},
+        idempotency_prefix="swarm-agent-run-dependent",
+        correlation_id="corr-swarm-dependent",
+    )
+    assert replayed.source_metadata["replayed"] is True
+    assert len(researcher.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_registered_swarm_agent_fails_closed_on_missing_or_malformed_dependencies():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter("content_intelligence", "Research contribution.")
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-invalid-deps",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-invalid-deps",
+        correlation_id="corr-swarm-invalid-deps",
+    )
+
+    store.task["payload"]["depends_on"] = ["task-missing"]
+    with pytest.raises(MissionTaskNotReady, match="mission_dependency_missing_or_out_of_scope"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-invalid-deps",
+            objective="Research the admitted mission topic.",
+            inputs={},
+            idempotency_prefix="swarm-agent-run-invalid-deps",
+            correlation_id="corr-swarm-invalid-deps",
+        )
+
+    store.task["payload"]["depends_on"] = "task-not-a-list"
+    with pytest.raises(MissionTaskNotReady, match="mission_task_dependencies_invalid"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-invalid-deps",
+            objective="Research the admitted mission topic.",
+            inputs={},
+            idempotency_prefix="swarm-agent-run-invalid-deps",
+            correlation_id="corr-swarm-invalid-deps",
+        )
+
+    store.task["payload"]["depends_on"] = [f"task-dependency-{index}" for index in range(51)]
+    with pytest.raises(MissionTaskNotReady, match="mission_task_dependencies_limit_exceeded"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-invalid-deps",
+            objective="Research the admitted mission topic.",
+            inputs={},
+            idempotency_prefix="swarm-agent-run-invalid-deps",
+            correlation_id="corr-swarm-invalid-deps",
+        )
+
+    store.task["payload"]["depends_on"] = [store.task_id]
+    with pytest.raises(MissionTaskNotReady, match="mission_task_dependency_self_reference"):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-invalid-deps",
+            objective="Research the admitted mission topic.",
+            inputs={},
+            idempotency_prefix="swarm-agent-run-invalid-deps",
+            correlation_id="corr-swarm-invalid-deps",
+        )
+    assert len(researcher.calls) == 0
+
+
 class PlatformAdvisoryMissionStore:
     def __init__(self, *, agent_status="completed"):
         self.row = {
@@ -2007,3 +2673,264 @@ async def test_advisory_recovery_does_not_finalize_while_specialist_is_active():
 
     assert store.row["status"] == "running"
     assert store.events == []
+
+
+
+@pytest.mark.asyncio
+async def test_runtime_audited_worker_wave_reconciliation_binds_scope_version_and_operator():
+    store = MemoryMissionStore()
+    calls = []
+
+    async def reconcile_worker_wave_audited(**kwargs):
+        calls.append(kwargs)
+        return {
+            "wave_id": kwargs["wave_id"],
+            "status": "needs_reconciliation",
+            "recovery": "outcome_unknown",
+            "mission_version": kwargs["expected_version"] + 1,
+            "replayed": False,
+            "automatic_retry_permitted": False,
+        }
+
+    store.reconcile_worker_wave_audited = reconcile_worker_wave_audited
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+
+    result = await runtime.reconcile_worker_wave(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        wave_id="wave-uncertain",
+        operator_id="operator-1",
+        reason="A provider acknowledgement was lost; hold for evidence review.",
+        idempotency_key="request-123456",
+        correlation_id="correlation-123",
+    )
+
+    assert result["recovery"] == "outcome_unknown"
+    assert result["automatic_retry_permitted"] is False
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["workspace_id"] == store.workspace_id
+    assert call["mission_id"] == store.mission_id
+    assert call["wave_id"] == "wave-uncertain"
+    assert call["expected_version"] == 0
+    assert call["actor_id"] == "operator-1"
+    assert call["reason"].startswith("A provider acknowledgement")
+    assert call["idempotency_key"] == "worker-wave-reconciliation:request-123456"
+    assert len(call["request_fingerprint"]) == 64
+    assert call["correlation_id"] == "correlation-123"
+
+
+@pytest.mark.asyncio
+async def test_runtime_audited_worker_wave_reconciliation_fails_closed_on_foreign_scope():
+    store = MemoryMissionStore()
+    calls = []
+
+    async def reconcile_worker_wave_audited(**kwargs):
+        calls.append(kwargs)
+        return {}
+
+    store.reconcile_worker_wave_audited = reconcile_worker_wave_audited
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+
+    with pytest.raises(MissionRuntimeNotFound):
+        await runtime.reconcile_worker_wave(
+            mission_id=store.mission_id,
+            workspace_id="foreign-workspace",
+            wave_id="wave-uncertain",
+            operator_id="operator-1",
+            reason="Review",
+            idempotency_key="request-123456",
+            correlation_id="correlation-123",
+        )
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_audited_worker_wave_reconciliation_validates_operator_request():
+    store = MemoryMissionStore()
+    calls = []
+
+    async def reconcile_worker_wave_audited(**kwargs):
+        calls.append(kwargs)
+        return {}
+
+    store.reconcile_worker_wave_audited = reconcile_worker_wave_audited
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+
+    with pytest.raises(ValueError, match="worker_wave_reason_required"):
+        await runtime.reconcile_worker_wave(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            wave_id="wave-uncertain",
+            operator_id="operator-1",
+            reason=" ",
+            idempotency_key="request-123456",
+            correlation_id="correlation-123",
+        )
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_mission_completion_rejects_snapshot_change_after_health_assessment(monkeypatch):
+    store = MemoryMissionStore()
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+    assessed = SimpleNamespace(classification="HEALTHY", mission_version=4)
+    newer_snapshot = SimpleNamespace(version=5)
+    commits = []
+
+    async def assess_health(**kwargs):
+        return assessed
+
+    async def load_snapshot(**kwargs):
+        return newer_snapshot
+
+    async def commit(*args, **kwargs):
+        commits.append(kwargs)
+        return newer_snapshot
+
+    monkeypatch.setattr(runtime, "assess_mission_health", assess_health)
+    monkeypatch.setattr(runtime, "load_snapshot", load_snapshot)
+
+    monkeypatch.setattr(runtime, "_commit", commit)
+
+    with pytest.raises(MissionRuntimeConflict, match="mission_changed_during_health_assessment"):
+        await runtime.complete_mission(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            idempotency_key="mission-complete-race",
+            correlation_id="corr-completion-race",
+        )
+    assert commits == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_records_challenge_and_structured_disagreement_provenance():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "Independent review supports the finding.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    challenge_snapshot = await runtime.raise_challenge(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        actor_engine_id="content_intelligence",
+        challenge_id="challenge-runtime-1",
+        claim_id="claim-runtime-1",
+        challenge="The cited source is stale.",
+        evidence_refs=["evidence-challenge-1"],
+        idempotency_key="challenge-runtime-event-1",
+        correlation_id="corr-runtime-collaboration",
+        round_number=1,
+    )
+    challenge = challenge_snapshot.state_snapshot["collaboration_challenges"][-1]
+    assert challenge["challenge_id"] == "challenge-runtime-1"
+    assert challenge["challenger_engine"] == "content_intelligence"
+    assert challenge["evidence_refs"] == ["evidence-challenge-1"]
+    assert challenge["provenance"] == "engine_attested"
+    assert challenge["authority"] == "none"
+
+    disagreement_snapshot = await runtime.detect_disagreement(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        disagreement_id="disagreement-runtime-1",
+        summary="The engines disagree on source quality.",
+        claim_ids=["claim-runtime-1"],
+        positions={
+            "content_intelligence": {
+                "position": "The source is current.",
+                "evidence_refs": ["evidence-a"],
+            },
+            "meta_engine": {
+                "position": "The source is stale.",
+                "evidence_refs": ["evidence-b"],
+            },
+        },
+        evidence_refs=[],
+        actor_id="",
+        detected_by_engine_id="content_intelligence",
+        task_id=store.task_id,
+        idempotency_key="disagreement-runtime-event-1",
+        correlation_id="corr-runtime-collaboration",
+        round_number=1,
+    )
+    disagreement = disagreement_snapshot.state_snapshot["collaboration_disagreements"][-1]
+    assert disagreement["disagreement_id"] == "disagreement-runtime-1"
+    assert disagreement["positions"]["meta_engine"]["position"] == "The source is stale."
+    assert disagreement["provenance"] == "structured"
+    assert disagreement["attestation_provenance"] == "engine_attested"
+    assert disagreement_snapshot.state_snapshot["unresolved_disagreements"] == [
+        "disagreement-runtime-1"
+    ]
+
+    resolved = await runtime.resolve_disagreement(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        disagreement_id="disagreement-runtime-1",
+        resolution="The newer evidence wins.",
+        actor_id="operator-1",
+        actor_type="operator",
+        idempotency_key="disagreement-runtime-resolve-1",
+        correlation_id="corr-runtime-collaboration",
+    )
+    assert resolved.state_snapshot["unresolved_disagreements"] == []
+    resolution = resolved.state_snapshot["resolved_disagreements"][-1]
+    assert resolution["resolved_by"] == "operator-1"
+    assert resolution["resolution_provenance"] == "operator_or_director_attested"
+
+
+@pytest.mark.asyncio
+async def test_runtime_rejects_challenge_from_unassigned_engine():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "Independent review supports the finding.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    with pytest.raises(MissionTransitionRejected, match="challenge_engine_assignment_mismatch"):
+        await runtime.raise_challenge(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            actor_engine_id="meta_engine",
+            challenge_id="challenge-runtime-2",
+            claim_id="claim-runtime-2",
+            challenge="Wrong engine challenge.",
+            evidence_refs=["evidence-challenge-2"],
+            idempotency_key="challenge-runtime-event-2",
+            correlation_id="corr-runtime-collaboration",
+        )
+
+
+@pytest.mark.asyncio
+async def test_runtime_requires_evidence_for_structured_disagreement():
+    store = MemoryMissionStore()
+    reviewer = FakeNativeAdapter(
+        "meta_engine", "Independent review supports the finding.", capability="review.analyze"
+    )
+    runtime, _ = await _prepare_pending_engine_question(store, reviewer)
+
+    with pytest.raises(MissionTransitionRejected, match="disagreement_position_evidence_required"):
+        await runtime.detect_disagreement(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            disagreement_id="disagreement-runtime-2",
+            summary="Evidence-free disagreement.",
+            claim_ids=["claim-runtime-2"],
+            positions={
+                "content_intelligence": {
+                    "position": "A",
+                    "evidence_refs": [],
+                },
+                "meta_engine": {
+                    "position": "B",
+                    "evidence_refs": [],
+                },
+            },
+            evidence_refs=[],
+            actor_id="operator-1",
+            task_id=store.task_id,
+            idempotency_key="disagreement-runtime-event-2",
+            correlation_id="corr-runtime-collaboration",
+        )

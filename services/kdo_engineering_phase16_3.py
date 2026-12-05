@@ -333,10 +333,13 @@ class SQLiteEngineeringBuildQueue:
 
 def register_engineering_build_enqueue_contract(action_kernel: Any, queue: SQLiteEngineeringBuildQueue,
                                                 *, action_type: str = "kdo_engineering_build_enqueue") -> None:
-    """Explicitly wire the build admission contract into the canonical Action Kernel.
+    """Register the build queue behind a non-inline approval boundary.
 
-    Call during application bootstrap only after choosing the authoritative queue.
-    This does not bypass Council: the contract is high-risk and requires a Council decision.
+    Council deliberation is advisory for this high-impact worker capability. A
+    Council decision ID is not a trusted human operator approval and therefore
+    cannot authorize this inline enqueue contract. The contract stays non-inline
+    until a separately authenticated, audited operator-admission route is wired.
+    Registering the contract does not enable or start the Engineering Worker.
     """
     if action_kernel is None or not callable(getattr(action_kernel, "register", None)):
         raise Phase163Error("action_kernel_required")
@@ -354,7 +357,9 @@ def register_engineering_build_enqueue_contract(action_kernel: Any, queue: SQLit
 
     action_kernel.register(ActionContract(action_type=action_type, risk_level="high",
         required_parameters=("tenant_id", "workspace_id", "task_id", "plan_digest", "job_idempotency_key"),
-        requires_approval=True, inline_with_decision=True, handler=enqueue_handler))
+        # Deliberately not inline: Council approval alone is advisory and
+        # must never create a durable Engineering Worker job.
+        requires_approval=True, inline_with_decision=False, handler=enqueue_handler))
 
 
 async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: Any,
@@ -413,6 +418,10 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
         council_deliberate=council_deliberate, receipt_verifier=verify_and_persist_receipt,
         idempotency_key=f"kdo-build-admission:{tenant_id}:{workspace_id}:{task_id}:{digest}")
     if result.get("status") != "succeeded" or result.get("ok") is not True:
+        kernel_result = result.get("kernel_result") if isinstance(result, Mapping) else None
+        kernel_status = kernel_result.get("status") if isinstance(kernel_result, Mapping) else None
+        if kernel_status in {"approval_required", "governance_required"}:
+            raise Phase163Error("trusted_human_operator_authorization_required")
         raise GovernedEngineeringActionError("build_admission_receipt_not_verified")
     return result
 

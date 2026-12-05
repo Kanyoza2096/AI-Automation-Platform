@@ -7,9 +7,15 @@ state and persistence remain owned by Director.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import logging
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Protocol, Sequence
+
+
+logger = logging.getLogger("kdo.director.engine_capacity")
 
 
 def _utcnow() -> datetime:
@@ -175,6 +181,10 @@ class AdapterInvocationTimeout(TimeoutError):
     pass
 
 
+class AdapterCapacityUnavailable(RuntimeError):
+    """A shared engine-capacity lease could not be acquired safely."""
+
+
 class AdapterRegistry:
     """Explicit registry with bounded per-engine concurrency and timeouts.
 
@@ -185,6 +195,79 @@ class AdapterRegistry:
     def __init__(self) -> None:
         self._adapters: dict[str, NativeEngineAdapter] = {}
         self._semaphores: dict[str, asyncio.Semaphore] = {}
+        self._capacity_store: Any | None = None
+
+    def set_capacity_store(self, store: Any) -> None:
+        """Attach the durable store used for cross-process engine leases."""
+        self._capacity_store = store
+
+    async def _reserve_capacity(
+        self,
+        *,
+        engine_id: str,
+        adapter: NativeEngineAdapter,
+        scope_type: str,
+        workspace_id: str | None,
+        mission_id: str,
+        task_id: str,
+        attempt_id: str,
+    ) -> dict[str, Any] | None:
+        reserve = getattr(self._capacity_store, "reserve_engine_capacity", None)
+        if not callable(reserve):
+            return None
+        if not str(attempt_id or "").strip():
+            raise AdapterCapacityUnavailable("engine_capacity_attempt_identity_required")
+        timeout = float(adapter.timeout_seconds)
+        lease_seconds = min(900, max(30, int(timeout) + 31))
+        try:
+            lease = await reserve(
+                engine_id=engine_id,
+                scope_type=scope_type,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                attempt_id=attempt_id,
+                max_concurrency=int(adapter.max_concurrency),
+                lease_seconds=lease_seconds,
+            )
+        except Exception as exc:
+            raise AdapterCapacityUnavailable("engine_capacity_coordination_unavailable") from exc
+        if not isinstance(lease, Mapping) or not lease.get("acquired"):
+            reason = str((lease or {}).get("reason") or "engine_capacity_unavailable") if isinstance(lease, Mapping) else "engine_capacity_unavailable"
+            raise AdapterCapacityUnavailable(reason)
+        return dict(lease)
+
+    async def reserve_capacity(
+        self, engine_id: str, context: MissionTaskContext
+    ) -> dict[str, Any] | None:
+        adapter = self.get(engine_id)
+        return await self._reserve_capacity(
+            engine_id=engine_id,
+            adapter=adapter,
+            scope_type=context.scope_type,
+            workspace_id=context.workspace_id,
+            mission_id=context.mission_id,
+            task_id=context.task_id,
+            attempt_id=context.attempt_id,
+        )
+
+    async def release_capacity(self, lease: Mapping[str, Any] | None) -> None:
+        if not lease:
+            return
+        release = getattr(self._capacity_store, "release_engine_capacity", None)
+        if not callable(release):
+            return
+        try:
+            acknowledged = await release(
+                lease_id=str(lease.get("lease_id") or ""),
+                lease_token=str(lease.get("lease_token") or ""),
+            )
+            if not acknowledged:
+                logger.warning("director_engine_capacity_release_not_acknowledged")
+        except Exception:
+            # A missed release leaves the durable slot occupied until its TTL;
+            # that is conservative and cannot create excess concurrency.
+            logger.warning("director_engine_capacity_release_failed", exc_info=True)
 
     def register(self, adapter: NativeEngineAdapter) -> None:
         engine_id = str(getattr(adapter, "engine_id", "") or "").strip()
@@ -231,12 +314,27 @@ class AdapterRegistry:
         reconcile = getattr(adapter, "reconcile_attempt", None)
         if not callable(reconcile):
             return unknown
+        lease_attempt_id = "reconcile:" + hashlib.sha256(
+            f"{reference.engine_id}|{reference.attempt_id}|{uuid.uuid4().hex}".encode("utf-8")
+        ).hexdigest()[:48]
         try:
             async with self._semaphores[reference.engine_id]:
-                result = await asyncio.wait_for(
-                    reconcile(reference),
-                    timeout=float(adapter.timeout_seconds),
+                lease = await self._reserve_capacity(
+                    engine_id=reference.engine_id,
+                    adapter=adapter,
+                    scope_type=reference.scope_type,
+                    workspace_id=reference.workspace_id,
+                    mission_id=reference.mission_id,
+                    task_id=reference.task_id,
+                    attempt_id=lease_attempt_id,
                 )
+                try:
+                    result = await asyncio.wait_for(
+                        reconcile(reference),
+                        timeout=float(adapter.timeout_seconds),
+                    )
+                finally:
+                    await self.release_capacity(lease)
         except Exception:
             return unknown
         if not isinstance(result, EngineAttemptReconciliation):
@@ -263,7 +361,13 @@ class AdapterRegistry:
             for adapter in sorted(self._adapters.values(), key=lambda item: item.engine_id)
         ]
 
-    async def invoke(self, engine_id: str, context: MissionTaskContext) -> EngineContribution:
+    async def invoke(
+        self,
+        engine_id: str,
+        context: MissionTaskContext,
+        *,
+        capacity_lease: Mapping[str, Any] | None = None,
+    ) -> EngineContribution:
         adapter = self.get(engine_id)
         if context.capability not in adapter.capabilities:
             raise ValueError(f"capability_not_registered:{engine_id}:{context.capability}")
@@ -273,11 +377,19 @@ class AdapterRegistry:
             float(context.timeout_seconds) if context.timeout_seconds is not None else float(adapter.timeout_seconds),
         )
         semaphore = self._semaphores[engine_id]
-        async with semaphore:
-            try:
-                result = await asyncio.wait_for(adapter.invoke(context), timeout=timeout)
-            except asyncio.TimeoutError as exc:
-                raise AdapterInvocationTimeout(f"native_engine_timeout:{engine_id}:{context.task_id}") from exc
+        lease = capacity_lease
+        try:
+            async with semaphore:
+                if lease is None:
+                    lease = await self.reserve_capacity(engine_id, context)
+                try:
+                    result = await asyncio.wait_for(adapter.invoke(context), timeout=timeout)
+                except asyncio.TimeoutError as exc:
+                    raise AdapterInvocationTimeout(f"native_engine_timeout:{engine_id}:{context.task_id}") from exc
+        finally:
+            # Also release a pre-reserved lease if this coroutine is cancelled
+            # while waiting for the process-local semaphore.
+            await self.release_capacity(lease)
 
         if not isinstance(result, EngineContribution):
             raise TypeError("native_adapter_must_return_engine_contribution")

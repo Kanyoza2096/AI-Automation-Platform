@@ -1,0 +1,66 @@
+name: DLQ and job recovery regression tests
+
+on:
+  pull_request:
+    paths:
+      - "scheduler/brand_scheduler.py"
+      - "services/job_service.py"
+      - "repositories/knowledge_repository.py"
+      - "services/knowledge_base.py"
+      - "workflows/post_workflow.py"
+      - "services/new_nature_scripture_context.py"
+      - "services/scripture_passage_evidence.py"
+      - "tests/test_dead_letter_queue_reliability.py"
+      - "tests/test_job_service_recovery_archive_lookup.py"
+      - "tests/test_scheduler_retry_classification.py"
+      - "tests/test_knowledge_repository_workspace_scope.py"
+      - "tests/test_knowledge_repository_fail_closed.py"
+      - "tests/test_new_nature_bible_teaching_style.py"
+      - ".github/workflows/dlq-recovery-regression.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dlq-recovery-regression-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reliability-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libcairo2-dev
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install "pytest>=8,<9"
+      - name: Compile reliability paths
+        run: |
+          python -m py_compile scheduler/brand_scheduler.py
+          python -m py_compile services/job_service.py
+          python -m py_compile repositories/knowledge_repository.py
+          python -m py_compile services/knowledge_base.py
+          python -m py_compile workflows/post_workflow.py
+      - name: Run DLQ, recovery, and Scripture regression tests
+        run: >-
+          python -m pytest -q
+          tests/test_dead_letter_queue_reliability.py
+          tests/test_job_service_recovery_archive_lookup.py
+          tests/test_scheduler_retry_classification.py
+          tests/test_knowledge_repository_workspace_scope.py
+          tests/test_knowledge_repository_fail_closed.py
+          tests/test_new_nature_bible_teaching_style.py

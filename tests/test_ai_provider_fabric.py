@@ -70,14 +70,17 @@ def test_provider_registry_is_explicit():
     assert isinstance(gemini, GeminiAIAdapter)
 
 
-def test_policy_selects_provider_without_application_coupling():
-    route = select_ai_route("classification")[0]
-    assert route.provider == "openrouter"
-    assert route.model == "openrouter/free"
+def test_policy_selects_cloudflare_primary_with_ordered_fallbacks():
     for workload in ("classification", "summarization", "interpretation", "content_generation", "structured_json", "chat"):
         routes = select_ai_route(workload)
-        assert routes[0].provider == "openrouter"
-        assert all(route.provider != "gemini" for route in routes)
+        assert routes[0].provider == "cloudflare_ai"
+        assert routes[1].provider == "openrouter"
+        assert routes[1].model == "openrouter/free"
+        assert routes[2].provider == "gemini"
+        assert routes[2].model == "gemini-3.5-flash-lite"
+
+    assert select_ai_route("classification")[0].model == "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
+    assert select_ai_route("content_generation")[0].model == "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 
 def test_kdo_formulates_action_intent_from_ai_data_not_from_provider():
@@ -310,11 +313,12 @@ def test_llm_gateway_rejects_structured_output_truncated_at_token_limit(monkeypa
     assert result.finish_reason == "length"
 
 
-def test_structured_json_prefers_openrouter_free_then_cloudflare_fallback():
+def test_structured_json_prefers_cloudflare_then_openrouter_and_gemini():
     routes = select_ai_route("structured_json")
     assert [(route.provider, route.model) for route in routes] == [
-        ("openrouter", "openrouter/free"),
         ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
+        ("openrouter", "openrouter/free"),
+        ("gemini", "gemini-3.5-flash-lite"),
     ]
 
 

@@ -16,6 +16,7 @@ class RecoveryAssessment:
     started_at: str | None
     reason: str
     evidence_event_ids: tuple[str, ...] = ()
+    failure_category: str | None = None
 
 
 def _parse_timestamp(value: Any) -> datetime | None:
@@ -173,6 +174,16 @@ def assess_execution_recovery(
         )
 
     if status == "failed":
+        failure_category = None
+        if len(terminal) == 1 and isinstance(terminal[0].get("payload"), Mapping):
+            failure_payload = terminal[0]["payload"]
+            failure_text = str(
+                failure_payload.get("error") or failure_payload.get("reason") or ""
+            ).strip()
+            if failure_text:
+                from ..analysis import LearningLoop
+
+                failure_category = LearningLoop.classify_error(failure_text)
         if (
             len(terminal) == 1
             and terminal[0].get("event_type") == "task.failed"
@@ -187,11 +198,13 @@ def assess_execution_recovery(
                 attempt_key, started_at.isoformat(),
                 "authoritative_failure_confirms_no_side_effects_fresh_approval_required",
                 (str(start.get("event_id") or ""), str(terminal[0].get("event_id") or "")),
+                failure_category=failure_category,
             )
         return RecoveryAssessment(
             "outcome_unknown", mission_id, workspace_id, task_id, attempt_key,
             started_at.isoformat(), "failure_does_not_prove_absence_of_side_effects",
             (str(start.get("event_id") or ""),) + tuple(str(item.get("event_id") or "") for item in terminal),
+            failure_category=failure_category,
         )
 
     if status != "executing":

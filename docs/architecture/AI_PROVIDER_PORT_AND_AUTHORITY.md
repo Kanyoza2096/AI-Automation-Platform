@@ -40,7 +40,7 @@ A successful `AIReceipt` must contain non-empty `raw_output`, provider/model pro
 
 ## Provider symmetry
 
-Cloudflare AI is a peer provider behind the AI Provider Port. KDO policy selects a provider/model for a task; application code does not depend on a vendor-specific model API.
+Cloudflare Workers AI is the primary provider behind the AI Provider Port. OpenRouter free-model routing is the first fallback and Gemini is the final configured fallback. KDO policy selects an ordered provider/model chain for each task; application code does not depend on a vendor-specific model API.
 
 The first implementation uses the Cloudflare OpenAI-compatible Workers AI endpoint. Cloudflare documents this endpoint at `/accounts/{account_id}/ai/v1/chat/completions`; API-token authentication is used. The model is supplied by policy and can be changed without changing the KDO core.
 
@@ -95,4 +95,4 @@ Content Engine / Content Intelligence / AI Chat
 
 The gateway preserves the authoritative `AIReceipt` on the runtime intelligence result. Structured generation additionally parses and validates the provider output before application use.
 
-Cloudflare is a default provider selection, not a Core dependency. Removing or changing its credentials changes provider availability/routing; it does not change Content Engine, AI Chat, Content Intelligence, Governance, or the Action Kernel contracts.
+Cloudflare is the primary policy route, not a Core dependency. If Cloudflare credentials are missing or its call fails, the gateway attempts OpenRouter and then Gemini when those providers are configured. Removing or changing Cloudflare credentials changes provider availability/routing; it does not change Content Engine, AI Chat, Content Intelligence, Governance, or the Action Kernel contracts.

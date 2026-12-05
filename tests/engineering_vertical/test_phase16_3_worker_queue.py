@@ -119,14 +119,14 @@ def test_queue_persists_across_repository_reopen(tmp_path):
     reopened.close()
 
 
-def test_enqueue_contract_is_high_risk_and_requires_explicit_decision(tmp_path):
+def test_enqueue_contract_is_high_risk_and_rejects_inline_council_authority(tmp_path):
     queue = make_queue(tmp_path)
     kernel = ActionKernel(allow_in_memory=True)
     register_engineering_build_enqueue_contract(kernel, queue)
     metadata = kernel.get_contract_metadata("kdo_engineering_build_enqueue")
     assert metadata["risk_level"] == "high"
     assert metadata["requires_approval"] is True
-    assert metadata["inline_with_decision"] is True
+    assert metadata["inline_with_decision"] is False
     import asyncio
     result = asyncio.run(kernel.execute(workspace_id="w1", action_type="kdo_engineering_build_enqueue",
         risk_level="high", parameters={"tenant_id": "t1", "workspace_id": "w1", "task_id": "task1",
@@ -183,7 +183,7 @@ def _make_approved_workflow(tmp_path):
     return workflow, task, source
 
 
-def test_council_and_action_kernel_admission_creates_durable_job_only_after_approval(tmp_path):
+def test_council_decision_alone_cannot_enqueue_or_claim_engineering_build(tmp_path):
     import asyncio
     from services.kdo_engineering_phase16_3 import admit_approved_build
 
@@ -191,22 +191,32 @@ def test_council_and_action_kernel_admission_creates_durable_job_only_after_appr
     queue = make_queue(tmp_path)
     kernel = ActionKernel(allow_in_memory=True)
     register_engineering_build_enqueue_contract(kernel, queue)
-    result = asyncio.run(admit_approved_build(workflow=workflow, action_kernel=kernel,
-        task_id=task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
-        actor_id="builder", agent_id="kdo-agent",
-        council_deliberate=lambda **kwargs: {"is_approved": True, "decision_id": "council-decision-1"},
-        receipt_verifier=lambda scope, receipt: True))
-    assert result["ok"] is True
-    queued = queue._record(queue._db.execute(
-        "SELECT * FROM kdo_engineering_build_jobs WHERE tenant_id=? AND workspace_id=? AND task_id=?",
+    metadata = kernel.get_contract_metadata("kdo_engineering_build_enqueue")
+    assert metadata["inline_with_decision"] is False
+
+    with pytest.raises(Phase163Error, match="trusted_human_operator_authorization_required"):
+        asyncio.run(admit_approved_build(
+            workflow=workflow,
+            action_kernel=kernel,
+            task_id=task.task_id,
+            tenant_id=task.tenant_id,
+            workspace_id=task.workspace_id,
+            actor_id="builder",
+            agent_id="kdo-agent",
+            council_deliberate=lambda **kwargs: {
+                "is_approved": True,
+                "decision_id": "council-decision-1",
+            },
+            receipt_verifier=lambda scope, receipt: True,
+        ))
+
+    queued_count = queue._db.execute(
+        "SELECT COUNT(*) FROM kdo_engineering_build_jobs "
+        "WHERE tenant_id=? AND workspace_id=? AND task_id=?",
         (task.tenant_id, task.workspace_id, task.task_id),
-    ).fetchone())
-    assert queued.admission_receipt_verified is True
-    assert queued.admission_decision_id == "council-decision-1"
-    assert queued.admission_intent_id and queued.admission_execution_id
-    job = queue.claim_next(worker_id="worker-1")
-    assert job is not None and job.status == "running"
-    assert job.task_id == task.task_id
+    ).fetchone()[0]
+    assert queued_count == 0
+    assert queue.claim_next(worker_id="worker-1") is None
     queue.close()
 
 
@@ -228,7 +238,7 @@ def test_admission_refuses_to_enqueue_without_authoritative_receipt_verifier(tmp
     queue.close()
 
 
-def test_receipt_verification_failure_leaves_enqueued_job_unclaimable(tmp_path):
+def test_council_only_decision_does_not_reach_receipt_verifier_or_enqueue(tmp_path):
     import asyncio
     from services.kdo_engineering_phase16_3 import admit_approved_build
 
@@ -236,18 +246,29 @@ def test_receipt_verification_failure_leaves_enqueued_job_unclaimable(tmp_path):
     queue = make_queue(tmp_path)
     kernel = ActionKernel(allow_in_memory=True)
     register_engineering_build_enqueue_contract(kernel, queue)
-    from services.kdo_engineering_governed_actions import GovernedEngineeringActionError
-    with pytest.raises(GovernedEngineeringActionError, match="build_admission_receipt_not_verified"):
-        asyncio.run(admit_approved_build(workflow=workflow, action_kernel=kernel,
-            task_id=task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
-            actor_id="builder", agent_id="kdo-agent",
-            council_deliberate=lambda **kwargs: {"is_approved": True, "decision_id": "council-decision-rejected"},
-            receipt_verifier=lambda scope, receipt: False))
-    queued = queue._record(queue._db.execute(
-        "SELECT * FROM kdo_engineering_build_jobs WHERE tenant_id=? AND workspace_id=? AND task_id=?",
-        (task.tenant_id, task.workspace_id, task.task_id),
-    ).fetchone())
-    assert queued.admission_receipt_verified is False
+    verifier_calls = []
+
+    with pytest.raises(Phase163Error, match="trusted_human_operator_authorization_required"):
+        asyncio.run(admit_approved_build(
+            workflow=workflow,
+            action_kernel=kernel,
+            task_id=task.task_id,
+            tenant_id=task.tenant_id,
+            workspace_id=task.workspace_id,
+            actor_id="builder",
+            agent_id="kdo-agent",
+            council_deliberate=lambda **kwargs: {
+                "is_approved": True,
+                "decision_id": "council-decision-rejected",
+            },
+            receipt_verifier=lambda scope, receipt: verifier_calls.append(receipt) or False,
+        ))
+
+    queued_count = queue._db.execute(
+        "SELECT COUNT(*) FROM kdo_engineering_build_jobs",
+    ).fetchone()[0]
+    assert verifier_calls == []
+    assert queued_count == 0
     assert queue.claim_next(worker_id="worker-1") is None
     queue.close()
 

@@ -140,3 +140,18 @@ def test_bootstrap_runs_scoped_worker_and_publishes_lifecycle_health(monkeypatch
     assert result["health"]["last_job_id"] == "job-42"
     assert [event["status"] for event in health_events] == ["running", "running", "stopped"]
     assert connection.closed
+
+
+def test_remote_test_runtime_requires_explicit_deployment_opt_in():
+    with pytest.raises(EngineeringWorkerBootstrapError, match="remote_test_execution_requires_explicit_opt_in"):
+        validate_production_worker_config(config(test_execution_mode="remote", remote_tests_enabled=False))
+    validate_production_worker_config(config(test_execution_mode="remote", remote_tests_enabled=True))
+
+
+def test_worker_config_reads_remote_test_mode_only_from_host_environment():
+    parsed = ProductionWorkerConfig.from_env({
+        "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
+        "KDO_ENGINEERING_REMOTE_TESTS_ENABLED": "true",
+    })
+    assert parsed.test_execution_mode == "remote"
+    assert parsed.remote_tests_enabled is True

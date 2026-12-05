@@ -58,8 +58,19 @@ def test_missing_health_report_remains_unknown():
         dependencies={"director": ()},
         service_ownership={"director": ("director", True)},
     )
-    assert snapshot.services[0].readiness is Readiness.UNKNOWN
-    assert snapshot.services[0].reason == "no_owner_observation"
+    service = snapshot.services[0]
+    assert service.readiness is Readiness.UNKNOWN
+    assert service.observed_at is None
+    assert service.reason == "no_owner_observation"
+    gap = snapshot.observer_observations[0]
+    assert gap.service_id == "director"
+    assert gap.observer_id == "health_monitor"
+    assert gap.readiness is Readiness.UNKNOWN
+    assert gap.observed_at == NOW
+    assert gap.evidence[0].source == "health_monitor:owner_observation_gap"
+    assert gap.evidence[0].reference == (
+        "platform-state-owner-gap:owner_observation_missing:director"
+    )
 
 
 def test_unhealthy_health_report_maps_to_unavailable():
@@ -91,6 +102,51 @@ def test_wrong_provider_identity_is_ignored():
         service_ownership={"director": ("director", True)},
     )
     assert snapshot.services[0].readiness is Readiness.UNKNOWN
+    gap = snapshot.observer_observations[0]
+    assert gap.observer_id == "health_monitor"
+    assert gap.readiness is Readiness.UNKNOWN
+    assert gap.evidence[0].reference == (
+        "platform-state-owner-gap:provider_identity_mismatch:director"
+    )
+
+
+def test_unassigned_service_owner_is_reported_without_inventing_owner_evidence():
+    snapshot = build_platform_state_from_health_reports(
+        {},
+        now=NOW,
+        dependencies={"github": ()},
+        service_ownership={},
+    )
+
+    service = snapshot.services[0]
+    assert service.owner == "unassigned"
+    assert service.readiness is Readiness.UNKNOWN
+    assert service.observed_at is None
+    gap = snapshot.observer_observations[0]
+    assert gap.observer_id == "health_monitor"
+    assert gap.evidence[0].source == "health_monitor:owner_mapping_gap"
+    assert gap.evidence[0].reference == (
+        "platform-state-owner-gap:owner_unassigned:github"
+    )
+
+
+def test_health_report_with_missing_timestamp_is_not_given_snapshot_time():
+    snapshot = build_platform_state_from_health_reports(
+        {"director": Report("director", "healthy", checked_at=None)},
+        now=NOW,
+        dependencies={"director": ()},
+        service_ownership={"director": ("director", True)},
+    )
+
+    service = snapshot.services[0]
+    assert service.readiness is Readiness.UNKNOWN
+    assert service.observed_at is None
+    gap = snapshot.observer_observations[0]
+    assert gap.readiness is Readiness.UNKNOWN
+    assert gap.observed_at == NOW
+    assert gap.evidence[0].reference == (
+        "platform-state-owner-gap:health_report_timestamp_missing:director"
+    )
 
 
 def test_meta_engine_exports_timestamped_observations_from_its_cached_snapshot():
@@ -148,12 +204,22 @@ def test_meta_engine_observations_are_advisory_and_do_not_replace_owner_readines
     )
     services = {item.service_id: item for item in snapshot.services}
     assert services["director"].readiness is Readiness.UNKNOWN
-    assert len(snapshot.observer_observations) == 1
-    observed = snapshot.observer_observations[0]
+    assert len(snapshot.observer_observations) == 2
+    observed = next(
+        item for item in snapshot.observer_observations
+        if item.observer_id == "meta_engine"
+    )
+    gap = next(
+        item for item in snapshot.observer_observations
+        if item.observer_id == "health_monitor"
+    )
     assert observed.service_id == "director"
-    assert observed.observer_id == "meta_engine"
     assert observed.readiness is Readiness.DEGRADED
     assert observed.evidence[0].source == "meta_engine:engine_health"
+    assert gap.service_id == "director"
+    assert gap.readiness is Readiness.UNKNOWN
+    assert gap.observed_at == NOW
+    assert gap.evidence[0].source == "health_monitor:owner_observation_gap"
 
 
 def test_stale_meta_engine_observation_is_preserved_as_stale():
@@ -181,7 +247,11 @@ def test_stale_meta_engine_observation_is_preserved_as_stale():
             "director": ("director", True),
         },
     )
-    assert snapshot.observer_observations[0].readiness is Readiness.STALE
+    meta_observation = next(
+        item for item in snapshot.observer_observations
+        if item.observer_id == "meta_engine"
+    )
+    assert meta_observation.readiness is Readiness.STALE
 
 
 def test_registry_reader_uses_cache_without_invoking_health_probes():
@@ -217,7 +287,10 @@ def test_infrastructure_probe_is_attributed_to_health_monitor_owner():
     assert services["supabase"].readiness is Readiness.UNAVAILABLE
     assert services["gemini"].readiness is Readiness.UNKNOWN
     assert services["redis"].evidence[0].source == "health_monitor_probe:redis"
-
+    assert not any(
+        item.service_id == "health_monitor" and item.observer_id == "health_monitor"
+        for item in snapshot.observer_observations
+    )
 
 
 def test_canonical_capabilities_are_projected_and_inherit_owner_readiness():

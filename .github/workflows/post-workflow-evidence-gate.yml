@@ -5,6 +5,12 @@ on:
     paths:
       - "workflows/post_workflow.py"
       - "workflows/article_workflow.py"
+      - "services/scripture_passage_evidence.py"
+      - "services/scripture_passage_dataset_adapter.py"
+      - "scripts/prepare_new_nature_web_66_candidates.py"
+      - "tests/test_new_nature_bible_teaching_style.py"
+      - "tests/test_new_nature_web_dataset_adapter.py"
+      - "docs/new-nature-web66-adapter.md"
       - "services/article_semantic_reviewer.py"
       - "tests/test_article_workflow.py"
       - "services/content_evidence.py"
@@ -58,7 +64,22 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install "pytest>=8,<9"
-      - name: Compile staging shadow operator script
-        run: python -m py_compile scripts/run_staging_semantic_shadow_eval.py
+      - name: Compile staging shadow operator and WEB dataset adapter
+        run: |
+          python -m py_compile scripts/run_staging_semantic_shadow_eval.py
+          python -m py_compile scripts/prepare_new_nature_web_66_candidates.py
       - name: Run post workflow evidence gate tests
-        run: python -m pytest -q tests/test_article_workflow.py tests/test_post_workflow_evidence_gate.py tests/test_content_pipeline_semantic_gate.py tests/test_content_semantic_reviewer.py tests/test_gateway_policy.py tests/test_content_semantic_shadow_runner.py tests/test_staging_semantic_shadow_operator.py tests/test_knowledge_base_retrieval.py tests/test_knowledge_repository_fail_closed.py tests/test_knowledge_repository_workspace_scope.py
+        run: >-
+          python -m pytest -q
+          tests/test_article_workflow.py
+          tests/test_post_workflow_evidence_gate.py
+          tests/test_new_nature_bible_teaching_style.py
+          tests/test_new_nature_web_dataset_adapter.py
+          tests/test_content_pipeline_semantic_gate.py
+          tests/test_content_semantic_reviewer.py
+          tests/test_gateway_policy.py
+          tests/test_content_semantic_shadow_runner.py
+          tests/test_staging_semantic_shadow_operator.py
+          tests/test_knowledge_base_retrieval.py
+          tests/test_knowledge_repository_fail_closed.py
+          tests/test_knowledge_repository_workspace_scope.py

@@ -64,18 +64,62 @@ from .analysis import (
     ENGINE_REGISTRY,
 )
 from .core import Director, auto_discover_engines
+from .admission import AdmissionDenied, AdmissionError
 from .planning import StrategicPlannerUnavailable
 from .orchestration.director_swarm import (
     SwarmAssessmentError,
     SwarmAssessmentUnavailable,
     assess_swarm_roster,
 )
+from .orchestration.collaboration_summary import summarize_collaboration
+from .orchestration.mission_control_projection import (
+    summarize_consultations,
+    summarize_objective,
+    summarize_recommendation,
+    summarize_recovery_history,
+    summarize_task_graph,
+)
+from .orchestration.recovery_summary import summarize_recovery
+from .orchestration.swarm_summary import summarize_swarm
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
 log = logging.getLogger("kanyoza.director")
+
+def _is_platform_supervisor_scope(context) -> bool:
+    """Identify a trusted platform-wide Director supervisor context.
+
+    A signed human Super Admin may carry the currently selected workspace in
+    the gateway envelope. The platform grant, not that UI workspace selector,
+    determines the persistent supervisor scope.
+    """
+    if context is None:
+        return False
+    if bool(getattr(context, "species_privileges", False)):
+        return True
+    return (
+        str(getattr(context, "principal_type", "") or "").lower() == "human"
+        and str(getattr(context, "platform_role", "") or "").lower() == "super_admin"
+    )
+
 
 class StrategicMissionAdmissionBody(BaseModel):
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     step_parameters: dict[str, dict] = Field(..., min_length=1, max_length=12)
+
+
+class AdmissionApprovalBody(BaseModel):
+    scope: str = Field(
+        ...,
+        pattern="^(mission_admission|strategic_plan_approval)$",
+    )
+    subject_id: str = Field(..., min_length=1, max_length=128)
+    reason: str = Field(..., min_length=1, max_length=500)
+    ttl_seconds: int = Field(default=3600, ge=60, le=604800)
+
+
+class AdmissionRevocationBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
 class StrategicObjectiveBody(BaseModel):
     objective_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
     source_collaboration_run_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
@@ -83,6 +127,20 @@ class StrategicObjectiveBody(BaseModel):
     description: str = Field(..., min_length=1, max_length=4000)
     success_criteria: list[str] = Field(..., min_length=1, max_length=20)
     constraints: list[str] = Field(default_factory=list, max_length=20)
+
+
+class StrategicPlanRevisionBody(BaseModel):
+    success_criteria: list[str] = Field(..., min_length=1, max_length=20)
+    constraints: list[str] = Field(default_factory=list, max_length=20)
+    expected_source_context_fingerprint: str = Field(..., min_length=64, max_length=64)
+    expected_revision: int = Field(..., ge=0)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    reason: str = Field(..., min_length=8, max_length=500)
+
+
+class CognitionAuthorityModeBody(BaseModel):
+    mode: str = Field(..., min_length=1, max_length=20)
+    reason: str = Field(..., min_length=8, max_length=500)
 
 
 class MissionTaskAssignBody(BaseModel):
@@ -120,6 +178,12 @@ class MissionSwarmSpawnBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionSwarmPlanBody(BaseModel):
+    complexity_score: float = Field(..., ge=0.0, le=1.0)
+    task_ids: list[str] = Field(..., min_length=1, max_length=12)
+    candidates: list[MissionSwarmCandidateBody] = Field(..., min_length=1, max_length=64)
+
+
 class MissionSwarmAssessBody(BaseModel):
     task_ids: list[str] = Field(..., min_length=1, max_length=12)
     idempotency_prefix: str = Field(..., min_length=8, max_length=31)
@@ -148,6 +212,16 @@ class MissionWorkerWaveBody(BaseModel):
     timeout_seconds: float = Field(default=120.0, gt=0, le=120)
 
 
+class MissionWorkerWaveReconciliationBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionWorkerWaveBatchReconciliationBody(MissionWorkerWaveReconciliationBody):
+    max_waves: int = Field(5, ge=1, le=25)
+
+
 class MissionTaskRecoveryReviewBody(BaseModel):
     decision: str = Field(..., pattern="^(hold|request_reconciliation)$")
     reason: str = Field(..., min_length=1, max_length=1000)
@@ -157,6 +231,32 @@ class MissionTaskRecoveryReviewBody(BaseModel):
 
 class MissionTaskReconciliationBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionTaskVerificationBody(BaseModel):
+    verification_ref: str = Field(..., min_length=1, max_length=500)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionAdvisoryPromotionBody(BaseModel):
+    verification_ref: str = Field(..., min_length=1, max_length=500)
+    agent_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionCompletionBody(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class PersistentSupervisorReconciliationBody(BaseModel):
+    expected_version: int = Field(..., ge=0)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    reason_code: str = Field(..., min_length=1, max_length=120)
+
 
 
 class MissionEngineMessageBody(BaseModel):
@@ -175,6 +275,47 @@ class MissionEngineMessageBody(BaseModel):
 class MissionEngineAnswerBody(BaseModel):
     answer_message_id: str = Field(..., min_length=8, max_length=128)
     idempotency_prefix: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionEngineQuestionReconciliationBody(BaseModel):
+    resolution: str = Field(..., pattern=r"^(answered|abandoned)$")
+    answer: str = Field(default="", max_length=4000)
+    reason: str = Field(..., min_length=8, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionChallengeBody(BaseModel):
+    challenge_id: str = Field(..., min_length=8, max_length=128)
+    claim_id: str = Field(..., min_length=1, max_length=128)
+    challenge: str = Field(..., min_length=1, max_length=2000)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=5)
+    round_number: int = Field(default=0, ge=0, le=3)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionDisagreementPositionBody(BaseModel):
+    position: str = Field(..., min_length=1, max_length=2000)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=5)
+
+
+class MissionDisagreementBody(BaseModel):
+    disagreement_id: str = Field(..., min_length=8, max_length=128)
+    task_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    summary: str = Field(..., min_length=1, max_length=2000)
+    claim_ids: list[str] = Field(..., min_length=1, max_length=5)
+    positions: dict[str, MissionDisagreementPositionBody] = Field(...)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=8)
+    round_number: int = Field(default=0, ge=0, le=3)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionDisagreementResolutionBody(BaseModel):
+    resolution: str = Field(..., min_length=1, max_length=4000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
@@ -294,6 +435,19 @@ def create_app(director: Director):
             return str(principal_id)[:100]
         return fallback
 
+    def _trusted_human_actor(request) -> str:
+        context = getattr(request.state, "request_context", None) if request is not None else None
+        principal_id = getattr(context, "principal_id", None) if context is not None else None
+        if (
+            not principal_id
+            or context is None
+            or str(getattr(context, "principal_type", "") or "").lower() != "human"
+            or str(getattr(context, "auth_method", "") or "").lower() != "supabase_jwt"
+            or getattr(context, "species_privileges", False)
+        ):
+            raise HTTPException(403, "A trusted human actor identity is required")
+        return str(principal_id)[:128]
+
     def _require_workspace_task_operator(task, request) -> None:
         task_workspace_id = (
             task.get("workspace_id") if isinstance(task, dict)
@@ -308,6 +462,22 @@ def create_app(director: Director):
             or str(getattr(context, "workspace_id", "") or "") != str(task_workspace_id)
         ):
             raise HTTPException(403, "A signed human workspace operator is required for task decisions")
+
+    async def _load_visible_task(task_id: str, request, *, mission_id: Optional[str] = None):
+        """Return a task visible to this request, hydrating one workspace task if needed."""
+        task = director.tasks.get(task_id)
+        if task is None:
+            workspace_id = _workspace_id(request)
+            context = getattr(request.state, "request_context", None)
+            if workspace_id and not getattr(context, "species_privileges", False):
+                task = await director.hydrate_task(
+                    task_id, workspace_id=workspace_id, mission_id=mission_id,
+                )
+        if task is None or not _task_in_workspace(task, request):
+            raise HTTPException(404, "Task not found")
+        if mission_id is not None and str(getattr(task, "mission_id", "") or "") != str(mission_id):
+            raise HTTPException(404, "Mission task not found")
+        return task
 
     def _require_platform_scope(request) -> None:
         """Require a trusted platform identity for shared Director state.
@@ -377,8 +547,58 @@ def create_app(director: Director):
                         detail="Director mutation requires operator role or above",
                     )
 
+    def _persistent_supervisor_identity(request):
+        from .supervision.contracts import ScopeType, SupervisorIdentity, SupervisorScope
+
+        context = getattr(request.state, "request_context", None) if request is not None else None
+        workspace_id = getattr(context, "workspace_id", None) if context is not None else None
+        if workspace_id and not _is_platform_supervisor_scope(context):
+            return SupervisorIdentity(
+                SupervisorScope(ScopeType.WORKSPACE, str(workspace_id)),
+                "director-ambient",
+                "supervision/v1",
+            )
+        _require_platform_scope(request)
+        return SupervisorIdentity(
+            SupervisorScope(ScopeType.PLATFORM, "platform"),
+            "director-platform-supervisor",
+            str(os.environ.get("KDO_DIRECTOR_SUPERVISION_POLICY_VERSION", "supervision/v1")).strip() or "supervision/v1",
+        )
+
+    def _persistent_supervisor_store():
+        from .supervision.store import PersistentSupervisorStore
+        try:
+            return PersistentSupervisorStore(director.store)
+        except TypeError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Persistent Director storage is not configured",
+            ) from exc
+
+    def _require_supervisor_reconciliation_operator(request) -> str:
+        context = getattr(request.state, "request_context", None) if request is not None else None
+        identity = getattr(request.state, "auth_identity", None) if request is not None else None
+        principal_id = getattr(context, "principal_id", None) if context is not None else None
+        if context is None or identity is None or not getattr(identity, "valid", False) or not principal_id:
+            raise HTTPException(
+                status_code=403,
+                detail="A signed human operator identity is required for supervisory reconciliation",
+            )
+        workspace_id = getattr(context, "workspace_id", None)
+        if workspace_id and not _is_platform_supervisor_scope(context):
+            role = str(getattr(context, "role", "viewer") or "viewer").lower()
+            if role not in {"operator", "admin", "owner"}:
+                raise HTTPException(403, "Workspace operator role is required for supervisory reconciliation")
+        else:
+            _require_platform_scope(request)
+        return str(principal_id)[:160]
+
+
     def _worker_wave_observability_enabled() -> bool:
         return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def _worker_wave_reconciliation_enabled() -> bool:
+        return (os.getenv("KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
 
     def _safe_evidence_refs(value):
         if not isinstance(value, list):
@@ -504,16 +724,52 @@ def create_app(director: Director):
                 if error is not None:
                     task.error = str(error)[:2000]
 
+            def _resolve_capability_mode(capability_name: str) -> str | None:
+                capability = director.capabilities.get(capability_name)
+                if capability is None:
+                    return None
+                mode = getattr(capability, "governance_mode", None)
+                return str(getattr(mode, "value", mode) or "")
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
                 task_state_callback=_sync_task_state,
+                advisory_capability_resolver=_resolve_capability_mode,
             )
             app.state.director_mission_runtime = runtime
             return runtime
         except Exception as exc:
             log.exception("Director native mission runtime initialization failed")
             raise HTTPException(503, "Director native mission runtime is not ready") from exc
+
+    async def _get_workspace_mission_task(runtime, *, task_id: str, workspace_id: str, mission_id: str):
+        """Load one canonical task through its exact workspace and mission scope."""
+        task_row = await runtime.store.get_workspace_task(
+            task_id=task_id,
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+        )
+        if task_row is None:
+            raise HTTPException(404, "Mission task not found")
+        task_payload = task_row.get("payload")
+        if not isinstance(task_payload, Mapping):
+            raise HTTPException(409, "Persisted mission task context is invalid")
+        return task_row, task_payload
+
+    def _persisted_verification_attester(state_snapshot, task_id: str) -> str:
+        """Return the attester stored with a committed task verification, if any.
+
+        An empty string means the snapshot does not carry verification
+        provenance; callers must not treat that as "verified by the current
+        caller".
+        """
+        state = state_snapshot if isinstance(state_snapshot, Mapping) else {}
+        task_results = state.get("task_results")
+        task_result = (task_results or {}).get(task_id) if isinstance(task_results, Mapping) else None
+        if not isinstance(task_result, Mapping):
+            return ""
+        return str(task_result.get("verification_attested_by") or "").strip()
 
     async def _require_workspace_mission(request):
         workspace_id = _workspace_id(request)
@@ -599,7 +855,11 @@ def create_app(director: Director):
                 "engine_progress": state.get("engine_progress", {}),
                 "task_reconciliations": state.get("task_reconciliations", {}),
                 "pending_questions": state.get("pending_questions", {}),
+                "reconciled_questions": state.get("reconciled_questions", []),
                 "agents": state.get("agents", {}),
+                "task_results": state.get("task_results", {}),
+                "swarm": summarize_swarm(state),
+                "collaboration": summarize_collaboration(state),
                 "evidence_refs": state.get("evidence_refs", []),
                 "unresolved_disagreements": state.get("unresolved_disagreements", []),
                 "budget": state.get("budget", {}),
@@ -608,6 +868,445 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission timeline read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission timeline is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/health")
+    async def get_mission_health(
+        mission_id: str,
+        request: Request,
+        expected_version: Optional[int] = None,
+        stale_after_seconds: float = 300.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only, version-bound mission health projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if expected_version is not None and expected_version < 0:
+            raise HTTPException(422, "expected_version must be non-negative")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        try:
+            assessment = await runtime.assess_mission_health(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                expected_version=expected_version,
+                stale_after_seconds=stale_after_seconds,
+            )
+            return assessment.to_dict()
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, str(exc)[:200]) from exc
+        except MissionRuntimeConflict as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission health read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission health is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/control")
+    async def get_mission_control(
+        mission_id: str,
+        request: Request,
+        limit: int = 100,
+        stale_after_seconds: float = 300.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return one read-only Mission Control projection for a mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            events = await runtime.timeline(
+                mission_id=mission_id, workspace_id=workspace_id, limit=limit
+            )
+            try:
+                health = (
+                    await runtime.assess_mission_health(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        expected_version=snapshot.version,
+                        stale_after_seconds=stale_after_seconds,
+                    )
+                ).to_dict()
+            except Exception as exc:
+                log.warning(
+                    "Mission control health projection failed: %s", type(exc).__name__
+                )
+                health = {
+                    "classification": "UNESTABLISHED",
+                    "mission_id": mission_id,
+                    "scope_type": "workspace",
+                    "workspace_id": workspace_id,
+                    "mission_version": snapshot.version,
+                    "reason_codes": ["health_projection_unavailable"],
+                    "evidence_event_ids": [],
+                    "task_counts": {},
+                    "read_only": True,
+                    "automatic_retry_permitted": False,
+                    "execution_authority_granted": False,
+                }
+            try:
+                recovery = summarize_recovery(
+                    snapshot,
+                    health_classification=str(
+                        health.get("classification") or "UNESTABLISHED"
+                    ),
+                )
+            except Exception as exc:
+                log.warning(
+                    "Mission control recovery projection failed: %s",
+                    type(exc).__name__,
+                )
+                recovery = {
+                    "authority": "none",
+                    "side_effect_class": "advisory_only",
+                    "partial_result": {
+                        "classification": "blocked",
+                        "readiness_blocked": True,
+                        "reason_codes": ["recovery_projection_unavailable"],
+                    },
+                    "synthesis": {
+                        "permitted": False,
+                        "confidence_limit": 0.0,
+                        "completeness_ratio": 0.0,
+                        "limits": ["synthesis_blocked"],
+                    },
+                    "tasks": [],
+                    "failure_categories": {},
+                    "retry_policy": {"automatic_retry_permitted": False},
+                    "read_only": True,
+                    "automatic_retry_permitted": False,
+                    "execution_authority_granted": False,
+                }
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            plan_id = getattr(snapshot, "plan_id", None)
+            if plan_id:
+                try:
+                    plan = await director.load_strategic_plan(plan_id)
+                    objective = summarize_objective(plan, plan_id=plan_id)
+                except Exception as exc:
+                    log.warning(
+                        "Mission control objective projection failed: %s",
+                        type(exc).__name__,
+                    )
+                    objective = summarize_objective(
+                        None,
+                        plan_id=plan_id,
+                        reason="plan_projection_unavailable",
+                    )
+            else:
+                objective = summarize_objective(
+                    None, reason="mission_plan_not_recorded"
+                )
+            try:
+                graph = await director.canonical_mission_graph(
+                    workspace_id=workspace_id, mission_id=mission_id, limit=500
+                )
+            except Exception as exc:
+                log.warning(
+                    "Mission control task graph projection failed: %s",
+                    type(exc).__name__,
+                )
+                graph = None
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "plan_id": plan_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "mission_phase": snapshot.phase,
+                "objective": objective,
+                "task_graph": summarize_task_graph(snapshot, graph),
+                "task_assignments": state.get("task_assignments", {}),
+                "engine_progress": state.get("engine_progress", {}),
+                "task_reconciliations": state.get("task_reconciliations", {}),
+                "agents": state.get("agents", {}),
+                "task_results": state.get("task_results", {}),
+                "swarm": summarize_swarm(state),
+                "consultations": summarize_consultations(state),
+                "collaboration": summarize_collaboration(state),
+                "recommendation": summarize_recommendation(state),
+                "evidence_refs": state.get("evidence_refs", []),
+                "pending_questions": state.get("pending_questions", {}),
+                "reconciled_questions": state.get("reconciled_questions", []),
+                "unresolved_disagreements": state.get("unresolved_disagreements", []),
+                "budget": state.get("budget", {}),
+                "health": health,
+                "recovery": recovery,
+                "recovery_history": summarize_recovery_history(events),
+                "events": events,
+                "admission": {
+                    "recommendation_is_not_admission": True,
+                    "strategic_plan_approval_required": True,
+                    "mission_admission_approval_required": True,
+                    "recommendation_to_strategic_plan": "separate_governed_action",
+                    "strategic_plan_to_mission_admission": "separate_governed_action",
+                    "approval_endpoint": "/admission/approvals",
+                    "check_endpoint": "/admission/check",
+                    "read_only": True,
+                    "execution_authority_granted": False,
+                },
+                "read_only": True,
+                "automatic_retry_permitted": False,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director mission control read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission control is temporarily unavailable") from exc
+
+    @app.get("/missions/{mission_id}/orchestration/partial-result")
+    async def get_mission_partial_result(
+        mission_id: str,
+        request: Request,
+        allow_partial: bool = False,
+        max_failed_tasks: int = 0,
+        max_blocked_tasks: int = 0,
+        required_task_ids: str = "",
+        stale_after_seconds: float = 300.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only partial-result retention and readiness projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if max_failed_tasks < 0 or max_blocked_tasks < 0:
+            raise HTTPException(422, "task thresholds must be non-negative")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        required = frozenset(
+            item.strip() for item in required_task_ids.split(",") if item.strip()
+        )
+        from .orchestration.partial_result import (
+            PartialResultPolicy,
+            assess_partial_result,
+        )
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            try:
+                health = await runtime.assess_mission_health(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    expected_version=snapshot.version,
+                    stale_after_seconds=stale_after_seconds,
+                )
+                health_classification = health.classification
+            except Exception as exc:
+                log.warning(
+                    "Partial-result health projection failed: %s", type(exc).__name__
+                )
+                health_classification = "UNESTABLISHED"
+            assessment = assess_partial_result(
+                snapshot,
+                health_classification=health_classification,
+                policy=PartialResultPolicy(
+                    allow_partial_completion=allow_partial,
+                    max_failed_tasks=max_failed_tasks,
+                    max_blocked_tasks=max_blocked_tasks,
+                    required_task_ids=required,
+                ),
+            )
+            return assessment.to_dict()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director partial-result read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                503, "Mission partial-result projection is temporarily unavailable"
+            ) from exc
+
+    @app.get("/missions/{mission_id}/orchestration/recovery")
+    async def get_mission_recovery(
+        mission_id: str,
+        request: Request,
+        allow_partial: bool = False,
+        max_failed_tasks: int = 0,
+        max_blocked_tasks: int = 0,
+        required_task_ids: str = "",
+        stale_after_seconds: float = 300.0,
+        max_retry_attempts: int = 3,
+        base_backoff_seconds: float = 5.0,
+        max_backoff_seconds: float = 60.0,
+        max_elapsed_seconds: float = 300.0,
+        max_cost_usd: Optional[float] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only recovery, failure-classification, and synthesis projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if max_failed_tasks < 0 or max_blocked_tasks < 0:
+            raise HTTPException(422, "task thresholds must be non-negative")
+        if stale_after_seconds <= 0 or stale_after_seconds > 86400:
+            raise HTTPException(422, "stale_after_seconds must be between 0 and 86400")
+        if not 1 <= max_retry_attempts <= 10:
+            raise HTTPException(422, "max_retry_attempts must be between 1 and 10")
+        if (
+            base_backoff_seconds < 0
+            or max_backoff_seconds < base_backoff_seconds
+            or max_elapsed_seconds <= 0
+        ):
+            raise HTTPException(422, "retry policy bounds are invalid")
+        if max_cost_usd is not None and max_cost_usd < 0:
+            raise HTTPException(422, "max_cost_usd must be non-negative")
+        required = frozenset(
+            item.strip() for item in required_task_ids.split(",") if item.strip()
+        )
+        from .orchestration.failure_policy import RetryPolicy
+        from .orchestration.partial_result import PartialResultPolicy
+        from .orchestration.recovery_summary import summarize_recovery
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            try:
+                health = await runtime.assess_mission_health(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    expected_version=snapshot.version,
+                    stale_after_seconds=stale_after_seconds,
+                )
+                health_classification = health.classification
+            except Exception as exc:
+                log.warning(
+                    "Recovery health projection failed: %s", type(exc).__name__
+                )
+                health_classification = "UNESTABLISHED"
+            return summarize_recovery(
+                snapshot,
+                health_classification=health_classification,
+                partial_policy=PartialResultPolicy(
+                    allow_partial_completion=allow_partial,
+                    max_failed_tasks=max_failed_tasks,
+                    max_blocked_tasks=max_blocked_tasks,
+                    required_task_ids=required,
+                ),
+                retry_policy=RetryPolicy(
+                    max_attempts=max_retry_attempts,
+                    base_backoff_seconds=base_backoff_seconds,
+                    max_backoff_seconds=max_backoff_seconds,
+                    max_elapsed_seconds=max_elapsed_seconds,
+                    max_cost_usd=max_cost_usd,
+                ),
+            )
+        except HTTPException:
+            raise
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning(
+                "Director recovery projection read failed: %s", type(exc).__name__
+            )
+            raise HTTPException(
+                503, "Mission recovery projection is temporarily unavailable"
+            ) from exc
+
+    @app.get("/missions/{mission_id}/orchestration/cost")
+    async def get_mission_cost(
+        mission_id: str,
+        request: Request,
+        model: str = "gpt-4o-mini",
+        max_cost_usd: Optional[float] = None,
+        output_ratio: float = 0.25,
+        estimated_tokens: int = 0,
+        estimated_provider_calls: int = 0,
+        estimated_cost_usd: float = 0.0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only mission token and cost projection."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if max_cost_usd is not None and max_cost_usd < 0:
+            raise HTTPException(422, "max_cost_usd must be non-negative")
+        if not 0.0 <= output_ratio <= 1.0:
+            raise HTTPException(422, "output_ratio must be between 0 and 1")
+        if estimated_tokens < 0 or estimated_provider_calls < 0:
+            raise HTTPException(
+                422, "estimated token and provider call counts must be non-negative"
+            )
+        if estimated_cost_usd < 0:
+            raise HTTPException(422, "estimated_cost_usd must be non-negative")
+        from .orchestration.cost import project_mission_cost
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            projection = project_mission_cost(
+                snapshot,
+                model=model,
+                max_cost_usd=max_cost_usd,
+                output_ratio=output_ratio,
+                estimated_tokens=estimated_tokens,
+                estimated_provider_calls=estimated_provider_calls,
+                estimated_cost_usd=estimated_cost_usd,
+            )
+            return projection.to_dict()
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission cost read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                503, "Mission cost projection is temporarily unavailable"
+            ) from exc
+
+
+    @app.get("/missions/{mission_id}/orchestration/scope-audit")
+    async def get_mission_scope_audit(
+        mission_id: str,
+        request: Request,
+        limit: int = 200,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a read-only tenant and workspace scope audit."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        from .orchestration.tenant_boundary import audit_event_scope
+
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if (
+                snapshot.scope_type == "workspace"
+                and snapshot.workspace_id != workspace_id
+            ):
+                raise HTTPException(403, "mission_workspace_scope_mismatch")
+            events = await runtime.timeline(
+                mission_id=mission_id, workspace_id=workspace_id, limit=limit
+            )
+            audit = audit_event_scope(
+                mission_id=mission_id,
+                scope_type=snapshot.scope_type,
+                workspace_id=snapshot.workspace_id,
+                events=events,
+                task_ids=snapshot.task_ids,
+            )
+            return audit.to_dict()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Director scope audit read failed: %s", type(exc).__name__)
+            raise HTTPException(
+                503, "Mission scope audit is temporarily unavailable"
+            ) from exc
 
     @app.get("/missions/{mission_id}/orchestration/worker-waves")
     async def list_mission_worker_waves(
@@ -699,49 +1398,103 @@ def create_app(director: Director):
     async def reconcile_mission_worker_wave(
         mission_id: str,
         wave_id: str,
+        body: MissionWorkerWaveReconciliationBody,
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Operator-triggered, workspace-scoped stale-wave reconciliation; never retries adapters."""
+        """Record an operator request and safely close only provably undispatched agents."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        _require_workspace_task_operator({"workspace_id": workspace_id}, request)
-        if not _worker_wave_observability_enabled():
-            raise HTTPException(404, "Director worker-wave recovery is disabled")
+        if not _worker_wave_reconciliation_enabled():
+            raise HTTPException(404, "Director worker-wave reconciliation is disabled")
         runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
         try:
-            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
-            stale = await runtime.store.assess_stale_worker_waves(
-                workspace_id=workspace_id, mission_id=mission_id, limit=100
+            result = await runtime.reconcile_worker_wave(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                wave_id=wave_id,
+                operator_id=_trusted_actor(request),
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
             )
-            assessment = next(
-                (item for item in stale if str(item.get("wave_id")) == str(wave_id)),
-                None,
-            )
-            if assessment is None:
-                raise HTTPException(409, "Worker wave is not currently eligible for stale-lease reconciliation")
-            # The durable RPC is the final authority. It closes only provably
-            # undispatched work and leaves dispatching/running/unknown outcomes held.
-            result = await runtime.store.reconcile_worker_wave(
-                workspace_id=workspace_id, mission_id=mission_id, wave_id=wave_id
-            )
+            if result.get("recovery") == "lease_not_expired":
+                raise HTTPException(409, "Worker-wave lease has not expired")
+            recovery = str(result.get("recovery") or "outcome_unknown")
             return {
+                "accepted": True,
                 "mission_id": mission_id,
                 "workspace_id": workspace_id,
                 "wave_id": wave_id,
-                "reconciliation": result,
-                "requested_by": _trusted_actor(request),
+                "event_id": result.get("event_id"),
+                "status": result.get("status"),
+                "recovery": recovery,
+                "counts": result.get("counts") or {},
+                "mission_version": result.get("mission_version"),
+                "replayed": bool(result.get("replayed", False)),
+                "operator_review_required": recovery == "outcome_unknown",
                 "automatic_retry_permitted": False,
-                "adapter_execution_started": False,
+                "execution_authority_changed": False,
                 "external_action_authority_granted": False,
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, MissionRuntimeNotFound, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director worker-wave reconciliation failed: %s", type(exc).__name__)
             raise HTTPException(503, "Worker-wave reconciliation could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/worker-waves/reconcile-stale")
+    async def reconcile_stale_mission_worker_waves(
+        mission_id: str,
+        body: MissionWorkerWaveBatchReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Attempt audited reconciliation for expired waves in one operator request."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        if not _worker_wave_reconciliation_enabled():
+            raise HTTPException(404, "Director worker-wave reconciliation is disabled")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        try:
+            result = await runtime.reconcile_stale_worker_waves(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                operator_id=_trusted_actor(request),
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                max_waves=body.max_waves,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "scanned": result.get("scanned", 0),
+                "attempted": result.get("attempted", 0),
+                "closed": result.get("closed", 0),
+                "held": result.get("held", 0),
+                "skipped": result.get("skipped", 0),
+                "failed": result.get("failed", 0),
+                "waves": result.get("waves") or [],
+                "operator_review_required": bool(
+                    result.get("held", 0) or result.get("failed", 0)
+                ),
+                "automatic_retry_permitted": False,
+                "execution_authority_changed": False,
+                "external_action_authority_granted": False,
+            }
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except (MissionRuntimeConflict, MissionRuntimeNotFound, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director stale worker-wave reconciliation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Stale worker-wave reconciliation could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/assign")
     async def assign_mission_task(
@@ -778,6 +1531,64 @@ def create_app(director: Director):
             log.warning("Director mission task assignment failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task assignment could not be confirmed") from exc
 
+    @app.post("/missions/{mission_id}/orchestration/swarm/plan")
+    async def plan_mission_swarm(
+        mission_id: str,
+        body: MissionSwarmPlanBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Preview a bounded advisory specialist roster without spawning agents."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        from .orchestration.swarm_planning import SwarmCandidate
+        runtime = _get_mission_runtime()
+        try:
+            for task_id in body.task_ids:
+                await _get_workspace_mission_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
+            plan, snapshot = await runtime.preview_swarm(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_ids=body.task_ids,
+                candidates=[
+                    SwarmCandidate(
+                        agent_id=item.agent_id,
+                        task_id=item.task_id,
+                        engine_id=item.engine_id,
+                        capability=item.capability,
+                        role=item.role,
+                        priority=item.priority,
+                        estimated_tokens=item.estimated_tokens,
+                    )
+                    for item in body.candidates
+                ],
+                complexity_score=body.complexity_score,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "complexity_score": plan.complexity_score,
+                "target_agent_count": plan.target_agent_count,
+                "selected_agents": [item.agent_id for item in plan.selected],
+                "deferred_agents": [item.agent_id for item in plan.deferred],
+                "estimated_tokens": plan.estimated_tokens,
+                "selection_rationale": list(plan.rationale),
+                "spawned_agents": [],
+                "execution_started": False,
+                "external_action_authority_granted": False,
+                "state_changed": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director swarm plan preview failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission swarm plan preview is temporarily unavailable") from exc
+
     @app.post("/missions/{mission_id}/orchestration/swarm/spawn")
     async def spawn_mission_swarm(
         mission_id: str,
@@ -792,7 +1603,7 @@ def create_app(director: Director):
         runtime = _get_mission_runtime()
         try:
             for task_id in body.task_ids:
-                await _load_canonical_workspace_task(
+                await _get_workspace_mission_task(
                     runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
                 )
             plan, snapshot = await runtime.spawn_swarm(
@@ -825,6 +1636,7 @@ def create_app(director: Director):
                 "spawned_agents": [item.agent_id for item in plan.selected],
                 "deferred_agents": [item.agent_id for item in plan.deferred],
                 "estimated_tokens": plan.estimated_tokens,
+                "selection_rationale": list(plan.rationale),
                 "agents": snapshot.state_snapshot.get("agents", {}),
                 "execution_started": False,
                 "external_action_authority_granted": False,
@@ -853,19 +1665,26 @@ def create_app(director: Director):
         selected_tasks = []
         try:
             for task_id in body.task_ids:
-                task = await _load_canonical_workspace_task(
+                task_row, task_payload = await _get_workspace_mission_task(
                     runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
                 )
+                description = str(task_payload.get("description") or task_payload.get("title") or "").strip()
+                capability = str(task_payload.get("capability") or "").strip()
+                if not description or not capability:
+                    raise HTTPException(409, "Persisted mission task metadata is incomplete")
+                sector = task_payload.get("sector") or ""
+                criteria_value = task_payload.get("success_criteria") or []
+                depends_value = task_payload.get("depends_on") or []
                 selected_tasks.append({
-                    "task_id": task_id,
-                    "description": str(task.get("description") or task.get("title") or ""),
-                    "capability": str(task.get("capability") or ""),
-                    "sector": str(task.get("sector") or "unknown"),
-                    "status": str(task.get("status") or "unknown"),
-                    "depends_on": list(task.get("depends_on") or []),
-                    "success_criteria": list(task.get("success_criteria") or []),
-                    "impact_score": float(task.get("impact_score", 50) or 50),
-                    "mission_priority": float(task.get("mission_priority", 50) or 50),
+                    "task_id": str(task_row.get("id") or task_id),
+                    "description": description,
+                    "capability": capability,
+                    "sector": str(getattr(sector, "value", sector)),
+                    "status": str(task_row.get("status") or ""),
+                    "depends_on": list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else [],
+                    "success_criteria": list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else [],
+                    "impact_score": task_payload.get("impact_score"),
+                    "mission_priority": task_payload.get("mission_priority"),
                 })
             from ai.gateway import get_llm_gateway
             current = await runtime.load_snapshot(
@@ -906,6 +1725,7 @@ def create_app(director: Director):
                 "spawned_agents": [item.agent_id for item in plan.selected] if plan else [],
                 "deferred_agents": [item.agent_id for item in plan.deferred] if plan else [],
                 "estimated_tokens": plan.estimated_tokens if plan else 0,
+                "selection_rationale": list(plan.rationale) if plan else [],
                 "agents": snapshot.state_snapshot.get("agents", {}),
                 "llm_provider": assessment.provider,
                 "llm_model": assessment.model,
@@ -945,29 +1765,50 @@ def create_app(director: Director):
             derived_inputs: dict[str, dict] = {}
             for agent_id in body.agent_ids:
                 agent = agents.get(agent_id) or {}
-                task_id = str(agent.get("task_id") or "")
+
+                task_id = str(agent.get("task_id") or "").strip()
                 if not task_id:
                     raise HTTPException(404, "Mission agent not found")
-                task = await _load_canonical_workspace_task(
+                # Hydrate from the canonical workspace/mission-scoped store. The
+                # process-local Director registry is intentionally not authoritative
+                # and may be empty after a restart.
+                task_row, task_payload = await _get_workspace_mission_task(
                     runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
                 )
-                _require_workspace_task_operator(task, request)
-                # Bind specialist inputs to canonical persisted task data, not process-local cache state.
-                description = str(task.get("description") or task.get("title") or "").strip()
+                context = getattr(request.state, "request_context", None)
+                if (
+                    context is None
+                    or getattr(context, "species_privileges", False)
+                    or str(getattr(context, "workspace_id", "") or "") != workspace_id
+                ):
+                    raise HTTPException(403, "A signed human workspace operator is required for task decisions")
+                # Bind each specialist to its canonical persisted task. Client-
+                # supplied objective/input text is intentionally ignored.
+                description = str(
+                    task_payload.get("description") or task_payload.get("title") or ""
+                ).strip()
                 if not description:
                     raise HTTPException(409, "Persisted mission task has no executable objective")
-                criteria = list(task.get("success_criteria") or [])
-                capability = str(task.get("capability") or "")
+                criteria_value = task_payload.get("success_criteria") or []
+                depends_value = task_payload.get("depends_on") or []
+                criteria = list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else []
+                depends_on = list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else []
+                capability = str(
+                    task_payload.get("capability") or agent.get("capability") or ""
+                ).strip()
+                if capability != str(agent.get("capability") or "").strip():
+                    raise HTTPException(409, "Persisted mission task capability does not match its agent assignment")
+
                 derived_objectives[agent_id] = (
                     f"Mission task: {description}\n"
                     f"Required capability: {capability}\n"
-                    f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
+                    f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}\n"
                 )[:4000]
                 derived_inputs[agent_id] = {
-                    "task_id": task_id,
+                    "task_id": str(task_row.get("id") or task_id),
                     "capability": capability,
-                    "success_criteria": criteria[:20],
-                    "depends_on": list(task.get("depends_on") or [])[:20],
+                    "success_criteria": criteria,
+                    "depends_on": depends_on,
                 }
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
@@ -994,6 +1835,8 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionTaskNotReady
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
@@ -1025,7 +1868,7 @@ def create_app(director: Director):
             derived_objective = (
                 f"Mission task: {description}\n"
                 f"Required capability: {capability}\n"
-                f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}"
+                f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}\n"
             )[:4000]
             derived_inputs = {
                 "task_id": task_id,
@@ -1048,68 +1891,77 @@ def create_app(director: Director):
                 mission_id=mission_id, workspace_id=workspace_id
             )
 
-            # Reassess only the same canonical task. This may register a bounded
-            # advisory follow-up; it never auto-executes the newly spawned agents.
-            follow_up = {"status": "not_assessed", "spawned_agents": [], "rationale": ""}
-            try:
-                from ai.gateway import get_llm_gateway
-                followup_prefix = "follow-" + hashlib.sha256(
-                    f"{mission_id}:{agent_id}:{body.idempotency_prefix}".encode("utf-8")
-                ).hexdigest()[:20]
-                assessment = await assess_swarm_roster(
-                    gateway=get_llm_gateway(),
-                    workspace_id=workspace_id,
-                    mission_id=mission_id,
-                    idempotency_prefix=followup_prefix,
-                    tasks=[{
-                        "task_id": task_id,
-                        "description": description,
-                        "capability": capability,
-                        "sector": str(task_payload.get("sector") or ""),
-                        "status": str(task_row.get("status") or ""),
-                        "depends_on": depends_on,
-                        "success_criteria": criteria,
-                        "impact_score": task_payload.get("impact_score"),
-                        "mission_priority": task_payload.get("mission_priority"),
-                    }],
-                    adapter_catalogue=runtime.adapters.describe(),
-                    existing_agents=snapshot.state_snapshot.get("agents", {}),
-                )
-                if assessment.candidates:
-                    plan, snapshot = await runtime.spawn_swarm(
-                        mission_id=mission_id,
+            replayed = bool(getattr(contribution, "source_metadata", {}).get("replayed", False))
+            if replayed:
+                follow_up = {
+                    "status": "replayed",
+                    "spawned_agents": [],
+                    "rationale": "Persisted contribution replayed; no new assessment or dispatch was performed.",
+                    "execution_started": False,
+                }
+            else:
+                # Reassess only the same canonical task. This may register a bounded
+                # advisory follow-up; it never auto-executes the newly spawned agents.
+                follow_up = {"status": "not_assessed", "spawned_agents": [], "rationale": ""}
+                try:
+                    from ai.gateway import get_llm_gateway
+                    followup_prefix = "follow-" + hashlib.sha256(
+                        f"{mission_id}:{agent_id}:{body.idempotency_prefix}".encode("utf-8")
+                    ).hexdigest()[:20]
+                    assessment = await assess_swarm_roster(
+                        gateway=get_llm_gateway(),
                         workspace_id=workspace_id,
-                        task_ids=[task_id],
-                        candidates=assessment.candidates,
-                        complexity_score=assessment.complexity_score,
+                        mission_id=mission_id,
                         idempotency_prefix=followup_prefix,
-                        correlation_id=body.correlation_id,
-                        director_id=_trusted_actor(request),
+                        tasks=[{
+                            "task_id": task_id,
+                            "description": description,
+                            "capability": capability,
+                            "sector": str(task_payload.get("sector") or ""),
+                            "status": str(task_row.get("status") or ""),
+                            "depends_on": depends_on,
+                            "success_criteria": criteria,
+                            "impact_score": task_payload.get("impact_score"),
+                            "mission_priority": task_payload.get("mission_priority"),
+                        }],
+                        adapter_catalogue=runtime.adapters.describe(),
+                        existing_agents=snapshot.state_snapshot.get("agents", {}),
                     )
-                    follow_up = {
-                        "status": "spawned" if plan.selected else "no_capacity",
-                        "complexity_score": assessment.complexity_score,
-                        "rationale": assessment.rationale,
-                        "spawned_agents": [item.agent_id for item in plan.selected],
-                        "deferred_agents": [item.agent_id for item in plan.deferred],
-                        "execution_started": False,
-                    }
-                else:
-                    follow_up = {
-                        "status": "not_needed",
-                        "complexity_score": assessment.complexity_score,
-                        "rationale": assessment.rationale,
-                        "spawned_agents": [],
-                        "execution_started": False,
-                    }
-            except SwarmAssessmentUnavailable:
-                follow_up = {"status": "assessment_unavailable", "spawned_agents": [], "execution_started": False}
-            except (SwarmAssessmentError, ValueError, LookupError, PermissionError) as exc:
-                log.warning("Director follow-up swarm was rejected: %s", str(exc)[:120])
-                follow_up = {"status": "rejected", "reason": str(exc)[:160], "spawned_agents": [], "execution_started": False}
-            except Exception as exc:
-                log.warning("Director follow-up swarm assessment failed: %s", type(exc).__name__)
-                follow_up = {"status": "unavailable", "spawned_agents": [], "execution_started": False}
+                    if assessment.candidates:
+                        plan, snapshot = await runtime.spawn_swarm(
+                            mission_id=mission_id,
+                            workspace_id=workspace_id,
+                            task_ids=[task_id],
+                            candidates=assessment.candidates,
+                            complexity_score=assessment.complexity_score,
+                            idempotency_prefix=followup_prefix,
+                            correlation_id=body.correlation_id,
+                            director_id=_trusted_actor(request),
+                        )
+                        follow_up = {
+                            "status": "spawned" if plan.selected else "no_capacity",
+                            "complexity_score": assessment.complexity_score,
+                            "rationale": assessment.rationale,
+                            "spawned_agents": [item.agent_id for item in plan.selected],
+                            "deferred_agents": [item.agent_id for item in plan.deferred],
+                            "execution_started": False,
+                        }
+                    else:
+                        follow_up = {
+                            "status": "not_needed",
+                            "complexity_score": assessment.complexity_score,
+                            "rationale": assessment.rationale,
+                            "spawned_agents": [],
+                            "execution_started": False,
+                        }
+                except SwarmAssessmentUnavailable:
+                    follow_up = {"status": "assessment_unavailable", "spawned_agents": [], "execution_started": False}
+                except (SwarmAssessmentError, ValueError, LookupError, PermissionError) as exc:
+                    log.warning("Director follow-up swarm was rejected: %s", str(exc)[:120])
+                    follow_up = {"status": "rejected", "reason": str(exc)[:160], "spawned_agents": [], "execution_started": False}
+                except Exception as exc:
+                    log.warning("Director follow-up swarm assessment failed: %s", type(exc).__name__)
+                    follow_up = {"status": "unavailable", "spawned_agents": [], "execution_started": False}
 
             return {
                 "accepted": True,
@@ -1118,13 +1970,14 @@ def create_app(director: Director):
                 "agent": agent,
                 "contribution_status": contribution.status,
                 "follow_up": follow_up,
-                "execution_started": True,
+                "replayed": replayed,
+                "execution_started": not replayed,
                 "external_action_authority_granted": False,
                 "canonical_task_state_changed": False,
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionTaskNotReady, MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director advisory agent execution failed: %s", type(exc).__name__)
@@ -1140,9 +1993,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
         try:
@@ -1181,9 +2032,7 @@ def create_app(director: Director):
         """Inspect and journal exact-attempt reconciliation; never replay execution."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
@@ -1226,9 +2075,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request) or task.mission_id != mission_id:
-            raise HTTPException(404, "Mission task not found")
+        await _load_visible_task(task_id, request, mission_id=mission_id)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
         try:
@@ -1254,6 +2101,281 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission task execution failed: %s", type(exc).__name__)
             raise HTTPException(503, "Native engine execution could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/verify")
+    async def verify_mission_task(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskVerificationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record operator evidence that a completed task met its criteria.
+
+        Verification is a lifecycle transition only: it never invokes an engine,
+        adapter, or capability handler. Mission completion is derived separately
+        from persisted, verified task outcomes.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted signed operator identity is required for task verification")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        try:
+            _, task_payload = await _get_workspace_mission_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            current_task_status = (
+                current.state_snapshot.get("task_status") or {}
+            ).get(task_id)
+            if task_payload.get("status") == "verified" or current_task_status == "verified":
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "task_id": task_id,
+                    "mission_version": current.version,
+                    "mission_status": current.status,
+                    "task_status": "verified",
+                    "verification_recorded": False,
+                    "replayed": True,
+                    "verification_actor_id": (
+                        _persisted_verification_attester(current.state_snapshot, task_id) or None
+                    ),
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                }
+            if current.status in {"completed", "partial", "failed", "cancelled"}:
+                raise HTTPException(409, "Mission is not accepting task verification")
+            snapshot = await runtime.verify_task(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                verification_ref=body.verification_ref,
+                actor_id=actor_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            task_status = (state.get("task_status") or {}).get(task_id)
+            # The state machine rejects operator verification unless the committed
+            # event's attested_by equals this trusted actor, so the caller identity
+            # is the persisted attester when the snapshot does not carry it.
+            verification_actor = (
+                _persisted_verification_attester(snapshot.state_snapshot, task_id) or actor_id
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": task_status,
+                "verification_recorded": True,
+                "verification_provenance": "operator_attested",
+                "verification_actor_id": verification_actor,
+                "verification_reference_independently_validated": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task verification failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task verification could not be confirmed") from exc
+
+    @app.get("/missions/{mission_id}/orchestration/tasks/{task_id}/evidence")
+    async def get_mission_task_evidence(
+        mission_id: str,
+        task_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return canonical task evidence plus indexed advisory swarm contributions."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if task_id not in set(snapshot.task_ids):
+                raise HTTPException(404, "Mission task not found")
+            task_row, task_payload = await _get_workspace_mission_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            task_results = state.get("task_results")
+            task_result = (
+                task_results.get(task_id)
+                if isinstance(task_results, dict) and isinstance(task_results.get(task_id), dict)
+                else {}
+            )
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "mission_version": snapshot.version,
+                "task_id": task_id,
+                "task_status": task_row.get("status"),
+                "task_capability": task_payload.get("capability"),
+                "task_result": task_result,
+                "agent_contributions": list(task_result.get("agent_contributions") or []),
+                "read_only": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except Exception as exc:
+            log.warning("Director mission task evidence read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task evidence is temporarily unavailable") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/promote-advisory")
+    async def promote_advisory_task_evidence(
+        mission_id: str,
+        task_id: str,
+        body: MissionAdvisoryPromotionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Verify a read-only task from an operator-attested swarm contribution.
+
+        This never invokes an adapter or grants execution authority. It fails
+        closed unless the capability is classified read_only.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted signed operator identity is required for advisory verification")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        try:
+            await _get_workspace_mission_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            current = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            if current.status in {"completed", "partial", "failed", "cancelled"}:
+                raise HTTPException(409, "Mission is not accepting advisory verification")
+            snapshot = await runtime.promote_advisory_task(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                agent_id=body.agent_id,
+                verification_ref=body.verification_ref,
+                actor_id=actor_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            task_status = (snapshot.state_snapshot.get("task_status") or {}).get(task_id)
+            task_result = (snapshot.state_snapshot.get("task_results") or {}).get(task_id) or {}
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": task_status,
+                "verification_recorded": True,
+                "verification_provenance": "operator_attested_advisory",
+                "verification_actor_id": (
+                    _persisted_verification_attester(snapshot.state_snapshot, task_id) or actor_id
+                ),
+                "advisory": True,
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+                "task_result": task_result,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director advisory task promotion failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Advisory task verification could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/complete")
+    async def complete_workspace_mission(
+        mission_id: str,
+        body: MissionCompletionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Derive mission completion from persisted, verified task outcomes.
+
+        The state machine rejects completion unless every mission task is
+        verified and no collaboration, handoff, question, or agent is active.
+        This route never executes an engine or external action.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if current.status == "completed":
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "mission_version": current.version,
+                    "mission_status": "completed",
+                    "completion_derived": False,
+                    "replayed": True,
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                }
+            if current.status in {"partial", "failed", "cancelled"}:
+                raise HTTPException(409, "Mission is already terminal and cannot be completed")
+            snapshot = await runtime.complete_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            task_status = dict(state.get("task_status") or {})
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "completion_derived": snapshot.status == "completed",
+                "health_gate_required": True,
+                "verified_task_count": sum(
+                    1 for value in task_status.values() if value == "verified"
+                ),
+                "task_count": len(snapshot.task_ids),
+                "replayed": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except MissionTransitionRejected as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission completion failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission completion could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/messages")
     async def ask_mission_engine(
@@ -1292,10 +2414,16 @@ def create_app(director: Director):
                 recipient_capability=body.recipient_capability,
                 recipient_inputs=body.recipient_inputs,
             )
+            updated_state = getattr(updated, "state_snapshot", {}) or {}
             return {"accepted": True, "mission_id": mission_id, "task_id": body.task_id,
                     "message_id": body.message_id, "from_engine": actor_engine_id,
                     "to_engine": body.recipient_engine_id, "round_number": body.round_number,
-                    "mission_version": updated.version, "status": "pending_response"}
+                    "mission_version": updated.version,
+                    "status": (
+                        "pending_response"
+                        if body.message_id in (updated_state.get("pending_questions") or {})
+                        else "already_recorded"
+                    )}
         except HTTPException:
             raise
         except (ValueError, LookupError, PermissionError) as exc:
@@ -1320,12 +2448,24 @@ def create_app(director: Director):
                 mission_id=mission_id, workspace_id=workspace_id
             )
             pending = (snapshot.state_snapshot.get("pending_questions") or {}).get(message_id)
-            if not pending:
+            task_id = str((pending or {}).get("task_id") or "")
+            if not task_id:
+                question_event = await runtime.store.find_event_by_message_id(
+                    mission_id=mission_id,
+                    scope_type="workspace",
+                    workspace_id=workspace_id,
+                    event_type="engine.question.asked",
+                    message_id=message_id,
+                )
+                task_id = str((question_event or {}).get("task_id") or "")
+            if not task_id:
                 raise HTTPException(404, "Pending engine question not found")
-            task_id = str(pending.get("task_id") or "")
-            task = await _load_canonical_workspace_task(
-                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
-            )
+            if hasattr(runtime.store, "get_workspace_task"):
+                task = await _load_canonical_workspace_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
+            else:
+                task = await _load_visible_task(task_id, request, mission_id=mission_id)
             _require_workspace_task_operator(task, request)
             contribution = await runtime.answer_engine_question(
                 mission_id=mission_id,
@@ -1339,7 +2479,8 @@ def create_app(director: Director):
                     "message_id": body.answer_message_id, "in_reply_to": message_id,
                     "engine_id": contribution.engine_id, "status": contribution.status,
                     "summary": contribution.summary, "confidence": contribution.confidence,
-                    "evidence": list(contribution.evidence), "limitations": list(contribution.limitations)}
+                    "evidence": list(contribution.evidence), "limitations": list(contribution.limitations),
+                    "replayed": bool(getattr(contribution, "source_metadata", {}).get("replayed"))}
         except HTTPException:
             raise
         except (ValueError, LookupError, PermissionError) as exc:
@@ -1347,6 +2488,261 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director engine answer failed: %s", type(exc).__name__)
             raise HTTPException(503, "Engine response could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/messages/{message_id}/reconcile")
+    async def reconcile_mission_engine_question(
+        mission_id: str,
+        message_id: str,
+        body: MissionEngineQuestionReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Resolve one uncertain engine question without dispatching any engine."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionTaskNotReady
+        from .orchestration.state_machine import MissionRuntimeConflict
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            pending = (snapshot.state_snapshot.get("pending_questions") or {}).get(message_id)
+            task_id = str((pending or {}).get("task_id") or "")
+            if not task_id:
+                question_event = await runtime.store.find_event_by_message_id(
+                    mission_id=mission_id,
+                    scope_type="workspace",
+                    workspace_id=workspace_id,
+                    event_type="engine.question.asked",
+                    message_id=message_id,
+                )
+                task_id = str((question_event or {}).get("task_id") or "")
+            if not task_id:
+                raise HTTPException(404, "Engine question not found")
+            task = await _load_visible_task(task_id, request, mission_id=mission_id)
+            _require_workspace_task_operator(task, request)
+            updated = await runtime.reconcile_engine_question(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                question_message_id=message_id,
+                resolution=body.resolution,
+                operator_id=_trusted_actor(request),
+                reason=body.reason,
+                answer=body.answer,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "question_message_id": message_id,
+                "resolution": body.resolution,
+                "mission_version": updated.version,
+                "execution_authority_changed": False,
+                "engine_dispatched": False,
+            }
+        except HTTPException:
+            raise
+        except (MissionTaskNotReady, MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director engine question reconciliation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Engine question reconciliation could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/challenges")
+    async def raise_mission_challenge(
+        mission_id: str,
+        task_id: str,
+        body: MissionChallengeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a challenge with the authenticated human operator as its attestor."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to record a challenge")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            assignment = (snapshot.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
+            if not assignment.get("engine_id"):
+                raise HTTPException(409, "Mission task has no assigned source engine")
+            updated = await runtime.raise_challenge(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                actor_type="operator",
+                actor_id=actor_id,
+                challenge_id=body.challenge_id,
+                claim_id=body.claim_id,
+                challenge=body.challenge,
+                evidence_refs=body.evidence_refs,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                round_number=body.round_number,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "challenge_id": body.challenge_id,
+                "claim_id": body.claim_id,
+                "challenger_engine": None,
+                "challenger_actor_id": actor_id,
+                "challenger_actor_type": "operator",
+                "mission_version": updated.version,
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission challenge failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission challenge could not be durably recorded") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/disagreements")
+    async def detect_mission_disagreement(
+        mission_id: str,
+        body: MissionDisagreementBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a structured disagreement attested by the authenticated operator."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        if body.task_id:
+            task = await _load_visible_task(body.task_id, request, mission_id=mission_id)
+            _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to record a disagreement")
+        runtime = _get_mission_runtime()
+        try:
+            updated = await runtime.detect_disagreement(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                disagreement_id=body.disagreement_id,
+                summary=body.summary,
+                claim_ids=body.claim_ids,
+                positions={
+                    engine_id: {
+                        "position": position.position,
+                        "evidence_refs": position.evidence_refs,
+                    }
+                    for engine_id, position in body.positions.items()
+                },
+                evidence_refs=body.evidence_refs,
+                actor_id=actor_id,
+                actor_type="operator",
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                task_id=body.task_id,
+                round_number=body.round_number,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": body.task_id,
+                "disagreement_id": body.disagreement_id,
+                "detected_by": actor_id,
+                "detected_by_type": "operator",
+                "mission_version": updated.version,
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission disagreement failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission disagreement could not be durably recorded") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/disagreements/{disagreement_id}/resolve")
+    async def resolve_mission_disagreement(
+        mission_id: str,
+        disagreement_id: str,
+        body: MissionDisagreementResolutionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Resolve an open disagreement as a trusted operator/director."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted operator identity is required to resolve a disagreement")
+        runtime = _get_mission_runtime()
+        try:
+            updated = await runtime.resolve_disagreement(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                disagreement_id=disagreement_id,
+                resolution=body.resolution,
+                actor_id=actor_id,
+                actor_type="operator",
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "disagreement_id": disagreement_id,
+                "mission_version": updated.version,
+                "resolution_provenance": "operator_or_director_attested",
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission disagreement resolution failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission disagreement resolution could not be confirmed") from exc
+
+    @app.get("/missions/{mission_id}/orchestration/collaboration")
+    async def get_mission_collaboration(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return the read-only collaboration ledger for one mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            return {
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "mission_phase": snapshot.phase,
+                "collaboration": summarize_collaboration(snapshot.state_snapshot),
+            }
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director collaboration projection failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission collaboration projection is temporarily unavailable") from exc
 
     # ── Core ─────────────────────────────────────────────────────────
 
@@ -1361,6 +2757,66 @@ def create_app(director: Director):
     async def get_status(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
         await _require_auth(request, credentials)
         return director.status()
+
+    @app.get("/platform/cognition/authority")
+    async def get_platform_cognition_authority(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return platform-wide cognition authority state for operators."""
+        await _require_auth(request, credentials)
+        _require_platform_scope(request)
+        return director.cognition_authority_state()
+
+    @app.post("/platform/cognition/assessment")
+    async def run_platform_cognition_assessment(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Run one governed, advisory-only platform cognition assessment."""
+        await _require_auth(request, credentials, write=True)
+        _require_platform_scope(request)
+        try:
+            return await director.assess_cognition(
+                actor=_trusted_actor(request, fallback="platform-operator"),
+            )
+        except RuntimeError as exc:
+            if str(exc) == "cognition_assessment_rate_limited":
+                raise HTTPException(
+                    status_code=429,
+                    detail="A cognition assessment was run recently; retry after 10 seconds",
+                    headers={"Retry-After": "10"},
+                ) from exc
+            log.warning("Director cognition assessment unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Director cognition assessment is unavailable") from exc
+        except Exception as exc:
+            log.exception("Director cognition assessment failed")
+            raise HTTPException(503, "Director cognition assessment failed") from exc
+
+    @app.post("/platform/cognition/authority/mode")
+    async def set_platform_cognition_authority_mode(
+        body: CognitionAuthorityModeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Change the platform-wide cognition mode with an audit reason."""
+        await _require_auth(request, credentials, write=True)
+        _require_platform_scope(request)
+        try:
+            change = await director.set_cognition_mode(
+                body.mode,
+                reason=body.reason,
+                actor=_trusted_actor(request, fallback="platform-operator"),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except RuntimeError as exc:
+            log.warning("Director cognition mode change could not be persisted: %s", str(exc)[:200])
+            raise HTTPException(503, str(exc)[:200]) from exc
+        return {
+            **director.cognition_authority_state(),
+            "change": change,
+        }
 
     @app.get("/organism/state")
     async def get_organism_state(
@@ -1446,6 +2902,112 @@ def create_app(director: Director):
                 },
             ) from exc
 
+    @app.get("/supervision/state")
+    async def get_persistent_supervisor_state(
+        request: Request,
+        transition_offset: int = 0,
+        transition_limit: int = 50,
+        receipt_offset: int = 0,
+        receipt_limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read one caller-scoped page of durable Director supervisory evidence."""
+        await _require_auth(request, credentials)
+        if (
+            transition_offset < 0 or transition_offset > 1_000_000
+            or receipt_offset < 0 or receipt_offset > 1_000_000
+            or transition_limit < 1 or transition_limit > 100
+            or receipt_limit < 1 or receipt_limit > 100
+        ):
+            raise HTTPException(400, "Supervisor evidence pagination bounds are invalid")
+        identity = _persistent_supervisor_identity(request)
+        store = _persistent_supervisor_store()
+        try:
+            state = await store.load_state(
+                identity,
+                transition_offset=transition_offset,
+                transition_limit=transition_limit,
+                receipt_offset=receipt_offset,
+                receipt_limit=receipt_limit,
+            )
+            if state is None:
+                return {
+                    "status": "uninitialized",
+                    "supervisor_id": identity.supervisor_id,
+                    "scope_type": identity.scope.scope_type.value,
+                    "scope_id": identity.scope.scope_id,
+                    "authority": "advisory",
+                    "grants_execution_authority": False,
+                }
+            return {
+                **state,
+                "supervisor_id": identity.supervisor_id,
+                "scope_type": identity.scope.scope_type.value,
+                "scope_id": identity.scope.scope_id,
+                "authority": "advisory",
+                "grants_execution_authority": False,
+            }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)[:160]) from exc
+        except Exception as exc:
+            log.warning("Persistent Director supervisor state unavailable: %s", type(exc).__name__)
+            raise HTTPException(
+                503,
+                detail={
+                    "code": "PERSISTENT_SUPERVISOR_STATE_UNAVAILABLE",
+                    "message": "Persistent Director supervisory state could not be read.",
+                    "retryable": True,
+                    "side_effects": False,
+                },
+            ) from exc
+
+    @app.post("/supervision/cycles/{cycle_id}/reconcile")
+    async def reconcile_persistent_supervisor_cycle(
+        cycle_id: str,
+        body: PersistentSupervisorReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a human-reviewed, evidence-referenced closure of an unknown cycle.
+
+        The operation only transitions outcome_unknown to failed. It never
+        retries providers, recreates work or grants execution authority.
+        """
+        await _require_auth(request, credentials, write=True)
+        actor_id = _require_supervisor_reconciliation_operator(request)
+        identity = _persistent_supervisor_identity(request)
+        store = _persistent_supervisor_store()
+        try:
+            result = await store.reconcile_unknown_cycle(
+                identity=identity,
+                cycle_id=cycle_id,
+                expected_version=body.expected_version,
+                idempotency_key=body.idempotency_key,
+                actor_id=actor_id,
+                evidence_refs=body.evidence_refs,
+                reason_code=body.reason_code,
+            )
+            return {
+                **result,
+                "authority": "advisory",
+                "grants_execution_authority": False,
+                "provider_replay_performed": False,
+            }
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)[:160]) from exc
+        except Exception as exc:
+            log.warning("Persistent Director cycle reconciliation unavailable: %s", type(exc).__name__)
+            raise HTTPException(
+                503,
+                detail={
+                    "code": "PERSISTENT_SUPERVISOR_RECONCILIATION_UNAVAILABLE",
+                    "message": "The supervisory cycle could not be reconciled. Its existing state is unchanged unless the database acknowledged the transaction.",
+                    "retryable": False,
+                    "side_effects": "unknown",
+                },
+            ) from exc
+
+
     @app.get("/decision-context")
     async def get_decision_context(
         request: Request,
@@ -1469,6 +3031,7 @@ def create_app(director: Director):
         """Create a validated advisory plan from a platform objective."""
         await _require_auth(request, credentials, write=True)
         _require_platform_scope(request)
+        creator = _trusted_human_actor(request)
         objective = body.dict(exclude_none=True)
         source_run_id = objective.get("source_collaboration_run_id")
         if source_run_id:
@@ -1533,7 +3096,7 @@ def create_app(director: Director):
                 "recommendation_status": recommendation["status"],
             }
         try:
-            plan = await director.create_strategic_plan(objective)
+            plan = await director.create_strategic_plan(objective, created_by=creator)
         except StrategicPlannerUnavailable as exc:
             # Provider failures occur before persistence. Return an explicit
             # no-side-effect retry contract so KCPG can safely reconcile the
@@ -1554,6 +3117,49 @@ def create_app(director: Director):
                 detail="Strategic planner is not configured; no plan was generated.",
             )
         return plan
+
+    @app.patch("/strategic-plans/{plan_id}/revise")
+    async def revise_strategic_plan(
+        plan_id: str,
+        body: StrategicPlanRevisionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Rebuild an unadmitted advisory proposal in place under platform authority."""
+        await _require_auth(request, credentials, write=True)
+        _require_platform_scope(request)
+        actor = _trusted_human_actor(request)
+        try:
+            return await director.revise_strategic_plan(
+                plan_id,
+                success_criteria=body.success_criteria,
+                constraints=body.constraints,
+                expected_source_context_fingerprint=body.expected_source_context_fingerprint,
+                expected_revision=body.expected_revision,
+                idempotency_key=body.idempotency_key,
+                reason=body.reason,
+                actor=actor,
+            )
+        except StrategicPlannerUnavailable as exc:
+            raise HTTPException(503, detail={
+                "code": "STRATEGIC_PLANNER_UNAVAILABLE",
+                "message": str(exc)[:200],
+                "retryable": True,
+                "side_effects": False,
+            })
+        except KeyError as exc:
+            raise HTTPException(404, str(exc).strip("'"))
+        except ValueError as exc:
+            code = str(exc)
+            status = 409 if code in {
+                "strategic_plan_not_revisable",
+                "strategic_plan_revision_conflict",
+                "strategic_plan_revision_idempotency_conflict",
+                "strategic_plan_already_admitted",
+            } else 400
+            raise HTTPException(status, code)
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc))
 
     @app.get("/strategic-plans")
     async def list_strategic_plans(
@@ -1685,6 +3291,10 @@ def create_app(director: Director):
                 step_parameters=body.step_parameters,
                 actor=_trusted_actor(request),
             )
+        except AdmissionDenied as exc:
+            raise HTTPException(403, str(exc))
+        except AdmissionError as exc:
+            raise HTTPException(422, str(exc))
         except KeyError:
             raise HTTPException(404, "Strategic plan not found")
         except ValueError as exc:
@@ -1692,14 +3302,146 @@ def create_app(director: Director):
         except RuntimeError as exc:
             log.error("Director mission admission unavailable: %s", str(exc)[:200])
             raise HTTPException(503, "Durable mission admission is unavailable")
+
+    @app.post("/admission/approvals")
+    async def grant_admission_approval(
+        body: AdmissionApprovalBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Grant a scoped approval for an existing plan, with two-person control."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        approver = _trusted_human_actor(request)
+        plan = await director.load_strategic_plan(body.subject_id)
+        if not isinstance(plan, dict):
+            raise HTTPException(404, "Strategic plan not found")
+        # The requester comes only from server-stamped plan provenance. A
+        # request body can never nominate a different requester to bypass
+        # the distinct-approver requirement.
+        requester = str(plan.get("created_by") or "").strip()
+        if not requester:
+            raise HTTPException(409, "Strategic plan requester identity is unavailable")
+        try:
+            return await director.grant_admission_approval(
+                scope=body.scope,
+                workspace_id=workspace_id,
+                subject_id=body.subject_id,
+                requested_by=requester,
+                approved_by=approver,
+                reason=body.reason,
+                ttl_seconds=body.ttl_seconds,
+            )
+        except AdmissionDenied as exc:
+            raise HTTPException(403, str(exc))
+        except AdmissionError as exc:
+            raise HTTPException(422, str(exc))
+        except RuntimeError as exc:
+            log.error("Director admission approval persistence unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission approval storage is unavailable")
+
+    @app.get("/admission/approvals")
+    async def list_admission_approvals(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List active admission approvals for this workspace only."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        try:
+            return {"approvals": await director.active_admission_approvals(workspace_id=workspace_id)}
+        except RuntimeError as exc:
+            log.error("Director admission approval list unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission approval storage is unavailable")
+
+    @app.get("/admission/approvals/audit")
+    async def get_admission_audit(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Export bounded admission audit events for this workspace only."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        try:
+            return {"events": await director.admission_audit_events(workspace_id=workspace_id)}
+        except RuntimeError as exc:
+            log.error("Director admission audit read unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission audit storage is unavailable")
+
+    @app.get("/admission/check")
+    async def check_admission_approval(
+        request: Request,
+        scope: str,
+        subject_id: str,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Check whether this workspace holds an active approval for a subject."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        try:
+            return await director.check_admission_approval(
+                scope=scope,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
+            )
+        except AdmissionError as exc:
+            raise HTTPException(422, str(exc))
+        except RuntimeError as exc:
+            log.error("Director admission check unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission approval storage is unavailable")
+
+    @app.post("/admission/approvals/{approval_id}/revoke")
+    async def revoke_admission_approval(
+        approval_id: str,
+        body: AdmissionRevocationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Revoke an approval belonging to this workspace."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _trusted_human_actor(request)
+        try:
+            return await director.revoke_admission_approval(
+                approval_id=approval_id,
+                workspace_id=workspace_id,
+                revoked_by=actor,
+                reason=body.reason,
+            )
+        except AdmissionDenied as exc:
+            raise HTTPException(404, str(exc))
+        except AdmissionError as exc:
+            raise HTTPException(422, str(exc))
+        except RuntimeError as exc:
+            log.error("Director admission revocation unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Admission approval storage is unavailable")
+
     @app.get("/missions/graph")
     async def get_mission_graph(
         request: Request,
         mission_id: Optional[str] = None,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Expose the current Director task graph, scoped to the caller."""
+        """Expose the task graph, scoped to the caller.
+
+        Workspace callers read the canonical persisted task rows so the graph
+        survives a process restart. Platform callers keep the startup-restored
+        in-memory view.
+        """
         await _require_auth(request, credentials)
+        workspace_id = _workspace_id(request)
+        context = getattr(request.state, "request_context", None)
+        species_privileges = bool(getattr(context, "species_privileges", False))
+        if workspace_id and not species_privileges:
+            try:
+                return await director.canonical_mission_graph(
+                    workspace_id=workspace_id, mission_id=mission_id
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            except RuntimeError as exc:
+                log.warning("Director mission graph read failed: %s", type(exc).__name__)
+                raise HTTPException(503, "Mission graph is temporarily unavailable") from exc
         graph = director.mission_graph(mission_id=mission_id)
         visible_ids = {
             node["task_id"] for node in graph["nodes"]
@@ -1721,12 +3463,8 @@ def create_app(director: Director):
     ):
         """Add a prerequisite edge; both tasks must be visible in this workspace."""
         await _require_auth(request, credentials, write=True)
-        task = director.tasks.get(task_id)
-        dependency = director.tasks.get(dependency_id)
-        if task is None or dependency is None:
-            raise HTTPException(404, "task or dependency not found")
-        if not _task_in_workspace(task, request) or not _task_in_workspace(dependency, request):
-            raise HTTPException(404, "task or dependency not found")
+        await _load_visible_task(task_id, request)
+        await _load_visible_task(dependency_id, request)
         try:
             return await director.add_task_dependency(task_id, dependency_id)
         except KeyError:
@@ -1750,9 +3488,7 @@ def create_app(director: Director):
     ):
         """Return scoped recovery guidance; this endpoint never retries tasks."""
         await _require_auth(request, credentials)
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request):
-            raise HTTPException(404, "task not found")
+        await _load_visible_task(task_id, request)
         assessment = director.assess_task_recovery(task_id)
         visible_dependencies = []
         for dependency in assessment["dependencies"]:
@@ -1774,9 +3510,7 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         if max_age_seconds < 1 or max_age_seconds > 86400:
             raise HTTPException(400, "max_age_seconds must be between 1 and 86400")
-        task = director.tasks.get(task_id)
-        if task is None or not _task_in_workspace(task, request):
-            raise HTTPException(404, "task not found")
+        await _load_visible_task(task_id, request)
         try:
             return await director.evaluate_task_success_criteria(task_id, max_age_seconds=max_age_seconds)
         except KeyError:
@@ -1831,12 +3565,8 @@ def create_app(director: Director):
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
         await _require_auth(request, credentials, write=True)
-        task = director.tasks.get(task_id)
-        if task is not None and not _task_in_workspace(task, request):
-            raise HTTPException(404, "Task not found")
-        if task is not None:
-            _require_workspace_task_operator(task, request)
-        task = director.tasks.get(task_id)
+        task = await _load_visible_task(task_id, request)
+        _require_workspace_task_operator(task, request)
         try:
             trusted_actor = _trusted_actor(request, body.actor)
             if (
@@ -1936,15 +3666,11 @@ def create_app(director: Director):
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
         await _require_auth(request, credentials, write=True)
-        task = director.tasks.get(task_id)
-        if task is not None and not _task_in_workspace(task, request):
-            raise HTTPException(404, "Task not found")
-        if task is not None:
-            _require_workspace_task_operator(task, request)
-        task = director.tasks.get(task_id)
+        task = await _load_visible_task(task_id, request)
+        _require_workspace_task_operator(task, request)
         previous = (
-            task.status if task is not None else None,
-            task.error if task is not None else None,
+            task.status,
+            task.error,
         )
         try:
             trusted_actor = _trusted_actor(request, body.actor)
@@ -2058,7 +3784,24 @@ def create_app(director: Director):
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
         await _require_auth(request, credentials)
-        return [safe(asdict(d)) for d in list(director.decisions)[-limit:]]
+        platform_decisions = [
+            decision for decision in director.decisions
+            if director._is_process_global_decision_record(safe(asdict(decision)))
+        ]
+        return [safe(asdict(d)) for d in platform_decisions[-limit:]]
+
+    @app.get("/evaluation")
+    async def get_decision_evaluation(
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return read-only decision-quality metrics for persisted traces."""
+        await _require_auth(request, credentials)
+        _require_platform_scope(request)
+        if limit < 1 or limit > 500:
+            raise HTTPException(400, "limit must be between 1 and 500")
+        return director.evaluate_decisions(limit=limit)
 
     @app.get("/alerts")
     async def get_alerts(
@@ -2533,16 +4276,20 @@ def create_app(director: Director):
     ):
         """Show recent VERIFIED vs INEFFECTIVE outcomes."""
         await _require_auth(request, credentials)
+        platform_decisions = [
+            decision for decision in director.decisions
+            if director._is_process_global_decision_record(safe(asdict(decision)))
+        ]
         verified = [
-            safe(asdict(d)) for d in list(director.decisions)
+            safe(asdict(d)) for d in platform_decisions
             if d.outcome == "verified"
         ][-limit:]
         ineffective = [
-            safe(asdict(d)) for d in list(director.decisions)
+            safe(asdict(d)) for d in platform_decisions
             if d.outcome == "ineffective"
         ][-limit:]
-        total_verified = len([d for d in director.decisions if d.outcome == "verified"])
-        total_ineffective = len([d for d in director.decisions if d.outcome == "ineffective"])
+        total_verified = len([d for d in platform_decisions if d.outcome == "verified"])
+        total_ineffective = len([d for d in platform_decisions if d.outcome == "ineffective"])
         return {
             "verified_count": total_verified,
             "ineffective_count": total_ineffective,

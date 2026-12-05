@@ -80,6 +80,38 @@ async def test_worker_wave_list_is_workspace_and_mission_scoped():
 
 
 @pytest.mark.asyncio
+async def test_worker_wave_replay_lookup_is_workspace_and_mission_scoped():
+    rows = [
+        {
+            "wave_id": "a", "workspace_id": "ws-a", "mission_id": "m-a",
+            "idempotency_key": "run-1", "request_fingerprint": "a" * 64,
+            "status": "completed",
+        },
+        {
+            "wave_id": "b", "workspace_id": "ws-b", "mission_id": "m-a",
+            "idempotency_key": "run-1", "request_fingerprint": "b" * 64,
+            "status": "completed",
+        },
+        {
+            "wave_id": "c", "workspace_id": "ws-a", "mission_id": "m-b",
+            "idempotency_key": "run-1", "request_fingerprint": "c" * 64,
+            "status": "completed",
+        },
+    ]
+    store = MissionRuntimeStore(FakeDirectorStore({"director_worker_waves": rows}))
+    result = await store.find_worker_wave_by_idempotency_key(
+        workspace_id="ws-a", mission_id="m-a", idempotency_key="run-1"
+    )
+    assert result["wave_id"] == "a"
+    assert result["request_fingerprint"] == "a" * 64
+
+    missing = await store.find_worker_wave_by_idempotency_key(
+        workspace_id="ws-a", mission_id="m-a", idempotency_key="run-missing"
+    )
+    assert missing is None
+
+
+@pytest.mark.asyncio
 async def test_worker_wave_detail_filters_agent_rows_by_mission_and_wave():
     wave = {"wave_id": "a", "workspace_id": "ws-a", "mission_id": "m-a"}
     agents = [

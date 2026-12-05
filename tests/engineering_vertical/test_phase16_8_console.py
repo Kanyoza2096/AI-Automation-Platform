@@ -80,6 +80,13 @@ class FakeEngineeringConsoleProvider:
     def decide(self, *, task_id, workspace_id, user_id, decision, expected_revision):
         self.calls.append(("decide", task_id, workspace_id, user_id, decision, expected_revision))
         return {"task_id": task_id, "decision": decision, "status": "decision_recorded", "revision": expected_revision + 1}
+    def admit_build(self, *, task_id, workspace_id, user_id):
+        self.calls.append(("admit_build", task_id, workspace_id, user_id))
+        return {
+            "status": "admitted", "task_id": task_id, "workspace_id": workspace_id,
+            "job_id": "kdojob-test-1", "decision_id": "council-decision-1",
+            "admission_receipt_verified": True, "execution_started": False,
+        }
 
 
 def make_client(provider=None):
@@ -365,3 +372,52 @@ def test_task_board_build_job_projection_is_tenant_and_workspace_scoped():
     assert connection.cur.params == ("tenant-1", "workspace-9", ["task-1"])
     assert "tenant_id=%s AND workspace_id=%s" in connection.cur.query
     assert connection.closed is True
+
+
+
+def test_build_admission_requires_explicit_workspace_operator_request_and_verified_receipt():
+    provider = FakeEngineeringConsoleProvider()
+    client = make_client(provider)
+    headers = signed_gateway_context(workspace_id="workspace-2", actor_id="real-operator-92")
+    response = client.post(
+        "/api/v1/engineering/console/tasks/task-9/build/admit",
+        headers=headers,
+    )
+    assert response.status_code == 202
+    assert response.json()["job_id"] == "kdojob-test-1"
+    assert response.json()["admission_receipt_verified"] is True
+    assert response.json()["execution_started"] is False
+    assert provider.calls[-1] == ("admit_build", "task-9", "workspace-2", "real-operator-92")
+
+
+def test_build_admission_rejects_missing_trusted_actor_identity():
+    provider = FakeEngineeringConsoleProvider()
+    client = make_client(provider)
+    response = client.post(
+        "/api/v1/engineering/console/tasks/task-9/build/admit",
+        headers={"x-test-workspace": "workspace-1", "x-test-user": ""},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "authenticated_operator_identity_required"
+    assert not any(call[0] == "admit_build" for call in provider.calls)
+
+
+def test_build_admission_fails_closed_when_provider_feature_is_disabled():
+    provider = PostgresEngineeringConsoleProvider(lambda: None)
+    client = make_client(provider)
+    response = client.post(
+        "/api/v1/engineering/console/tasks/task-9/build/admit",
+        headers={"x-test-workspace": "workspace-1", "x-test-user": "operator@example.test"},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "engineering_persistence_or_provider_unavailable"
+
+
+def test_build_admission_requires_provider_integration():
+    client = make_client(SimpleNamespace())
+    response = client.post(
+        "/api/v1/engineering/console/tasks/task-9/build/admit",
+        headers={"x-test-workspace": "workspace-1", "x-test-user": "operator@example.test"},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "engineering_provider_missing_admit_build"

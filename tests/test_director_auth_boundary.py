@@ -182,6 +182,43 @@ def test_director_proposal_approval_uses_trusted_actor_and_hides_foreign_workspa
     assert response.status_code == 404
     assert d.proposals["foreign"].approved_by is None
 
+def test_workspace_task_approval_hydrates_after_restart(monkeypatch):
+    import asyncio
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Risk, Sector, Status, Task
+
+    source = Director(supabase_client=None)
+    task = Task(
+        id="hydrated-task", sector=Sector.CONTENT, description="hydrated task",
+        capability="self_diagnostic", authority=Authority.SUGGEST, risk=Risk.LOW,
+        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
+    )
+    assert asyncio.run(source.store.save_task(task)) is True
+
+    restarted = Director(supabase_client=None)
+    restarted.store = source.store
+    assert restarted.tasks == {}
+    app = create_app(restarted)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        "/tasks/hydrated-task/approve",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={"actor": "attacker-supplied-name"},
+    )
+
+    assert response.status_code == 200
+    assert restarted.tasks["hydrated-task"].status == Status.APPROVED
+    assert restarted.tasks["hydrated-task"].approved_by == "trusted-user-123"
+
 
 def test_director_task_list_hides_unscoped_and_foreign_workspace_tasks(monkeypatch):
     from services.director import Director, create_app
@@ -384,8 +421,11 @@ def test_proposal_scheduler_does_not_claim_success_without_canonical_receipt_ids
 
     d.capabilities[task.capability].governed_handoff = receiptless_handoff
     result = asyncio.run(d._execute_async(task.id))
-    assert result.status == Status.APPROVAL
-    assert result.error == "governed_handoff_not_confirmed:missing_canonical_receipt_ids"
+    # A side effect may have committed even though the Action Kernel receipt
+    # was lost. Hold the task as unknown; do not make it ordinarily re-approvable.
+    assert result.status == Status.FLAGGED
+    assert result.error == "governed_handoff_outcome_unknown:missing_canonical_receipt"
+    assert result.result["status"] == "outcome_unknown"
 
 
 def test_proposal_capability_has_explicit_governed_handoff_slot():
@@ -819,7 +859,12 @@ def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assig
         async def ask_engine(self, **kwargs):
             assert kwargs["actor_engine_id"] == "content_intelligence"
             assert kwargs["recipient_engine_id"] == "meta_engine"
-            return SimpleNamespace(version=5)
+            return SimpleNamespace(
+                version=5,
+                state_snapshot={
+                    "pending_questions": {"question-123": {"task_id": "task-a"}}
+                },
+            )
 
         async def answer_engine_question(self, **kwargs):
             assert kwargs["question_message_id"] == "question-123"
@@ -858,6 +903,232 @@ def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assig
     assert answered.status_code == 200
     assert answered.json()["engine_id"] == "meta_engine"
     assert answered.json()["summary"] == "Independent review"
+
+
+def test_native_mission_answer_route_allows_durable_replay_after_pending_question_clears(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+    from services.director.models import Task, Sector, Authority, Risk, Status
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    d = Director(supabase_client=None)
+    d.tasks["task-replay"] = Task(
+        id="task-replay", sector=Sector.CONTENT, description="mission task",
+        capability="self_diagnostic", authority=Authority.AUTO, risk=Risk.LOW,
+        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
+    )
+    app = create_app(d)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class FakeStore:
+        async def find_event_by_message_id(self, **kwargs):
+            assert kwargs["event_type"] == "engine.question.asked"
+            assert kwargs["message_id"] == "question-replayed"
+            return {"task_id": "task-replay"}
+
+    class FakeRuntime:
+        def __init__(self):
+            self.store = FakeStore()
+            self.answer_calls = 0
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(version=9, state_snapshot={"pending_questions": {}})
+
+        async def answer_engine_question(self, **kwargs):
+            self.answer_calls += 1
+            assert kwargs["question_message_id"] == "question-replayed"
+            return SimpleNamespace(
+                engine_id="meta_engine", status="completed", summary="Stored replay",
+                confidence=0.8, evidence=({"ref": "review:stored"},), limitations=(),
+            )
+
+    runtime = FakeRuntime()
+    app.state.director_mission_runtime = runtime
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/messages/question-replayed/answer",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "answer_message_id": "answer-replayed",
+            "idempotency_prefix": "answer-replayed",
+            "correlation_id": "correlation-replayed",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["summary"] == "Stored replay"
+    assert runtime.answer_calls == 1
+
+
+def test_native_mission_question_reconciliation_is_operator_only_and_never_dispatches(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+    from services.director.models import Task, Sector, Authority, Risk, Status
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    d = Director(supabase_client=None)
+    d.tasks["task-reconcile"] = Task(
+        id="task-reconcile", sector=Sector.CONTENT, description="mission task",
+        capability="self_diagnostic", authority=Authority.AUTO, risk=Risk.LOW,
+        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
+    )
+    app = create_app(d)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class FakeStore:
+        async def find_event_by_message_id(self, **kwargs):
+            assert kwargs["event_type"] == "engine.question.asked"
+            assert kwargs["message_id"] == "question-reconcile"
+            return {"task_id": "task-reconcile"}
+
+    class FakeRuntime:
+        def __init__(self):
+            self.store = FakeStore()
+            self.pending = {"question-reconcile": {"task_id": "task-reconcile"}}
+            self.calls = []
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(
+                version=len(self.calls) + 4,
+                state_snapshot={"pending_questions": dict(self.pending)},
+            )
+
+        async def reconcile_engine_question(self, **kwargs):
+            self.calls.append(kwargs)
+            self.pending.clear()
+            return SimpleNamespace(version=len(self.calls) + 4)
+
+    runtime = FakeRuntime()
+    app.state.director_mission_runtime = runtime
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer valid-user-session"}
+    body = {
+        "resolution": "answered",
+        "answer": "The operator verified the source externally.",
+        "reason": "External verification completed.",
+        "idempotency_key": "reconcile-question-idempotency",
+        "correlation_id": "reconcile-correlation-id",
+    }
+
+    first = client.post(
+        "/missions/mission-a/orchestration/messages/question-reconcile/reconcile",
+        headers=headers,
+        json=body,
+    )
+    assert first.status_code == 200
+    assert first.json()["engine_dispatched"] is False
+    assert first.json()["execution_authority_changed"] is False
+    assert first.json()["mission_version"] == 5
+    assert runtime.calls[0]["operator_id"] == "trusted-operator"
+
+    replayed = client.post(
+        "/missions/mission-a/orchestration/messages/question-reconcile/reconcile",
+        headers=headers,
+        json=body,
+    )
+    assert replayed.status_code == 200
+    assert replayed.json()["mission_version"] == 6
+    assert len(runtime.calls) == 2
+
+
+def test_native_mission_agent_execute_replay_skips_follow_up_assessment(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import Director, create_app
+    from services.director.models import Task, Sector, Authority, Risk, Status
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    d = Director(supabase_client=None)
+    d.tasks["task-agent-replay"] = Task(
+        id="task-agent-replay", sector=Sector.CONTENT, description="mission task",
+        capability="self_diagnostic", authority=Authority.AUTO, risk=Risk.LOW,
+        status=Status.APPROVAL, workspace_id="ws-a", mission_id="mission-a",
+    )
+    app = create_app(d)
+
+    @app.middleware("http")
+    async def tenant_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-operator", role="owner",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    async def fail_if_assessed(**kwargs):
+        raise AssertionError("replayed agent execution must not reassess the swarm")
+
+    monkeypatch.setattr("services.director.api.assess_swarm_roster", fail_if_assessed)
+
+    class FakeStore:
+        async def get_workspace_task(self, **kwargs):
+            return {
+                "id": "task-agent-replay",
+                "status": "approved",
+                "payload": {
+                    "description": "Mission task objective.",
+                    "capability": "research.analyze",
+                    "success_criteria": ["Return evidence."],
+                    "depends_on": [],
+                },
+            }
+
+    class FakeRuntime:
+        def __init__(self):
+            self.store = FakeStore()
+            self.calls = []
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return SimpleNamespace(
+                version=4,
+                state_snapshot={"agents": {
+                    "agent-replay": {
+                        "task_id": "task-agent-replay",
+                        "engine_id": "content_intelligence",
+                        "capability": "research.analyze",
+                        "status": "completed",
+                    },
+                }},
+            )
+
+        async def execute_agent(self, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(
+                status="completed",
+                source_metadata={"replayed": True},
+            )
+
+    runtime = FakeRuntime()
+    app.state.director_mission_runtime = runtime
+    client = TestClient(app)
+
+    response = client.post(
+        "/missions/mission-a/orchestration/agents/agent-replay/execute",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "idempotency_prefix": "agent-replay-idempotency",
+            "correlation_id": "agent-replay-correlation",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["replayed"] is True
+    assert response.json()["execution_started"] is False
+    assert response.json()["follow_up"]["status"] == "replayed"
+    assert len(runtime.calls) == 1
 
 
 def test_native_mission_task_rejection_is_journalled_through_runtime(monkeypatch):
@@ -1189,3 +1460,110 @@ def test_legacy_non_mission_task_approval_keeps_existing_persistence_path(monkey
     assert task.status == Status.APPROVED
     assert task.approved_by == "trusted-legacy-operator"
     assert task.approved_at is not None
+
+
+
+def test_decision_evaluation_requires_platform_scope(monkeypatch):
+    app = _workspace_context_app(monkeypatch, workspace_id="ws-a", role="owner")
+    response = TestClient(app).get(
+        "/evaluation",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 403
+
+
+def test_decision_evaluation_is_available_to_platform_operator(monkeypatch):
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    from services.director import Director, create_app
+
+    director = Director(supabase_client=None)
+    director.evaluate_decisions = lambda limit=100: {"limit": limit, "scope": "platform"}
+    app = create_app(director)
+    response = TestClient(app).get(
+        "/evaluation?limit=25",
+        headers={"Authorization": "Bearer master-test-token"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"limit": 25, "scope": "platform"}
+
+
+def test_workspace_mission_graph_reads_canonical_rows_after_restart(monkeypatch):
+    import asyncio
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Risk, Sector, Task
+
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-user-123", role="viewer",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    def workspace_task(task_id, depends_on=None):
+        return Task(
+            id=task_id, sector=Sector.SELF, description=task_id,
+            capability="self_diagnostic", authority=Authority.SUGGEST,
+            risk=Risk.LOW, workspace_id="ws-a", mission_id="mission-a",
+            depends_on=list(depends_on or []),
+        )
+
+    asyncio.run(director.store.save_task(workspace_task("task-a")))
+    asyncio.run(director.store.save_task(workspace_task("task-b", ["task-a"])))
+    # Simulate a process restart: startup restore is platform-scoped, so the
+    # in-memory scheduling map holds no workspace task.
+    director.tasks = {}
+
+    response = TestClient(app).get(
+        "/missions/graph?mission_id=mission-a",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["storage_scope"] == "canonical_workspace_tasks"
+    assert {node["task_id"] for node in payload["nodes"]} == {"task-a", "task-b"}
+    assert payload["edges"] == [
+        {"prerequisite": "task-a", "dependent": "task-b", "resolved": True}
+    ]
+    assert director.tasks == {}
+
+
+def test_workspace_mission_graph_fails_closed_when_store_is_unavailable(monkeypatch):
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-user-123", role="viewer",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class UnavailableStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            raise ConnectionError("supabase unavailable")
+
+    director.store = UnavailableStore()
+
+    response = TestClient(app).get(
+        "/missions/graph",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Mission graph is temporarily unavailable"

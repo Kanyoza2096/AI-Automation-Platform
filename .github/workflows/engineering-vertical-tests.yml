@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "services/kdo_engineering_*.py"
+      - "services/kdo_engineering_remote_test_runner.py"
+      - "routes/kdo_engineering_console.py"
       - "services/director/plan_verifier.py"
       - "services/director/planning.py"
       - "services/director/core.py"
@@ -25,6 +27,9 @@ on:
       - "core/security/deps.py"
       - "tests/test_auth_dependency_direct_call.py"
       - "services/job_service.py"
+      - "services/publishing_evidence.py"
+      - "api/routers/workflows.py"
+      - "tests/test_publishing_evidence.py"
       - "scheduler/brand_scheduler.py"
       - "tests/test_publish_confirmation_contract.py"
       - "services/connectors/facebook_connector.py"
@@ -516,6 +521,7 @@ jobs:
             tests/engineering_vertical/test_worker_runtime.py \
             tests/engineering_vertical/test_worker_service.py \
             tests/engineering_vertical/test_worker_bootstrap.py \
+            tests/engineering_vertical/test_worker_process.py \
             tests/engineering_vertical/test_worker_entrypoint.py \
             tests/engineering_vertical/test_phase16_4_shared_queue.py \
             tests/engineering_vertical/test_durable_receipts.py \
@@ -525,10 +531,12 @@ jobs:
             tests/engineering_vertical/test_phase16_12_container_worker.py \
             tests/engineering_vertical/test_phase16_13_pipeline_composition.py \
             tests/engineering_vertical/test_phase16_8_console.py \
+            tests/engineering_vertical/test_phase16_12_console_admission.py \
             tests/test_ai_provider_fabric.py \
             tests/test_cloudflare_structured_json_mode.py \
             tests/test_article_workflow.py \
             tests/test_publish_confirmation_contract.py \
+            tests/test_publishing_evidence.py \
             tests/test_growthbridge_article_console.py \
             tests/test_auth_dependency_direct_call.py \
             tests/engineering_vertical/test_staging_lifecycle.py \
@@ -536,8 +544,14 @@ jobs:
             tests/engineering_vertical/test_worker_composition.py \
             tests/engineering_vertical/test_worker_authorization.py \
             tests/engineering_vertical/test_staging_worker_host.py \
+            tests/engineering_vertical/test_production_worker_host.py \
             tests/engineering_vertical/test_gateway_agents.py \
             tests/engineering_vertical/test_gateway_build_executor.py \
+            tests/engineering_vertical/test_daytona_adapter.py \
+            tests/engineering_vertical/test_daytona_adapter_lifecycle.py \
+            tests/engineering_vertical/test_workspace_packager.py \
+            tests/engineering_vertical/test_test_execution_provider.py \
+            tests/engineering_vertical/test_remote_test_runner.py \
             tests/security/test_phase6_production_tenant_hardening.py \
             tests/security/test_phase2_fail_closed.py \
             tests/security/test_shared_event_bus_safety.py \

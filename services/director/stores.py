@@ -66,12 +66,51 @@ from .models import (
 log = logging.getLogger("kanyoza.director")
 
 
+def _cognition_scope_fields(payload: dict):
+    """Return validated ownership metadata; old ambiguous records stay unclassified."""
+    raw_scope = str(payload.get("scope_type") or "").strip()
+    workspace_id = str(payload.get("workspace_id") or "").strip() or None
+    if not raw_scope and not workspace_id:
+        candidates = payload.get("candidates")
+        task_candidates = [
+            item for item in (candidates if isinstance(candidates, list) else [])
+            if isinstance(item, dict) and item.get("kind") == "task"
+        ]
+        if task_candidates:
+            inferred = set()
+            for item in task_candidates:
+                candidate_scope = str(item.get("scope_type") or "").strip()
+                candidate_workspace = str(item.get("workspace_id") or "").strip() or None
+                if candidate_workspace:
+                    if candidate_scope not in {"", "workspace"}:
+                        return None
+                    inferred.add(("workspace", candidate_workspace))
+                elif candidate_scope in {"platform", "legacy_unclassified"}:
+                    inferred.add((candidate_scope, None))
+                else:
+                    inferred.add(("legacy_unclassified", None))
+            if len(inferred) == 1:
+                raw_scope, workspace_id = next(iter(inferred))
+            else:
+                raw_scope = "legacy_unclassified"
+    if workspace_id:
+        if raw_scope not in {"", "workspace"}:
+            return None
+        return "workspace", workspace_id
+    scope_type = raw_scope or "legacy_unclassified"
+    if scope_type not in {"platform", "legacy_unclassified"}:
+        return None
+    return scope_type, None
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # ASYNC SUPABASE STORE
 # ═══════════════════════════════════════════════════════════════════════════
 
 class AsyncSupabaseStore:
     """PostgreSQL-backed store via Supabase (async)."""
+
+    durable = True
 
     def __init__(self, supabase_client):
         self.supabase = supabase_client
@@ -192,6 +231,171 @@ class AsyncSupabaseStore:
                 await asyncio.sleep(delay)
         return None
 
+    @staticmethod
+    def _admission_rpc_data(response, operation: str):
+        if response is None or not hasattr(response, "data"):
+            raise RuntimeError("admission_persistence_unavailable:" + operation)
+        payload = response.data
+        if isinstance(payload, list) and len(payload) == 1 and isinstance(payload[0], dict):
+            payload = payload[0]
+        return payload
+
+    async def save_director_admission_approval(self, record: dict) -> dict:
+        """Persist an approval and its grant audit row in one database transaction."""
+        response = await self._execute_with_retry(
+            "grant Director admission approval",
+            lambda: self.supabase.rpc("grant_director_admission_approval", {
+                "p_approval_id": record["approval_id"],
+                "p_scope": record["scope"],
+                "p_workspace_id": record["workspace_id"],
+                "p_subject_id": record["subject_id"],
+                "p_requested_by": record["requested_by"],
+                "p_approved_by": record["approved_by"],
+                "p_reason": record["reason"],
+                "p_issued_at": record["issued_at"],
+                "p_expires_at": record["expires_at"],
+            }).execute(),
+        )
+        payload = self._admission_rpc_data(response, "grant")
+        if not isinstance(payload, dict):
+            raise RuntimeError("admission_persistence_uncertain:grant")
+        return dict(payload)
+
+    async def revoke_director_admission_approval(
+        self, *, approval_id: str, workspace_id: str, revoked_by: str, reason: str,
+    ) -> Optional[dict]:
+        """Revoke one approval and append its audit event atomically."""
+        response = await self._execute_with_retry(
+            "revoke Director admission approval",
+            lambda: self.supabase.rpc("revoke_director_admission_approval", {
+                "p_approval_id": approval_id,
+                "p_workspace_id": workspace_id,
+                "p_revoked_by": revoked_by,
+                "p_reason": reason,
+            }).execute(),
+        )
+        payload = self._admission_rpc_data(response, "revoke")
+        return dict(payload) if isinstance(payload, dict) else None
+
+    async def revoke_director_admission_subject(
+        self, *, scope: str, subject_id: str, revoked_by: str, reason: str,
+        workspace_id: Optional[str] = None,
+    ) -> list[dict]:
+        """Invalidate subject approvals and audit all revocations atomically."""
+        response = await self._execute_with_retry(
+            "revoke Director admission approvals for subject",
+            lambda: self.supabase.rpc("revoke_director_admission_subject", {
+                "p_scope": scope,
+                "p_workspace_id": workspace_id,
+                "p_subject_id": subject_id,
+                "p_revoked_by": revoked_by,
+                "p_reason": reason,
+            }).execute(),
+        )
+        payload = self._admission_rpc_data(response, "revoke_subject")
+        if not isinstance(payload, list):
+            raise RuntimeError("admission_persistence_uncertain:revoke_subject")
+        return [dict(row) for row in payload if isinstance(row, dict)]
+
+    async def check_director_admission_approval(
+        self, *, scope: str, workspace_id: str, subject_id: str,
+    ) -> dict:
+        """Check durable approval state and record the decision atomically."""
+        response = await self._execute_with_retry(
+            "check Director admission approval",
+            lambda: self.supabase.rpc("check_director_admission_approval", {
+                "p_scope": scope,
+                "p_workspace_id": workspace_id,
+                "p_subject_id": subject_id,
+            }).execute(),
+        )
+        payload = self._admission_rpc_data(response, "check")
+        if not isinstance(payload, dict):
+            raise RuntimeError("admission_persistence_uncertain:check")
+        return dict(payload)
+
+    async def get_director_admission_approval(
+        self, *, approval_id: str, workspace_id: str,
+    ) -> Optional[dict]:
+        response = await self._execute_with_retry(
+            "get scoped Director admission approval",
+            lambda: self.supabase.table("director_admission_approvals")
+            .select("*").eq("approval_id", approval_id)
+            .eq("workspace_id", workspace_id).limit(1).execute(),
+        )
+        if response is None:
+            raise RuntimeError("admission_persistence_unavailable:get")
+        return dict(response.data[0]) if response.data else None
+
+    async def list_director_admission_approvals(
+        self, *, workspace_id: str,
+    ) -> list[dict]:
+        response = await self._execute_with_retry(
+            "list active Director admission approvals",
+            lambda: self.supabase.table("director_admission_approvals")
+            .select("*").eq("workspace_id", workspace_id)
+            .is_("revoked_at", "null").gt("expires_at", iso_now())
+            .order("expires_at", desc=True).limit(2000).execute(),
+        )
+        if response is None:
+            raise RuntimeError("admission_persistence_unavailable:list")
+        return [dict(row) for row in (response.data or []) if isinstance(row, dict)]
+
+    async def list_director_admission_audit(
+        self, *, workspace_id: str,
+    ) -> list[dict]:
+        response = await self._execute_with_retry(
+            "list workspace Director admission audit",
+            lambda: self.supabase.table("director_admission_audit")
+            .select("payload").eq("workspace_id", workspace_id)
+            .order("id", desc=False).limit(2000).execute(),
+        )
+        if response is None:
+            raise RuntimeError("admission_persistence_unavailable:audit")
+        return [
+            dict(row["payload"])
+            for row in (response.data or [])
+            if isinstance(row, dict) and isinstance(row.get("payload"), dict)
+        ]
+
+    async def add_task_dependency_atomic(
+        self,
+        *,
+        task_id: str,
+        dependency_id: str,
+        scope_type: str,
+        workspace_id: Optional[str],
+        new_mission_id: str,
+    ) -> dict:
+        """Atomically add a same-scope edge and resolve shared mission identity."""
+        if scope_type not in {"workspace", "platform"}:
+            raise ValueError("task_dependency_scope_invalid")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("task_dependency_workspace_required")
+        if scope_type == "platform" and workspace_id is not None:
+            raise ValueError("task_dependency_platform_workspace_must_be_null")
+        params = {
+            "p_task_id": str(task_id),
+            "p_dependency_id": str(dependency_id),
+            "p_scope_type": scope_type,
+            "p_workspace_id": workspace_id,
+            "p_new_mission_id": str(new_mission_id),
+        }
+        response = await self._execute_with_retry(
+            "atomically add Director task dependency",
+            lambda: self.supabase.rpc("add_director_task_dependency_atomic", params).execute(),
+        )
+        if response is None or not hasattr(response, "data"):
+            raise RuntimeError("task_dependency_persistence_uncertain")
+        payload = response.data
+        if isinstance(payload, list) and payload:
+            payload = payload[0]
+        if not isinstance(payload, dict):
+            raise RuntimeError("task_dependency_persistence_uncertain")
+        if not isinstance(payload.get("task"), dict) or not isinstance(payload.get("dependency"), dict):
+            raise RuntimeError("task_dependency_persistence_uncertain")
+        return payload
+
     async def save_task(self, task: Task) -> bool:
         """Persist a task and report whether the write was acknowledged."""
         workspace_id = str(task.workspace_id).strip() if task.workspace_id else None
@@ -280,6 +484,65 @@ class AsyncSupabaseStore:
         )
         return [dict(row) for row in (result.data or [])] if result else []
 
+    async def list_workspace_tasks(self, *, workspace_id: str, limit: int = 2000) -> List[dict]:
+        """Read canonical task rows for one workspace only.
+
+        This is a request-scoped read used to project persisted mission state
+        after a process restart. It never widens to other tenants and never
+        mutates the Director's in-memory scheduling map.
+        """
+        if not (workspace_id and str(workspace_id).strip()):
+            raise ValueError("workspace_id is required for workspace task reads")
+        # Fetch one extra row so the graph projection can state explicitly
+        # when its bounded result is incomplete.
+        bounded_limit = max(1, min(int(limit), 2001))
+        page_size = min(500, bounded_limit)
+        scoped_workspace_id = str(workspace_id).strip()
+        rows: List[dict] = []
+        cursor_created_at: Optional[str] = None
+        cursor_id: Optional[str] = None
+
+        # Keyset pagination plus a unique secondary order avoids unstable
+        # offset pages when multiple tasks share the same created_at value.
+        while len(rows) < bounded_limit:
+            requested = min(page_size, bounded_limit - len(rows))
+            query = (
+                self.supabase.table("director_tasks").select("*")
+                .eq("scope_type", "workspace")
+                .eq("workspace_id", scoped_workspace_id)
+                .order("created_at", desc=True)
+                .order("id", desc=True)
+                .limit(requested)
+            )
+            if cursor_created_at is not None and cursor_id is not None:
+                query = query.or_(
+                    "created_at.lt.{created},and(created_at.eq.{created},id.lt.{task_id})".format(
+                        created=cursor_created_at,
+                        task_id=cursor_id,
+                    )
+                )
+            result = await self._execute_with_retry(
+                "list canonical Director workspace tasks",
+                lambda query=query: query.execute(),
+            )
+            if result is None:
+                raise RuntimeError("workspace_task_read_unavailable")
+
+            page = [dict(row) for row in (result.data or [])]
+            rows.extend(page)
+            if len(page) < requested or not page:
+                break
+
+            last = page[-1]
+            last_created_at = last.get("created_at")
+            last_id = last.get("id")
+            if not last_created_at or not last_id:
+                raise RuntimeError("workspace_task_pagination_cursor_unavailable")
+            cursor_created_at = str(last_created_at)
+            cursor_id = str(last_id)
+
+        return rows
+
     async def list_approved_workspace_tasks(self, limit: int = 5000) -> List[dict]:
         """Internal recovery scan; never exposed to workspace-facing API callers."""
         bounded_limit = max(1, min(int(limit), 5000))
@@ -306,10 +569,13 @@ class AsyncSupabaseStore:
     MAX_PERSISTED_OBSERVATIONS = 500
     MAX_PERSISTED_DECISIONS = 250
     MAX_PERSISTED_LEARNINGS = 500
+    MAX_PERSISTED_DECISION_TRACES = 200
+    MAX_PERSISTED_MEMORY_RECORDS = 2000
 
     async def _prune_recent_records(
         self, table_name: str, max_rows: int, *,
         scope_type: Optional[str] = None, workspace_id: Optional[str] = None,
+        workspace_id_is_null: bool = False,
     ) -> None:
         """Retain bounded history without pruning another workspace's observations."""
         def excess_query():
@@ -318,6 +584,8 @@ class AsyncSupabaseStore:
                 query = query.eq("scope_type", scope_type)
             if workspace_id is not None:
                 query = query.eq("workspace_id", workspace_id)
+            elif workspace_id_is_null:
+                query = query.is_("workspace_id", "null")
             return query.order("timestamp", desc=True).range(max_rows, max_rows + 999).execute()
 
         rows = await self._execute_with_retry(
@@ -332,24 +600,229 @@ class AsyncSupabaseStore:
             )
 
     async def save_decision(self, decision: Decision) -> None:
+        payload = safe(asdict(decision))
+        record_scope = str(payload.get("record_scope") or "legacy_unclassified")
+        workspace_id = str(payload.get("workspace_id") or "").strip() or None
+        if record_scope not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director decision scope")
+        if (record_scope == "workspace") != bool(workspace_id):
+            raise ValueError("Director decision workspace ownership is inconsistent")
+        payload["record_scope"] = record_scope
+        payload["workspace_id"] = workspace_id
         result = await self._execute_with_retry(
             "insert into director_decisions",
             lambda: self.supabase.table("director_decisions").upsert({
                 "id": decision.id,
-                "payload": safe(asdict(decision)),
+                "workspace_id": workspace_id,
+                "payload": payload,
                 "timestamp": iso(decision.timestamp),
             }).execute(),
         )
         if result is not None:
-            await self._prune_recent_records("director_decisions", self.MAX_PERSISTED_DECISIONS)
+            await self._prune_recent_records(
+                "director_decisions", self.MAX_PERSISTED_DECISIONS,
+                workspace_id=workspace_id,
+                workspace_id_is_null=workspace_id is None,
+            )
 
-    async def list_decisions(self, limit: int = 100) -> List[dict]:
+    async def list_decisions(
+        self, limit: int = 100, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director decision scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace decision reads")
+        query = self.supabase.table("director_decisions").select("*")
+        if scope_type == "workspace":
+            query = query.eq("workspace_id", workspace_id.strip())
+        else:
+            query = query.is_("workspace_id", "null")
         result = await self._execute_with_retry(
             "list from director_decisions",
-            lambda: self.supabase.table("director_decisions")
-            .select("*").order("timestamp", desc=True).limit(limit).execute(),
+            lambda: query.order("timestamp", desc=True).limit(max(limit, 2000)).execute(),
         )
-        return [dict(row) for row in (result.data or [])] if result else []
+        rows = [dict(row) for row in (result.data or [])] if result else []
+        filtered = []
+        for row in rows:
+            payload = row.get("payload")
+            raw = payload if isinstance(payload, dict) else {}
+            row_scope = str(raw.get("record_scope") or "legacy_unclassified")
+            row_workspace = str(row.get("workspace_id") or raw.get("workspace_id") or "").strip() or None
+            if row_scope != scope_type:
+                continue
+            if scope_type == "workspace" and row_workspace != workspace_id.strip():
+                continue
+            if scope_type != "workspace" and row_workspace is not None:
+                continue
+            filtered.append(row)
+        return filtered[-limit:]
+
+    async def save_decision_trace(self, trace: dict) -> bool:
+        if not isinstance(trace, dict) or not trace.get("trace_id"):
+            return False
+        scope = _cognition_scope_fields(trace)
+        if scope is None:
+            log.error("Director DB: refusing decision trace with inconsistent ownership scope")
+            return False
+        scope_type, workspace_id = scope
+        payload = safe(trace)
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
+        result = await self._execute_with_retry(
+            "upsert director_decision_traces",
+            lambda: self.supabase.table("director_decision_traces").upsert({
+                "id": trace["trace_id"],
+                "cycle_id": str(trace.get("cycle_id") or ""),
+                "scope_type": scope_type,
+                "workspace_id": workspace_id,
+                "payload": payload,
+                "timestamp": trace.get("created_at") or iso_now(),
+            }).execute(),
+        )
+        if result is None:
+            return False
+        await self._prune_recent_records(
+            "director_decision_traces", self.MAX_PERSISTED_DECISION_TRACES,
+            scope_type=scope_type, workspace_id=workspace_id,
+        )
+        return True
+
+    async def list_decision_traces(
+        self, limit: int = 200, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director trace scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace trace reads")
+        query = self.supabase.table("director_decision_traces").select("*").eq(
+            "scope_type", scope_type,
+        )
+        if scope_type == "workspace":
+            query = query.eq("workspace_id", workspace_id.strip())
+        result = await self._execute_with_retry(
+            "list from director_decision_traces",
+            lambda: query.order("timestamp", desc=True).limit(limit).execute(),
+        )
+        rows = [dict(row) for row in (result.data or [])] if result else []
+        for row in rows:
+            payload = row.get("payload")
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload["scope_type"] = row.get("scope_type") or "legacy_unclassified"
+                payload["workspace_id"] = row.get("workspace_id")
+                row["payload"] = payload
+        return rows
+
+    async def save_runtime_state(
+        self, key: str, value: dict, *, updated_by: str = "",
+    ) -> bool:
+        state_key = str(key or "").strip()
+        if not state_key or not isinstance(value, dict):
+            return False
+        result = await self._execute_with_retry(
+            "upsert director_runtime_state",
+            lambda: self.supabase.table("director_runtime_state").upsert({
+                "key": state_key,
+                "value": safe(value),
+                "updated_by": str(updated_by or "")[:200],
+                "updated_at": iso_now(),
+            }).execute(),
+        )
+        return result is not None
+
+    async def get_runtime_state(self, key: str) -> Optional[dict]:
+        state_key = str(key or "").strip()
+        if not state_key:
+            return None
+        result = await self._execute_with_retry(
+            "get director_runtime_state",
+            lambda: self.supabase.table("director_runtime_state")
+            .select("value, updated_by").eq("key", state_key).limit(1).execute(),
+        )
+        if not result or not result.data:
+            return None
+        row = result.data[0]
+        value = row.get("value")
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except Exception:
+                return None
+        if not isinstance(value, dict):
+            return None
+        out = dict(value)
+        if row.get("updated_by") and "updated_by" not in out:
+            out["updated_by"] = row.get("updated_by")
+        return out
+
+    async def save_memory_record(self, record: dict) -> bool:
+        if not isinstance(record, dict) or not record.get("record_id"):
+            return False
+        scope = _cognition_scope_fields(record)
+        if scope is None:
+            log.error("Director DB: refusing memory record with inconsistent ownership scope")
+            return False
+        scope_type, workspace_id = scope
+        payload = safe(record)
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
+        result = await self._execute_with_retry(
+            "upsert director_decision_memory",
+            lambda: self.supabase.table("director_decision_memory").upsert({
+                "id": record["record_id"],
+                "task_id": str(record.get("task_id") or ""),
+                "capability": str(record.get("capability") or ""),
+                "sector": str(record.get("sector") or ""),
+                "scope_type": scope_type,
+                "workspace_id": workspace_id,
+                "payload": payload,
+                "timestamp": record.get("timestamp") or iso_now(),
+            }).execute(),
+        )
+        if result is None:
+            return False
+        await self._prune_recent_records(
+            "director_decision_memory", self.MAX_PERSISTED_MEMORY_RECORDS,
+            scope_type=scope_type, workspace_id=workspace_id,
+        )
+        return True
+
+    async def list_memory_records(
+        self, limit: int = 2000, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director memory scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace memory reads")
+        query = self.supabase.table("director_decision_memory").select("*").eq(
+            "scope_type", scope_type,
+        )
+        if scope_type == "workspace":
+            query = query.eq("workspace_id", workspace_id.strip())
+        result = await self._execute_with_retry(
+            "list from director_decision_memory",
+            lambda: query.order("timestamp", desc=True).limit(limit).execute(),
+        )
+        if not result or not result.data:
+            return []
+        out: List[dict] = []
+        for row in result.data:
+            payload = row.get("payload")
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except Exception:
+                    continue
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload.setdefault("record_id", row.get("id"))
+                payload["scope_type"] = row.get("scope_type") or "legacy_unclassified"
+                payload["workspace_id"] = row.get("workspace_id")
+                out.append(payload)
+        return out
 
     async def save_strategic_plan(self, plan: dict) -> bool:
         """Persist and verify a validated advisory strategic plan.
@@ -375,6 +848,7 @@ class AsyncSupabaseStore:
                 "execution_started": False,
                 "tasks_created": False,
                 "source_context_fingerprint": plan["source_context_fingerprint"],
+                "revision_number": int(plan.get("revision_version", 0)),
                 "payload": payload,
                 "created_at": iso_now(),
                 "updated_at": iso_now(),
@@ -401,27 +875,81 @@ class AsyncSupabaseStore:
             return False
         return True
 
+    async def has_strategic_plan_admission(self, plan_id: str) -> bool:
+        """Fail closed when a proposal has already been admitted to a mission."""
+        result = await self._execute_with_retry(
+            "check Director strategic plan admission",
+            lambda: self.supabase.table("director_mission_admissions")
+            .select("plan_id").eq("plan_id", str(plan_id)).limit(1).execute(),
+        )
+        if result is None:
+            raise RuntimeError("strategic_plan_admission_check_unavailable")
+        return bool(result.data)
+
+    async def update_strategic_plan(
+        self, plan: dict, *, expected_source_context_fingerprint: str,
+    ) -> bool:
+        """Compare-and-swap a proposal revision without changing its authority."""
+        payload = safe(plan)
+        if not isinstance(payload, dict) or not payload.get("plan_id"):
+            return False
+        result = await self._execute_with_retry(
+            "atomically revise Director strategic plan",
+            lambda: self.supabase.rpc("revise_director_strategic_plan", {
+                "p_plan_id": str(plan["plan_id"]),
+                "p_expected_source_context_fingerprint": expected_source_context_fingerprint,
+                "p_new_source_context_fingerprint": str(plan["source_context_fingerprint"]),
+                "p_objective_id": str(plan["objective"]["objective_id"]),
+                "p_expected_revision": max(0, int(plan.get("revision_version", 1)) - 1),
+                "p_new_revision": int(plan.get("revision_version", 1)),
+                "p_payload": payload,
+            }).execute(),
+        )
+        if result is None:
+            raise RuntimeError("strategic_plan_revision_persistence_unavailable")
+        outcome = result.data
+        if isinstance(outcome, list) and outcome:
+            outcome = outcome[0]
+        if not isinstance(outcome, dict):
+            raise RuntimeError("strategic_plan_revision_receipt_unavailable")
+        if outcome.get("updated") is not True:
+            error = str(outcome.get("error") or "strategic_plan_revision_conflict")
+            if error == "strategic_plan_revision_conflict":
+                return False
+            if error in {"strategic_plan_already_admitted", "strategic_plan_not_revisable"}:
+                raise ValueError(error)
+            if error == "strategic_plan_not_found":
+                raise KeyError(error)
+            raise RuntimeError(error)
+        persisted = await self.get_strategic_plan(plan["plan_id"])
+        return isinstance(persisted, dict) and persisted == payload
+
     async def get_strategic_plan(self, plan_id: str) -> Optional[dict]:
         result = await self._execute_with_retry(
             "get director_strategic_plans",
             lambda: self.supabase.table("director_strategic_plans")
-            .select("payload").eq("plan_id", plan_id).limit(1).execute(),
+            .select("payload,revision_number").eq("plan_id", plan_id).limit(1).execute(),
         )
         if not result or not result.data:
             return None
-        payload = result.data[0].get("payload")
+        row = result.data[0]
+        payload = row.get("payload")
         if isinstance(payload, str):
             try:
                 payload = json.loads(payload)
             except (TypeError, ValueError):
                 return None
-        return payload if isinstance(payload, dict) else None
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            payload["revision_version"] = int(row.get("revision_number") or 0)
+            return payload
+        return None
 
     async def list_strategic_plans(self, limit: int = 50) -> List[dict]:
         result = await self._execute_with_retry(
             "list director_strategic_plans",
             lambda: self.supabase.table("director_strategic_plans")
-            .select("payload").order("created_at", desc=True).limit(limit).execute(),
+            .select("payload,revision_number").order("created_at", desc=True).limit(limit).execute(),
         )
         plans = []
         for row in (result.data or []) if result else []:
@@ -432,6 +960,8 @@ class AsyncSupabaseStore:
                 except (TypeError, ValueError):
                     continue
             if isinstance(payload, dict):
+                payload = dict(payload)
+                payload["revision_version"] = int(row.get("revision_number") or 0)
                 plans.append(payload)
         return plans
 
@@ -663,19 +1193,27 @@ class InMemoryStore:
     without durable storage.
     """
 
+    durable = False
+
     MAX_TASKS = 500
     MAX_DECISIONS = 200
     MAX_OBSERVATIONS = 500
     MAX_APPROVALS = 200
     MAX_LEARNINGS = 500
+    MAX_DECISION_TRACES = 200
+    MAX_MEMORY_RECORDS = 2000
 
     def __init__(self):
         self.tasks: Dict[str, dict] = {}
-        self.decisions: deque = deque(maxlen=self.MAX_DECISIONS)
+        self.decisions: deque = deque()
         self.observations: deque = deque(maxlen=self.MAX_OBSERVATIONS)
         self.approvals: Dict[str, dict] = {}
         self.learnings: deque = deque(maxlen=self.MAX_LEARNINGS)
+        self.decision_traces: deque = deque()
+        self.memory_records: Dict[str, dict] = {}
         self.strategic_plans: Dict[str, dict] = {}
+        self.runtime_state: Dict[str, dict] = {}
+        self.mission_admissions: Dict[str, dict] = {}
 
     async def save_task(self, task: Task) -> bool:
         if len(self.tasks) >= self.MAX_TASKS:
@@ -715,6 +1253,27 @@ class InMemoryStore:
             rows.append(row)
         return rows[-limit:]
 
+    async def list_workspace_tasks(self, *, workspace_id: str, limit: int = 2000) -> List[dict]:
+        """Read canonical task rows for one workspace only, in store row shape."""
+        if not (workspace_id and str(workspace_id).strip()):
+            raise ValueError("workspace_id is required for workspace task reads")
+        scoped_workspace_id = str(workspace_id).strip()
+        # The graph projection requests one look-ahead row to expose truncation.
+        bounded_limit = max(1, min(int(limit), 2001))
+        rows = [
+            {
+                "id": row.get("id"),
+                "scope_type": row.get("scope_type", "platform"),
+                "workspace_id": row.get("workspace_id"),
+                "status": row.get("status"),
+                "payload": row,
+            }
+            for row in self.tasks.values()
+            if row.get("scope_type") == "workspace"
+            and str(row.get("workspace_id") or "").strip() == scoped_workspace_id
+        ]
+        return rows[-bounded_limit:]
+
     async def list_approved_workspace_tasks(self, limit: int = 5000) -> List[dict]:
         """Internal recovery scan; returns only approved tenant task rows."""
         rows = [
@@ -723,11 +1282,135 @@ class InMemoryStore:
         ]
         return rows[-max(1, min(int(limit), 5000)):]
 
-    async def save_decision(self, decision: Decision) -> None:
-        self.decisions.append(safe(asdict(decision)))
+    @staticmethod
+    def _prune_scoped_deque(
+        rows: deque, *, max_rows: int, scope_field: str,
+        scope_type: str, workspace_id: Optional[str],
+    ) -> None:
+        matching = [
+            row for row in rows
+            if str(row.get(scope_field) or "legacy_unclassified") == scope_type
+            and (str(row.get("workspace_id") or "").strip() or None) == workspace_id
+        ]
+        while len(matching) > max_rows:
+            oldest = matching.pop(0)
+            rows.remove(oldest)
 
-    async def list_decisions(self, limit: int = 100) -> List[dict]:
-        return list(self.decisions)[-limit:]
+    async def save_decision(self, decision: Decision) -> None:
+        payload = safe(asdict(decision))
+        record_scope = str(payload.get("record_scope") or "legacy_unclassified")
+        workspace_id = str(payload.get("workspace_id") or "").strip() or None
+        if record_scope not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director decision scope")
+        if (record_scope == "workspace") != bool(workspace_id):
+            raise ValueError("Director decision workspace ownership is inconsistent")
+        payload["record_scope"] = record_scope
+        payload["workspace_id"] = workspace_id
+        self.decisions.append(payload)
+        self._prune_scoped_deque(
+            self.decisions, max_rows=self.MAX_DECISIONS,
+            scope_field="record_scope", scope_type=record_scope,
+            workspace_id=workspace_id,
+        )
+
+    async def list_decisions(
+        self, limit: int = 100, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director decision scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace decision reads")
+        rows = [
+            row for row in self.decisions
+            if row.get("record_scope") == scope_type
+            and (scope_type != "workspace" or row.get("workspace_id") == workspace_id.strip())
+        ]
+        return rows[-limit:]
+
+    async def save_decision_trace(self, trace: dict) -> bool:
+        if not isinstance(trace, dict) or not trace.get("trace_id"):
+            return False
+        scope = _cognition_scope_fields(trace)
+        if scope is None:
+            return False
+        scope_type, workspace_id = scope
+        payload = safe(trace)
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
+        self.decision_traces.append(payload)
+        self._prune_scoped_deque(
+            self.decision_traces, max_rows=self.MAX_DECISION_TRACES,
+            scope_field="scope_type", scope_type=scope_type,
+            workspace_id=workspace_id,
+        )
+        return True
+
+    async def list_decision_traces(
+        self, limit: int = 200, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director trace scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace trace reads")
+        rows = [
+            row for row in self.decision_traces
+            if row.get("scope_type") == scope_type
+            and (scope_type != "workspace" or row.get("workspace_id") == workspace_id.strip())
+        ]
+        return rows[-limit:][::-1]
+
+    async def save_runtime_state(
+        self, key: str, value: dict, *, updated_by: str = "",
+    ) -> bool:
+        state_key = str(key or "").strip()
+        if not state_key or not isinstance(value, dict):
+            return False
+        payload = safe(value)
+        payload["updated_by"] = str(updated_by or "")[:200]
+        self.runtime_state[state_key] = payload
+        return True
+
+    async def get_runtime_state(self, key: str) -> Optional[dict]:
+        value = self.runtime_state.get(str(key or "").strip())
+        return dict(value) if isinstance(value, dict) else None
+
+    async def save_memory_record(self, record: dict) -> bool:
+        if not isinstance(record, dict) or not record.get("record_id"):
+            return False
+        scope = _cognition_scope_fields(record)
+        if scope is None:
+            return False
+        scope_type, workspace_id = scope
+        payload = safe(record)
+        payload["scope_type"] = scope_type
+        payload["workspace_id"] = workspace_id
+        self.memory_records[record["record_id"]] = payload
+        matching_ids = [
+            record_id for record_id, item in self.memory_records.items()
+            if item.get("scope_type") == scope_type
+            and (str(item.get("workspace_id") or "").strip() or None) == workspace_id
+        ]
+        while len(matching_ids) > self.MAX_MEMORY_RECORDS:
+            oldest_id = matching_ids.pop(0)
+            self.memory_records.pop(oldest_id, None)
+        return True
+
+    async def list_memory_records(
+        self, limit: int = 2000, *, scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        if scope_type not in {"platform", "workspace", "legacy_unclassified"}:
+            raise ValueError("invalid Director memory scope")
+        if scope_type == "workspace" and not (workspace_id and workspace_id.strip()):
+            raise ValueError("workspace_id is required for workspace memory reads")
+        rows = [
+            record for record in self.memory_records.values()
+            if record.get("scope_type") == scope_type
+            and (scope_type != "workspace" or record.get("workspace_id") == workspace_id.strip())
+        ]
+        return [safe(record) for record in rows[-limit:][::-1]]
 
     MAX_STRATEGIC_PLANS = 100
 
@@ -735,6 +1418,27 @@ class InMemoryStore:
         self.strategic_plans[plan["plan_id"]] = safe(plan)
         while len(self.strategic_plans) > self.MAX_STRATEGIC_PLANS:
             self.strategic_plans.pop(next(iter(self.strategic_plans)))
+        return True
+
+    async def has_strategic_plan_admission(self, plan_id: str) -> bool:
+        admissions = getattr(self, "mission_admissions", {})
+        return any(
+            isinstance(item, dict) and str(item.get("plan_id") or "") == str(plan_id)
+            for item in admissions.values()
+        )
+
+    async def update_strategic_plan(
+        self, plan: dict, *, expected_source_context_fingerprint: str,
+    ) -> bool:
+        current = self.strategic_plans.get(str(plan.get("plan_id") or ""))
+        if not isinstance(current, dict):
+            return False
+        if current.get("source_context_fingerprint") != expected_source_context_fingerprint:
+            return False
+        expected_revision = max(0, int(plan.get("revision_version", 1)) - 1)
+        if int(current.get("revision_version", 0)) != expected_revision:
+            return False
+        self.strategic_plans[plan["plan_id"]] = safe(plan)
         return True
 
     async def get_strategic_plan(self, plan_id: str) -> Optional[dict]:

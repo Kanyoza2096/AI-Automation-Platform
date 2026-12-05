@@ -29,6 +29,55 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
         self.assertNotIn("objectives", request_fields)
         self.assertNotIn("inputs_by_agent", request_fields)
 
+    def test_worker_wave_hydrates_canonical_task_from_workspace_store_after_restart(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "run_mission_worker_wave"
+        )
+        canonical_reads = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "get_workspace_task"
+        ]
+        scoped_helpers = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_get_workspace_mission_task"
+        ]
+        self.assertEqual(len(canonical_reads) + len(scoped_helpers), 1)
+        self.assertFalse(any(
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "director"
+            and node.attr == "tasks"
+            for node in ast.walk(route)
+        ))
+
+    def test_worker_wave_objective_uses_real_line_breaks(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "run_mission_worker_wave"
+        )
+        objective_strings = [
+            node for node in ast.walk(route)
+            if isinstance(node, ast.JoinedStr)
+            and any(
+                isinstance(part, ast.Constant)
+                and isinstance(part.value, str)
+                and part.value.startswith("Mission task: ")
+                for part in node.values
+            )
+        ]
+        self.assertEqual(len(objective_strings), 1)
+        self.assertTrue(any(
+            isinstance(part, ast.Constant) and part.value == "\n"
+            for part in objective_strings[0].values
+        ))
+
     def test_worker_wave_receives_only_task_derived_mappings(self):
         route = next(
             node for node in ast.walk(self.tree)
@@ -144,7 +193,11 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
                     node for node in ast.walk(route)
                     if isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Name)
-                    and node.func.id == "_load_canonical_workspace_task"
+                    and node.func.id in {
+                        "_load_canonical_workspace_task",
+                        "_get_workspace_mission_task",
+                        "_load_visible_task",
+                    }
                 ]
                 self.assertGreaterEqual(len(canonical_calls), 1)
                 process_cache_reads = [

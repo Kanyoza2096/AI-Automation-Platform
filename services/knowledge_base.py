@@ -347,7 +347,12 @@ class KnowledgeBase:
     # ── Search ────────────────────────────────────────────────────────
 
     async def search(
-        self, query: str, top_k: int = 5
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        doc_type: str | None = None,
+        exclude_retrieval_excluded: bool = False,
     ) -> List[Tuple[KnowledgeEntry, float]]:
         if self._index_dirty:
             await self._rebuild_index()
@@ -372,7 +377,20 @@ class KnowledgeBase:
             candidates = [
                 (self._entries[eid], self._doc_tokens[eid])
                 for eid in candidate_ids
-                if eid in self._entries and eid in self._doc_tokens
+                if (
+                    eid in self._entries
+                    and eid in self._doc_tokens
+                    and (
+                        doc_type is None
+                        or str(getattr(self._entries[eid], "doc_type", "") or "").casefold()
+                        == str(doc_type).casefold()
+                    )
+                    and not (
+                        exclude_retrieval_excluded
+                        and isinstance(getattr(self._entries[eid], "metadata", None), dict)
+                        and self._entries[eid].metadata.get("retrieval_excluded") is True
+                    )
+                )
             ]
 
             if not candidates:
@@ -434,6 +452,76 @@ class KnowledgeBase:
             self._search_count += 1
             results.sort(key=lambda x: x[1], reverse=True)
             return results[:top_k]
+
+    async def find_scripture_entries_by_references(
+        self, references: List[str]
+    ) -> List[KnowledgeEntry]:
+        """Fetch exact Scripture references without requiring a full text index.
+
+        The targeted repository path is tenant-scoped and avoids the local
+        index's memory cost for large verse corpora. Small test adapters or
+        legacy repositories may still use the fully-scoped in-memory index.
+        Passage eligibility and promotion remain the responsibility of the
+        Scripture evidence validators.
+        """
+        from services.scripture_passage_evidence import normalize_scripture_reference
+
+        requested_references = list(dict.fromkeys(
+            str(reference or "").strip()
+            for reference in references
+            if str(reference or "").strip()
+        ))
+        reference_keys = {
+            normalize_scripture_reference(reference)
+            for reference in requested_references
+        }
+        if not reference_keys:
+            return []
+
+        lookup = getattr(self.repo, "find_scripture_entries_by_references", None)
+        if callable(lookup):
+            loop = asyncio.get_running_loop()
+            entries = await loop.run_in_executor(
+                None,
+                lookup,
+                self.brand_id,
+                self.workspace_id,
+                requested_references,
+            )
+            return [
+                entry for entry in (entries or [])
+                if (
+                    str(getattr(entry, "workspace_id", "") or "") == str(self.workspace_id)
+                    and str(getattr(entry, "brand_id", "") or "") == str(self.brand_id)
+                    and str(getattr(entry, "doc_type", "") or "").casefold()
+                    == "bible_passage_text"
+                    and isinstance(getattr(entry, "metadata", None), dict)
+                    and entry.metadata.get("source_type") == "bible_passage_text"
+                    and normalize_scripture_reference(
+                        entry.metadata.get("scripture_reference")
+                    ) in reference_keys
+                )
+            ]
+
+        if self._index_dirty:
+            await self._rebuild_index()
+
+        async with self._lock:
+            return [
+                entry
+                for entry in self._entries.values()
+                if (
+                    str(getattr(entry, "workspace_id", "") or "") == str(self.workspace_id)
+                    and str(getattr(entry, "brand_id", "") or "") == str(self.brand_id)
+                    and str(getattr(entry, "doc_type", "") or "").casefold()
+                    == "bible_passage_text"
+                    and isinstance(getattr(entry, "metadata", None), dict)
+                    and entry.metadata.get("source_type") == "bible_passage_text"
+                    and normalize_scripture_reference(
+                        entry.metadata.get("scripture_reference")
+                    ) in reference_keys
+                )
+            ]
 
     # ── Topics ────────────────────────────────────────────────────────
 

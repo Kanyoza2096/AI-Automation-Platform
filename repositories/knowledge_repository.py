@@ -5,6 +5,9 @@ from models.knowledge_entry import KnowledgeEntry
 
 logger = logging.getLogger("kanyoza.repositories.knowledge")
 
+# Keep each PostgREST page comfortably below the server default row cap.
+_KNOWLEDGE_ENTRIES_PAGE_SIZE = 500
+
 class KnowledgeRepository(Repository[KnowledgeEntry]):
     """Supabase + In-Memory fallback repository for KnowledgeEntries."""
 
@@ -77,14 +80,38 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
                 if entry.brand_id == brand_id and entry.workspace_id == workspace_id
             ]
         try:
-            res = (
-                self.supabase.table("knowledge_entries")
-                .select("*")
-                .eq("brand_id", brand_id)
-                .eq("workspace_id", workspace_id)
-                .execute()
-            )
-            return [KnowledgeEntry(**row) for row in (res.data or [])]
+            # PostgREST applies a default row cap even when the caller asks
+            # for select("*"). Fetch every page with a stable keyset cursor so
+            # older knowledge records cannot disappear behind the first 1,000.
+            rows = []
+            last_id = None
+            while True:
+                query = (
+                    self.supabase.table("knowledge_entries")
+                    .select("*")
+                    .eq("brand_id", brand_id)
+                    .eq("workspace_id", workspace_id)
+                )
+                if last_id is not None:
+                    query = query.gt("id", last_id)
+                result = (
+                    query.order("id", desc=False)
+                    .limit(_KNOWLEDGE_ENTRIES_PAGE_SIZE)
+                    .execute()
+                )
+                page = result.data or []
+                if not page:
+                    break
+                rows.extend(page)
+                next_id = str(page[-1].get("id") or "").strip()
+                if not next_id or (last_id is not None and next_id <= last_id):
+                    raise RuntimeError(
+                        "Knowledge pagination did not advance; refusing a partial index"
+                    )
+                last_id = next_id
+                if len(page) < _KNOWLEDGE_ENTRIES_PAGE_SIZE:
+                    break
+            return [KnowledgeEntry(**row) for row in rows]
         except Exception as e:
             logger.error(
                 "Failed to find knowledge entries for brand %s in workspace %s: %s",
@@ -93,6 +120,63 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
             raise RuntimeError(
                 f"Knowledge entries for brand {brand_id} in workspace {workspace_id} could not be loaded"
             ) from e
+
+    def find_scripture_entries_by_references(
+        self,
+        brand_id: str,
+        workspace_id: str,
+        references: List[str],
+    ) -> List[KnowledgeEntry]:
+        """Fetch exact Scripture metadata references without hydrating the full index."""
+        if not brand_id or not str(brand_id).strip():
+            raise ValueError("brand_id is required for Scripture retrieval")
+        if not workspace_id or not str(workspace_id).strip():
+            raise ValueError("workspace_id is required for scoped Scripture retrieval")
+        reference_values = list(dict.fromkeys(
+            str(reference or "").strip()
+            for reference in references
+            if str(reference or "").strip()
+        ))
+        if not reference_values:
+            return []
+
+        if not self.supabase:
+            reference_set = set(reference_values)
+            return [
+                entry for entry in self._in_memory.values()
+                if (
+                    str(getattr(entry, "brand_id", "") or "") == str(brand_id)
+                    and str(getattr(entry, "workspace_id", "") or "") == str(workspace_id)
+                    and str(getattr(entry, "doc_type", "") or "").casefold()
+                    == "bible_passage_text"
+                    and isinstance(getattr(entry, "metadata", None), dict)
+                    and entry.metadata.get("source_type") == "bible_passage_text"
+                    and str(entry.metadata.get("scripture_reference") or "").strip()
+                    in reference_set
+                )
+            ]
+
+        try:
+            result = (
+                self.supabase.table("knowledge_entries")
+                .select("*")
+                .eq("brand_id", brand_id)
+                .eq("workspace_id", workspace_id)
+                .eq("doc_type", "bible_passage_text")
+                .eq("metadata->>source_type", "bible_passage_text")
+                .in_("metadata->>scripture_reference", reference_values)
+                .limit(max(100, len(reference_values) * 4))
+                .execute()
+            )
+            return [KnowledgeEntry(**row) for row in (result.data or [])]
+        except Exception as exc:
+            logger.error(
+                "Failed exact Scripture retrieval for brand %s in workspace %s: %s",
+                brand_id, workspace_id, exc,
+            )
+            raise RuntimeError(
+                f"Scripture entries for brand {brand_id} in workspace {workspace_id} could not be loaded"
+            ) from exc
 
     def find_by_workspace(self, workspace_id: str) -> List[KnowledgeEntry]:
         if not self.supabase:

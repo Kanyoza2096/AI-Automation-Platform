@@ -21,6 +21,63 @@ from .core import (
 )
 
 # ─────────────────────────────────────────────────────────────────────
+# Cognition layer (decision trace + advisory scoring)
+# ─────────────────────────────────────────────────────────────────────
+from .cognition import (
+    CALIBRATION_VERSION,
+    COGNITION_POLICY_VERSION,
+    DECISION_TRACE_SCHEMA,
+    EVALUATION_VERSION,
+    MEMORY_VERSION,
+    UTILITY_MODEL_VERSION,
+    CalibrationReport,
+    CognitionCycle,
+    ConfidenceCalibrator,
+    CycleEvaluation,
+    DecisionCandidate,
+    DecisionEvaluator,
+    DecisionMemory,
+    DecisionTrace,
+    DirectorCognitionEngine,
+    DirectorDecisionPolicy,
+    EntityBelief,
+    EvaluationReport,
+    EvaluationThresholds,
+    GoalGap,
+    GoalGapDetector,
+    MemoryMatch,
+    MetricResolution,
+    MetricSample,
+    OutcomeRecord,
+    ReplayCase,
+    SectorBelief,
+    UtilityBreakdown,
+    UtilityInput,
+    UtilityModel,
+    UtilityWeights,
+    WorldModel,
+    build_world_model,
+    ATTRIBUTION_VERSION,
+    FORECAST_VERSION,
+    META_VERSION,
+    PLANNING_VERSION,
+    SCOPED_CALIBRATION_VERSION,
+    UTILITY_LEARNING_VERSION,
+    AttributionReport,
+    DecisionQualityReport,
+    ForecastReport,
+    LearnedWeights,
+    OutcomeAttributor,
+    PlanCandidate,
+    PlanEvaluator,
+    PlanReport,
+    ScopedConfidenceCalibrator,
+    UtilityWeightLearner,
+    ExplorationPolicy,
+    MetaCognition,
+)
+
+# ─────────────────────────────────────────────────────────────────────
 # FastAPI surface and singleton lifecycle
 # ─────────────────────────────────────────────────────────────────────
 from .api import (
@@ -43,6 +100,7 @@ from .models import (
     Sector,
     Status,
     CircuitState,
+    ExecutionGovernanceMode,
     # Dataclasses
     Capability,
     Decision,
@@ -77,6 +135,11 @@ from .analysis import (
 )
 
 # ─────────────────────────────────────────────────────────────────────
+# Execution governance
+# ─────────────────────────────────────────────────────────────────────
+from .governance import ExecutionDecision, GovernedExecutionRouter
+
+# ─────────────────────────────────────────────────────────────────────
 # Storage layer
 # ─────────────────────────────────────────────────────────────────────
 from .stores import (
@@ -104,6 +167,58 @@ __all__ = [
     # Core
     "Director",
     "auto_discover_engines",
+    # Cognition
+    "COGNITION_POLICY_VERSION",
+    "DECISION_TRACE_SCHEMA",
+    "CALIBRATION_VERSION",
+    "EVALUATION_VERSION",
+    "MEMORY_VERSION",
+    "UTILITY_MODEL_VERSION",
+    "DecisionCandidate",
+    "DecisionTrace",
+    "DecisionEvaluator",
+    "CycleEvaluation",
+    "EvaluationReport",
+    "EvaluationThresholds",
+    "ReplayCase",
+    "DirectorDecisionPolicy",
+    "DirectorCognitionEngine",
+    "CognitionCycle",
+    "ConfidenceCalibrator",
+    "CalibrationReport",
+    "DecisionMemory",
+    "MemoryMatch",
+    "OutcomeRecord",
+    "GoalGap",
+    "GoalGapDetector",
+    "UtilityBreakdown",
+    "UtilityInput",
+    "UtilityModel",
+    "UtilityWeights",
+    "WorldModel",
+    "EntityBelief",
+    "SectorBelief",
+    "MetricSample",
+    "MetricResolution",
+    "build_world_model",
+    "ATTRIBUTION_VERSION",
+    "FORECAST_VERSION",
+    "META_VERSION",
+    "PLANNING_VERSION",
+    "SCOPED_CALIBRATION_VERSION",
+    "UTILITY_LEARNING_VERSION",
+    "AttributionReport",
+    "DecisionQualityReport",
+    "ForecastReport",
+    "LearnedWeights",
+    "OutcomeAttributor",
+    "PlanCandidate",
+    "PlanEvaluator",
+    "PlanReport",
+    "ScopedConfidenceCalibrator",
+    "UtilityWeightLearner",
+    "ExplorationPolicy",
+    "MetaCognition",
     # API / lifecycle
     "create_app",
     "director",
@@ -118,6 +233,7 @@ __all__ = [
     "Sector",
     "Status",
     "CircuitState",
+    "ExecutionGovernanceMode",
     # Dataclasses
     "Capability",
     "Decision",
@@ -133,6 +249,9 @@ __all__ = [
     "AsyncCircuitBreaker",
     "CircuitBreakerOpenError",
     "SupabaseErrorClassifier",
+    # Execution governance
+    "ExecutionDecision",
+    "GovernedExecutionRouter",
     # Analysis
     "AdaptiveThresholds",
     "CascadingFailurePredictor",

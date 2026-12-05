@@ -41,8 +41,8 @@ class FakeGateway:
         raise AssertionError("gateway must not be called during composition")
 
 
-def config():
-    return ProductionWorkerConfig(
+def config(**overrides):
+    values = dict(
         enabled=True,
         database_url="postgresql://worker:secret@localhost:5432/kdo_test",
         worker_id="worker-a",
@@ -50,24 +50,27 @@ def config():
         workspace_id="workspace-a",
         actor_id="engineering-worker",
     )
+    values.update(overrides)
+    return ProductionWorkerConfig(**values)
 
 
-def compose(tmp_path, *, kernel=None):
+def compose(tmp_path, *, kernel=None, worker_config=None, remote_test_provider=None):
     source = tmp_path / "source"
     managed = tmp_path / "managed"
     source.mkdir()
     managed.mkdir()
     kernel = kernel or FakeActionKernel()
     host = build_trusted_gateway_worker_host(
-        config=config(),
+        config=worker_config or config(),
         connection_factory=lambda: None,
         source_repository_path=source,
         managed_workspace_root=managed,
-        pinned_worker_image="registry.example/kdo-worker@sha256:" + "a" * 64,
+        pinned_worker_image=None if (worker_config or config()).test_execution_mode == "remote" else "registry.example/kdo-worker@sha256:" + "a" * 64,
         gateway=FakeGateway(),
         action_kernel=kernel,
         authenticated_workflow_authorizer=lambda *_args: True,
         repair_capabilities_factory=lambda _task, _steps: {"python"},
+        remote_test_provider=remote_test_provider,
     )
     return host, kernel
 
@@ -105,3 +108,20 @@ def test_trusted_host_requires_authenticated_workflow_authorizer(tmp_path):
             authenticated_workflow_authorizer=None,
             repair_capabilities_factory=lambda _task, _steps: {"python"},
         )
+
+
+def test_trusted_host_injects_provider_only_for_explicit_remote_mode(tmp_path):
+    class Provider:
+        def run_tests(self, request):
+            return {}
+    provider = Provider()
+    remote_config = config(test_execution_mode="remote", remote_tests_enabled=True)
+    host, _kernel = compose(tmp_path, worker_config=remote_config, remote_test_provider=provider)
+    assert callable(host["executor"])
+    assert host["executor"].worker_authorizer is host["worker_authorizer"]
+
+
+def test_trusted_host_rejects_remote_mode_without_provider(tmp_path):
+    remote_config = config(test_execution_mode="remote", remote_tests_enabled=True)
+    with pytest.raises(TrustedEngineeringWorkerHostError, match="trusted_worker_host_composition_failed_closed"):
+        compose(tmp_path, worker_config=remote_config)

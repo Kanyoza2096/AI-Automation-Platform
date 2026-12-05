@@ -109,7 +109,8 @@ The feature branch now contains a first additive implementation draft:
 - `admit_director_worker_wave` locks the mission row, validates the workspace mission and persisted spawned-agent assignment, checks limits, handles same-key replay/fingerprint conflict, and reserves all selected agents atomically.
 - A partial unique index permits only one active wave per mission across service instances.
 - Claim, finish and finalize RPCs are service-role-only. Direct table access is read-only for service_role.
-- The Python worker path uses durable admission and per-agent claims. A replay returns the stored wave receipt without invoking adapters again.
+- The Python worker path uses durable admission and per-agent claims. A replay reads the persisted wave summary and returns its stored results without invoking adapters again.
+- New-wave admission preflights canonical task dependencies. An existing idempotency key is looked up first, so replay still returns stored results if a dependency later regresses.
 - Timeouts or lost result acknowledgements are left unresolved for reconciliation; they are not automatically retried.
 - `assess_stale_worker_waves` is read-only. It classifies expired waves as `outcome_unknown`, `not_dispatched`, or `review_required` and explicitly never authorizes retry.
 
