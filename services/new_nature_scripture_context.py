@@ -25,9 +25,11 @@ _MAX_CONTEXT_VERSES = 50
 
 
 def is_new_nature_bible_teaching_brand(brand: Any) -> bool:
-    """Match only New Nature's own Bible-teaching identity."""
-    if str(getattr(brand, "style_category", "") or "").strip().casefold() != "bible_teaching":
-        return False
+    """Match New Nature by stable identity, not its legacy devotional style key.
+
+    The persisted brand style may remain "devotional"; the editorial
+    override is applied at prompt construction without mutating that row.
+    """
     slug = str(getattr(brand, "slug", "") or "").strip().casefold()
     name = str(getattr(brand, "name", "") or "").strip().casefold()
     return (
