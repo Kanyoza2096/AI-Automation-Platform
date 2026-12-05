@@ -238,14 +238,91 @@ async def create_post(
                     except Exception as _pe:
                         logger.debug("AIProfile lookup failed: %s", _pe)
 
+                    _base_prompt = None
+                    _scripture_context_audit = None
+
+                    # New Nature's manual route must not bypass the same
+                    # lightweight WEB retrieval used by PostWorkflow.
+                    from services.new_nature_scripture_context import (
+                        is_new_nature_bible_teaching_brand,
+                    )
+                    if is_new_nature_bible_teaching_brand(_brand_obj):
+                        if _brand_obj is None or str(
+                            getattr(_brand_obj, "workspace_id", "") or ""
+                        ) != str(workspace_id):
+                            return _err(
+                                "New Nature brand context is unavailable or not bound to this workspace",
+                                403,
+                            )
+
+                        from repositories.knowledge_repository import KnowledgeRepository
+                        _knowledge_repo = None
+                        try:
+                            _knowledge_repo = container.try_resolve(KnowledgeRepository)
+                        except Exception:
+                            _knowledge_repo = None
+                        if _knowledge_repo is None:
+                            _knowledge_repo = await _async_wrap(
+                                container.resolve, KnowledgeRepository
+                            )
+                        if _knowledge_repo is None:
+                            return _err(
+                                "New Nature Scripture knowledge is unavailable; generation refused",
+                                503,
+                            )
+
+                        from workflows.post_workflow import KnowledgeContextStep
+                        _knowledge_context = {
+                            "topic": _topic,
+                            "platform": (body.platforms or ["facebook"])[0],
+                        }
+                        _knowledge_step = KnowledgeContextStep(
+                            _brand_obj, knowledge_repo=_knowledge_repo
+                        )
+                        await _asyncio.wait_for(
+                            _knowledge_step.async_run(_knowledge_context),
+                            timeout=35.0,
+                        )
+
+                        from services.prompt_builder import prompt_builder
+                        _base_prompt = prompt_builder.build_post_prompt(
+                            brand=_brand_obj,
+                            ai_profile=_ai_profile_obj,
+                            topic=_topic,
+                            knowledge_context=_knowledge_context.get("knowledge_context"),
+                            platform=(body.platforms or ["facebook"])[0],
+                        )
+                        _source_ids = [
+                            str(item.get("source_id"))
+                            for item in (_knowledge_context.get("knowledge_evidence") or [])
+                            if isinstance(item, dict) and item.get("source_id")
+                        ]
+                        _scripture_context_audit = {
+                            "retrieval_gate": "lightweight_web",
+                            "verified": False,
+                            "passage_reference": (
+                                _knowledge_context.get("scripture_context_status") or {}
+                            ).get("passage_reference"),
+                            "translation": (
+                                _knowledge_context.get("scripture_context_status") or {}
+                            ).get("translation"),
+                            "source_ids": _source_ids,
+                        }
+
                     _gen_result = await _asyncio.wait_for(
                         content_engine.generate_post(
                             brand=_brand_obj,
                             ai_profile=_ai_profile_obj,
                             topic=_topic,
+                            base_prompt=_base_prompt,
                         ),
                         timeout=90.0,
                     )
+                    if (
+                        _scripture_context_audit is not None
+                        and isinstance(_gen_result, dict)
+                    ):
+                        _gen_result["scripture_context_audit"] = _scripture_context_audit
 
                     _generated_caption = ""
                     if isinstance(_gen_result, dict):
@@ -278,6 +355,11 @@ async def create_post(
                 except _asyncio.TimeoutError:
                     return _err("content generation timed out", 504)
                 except Exception as _ge:
+                    if getattr(_ge, "code", None) == "new_nature_scripture_context_unavailable":
+                        return _err(
+                            "No complete New Nature WEB passage context is available; publishing was not attempted",
+                            409,
+                        )
                     logger.exception("Content generation failed")
                     return _err(f"content generation failed: {_ge}", 502)
 
