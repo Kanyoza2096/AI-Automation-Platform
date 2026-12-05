@@ -34,7 +34,7 @@ def is_new_nature_bible_teaching_brand(brand: Any) -> bool:
     name = str(getattr(brand, "name", "") or "").strip().casefold()
     return (
         slug == "new-nature-in-christ-community"
-        or name == "new nature in christ community"
+        and name == "new nature in christ community"
     )
 
 
