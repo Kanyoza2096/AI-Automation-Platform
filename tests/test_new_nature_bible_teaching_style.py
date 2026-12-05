@@ -674,7 +674,7 @@ def test_bible_knowledge_context_with_only_spurgeon_entries_does_not_unlock_expo
         name="New Nature in Christ Community",
         slug="new-nature-in-christ-community",
         workspace_id="workspace-new-nature",
-        style_category="bible_teaching",
+        style_category="devotional",
     )
     step = KnowledgeContextStep(brand, knowledge_repo=object())
 
