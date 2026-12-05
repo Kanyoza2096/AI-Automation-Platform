@@ -15,6 +15,7 @@ on:
       - "tests/test_email_triage_actions.py"
       - "tests/test_email_cleanup_scheduler.py"
       - "tests/test_email_cleanup_engine.py"
+      - "tests/test_email_cleanup_migration_postgres.py"
       - ".github/workflows/personal-gmail-cleanup-tests.yml"
       - "main.py"
       - "requirements.txt"
@@ -30,6 +31,22 @@ jobs:
   personal-gmail-tests:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kdo_email_cleanup_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d kdo_email_cleanup_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      KDO_EMAIL_CLEANUP_TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/kdo_email_cleanup_test
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -43,7 +60,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pytest pytest-asyncio
+          python -m pip install pytest pytest-asyncio "psycopg[binary]"
       - name: Compile changed Gmail modules and routes
         run: |
           python -m py_compile \
@@ -62,4 +79,5 @@ jobs:
             tests/test_email_cleanup_policy.py \
             tests/test_email_triage_actions.py \\
             tests/test_email_cleanup_scheduler.py \\
-            tests/test_email_cleanup_engine.py
+            tests/test_email_cleanup_engine.py \\
+            tests/test_email_cleanup_migration_postgres.py
