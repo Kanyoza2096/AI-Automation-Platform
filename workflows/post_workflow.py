@@ -257,12 +257,11 @@ class SelectTopicStep(Step):
 
 # ── 1b. Knowledge Context ─────────────────────────────────────────────
 class KnowledgeContextStep(Step):
-    """Retrieve trusted KB context without making legacy KB availability mandatory.
+    """Retrieve brand-scoped source context under each brand's existing gate.
 
-    Unverified passages are excluded from prompts and evidence. If the
-    repository is unavailable or retrieval fails, continue with empty
-    context; policy validation, independent semantic review, and the
-    claim-aware empirical evidence gate remain mandatory before publishing.
+    New Nature consumes its retained WEB corpus through the lightweight
+    integrity path without changing verified/approval/promotion state. Other
+    brands retain their existing retrieval rules.
     """
     name = "knowledge_context"
     continue_on_failure = False
@@ -321,7 +320,18 @@ class KnowledgeContextStep(Step):
                 code="content_topic_missing",
                 detail={"brand_id": getattr(self._brand, "id", None)},
             )
+        from services.new_nature_scripture_context import (
+            is_new_nature_bible_teaching_brand,
+        )
+        is_new_nature = is_new_nature_bible_teaching_brand(self._brand)
+
         if self._repo is None:
+            if is_new_nature:
+                raise StepFailure(
+                    message="New Nature Scripture retrieval is unavailable; refusing generic fallback",
+                    code="new_nature_scripture_context_unavailable",
+                    detail={"brand_id": getattr(self._brand, "id", None)},
+                )
             logger.warning(
                 "PostWorkflow: knowledge repository unavailable for brand='%s'; "
                 "continuing without trusted KB context",
@@ -340,6 +350,50 @@ class KnowledgeContextStep(Step):
                 repository=self._repo,
             )
             await kb.initialize()
+
+            # New Nature's known WEB corpus is consumed through its existing
+            # lightweight integrity gate. This is separate from promoted
+            # evidence and deliberately leaves every governance flag unchanged.
+            if is_new_nature:
+                from services.new_nature_scripture_context import (
+                    load_new_nature_scripture_context,
+                )
+                try:
+                    scripture_context = await load_new_nature_scripture_context(
+                        kb,
+                        topic=topic,
+                        workspace_id=str(self._brand.workspace_id),
+                        brand_id=str(self._brand.id),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "PostWorkflow: New Nature WEB context unavailable topic='%s' error=%s",
+                        topic[:80], type(exc).__name__,
+                    )
+                    raise StepFailure(
+                        message="No complete lightweight WEB passage context is available for this New Nature topic",
+                        code="new_nature_scripture_context_unavailable",
+                        detail={"brand_id": self._brand.id, "topic": topic[:160]},
+                    ) from exc
+
+                context["knowledge_context"] = scripture_context["knowledge_context"]
+                context["knowledge_evidence"] = scripture_context["knowledge_evidence"]
+                context["scripture_context_status"] = {
+                    "retrieval_gate": "lightweight_web",
+                    "verified": False,
+                    "passage_reference": scripture_context["passage_reference"],
+                    "translation": scripture_context["translation"],
+                    "translation_version": scripture_context["translation_version"],
+                }
+                context["recent_posts"] = await self._load_recent_posts()
+                logger.info(
+                    "PostWorkflow: New Nature WEB passage retrieved reference='%s' "
+                    "verses=%d verified=false gate=lightweight_web",
+                    scripture_context["passage_reference"],
+                    len(scripture_context["knowledge_evidence"]),
+                )
+                return scripture_context["knowledge_evidence"]
+
             is_bible_teaching = (
                 str(getattr(self._brand, "style_category", "") or "").strip().lower()
                 == "bible_teaching"
