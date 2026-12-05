@@ -70,6 +70,7 @@ from .orchestration.director_swarm import (
     SwarmAssessmentUnavailable,
     assess_swarm_roster,
 )
+from .orchestration.swarm_summary import summarize_swarm
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
 log = logging.getLogger("kanyoza.director")
 
@@ -151,6 +152,12 @@ class MissionSwarmSpawnBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionSwarmPlanBody(BaseModel):
+    complexity_score: float = Field(..., ge=0.0, le=1.0)
+    task_ids: list[str] = Field(..., min_length=1, max_length=12)
+    candidates: list[MissionSwarmCandidateBody] = Field(..., min_length=1, max_length=64)
+
+
 class MissionSwarmAssessBody(BaseModel):
     task_ids: list[str] = Field(..., min_length=1, max_length=12)
     idempotency_prefix: str = Field(..., min_length=8, max_length=31)
@@ -202,6 +209,13 @@ class MissionTaskReconciliationBody(BaseModel):
 
 class MissionTaskVerificationBody(BaseModel):
     verification_ref: str = Field(..., min_length=1, max_length=500)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionAdvisoryPromotionBody(BaseModel):
+    verification_ref: str = Field(..., min_length=1, max_length=500)
+    agent_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
@@ -634,10 +648,18 @@ def create_app(director: Director):
                 if error is not None:
                     task.error = str(error)[:2000]
 
+            def _resolve_capability_mode(capability_name: str) -> str | None:
+                capability = director.capabilities.get(capability_name)
+                if capability is None:
+                    return None
+                mode = getattr(capability, "governance_mode", None)
+                return str(getattr(mode, "value", mode) or "")
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
                 task_state_callback=_sync_task_state,
+                advisory_capability_resolver=_resolve_capability_mode,
             )
             app.state.director_mission_runtime = runtime
             return runtime
@@ -736,6 +758,7 @@ def create_app(director: Director):
                 "reconciled_questions": state.get("reconciled_questions", []),
                 "agents": state.get("agents", {}),
                 "task_results": state.get("task_results", {}),
+                "swarm": summarize_swarm(state),
                 "evidence_refs": state.get("evidence_refs", []),
                 "unresolved_disagreements": state.get("unresolved_disagreements", []),
                 "budget": state.get("budget", {}),
@@ -841,6 +864,7 @@ def create_app(director: Director):
                 "task_reconciliations": state.get("task_reconciliations", {}),
                 "agents": state.get("agents", {}),
                 "task_results": state.get("task_results", {}),
+                "swarm": summarize_swarm(state),
                 "evidence_refs": state.get("evidence_refs", []),
                 "pending_questions": state.get("pending_questions", {}),
                 "reconciled_questions": state.get("reconciled_questions", []),
@@ -1220,6 +1244,64 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission task assignment failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task assignment could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/swarm/plan")
+    async def plan_mission_swarm(
+        mission_id: str,
+        body: MissionSwarmPlanBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Preview a bounded advisory specialist roster without spawning agents."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        from .orchestration.swarm_planning import SwarmCandidate
+        runtime = _get_mission_runtime()
+        try:
+            for task_id in body.task_ids:
+                await _get_workspace_mission_task(
+                    runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+                )
+            plan, snapshot = await runtime.preview_swarm(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_ids=body.task_ids,
+                candidates=[
+                    SwarmCandidate(
+                        agent_id=item.agent_id,
+                        task_id=item.task_id,
+                        engine_id=item.engine_id,
+                        capability=item.capability,
+                        role=item.role,
+                        priority=item.priority,
+                        estimated_tokens=item.estimated_tokens,
+                    )
+                    for item in body.candidates
+                ],
+                complexity_score=body.complexity_score,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "complexity_score": plan.complexity_score,
+                "target_agent_count": plan.target_agent_count,
+                "selected_agents": [item.agent_id for item in plan.selected],
+                "deferred_agents": [item.agent_id for item in plan.deferred],
+                "estimated_tokens": plan.estimated_tokens,
+                "selection_rationale": list(plan.rationale),
+                "spawned_agents": [],
+                "execution_started": False,
+                "external_action_authority_granted": False,
+                "state_changed": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director swarm plan preview failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission swarm plan preview is temporarily unavailable") from exc
 
     @app.post("/missions/{mission_id}/orchestration/swarm/spawn")
     async def spawn_mission_swarm(
@@ -1797,7 +1879,7 @@ def create_app(director: Director):
                 "task_status": task_status,
                 "verification_recorded": True,
                 "verification_provenance": "operator_attested",
-                "verification_actor_id": actor_id,
+                "verification_actor_id": task_result.get("verification_attested_by"),
                 "verification_reference_independently_validated": False,
                 "execution_authority_changed": False,
                 "adapter_invoked": False,
@@ -1811,6 +1893,71 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission task verification failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task verification could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/promote-advisory")
+    async def promote_advisory_task_evidence(
+        mission_id: str,
+        task_id: str,
+        body: MissionAdvisoryPromotionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Verify a read-only task from an operator-attested swarm contribution.
+
+        This never invokes an adapter or grants execution authority. It fails
+        closed unless the capability is classified read_only.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted signed operator identity is required for advisory verification")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        try:
+            await _get_workspace_mission_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            current = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            if current.status in {"completed", "partial", "failed", "cancelled"}:
+                raise HTTPException(409, "Mission is not accepting advisory verification")
+            snapshot = await runtime.promote_advisory_task(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                agent_id=body.agent_id,
+                verification_ref=body.verification_ref,
+                actor_id=actor_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            task_status = (snapshot.state_snapshot.get("task_status") or {}).get(task_id)
+            task_result = (snapshot.state_snapshot.get("task_results") or {}).get(task_id) or {}
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": task_status,
+                "verification_recorded": True,
+                "verification_provenance": "operator_attested_advisory",
+                "verification_actor_id": actor_id,
+                "advisory": True,
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+                "task_result": task_result,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director advisory task promotion failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Advisory task verification could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/complete")
     async def complete_workspace_mission(

@@ -112,6 +112,10 @@ def test_mission_control_projection_consolidates_read_only_state(monkeypatch):
         payload["task_results"]["task-1"]["agent_contributions"][0]["agent_id"]
         == "agent-1"
     )
+    assert payload["swarm"]["agent_count"] == 1
+    assert payload["swarm"]["contribution_count"] == 1
+    assert payload["swarm"]["advisory_only"] is True
+    assert payload["swarm"]["execution_authority_granted"] is False
     assert payload["evidence_refs"] == ["evidence-1"]
     assert payload["pending_questions"]["q-1"]["status"] == "pending"
     assert payload["budget"]["tokens_used"] == 100

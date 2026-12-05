@@ -449,6 +449,80 @@ class MissionStateMachine:
             event_task_id = task_id
             next_phase = "verification"
 
+        elif event_type == "task.advisory.verified":
+            if current.status not in {"admitted", "queued", "running", "awaiting_review"}:
+                raise MissionTransitionRejected("mission_not_accepting_task_verification")
+            task_id = command.task_id or self._require_text(payload, "task_id")
+            if task_id not in task_ids or task_status.get(task_id) != "approved":
+                raise MissionTransitionRejected("task_must_be_approved_before_advisory_verification")
+            if command.actor_type != "operator":
+                raise MissionTransitionRejected("advisory_verification_requires_operator")
+            actor_id = str(command.actor_id or "").strip()
+            attested_by = str(payload.get("verification_attested_by") or "").strip()
+            verification_ref = str(payload.get("verification_ref") or "").strip()
+            if (
+                not actor_id
+                or actor_id != attested_by
+                or payload.get("verification_provenance") != "operator_attested_advisory"
+                or not verification_ref
+            ):
+                raise MissionTransitionRejected("advisory_verification_operator_attestation_invalid")
+            agent_id = self._require_text(payload, "agent_id")
+            existing_result = task_results.get(task_id)
+            existing_result = existing_result if isinstance(existing_result, Mapping) else {}
+            contributions = [
+                item
+                for item in (existing_result.get("agent_contributions") or [])
+                if isinstance(item, Mapping) and item.get("agent_id") == agent_id
+            ]
+            contribution = contributions[-1] if contributions else None
+            if (
+                contribution is None
+                or contribution.get("status") != "completed"
+                or not str(contribution.get("summary") or "").strip()
+                or not contribution.get("evidence_refs")
+            ):
+                raise MissionTransitionRejected("advisory_contribution_not_promotable")
+            engine_id = self._require_text(payload, "engine_id")
+            capability = self._require_text(payload, "capability")
+            if (
+                engine_id != contribution.get("engine_id")
+                or capability != contribution.get("capability")
+            ):
+                raise MissionTransitionRejected("advisory_contribution_identity_mismatch")
+            assignment = assignments.get(task_id)
+            if assignment and (
+                assignment.get("engine_id") != engine_id
+                or assignment.get("capability") != capability
+            ):
+                raise MissionTransitionRejected("advisory_contribution_assignment_mismatch")
+            task_status[task_id] = "verified"
+            task_results[task_id] = {
+                "engine_id": engine_id,
+                "capability": capability,
+                "summary": str(contribution.get("summary") or "")[:500],
+                "findings": [],
+                "recommendations": [],
+                "limitations": [],
+                "evidence_refs": [
+                    str(item)[:80]
+                    for item in (contribution.get("evidence_refs") or [])[:12]
+                    if str(item).strip()
+                ],
+                "confidence": None,
+                "completed_at": "",
+                "verified_at": str(payload.get("verified_at") or "")[:64],
+                "advisory": True,
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+                "verification_provenance": "operator_attested_advisory",
+                "verification_ref": verification_ref[:500],
+                "verification_attested_by": actor_id,
+                "agent_contributions": list(existing_result.get("agent_contributions") or []),
+            }
+            event_task_id = task_id
+            next_phase = "verification"
+
         elif event_type == "task.recovery.reviewed":
             if command.actor_type != "operator":
                 raise MissionTransitionRejected("task_recovery_review_requires_operator")
