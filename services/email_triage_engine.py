@@ -101,7 +101,7 @@ class EmailTriageStore:
         try:
             result = (
                 self.client.table("email_triage_accounts")
-                .select("id,email,display_name,status,scopes,token_expires_at,created_at,last_triaged_at,auto_cleanup_enabled,last_cleanup_at,cleanup_min_age_days,cleanup_page_token")
+                .select("id,email,display_name,status,scopes,token_expires_at,created_at,last_triaged_at,auto_cleanup_enabled,last_cleanup_at,cleanup_min_age_days")
                 .eq("owner_id", owner_id).order("created_at", desc=True).execute()
             )
             return [dict(row) for row in (result.data or []) if isinstance(row, dict)]
