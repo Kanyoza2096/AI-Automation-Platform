@@ -184,6 +184,33 @@ def test_summarize_task_graph_merges_state_and_canonical_dependencies():
     assert node["contribution_count"] == 1
 
 
+def test_summarize_task_graph_marks_bounded_dependency_edges_as_truncated():
+    snapshot = SimpleNamespace(
+        task_ids=("task-1", "task-2"),
+        state_snapshot={"task_ids": ["task-1", "task-2"]},
+    )
+    graph = {
+        "storage_scope": "canonical_workspace_tasks",
+        "truncated": False,
+        "nodes": [
+            {"task_id": "task-1"},
+            {"task_id": "task-2"},
+        ],
+        "edges": [
+            {"prerequisite": f"upstream-{index}", "dependent": "task-2", "resolved": False}
+            for index in range(51)
+        ],
+    }
+
+    summary = summarize_task_graph(snapshot, graph)
+
+    assert summary["node_count"] == 2
+    assert summary["total_node_count"] == 2
+    assert summary["edge_count"] == 51
+    assert len(summary["edges"]) == 50
+    assert summary["truncated"] is True
+
+
 def test_summarize_objective_is_explicit_when_plan_is_unavailable():
     unavailable = summarize_objective(None, plan_id="plan-1", reason="plan_not_available")
     assert unavailable["status"] == "unavailable"
