@@ -369,6 +369,8 @@ def summarize_task_graph(snapshot: Any, graph: Mapping[str, Any] | None = None) 
     ]
     if not task_ids:
         task_ids = sorted(graph_nodes)
+    total_node_count = len(task_ids)
+    nodes_truncated = total_node_count > _MAX_TASKS
     task_ids = task_ids[:_MAX_TASKS]
 
     nodes: list[dict[str, Any]] = []
@@ -410,14 +412,16 @@ def summarize_task_graph(snapshot: Any, graph: Mapping[str, Any] | None = None) 
                 "resolved": bool(edge.get("resolved")),
             })
 
+    edges_truncated = len(edges) > _MAX_TASKS
     return {
         "node_count": len(nodes),
+        "total_node_count": total_node_count,
         "edge_count": len(edges),
         "nodes": nodes,
         "edges": edges[:_MAX_TASKS],
         "dependencies_available": bool(graph),
         "source": _text(graph.get("storage_scope")) or "mission_state",
-        "truncated": bool(graph.get("truncated")),
+        "truncated": bool(graph.get("truncated")) or nodes_truncated or edges_truncated,
         "read_only": True,
         "execution_authority_granted": False,
     }
