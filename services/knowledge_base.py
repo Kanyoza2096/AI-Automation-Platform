@@ -435,6 +435,46 @@ class KnowledgeBase:
             results.sort(key=lambda x: x[1], reverse=True)
             return results[:top_k]
 
+    async def find_scripture_entries_by_references(
+        self, references: List[str]
+    ) -> List[KnowledgeEntry]:
+        """Find exact Scripture reference keys in this tenant's loaded index.
+
+        This deterministic metadata lookup complements TF-IDF search: a
+        multi-verse request must not depend on each verse independently
+        ranking inside a small semantic top_k window. Eligibility and
+        promotion are still checked by scripture_passage_evidence.
+        """
+        if self._index_dirty:
+            await self._rebuild_index()
+
+        from services.scripture_passage_evidence import normalize_scripture_reference
+
+        reference_keys = {
+            normalize_scripture_reference(reference)
+            for reference in references
+            if str(reference or "").strip()
+        }
+        if not reference_keys:
+            return []
+
+        async with self._lock:
+            return [
+                entry
+                for entry in self._entries.values()
+                if (
+                    str(getattr(entry, "workspace_id", "") or "") == str(self.workspace_id)
+                    and str(getattr(entry, "brand_id", "") or "") == str(self.brand_id)
+                    and str(getattr(entry, "doc_type", "") or "").casefold()
+                    == "bible_passage_text"
+                    and isinstance(getattr(entry, "metadata", None), dict)
+                    and entry.metadata.get("source_type") == "bible_passage_text"
+                    and normalize_scripture_reference(
+                        entry.metadata.get("scripture_reference")
+                    ) in reference_keys
+                )
+            ]
+
     # ── Topics ────────────────────────────────────────────────────────
 
     async def extract_topics(self, top_n: int = 10) -> List[Tuple[str, float]]:
