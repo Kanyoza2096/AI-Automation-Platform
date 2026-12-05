@@ -466,10 +466,14 @@ class KnowledgeBase:
         """
         from services.scripture_passage_evidence import normalize_scripture_reference
 
-        reference_keys = {
-            normalize_scripture_reference(reference)
+        requested_references = list(dict.fromkeys(
+            str(reference or "").strip()
             for reference in references
             if str(reference or "").strip()
+        ))
+        reference_keys = {
+            normalize_scripture_reference(reference)
+            for reference in requested_references
         }
         if not reference_keys:
             return []
@@ -482,7 +486,7 @@ class KnowledgeBase:
                 lookup,
                 self.brand_id,
                 self.workspace_id,
-                list(reference_keys),
+                requested_references,
             )
             return [
                 entry for entry in (entries or [])
