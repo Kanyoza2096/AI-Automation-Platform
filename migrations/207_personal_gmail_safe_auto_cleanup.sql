@@ -65,7 +65,7 @@ DECLARE
     v_claimed BOOLEAN := FALSE;
 BEGIN
     IF p_owner_id IS NULL OR p_account_id IS NULL OR p_lease_token IS NULL
-       OR p_lease_seconds < 60 OR p_lease_seconds > 1800 THEN
+       OR p_lease_seconds IS NULL OR p_lease_seconds < 60 OR p_lease_seconds > 1800 THEN
         RETURN FALSE;
     END IF;
 
