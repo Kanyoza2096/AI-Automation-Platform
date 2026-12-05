@@ -1474,3 +1474,51 @@ def test_persisted_new_nature_devotional_style_uses_scripture_retrieval_fallback
         "[source_id=publisher-source:kjv:john-3:16;verified=true]"
         in context["knowledge_context"]
     )
+
+
+def test_knowledge_base_exact_scripture_lookup_uses_repository_without_full_index():
+    import asyncio
+    from services.knowledge_base import KnowledgeBase
+
+    valid, _secret = _promoted_scripture_entry(
+        reference="John 3:16",
+        content="For God so loved the world.",
+        source_id="publisher-source:john-3:16",
+    )
+
+    class ExactRepository:
+        def __init__(self):
+            self.args = None
+
+        def find_scripture_entries_by_references(
+            self, brand_id, workspace_id, references
+        ):
+            self.args = (brand_id, workspace_id, references)
+            return [valid]
+
+        def find_by_brand(self, *_args):
+            raise AssertionError(
+                "exact Scripture reference lookup must not rebuild the full index"
+            )
+
+    repository = ExactRepository()
+
+    async def run():
+        kb = KnowledgeBase(
+            brand_id="brand-new-nature-test",
+            workspace_id="workspace-new-nature",
+            repository=repository,
+        )
+        return await kb.find_scripture_entries_by_references(
+            ["John 3:16", "John 3:14", "John 3:16"]
+        )
+
+    found = asyncio.run(run())
+    assert [entry.metadata["scripture_reference"] for entry in found] == [
+        "John 3:16"
+    ]
+    assert repository.args == (
+        "brand-new-nature-test",
+        "workspace-new-nature",
+        ["John 3:16", "John 3:14"],
+    )
