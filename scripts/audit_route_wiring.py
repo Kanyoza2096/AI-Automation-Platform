@@ -109,7 +109,7 @@ def main():
     for m in ('routes.event_api','routes.code_intel_routes','routes.backend_contract_routes','routes.cp_gap_routes'):
         if m in source: mounts.add(m)
     # The primary router list is represented as (display, module, attr) tuples.
-    for m in ('api.v1','routes.rule_routes','routes.meta_routes','routes.email_routes','routes.webhook',
+    for m in ('api.v1','routes.rule_routes','routes.meta_routes','routes.email_routes','routes.email_triage_routes','routes.webhook',
               'api.timeline_routes','api.e2e_routes','api.action_intent_routes','api.metabolism_routes','api.organism_body_routes',
               'api.outbox_routes','api.report_routes','api.slo_routes','api.observability_routes','api.web_intelligence',
               'api.health_unified','api.content_intelligence_automation','routes.council_routes','routes.circulation_routes','routes.pulse_routes',
