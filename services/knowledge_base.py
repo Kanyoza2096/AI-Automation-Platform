@@ -347,7 +347,12 @@ class KnowledgeBase:
     # ── Search ────────────────────────────────────────────────────────
 
     async def search(
-        self, query: str, top_k: int = 5
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        doc_type: str | None = None,
+        exclude_retrieval_excluded: bool = False,
     ) -> List[Tuple[KnowledgeEntry, float]]:
         if self._index_dirty:
             await self._rebuild_index()
@@ -372,7 +377,20 @@ class KnowledgeBase:
             candidates = [
                 (self._entries[eid], self._doc_tokens[eid])
                 for eid in candidate_ids
-                if eid in self._entries and eid in self._doc_tokens
+                if (
+                    eid in self._entries
+                    and eid in self._doc_tokens
+                    and (
+                        doc_type is None
+                        or str(getattr(self._entries[eid], "doc_type", "") or "").casefold()
+                        == str(doc_type).casefold()
+                    )
+                    and not (
+                        exclude_retrieval_excluded
+                        and isinstance(getattr(self._entries[eid], "metadata", None), dict)
+                        and self._entries[eid].metadata.get("retrieval_excluded") is True
+                    )
+                )
             ]
 
             if not candidates:
