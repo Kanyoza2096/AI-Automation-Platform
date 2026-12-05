@@ -87,6 +87,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
+| 2026-12-06 | Phase 1 restart mission-graph ownership (`KDO-P1-GRAPH-001`) | [PR #558](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/558), branch `automation/roadmap-20261205-2100` | Two new mission-graph regression tests plus the focused Phase 1 set passed locally; PR CI is the merge gate. | Merged under owner direction. Row ownership now fills missing legacy payload scope and contradictory ownership still fails closed. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-06 | Phase 1 durable agent-execution claim (`KDO-P1-CLAIM-001`) | [PR #569](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/569), branch `automation/roadmap-20261206-1306` | Two new runtime regression tests plus the focused runtime suite passed locally; PR CI is the merge gate. | Merged under owner direction. A replayed claim raises `agent_execution_claim_already_committed` before adapter dispatch. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-06 | Phase 1 outcome-derived mission completion (`KDO-P1-COMPLETE-001`) | [PR #560](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/560), branch `automation/roadmap-20261206-0902` | Focused runtime/advisory/lifecycle tests passed locally; full Director suite 993 passed, 7 skipped on the PR branch. PR CI is the merge gate. | Merged under owner direction; `auto_complete` remains opt-in. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-06 | Phase 1 mission journal read bounds (`KDO-P1-HEALTH-001`) | [PR #559](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/559), branch `automation/roadmap-20261206-0501` | Focused runtime/health/state-machine/graph/lifecycle tests passed locally; PR CI is the merge gate. | Merged under owner direction; no migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
@@ -556,3 +557,13 @@ These values are owner-reported; they were not independently read from Render by
 - **Boundary:** non-claim lifecycle replays and crash repair are unchanged. No migration, schema, secret, runtime flag, deployment, provider, production data or external action. No new authority.
 - **Evidence:** two new runtime regression tests passed locally. PR CI is the authoritative merge gate.
 - **Remaining:** no live route call and no deployed rollout. Phase 1 remains **NOT PASSED**.
+
+
+## 25. Phase 1 restart mission-graph ownership — 2026-12-06
+
+- **Task:** `KDO-P1-GRAPH-001`; branch `automation/roadmap-20261205-2100`; PR #558.
+- **Defect:** the canonical post-restart graph filtered only on payload scope fields. A readable workspace row with a legacy minimal payload could vanish from the graph.
+- **Change:** the graph overlays row `scope_type`/`workspace_id` onto the payload, matching task restore and hydration, and still fails closed on a payload/row contradiction. The restart-hydration contract runs in `swarm-focused` CI.
+- **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. No authority change.
+- **Evidence:** two new mission-graph regression tests passed locally. PR CI is the authoritative merge gate.
+- **Remaining:** no live production row was read through this path. Phase 1 remains **NOT PASSED**.
