@@ -51,7 +51,9 @@ def test_archived_idempotency_lookup_reads_the_recovery_archive():
 
     result = asyncio.run(
         service.find_archived_by_idempotency_key(
-            "brand-a-2026-12-05-16-content"
+            "brand-a-2026-12-05-16-content",
+            brand_id="brand-a",
+            workspace_id="workspace-a",
         )
     )
 
@@ -82,7 +84,9 @@ def test_archived_job_id_lookup_uses_the_original_public_job_id():
             return self
 
         def eq(self, key, value):
-            self.filter = (key, value)
+            if not hasattr(self, "filters"):
+                self.filters = []
+            self.filters.append((key, value))
             return self
 
         def limit(self, _value):
@@ -101,10 +105,16 @@ def test_archived_job_id_lookup_uses_the_original_public_job_id():
 
     service = JobService(supabase_client=Client())
     result = asyncio.run(
-        service.find_archived_by_job_id("pub_20261205_manual_archived")
+        service.find_archived_by_job_id(
+            "pub_20261205_manual_archived",
+            brand_id="brand-a",
+            workspace_id="workspace-a",
+        )
     )
 
     assert result == archived_row
-    assert service._client.query.filter == (
-        "job_id", "pub_20261205_manual_archived"
-    )
+    assert service._client.query.filters == [
+        ("job_id", "pub_20261205_manual_archived"),
+        ("brand_id", "brand-a"),
+        ("workspace_id", "workspace-a"),
+    ]
