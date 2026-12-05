@@ -139,21 +139,33 @@ def test_bible_teaching_uses_more_prose_tokens_without_changing_other_brands():
     ) == 900
     assert ContentEngine._max_output_tokens(
         _new_nature_brand(style_category="devotional")
+    ) == 900
+    assert ContentEngine._max_output_tokens(
+        _new_nature_brand(
+            name="Another Christian Brand",
+            slug="another-christian-brand",
+            style_category="devotional",
+        )
     ) == 400
 
 
-def test_prompt_cache_key_changes_when_editorial_style_changes():
-    brand = _new_nature_brand()
-    profile = SimpleNamespace(id="profile-test")
+def test_prompt_cache_key_uses_runtime_style_and_profile_fingerprint():
+    brand = _new_nature_brand(style_category="bible_teaching")
+    profile = SimpleNamespace(id="profile-test", system_prompt_override="First profile prompt")
     before = ContentEngine._cache_key(
         brand, profile, "John 3:1-8", structured=False
     )
     brand.style_category = "devotional"
-    after = ContentEngine._cache_key(
+    same_runtime_style = ContentEngine._cache_key(
         brand, profile, "John 3:1-8", structured=False
     )
+    assert before == same_runtime_style
 
-    assert before != after
+    profile.system_prompt_override = "Updated profile prompt"
+    updated_profile = ContentEngine._cache_key(
+        brand, profile, "John 3:1-8", structured=False
+    )
+    assert updated_profile != same_runtime_style
 
 
 def test_new_nature_topic_preset_adds_teaching_categories_without_replacing_existing_topics():
@@ -461,7 +473,9 @@ def test_bible_knowledge_context_aggregates_complete_range_from_exact_verse_look
             pass
 
         async def initialize(self):
-            return None
+            raise AssertionError(
+                "explicit Scripture references should not hydrate the full knowledge index"
+            )
 
         async def search(self, _topic, top_k=3):
             return []
@@ -662,7 +676,7 @@ def test_bible_knowledge_context_with_only_spurgeon_entries_does_not_unlock_expo
         name="New Nature in Christ Community",
         slug="new-nature-in-christ-community",
         workspace_id="workspace-new-nature",
-        style_category="bible_teaching",
+        style_category="devotional",
     )
     step = KnowledgeContextStep(brand, knowledge_repo=object())
 
@@ -1268,6 +1282,8 @@ def test_manual_posts_generation_routes_new_nature_through_shared_scripture_cont
     assert "knowledge_context=_knowledge_context.get(\"knowledge_context\")" in route
     assert "base_prompt=_base_prompt" in route
     assert "scripture_context_audit=_scripture_context_audit" in route
+    assert "validate_new_nature_scripture_alignment" in route
+    assert '_scripture_context_audit["reference_alignment"]' in route
     assert "_recent_rows = _knowledge_context.get(\"recent_posts\") or []" in route
     assert "RECENT PUBLISHED NEW NATURE POSTS — ANTI-REPETITION ONLY" in route
     assert 'str(body.brand_id or "") == "brand-f762c6f893b1"' in route
@@ -1293,3 +1309,218 @@ def test_new_nature_workflow_without_repository_fails_closed():
         asyncio.run(step.async_run({"topic": "rest in God's presence"}))
 
     assert raised.value.code == "new_nature_scripture_context_unavailable"
+
+
+def test_new_nature_ignores_stale_devotional_system_prompt_override():
+    brand = _new_nature_brand(style_category="devotional")
+    profile = SimpleNamespace(
+        system_prompt_override="STALE DEVOTIONAL PROFILE OVERRIDE",
+        build_system_prompt=lambda **_kwargs: "STALE DEVOTIONAL PROFILE OVERRIDE",
+    )
+
+    prompt = PromptBuilder().build_post_prompt(
+        brand=brand,
+        ai_profile=profile,
+        topic="prayer for the week",
+        knowledge_context=(
+            "[passage_reference=1 Thessalonians 5:15-19;retrieval_gate=lightweight_web;verified=false]\n"
+            "[scripture_reference=1 Thessalonians 5:15;retrieval_gate=lightweight_web;verified=false]\n"
+            "Pray without ceasing."
+        ),
+        platform="facebook",
+    )
+
+    assert "STALE DEVOTIONAL PROFILE OVERRIDE" not in prompt
+    assert "Scripture-teaching editorial writer" in prompt
+    assert "NEW NATURE SCRIPTURE REFERENCE LOCK" in prompt
+    assert "Do not default to short generic encouragement" in prompt
+
+
+def test_new_nature_scripture_alignment_accepts_only_retrieved_verses():
+    from services.new_nature_scripture_context import (
+        validate_new_nature_scripture_alignment,
+    )
+
+    evidence = [
+        {
+            "source_id": f"web:1-corinthians-16-{verse}",
+            "metadata": {"scripture_reference": f"1 Corinthians 16:{verse}", "verified": False},
+        }
+        for verse in range(1, 4)
+    ]
+
+    matching = validate_new_nature_scripture_alignment(
+        "1 Corinthians 16:1-3 explains the collection for the believers and Paul's instructions.",
+        evidence,
+    )
+    assert matching["ok"] is True
+
+    mismatched = validate_new_nature_scripture_alignment(
+        "1 Thessalonians 5:17 calls believers to pray continually.",
+        evidence,
+    )
+    assert mismatched["ok"] is False
+    assert "1 Thessalonians 5:17" in mismatched["reason"]
+
+    mixed = validate_new_nature_scripture_alignment(
+        "1 Corinthians 16:1-3 teaches this point. 1 Thessalonians 5:17 is another example.",
+        evidence,
+    )
+    assert mixed["ok"] is False
+    assert mixed["unsupported_references"] == ["1 Thessalonians 5:17"]
+
+    missing = validate_new_nature_scripture_alignment(
+        "The passage explains the collection for the believers.",
+        evidence,
+    )
+    assert missing["ok"] is False
+    assert "explicitly identify" in missing["reason"]
+
+
+def test_scheduled_new_nature_validation_rejects_a_mismatched_scripture_citation():
+    import asyncio
+    import pytest
+    from workflows.post_workflow import ValidateContentStep
+    from core.errors import AIValidationError
+
+    brand = _new_nature_brand(style_category="devotional")
+    evidence = [
+        {
+            "source_id": f"web:1-corinthians-16-{verse}",
+            "metadata": {"scripture_reference": f"1 Corinthians 16:{verse}", "verified": False},
+        }
+        for verse in range(1, 4)
+    ]
+    context = {
+        "brand": brand,
+        "topic": "prayer for the week",
+        "caption": "1 Thessalonians 5:17 calls believers to pray continually.",
+        "knowledge_evidence": evidence,
+    }
+
+    with pytest.raises(AIValidationError, match="Scripture citation alignment failed"):
+        asyncio.run(ValidateContentStep().async_run(context))
+
+
+def test_publish_step_requires_new_nature_scripture_alignment_result():
+    import asyncio
+    import pytest
+    from workflows.post_workflow import PublishStep, StepFailure
+
+    brand = _new_nature_brand(style_category="devotional")
+    step = PublishStep(registry=object(), brand=brand)
+
+    with pytest.raises(StepFailure) as raised:
+        asyncio.run(step.async_run({"topic": "prayer for the week", "caption": "A draft."}))
+    assert raised.value.code == "new_nature_scripture_reference_mismatch"
+
+
+def test_new_nature_scripture_search_ignores_weekly_scheduling_filler():
+    from services.new_nature_scripture_context import _scripture_search_query_for_topic
+
+    assert _scripture_search_query_for_topic("prayer for the week") == "prayer"
+    assert _scripture_search_query_for_topic("prayer for peace this week") == "prayer for peace"
+    assert _scripture_search_query_for_topic("daily prayer") == "prayer"
+    assert _scripture_search_query_for_topic("faith for the week") == "faith"
+
+
+def test_persisted_new_nature_devotional_style_uses_scripture_retrieval_fallback(monkeypatch):
+    import asyncio
+    import services.knowledge_base as knowledge_base
+    from workflows.post_workflow import KnowledgeContextStep
+
+    secret = "test-scripture-snapshot-secret"
+    passage, _ = _promoted_scripture_entry(
+        reference="John 3:16",
+        content="For God so loved the world.",
+        source_id="publisher-source:kjv:john-3:16",
+    )
+    search_calls = []
+
+    class FallbackKnowledgeBase:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def initialize(self):
+            return None
+
+        async def find_scripture_entries_by_references(self, _references):
+            return []
+
+        async def search(self, topic, top_k=3, **_kwargs):
+            search_calls.append({"topic": topic, "top_k": top_k})
+            return [(passage, 0.9)]
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", FallbackKnowledgeBase)
+    monkeypatch.setenv("KDO_KB_SOURCE_SNAPSHOT_HMAC_SECRET", secret)
+    brand = _new_nature_brand(
+        style_category="devotional",
+        workspace_id="workspace-new-nature",
+    )
+    step = KnowledgeContextStep(brand, knowledge_repo=object())
+
+    async def no_recent_posts():
+        return []
+
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "God's faithfulness and love"}
+    evidence = asyncio.run(step.async_run(context))
+
+    assert search_calls
+    assert search_calls[-1] == {
+        "topic": "God's faithfulness and love", "top_k": 20
+    }
+    assert len(evidence) == 1
+    assert evidence[0]["source_id"] == "publisher-source:kjv:john-3:16"
+    assert (
+        "[source_id=publisher-source:kjv:john-3:16;verified=true]"
+        in context["knowledge_context"]
+    )
+
+
+def test_knowledge_base_exact_scripture_lookup_uses_repository_without_full_index():
+    import asyncio
+    from services.knowledge_base import KnowledgeBase
+
+    valid, _secret = _promoted_scripture_entry(
+        reference="John 3:16",
+        content="For God so loved the world.",
+        source_id="publisher-source:john-3:16",
+    )
+
+    class ExactRepository:
+        def __init__(self):
+            self.args = None
+
+        def find_scripture_entries_by_references(
+            self, brand_id, workspace_id, references
+        ):
+            self.args = (brand_id, workspace_id, references)
+            return [valid]
+
+        def find_by_brand(self, *_args):
+            raise AssertionError(
+                "exact Scripture reference lookup must not rebuild the full index"
+            )
+
+    repository = ExactRepository()
+
+    async def run():
+        kb = KnowledgeBase(
+            brand_id="brand-new-nature-test",
+            workspace_id="workspace-new-nature",
+            repository=repository,
+        )
+        return await kb.find_scripture_entries_by_references(
+            ["John 3:16", "John 3:14", "John 3:16"]
+        )
+
+    found = asyncio.run(run())
+    assert [entry.metadata["scripture_reference"] for entry in found] == [
+        "John 3:16"
+    ]
+    assert repository.args == (
+        "brand-new-nature-test",
+        "workspace-new-nature",
+        ["John 3:16", "John 3:14"],
+    )

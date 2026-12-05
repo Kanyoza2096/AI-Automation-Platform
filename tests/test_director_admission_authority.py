@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 import pytest
 
@@ -42,7 +43,7 @@ def test_approval_is_scoped_and_time_bounded():
     authority = AdmissionAuthority()
     record = approve(authority)
 
-    assert record.approval_id == "approval-1"
+    assert str(UUID(record.approval_id)) == record.approval_id
     assert check(authority).allowed is True
     assert check(authority, now=NOW + timedelta(seconds=3599)).allowed is True
 
@@ -132,3 +133,67 @@ def test_decision_never_grants_execution_authority():
     assert payload["allowed"] is True
     assert payload["audit_required"] is True
     assert payload["execution_authority_granted"] is False
+
+
+def test_check_audit_records_the_decision():
+    authority = AdmissionAuthority()
+    record = approve(authority)
+
+    decision = check(authority, audit=True)
+    assert decision.allowed is True
+    event = authority.audit_events()[-1]
+    assert event["event"] == "admission.checked"
+    assert event["scope"] == "mission_admission"
+    assert event["workspace_id"] == "ws-1"
+    assert event["subject_id"] == "mission-1"
+    assert event["allowed"] is True
+    assert event["approval_id"] == record.approval_id
+
+
+def test_workspace_filter_applies_to_active_approvals_and_audit():
+    authority = AdmissionAuthority()
+    approve(authority, workspace_id="ws-1")
+    approve(authority, workspace_id="ws-2", subject_id="mission-2")
+
+    active = authority.active_approvals(workspace_id="ws-1", now=NOW)
+    assert [record.workspace_id for record in active] == ["ws-1"]
+    events = authority.audit_events(workspace_id="ws-2")
+    assert [event["workspace_id"] for event in events] == ["ws-2"]
+
+
+def test_revoke_subject_revokes_matching_active_approvals():
+    authority = AdmissionAuthority()
+    mission = approve(authority, subject_id="plan-1")
+    plan = approve(authority, scope="strategic_plan_approval", subject_id="plan-1")
+    other = approve(authority, subject_id="plan-2")
+
+    revoked = authority.revoke_subject(
+        scope="mission_admission",
+        subject_id="plan-1",
+        revoked_by="operator-2",
+        reason="plan revised",
+        now=NOW,
+    )
+
+    assert [record.approval_id for record in revoked] == [mission.approval_id]
+    assert check(authority, subject_id="plan-1").allowed is False
+    assert check(authority, subject_id="plan-2").allowed is True
+    assert authority.get(mission.approval_id).revoked_at is not None
+    assert authority.get(plan.approval_id).revoked_at is None
+    assert authority.get(other.approval_id).revoked_at is None
+
+
+def test_audit_history_is_bounded():
+    from services.director.admission import MAX_AUDIT_EVENTS
+
+    authority = AdmissionAuthority()
+    for index in range(MAX_AUDIT_EVENTS + 5):
+        authority.check(
+            scope="mission_admission",
+            workspace_id="ws-1",
+            subject_id=f"subject-{index}",
+            now=NOW,
+            audit=True,
+        )
+
+    assert len(authority.audit_events()) == MAX_AUDIT_EVENTS

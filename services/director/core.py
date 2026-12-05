@@ -68,6 +68,7 @@ from .models import (
     Task,
 )
 from .stores import AsyncSupabaseStore, InMemoryStore
+from .admission import AdmissionAuthority, AdmissionDenied
 from .analysis import (
     AdaptiveThresholds,
     CascadingFailurePredictor,
@@ -490,6 +491,7 @@ class Director:
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
         self.execution_router = GovernedExecutionRouter()
+        self.admission_authority = AdmissionAuthority()
         log.info("Director storage: %s", "Supabase" if supabase_client else "In-Memory")
 
         self.interval = max(10, interval)
@@ -1108,9 +1110,17 @@ class Director:
             from .orchestration.store import MissionRuntimeStore
             from .orchestration.registry_factory import build_default_adapter_registry
 
+            def _resolve_capability_mode(capability_name: str) -> str | None:
+                capability = self.capabilities.get(capability_name)
+                if capability is None:
+                    return None
+                mode = getattr(capability, "governance_mode", None)
+                return str(getattr(mode, "value", mode) or "")
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(self.store),
                 adapters=build_default_adapter_registry(director_store=self.store),
+                advisory_capability_resolver=_resolve_capability_mode,
             )
         except Exception as exc:
             self._mission_approval_reconciliation_pending.update(task.id for task in candidates)
@@ -2187,12 +2197,15 @@ class Director:
         plan = self.strategic_plans.get(str(plan_id))
         return dict(plan) if plan is not None else None
 
-    async def create_strategic_plan(self, objective: dict, planner=None) -> dict:
+    async def create_strategic_plan(
+        self, objective: dict, planner=None, *, created_by: str = "",
+    ) -> dict:
         """Create and persist a validated advisory plan; never execute it."""
         await self.refresh_platform_state_context()
         plan = await asyncio.to_thread(self.plan_objective, objective, planner)
         if plan.get("status") == "unavailable":
             return plan
+        plan["created_by"] = str(created_by or "").strip()[:128]
         plan["revision_version"] = 0
         saved = await self.store.save_strategic_plan(plan)
         if not saved:
@@ -2298,6 +2311,7 @@ class Director:
         if generated_plan_id:
             self.strategic_plans.pop(str(generated_plan_id), None)
         revised["plan_id"] = plan_id
+        revised["created_by"] = actor
         revised["status"] = "proposed"
         revised["authority"] = "none"
         revised["advisory_only"] = True
@@ -2313,6 +2327,16 @@ class Director:
             "previous_source_context_fingerprint": expected,
             "source_context_fingerprint": revised["source_context_fingerprint"],
         }])[-20:]
+
+        # Revoke prior approvals before publishing the revised plan. If
+        # revocation cannot be persisted, fail closed and do not revise.
+        for scope in ("strategic_plan_approval", "mission_admission"):
+            await self.revoke_admission_subject(
+                scope=scope,
+                subject_id=plan_id,
+                revoked_by=actor,
+                reason="strategic_plan_revised",
+            )
 
         saved = await self.store.update_strategic_plan(
             revised,
@@ -2346,6 +2370,160 @@ class Director:
             raise ValueError("limit must be between 1 and 100")
         return await self.store.list_strategic_plans(limit=limit)
 
+    async def grant_admission_approval(
+        self,
+        *,
+        scope: str,
+        workspace_id: str,
+        subject_id: str,
+        requested_by: str,
+        approved_by: str,
+        reason: str,
+        ttl_seconds: int = 3600,
+        now: datetime | None = None,
+    ) -> dict:
+        """Grant an approval, persisting it before acknowledging success."""
+        if self.store.durable:
+            candidate = AdmissionAuthority().approve(
+                scope=scope,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
+                requested_by=requested_by,
+                approved_by=approved_by,
+                reason=reason,
+                ttl_seconds=ttl_seconds,
+                now=now,
+            )
+            return await self.store.save_director_admission_approval(candidate.to_dict())
+        return self.admission_authority.approve(
+            scope=scope,
+            workspace_id=workspace_id,
+            subject_id=subject_id,
+            requested_by=requested_by,
+            approved_by=approved_by,
+            reason=reason,
+            ttl_seconds=ttl_seconds,
+            now=now,
+        ).to_dict()
+
+    async def revoke_admission_approval(
+        self,
+        *,
+        approval_id: str,
+        workspace_id: str,
+        revoked_by: str,
+        reason: str,
+        now: datetime | None = None,
+    ) -> dict:
+        """Revoke only an approval belonging to the caller's workspace."""
+        try:
+            uuid.UUID(str(approval_id))
+        except (TypeError, ValueError, AttributeError):
+            raise AdmissionDenied("approval_not_found")
+        if self.store.durable:
+            record = await self.store.revoke_director_admission_approval(
+                approval_id=approval_id,
+                workspace_id=workspace_id,
+                revoked_by=revoked_by,
+                reason=reason,
+            )
+            if record is None:
+                raise AdmissionDenied("approval_not_found")
+            return record
+        current = self.admission_authority.get(approval_id)
+        if current is None or current.workspace_id != workspace_id:
+            raise AdmissionDenied("approval_not_found")
+        return self.admission_authority.revoke(
+            approval_id=approval_id,
+            revoked_by=revoked_by,
+            reason=reason,
+            now=now,
+        ).to_dict()
+
+    async def check_admission_approval(
+        self,
+        *,
+        scope: str,
+        workspace_id: str,
+        subject_id: str,
+        now: datetime | None = None,
+        audit: bool = True,
+    ) -> dict:
+        if self.store.durable:
+            # The database function uses its clock and records each decision
+            # in the same transaction.
+            return await self.store.check_director_admission_approval(
+                scope=scope,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
+            )
+        decision = self.admission_authority.check(
+            scope=scope,
+            workspace_id=workspace_id,
+            subject_id=subject_id,
+            now=now,
+            audit=audit,
+        )
+        return decision.to_dict()
+
+    async def active_admission_approvals(
+        self,
+        *,
+        now: datetime | None = None,
+        workspace_id: str | None = None,
+    ) -> list[dict]:
+        if self.store.durable:
+            if not workspace_id:
+                raise ValueError("workspace_id_required_for_admission_listing")
+            return await self.store.list_director_admission_approvals(
+                workspace_id=workspace_id,
+            )
+        return [
+            record.to_dict()
+            for record in self.admission_authority.active_approvals(
+                now=now, workspace_id=workspace_id
+            )
+        ]
+
+    async def admission_audit_events(
+        self, *, workspace_id: str | None = None
+    ) -> list[dict]:
+        if self.store.durable:
+            if not workspace_id:
+                raise ValueError("workspace_id_required_for_admission_audit")
+            return await self.store.list_director_admission_audit(
+                workspace_id=workspace_id,
+            )
+        return list(self.admission_authority.audit_events(workspace_id=workspace_id))
+
+    async def revoke_admission_subject(
+        self,
+        *,
+        scope: str,
+        subject_id: str,
+        revoked_by: str,
+        reason: str,
+        workspace_id: str | None = None,
+    ) -> list[dict]:
+        if self.store.durable:
+            return await self.store.revoke_director_admission_subject(
+                scope=scope,
+                subject_id=subject_id,
+                revoked_by=revoked_by,
+                reason=reason,
+                workspace_id=workspace_id,
+            )
+        return [
+            record.to_dict()
+            for record in self.admission_authority.revoke_subject(
+                scope=scope,
+                subject_id=subject_id,
+                revoked_by=revoked_by,
+                reason=reason,
+                workspace_id=workspace_id,
+            )
+        ]
+
     async def stage_strategic_mission(
         self, *, plan_id: str, workspace_id: str, idempotency_key: str,
         step_parameters: Dict[str, Dict[str, Any]], actor: str,
@@ -2364,6 +2542,27 @@ class Director:
         verification = await self.verify_strategic_plan(plan, max_age_seconds=300)
         if verification.get("verdict") != "verified_for_governance_review":
             raise ValueError("strategic_plan_requires_reverification:" + str(verification.get("verdict")))
+
+        plan_approval = await self.check_admission_approval(
+            scope="strategic_plan_approval",
+            workspace_id=workspace_id,
+            subject_id=str(plan_id),
+            audit=True,
+        )
+        if not plan_approval.get("allowed"):
+            raise AdmissionDenied(
+                "strategic_plan_approval_required:" + str(plan_approval.get("reason"))
+            )
+        mission_approval = await self.check_admission_approval(
+            scope="mission_admission",
+            workspace_id=workspace_id,
+            subject_id=str(plan_id),
+            audit=True,
+        )
+        if not mission_approval.get("allowed"):
+            raise AdmissionDenied(
+                "mission_admission_approval_required:" + str(mission_approval.get("reason"))
+            )
 
         source_collaboration_run_id = plan.get("objective", {}).get("source_collaboration_run_id") if isinstance(plan.get("objective"), dict) else None
         if source_collaboration_run_id is not None and (
@@ -2566,6 +2765,10 @@ class Director:
             "execution_permitted": False,
             "approval_required": True,
             "governance_required": True,
+            "admission": {
+                "strategic_plan_approval": plan_approval,
+                "mission_admission": mission_approval,
+            },
             "durable_runtime": "v2" if runtime_v2_enabled else "legacy",
         }
 

@@ -74,6 +74,10 @@ class PartialResultAssessment:
     gaps: tuple[str, ...]
     reason_codes: tuple[str, ...]
     readiness_blocked: bool
+    completeness_ratio: float = 0.0
+    confidence_limit: float = 0.0
+    synthesis_permitted: bool = False
+    synthesis_limits: tuple[str, ...] = ()
     read_only: bool = True
     automatic_retry_permitted: bool = False
     execution_authority_granted: bool = False
@@ -93,6 +97,10 @@ class PartialResultAssessment:
             "gaps": list(self.gaps),
             "reason_codes": list(self.reason_codes),
             "readiness_blocked": bool(self.readiness_blocked),
+            "completeness_ratio": float(self.completeness_ratio),
+            "confidence_limit": float(self.confidence_limit),
+            "synthesis_permitted": bool(self.synthesis_permitted),
+            "synthesis_limits": list(self.synthesis_limits),
             "read_only": True,
             "automatic_retry_permitted": False,
             "execution_authority_granted": False,
@@ -137,6 +145,10 @@ def _blocked(
         gaps=tuple(dict.fromkeys(gaps)),
         reason_codes=tuple(dict.fromkeys(reasons + ["readiness_blocked"])),
         readiness_blocked=True,
+        completeness_ratio=0.0,
+        confidence_limit=0.0,
+        synthesis_permitted=False,
+        synthesis_limits=("synthesis_blocked",),
     )
 
 
@@ -237,7 +249,48 @@ def assess_partial_result(
         reasons.append("blocked_task_threshold_exceeded")
 
     all_verified = len(verified) == len(task_ids)
-    if all_verified and health == HEALTHY:
+    mission_status = _text(getattr(snapshot, "status", "")).lower()
+    pending_questions = _mapping(state.get("pending_questions"))
+    pending_handoffs = _mapping(state.get("pending_handoffs"))
+    unresolved_disagreements = tuple(
+        item for item in (state.get("unresolved_disagreements") or ())
+        if _text(item)
+    )
+    collaboration_unresolved = bool(
+        pending_questions or pending_handoffs or unresolved_disagreements
+    )
+    terminal_failure_mission = mission_status in {
+        "failed", "cancelled", "needs_reconciliation"
+    }
+    completed_mission_inconsistent = mission_status == "completed" and not all_verified
+
+    no_verified_results = not verified
+    if no_verified_results:
+        reasons.append("no_verified_results_available")
+    if unverified:
+        reasons.append("unverified_task_remaining")
+    if collaboration_unresolved:
+        reasons.append("mission_has_unresolved_collaboration")
+        if pending_questions:
+            gaps.append("pending_engine_questions")
+        if pending_handoffs:
+            gaps.append("pending_engine_handoffs")
+        if unresolved_disagreements:
+            gaps.append("unresolved_disagreements")
+    if terminal_failure_mission:
+        reasons.append("mission_status_not_eligible_for_synthesis")
+    if completed_mission_inconsistent:
+        reasons.append("completed_mission_has_unverified_tasks")
+
+    if (
+        terminal_failure_mission
+        or completed_mission_inconsistent
+        or no_verified_results
+        or unverified
+        or collaboration_unresolved
+    ):
+        classification = BLOCKED
+    elif all_verified and health == HEALTHY:
         classification = COMPLETE
     elif health not in {HEALTHY, DEGRADED}:
         classification = BLOCKED
@@ -256,6 +309,26 @@ def assess_partial_result(
     if classification == BLOCKED:
         reasons.append("readiness_blocked")
 
+    completeness_ratio = (
+        round(len(verified) / len(task_ids), 4) if task_ids else 0.0
+    )
+    if classification == COMPLETE:
+        confidence_limit = 1.0
+        synthesis_permitted = True
+        synthesis_limits: tuple[str, ...] = ()
+    elif classification == PARTIAL:
+        confidence_limit = min(0.75, completeness_ratio)
+        synthesis_permitted = True
+        synthesis_limits = (
+            "partial_evidence_only",
+            "no_unverified_claim_promotion",
+            "operator_review_required",
+        )
+    else:
+        confidence_limit = 0.0
+        synthesis_permitted = False
+        synthesis_limits = ("synthesis_blocked",)
+
     return PartialResultAssessment(
         classification=classification,
         mission_id=mission_id,
@@ -270,4 +343,8 @@ def assess_partial_result(
         gaps=tuple(dict.fromkeys(gaps)),
         reason_codes=tuple(dict.fromkeys(reasons)),
         readiness_blocked=classification == BLOCKED,
+        completeness_ratio=completeness_ratio,
+        confidence_limit=confidence_limit,
+        synthesis_permitted=synthesis_permitted,
+        synthesis_limits=synthesis_limits,
     )
