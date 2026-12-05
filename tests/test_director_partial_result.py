@@ -118,6 +118,31 @@ def test_partial_completion_is_allowed_only_with_explicit_policy():
     assert "partial_evidence_only" in assessment.synthesis_limits
 
 
+def test_partial_synthesis_is_blocked_when_no_verified_results_exist():
+    assessment = assess_partial_result(
+        snapshot(
+            {"t1": "failed", "t2": "blocked"},
+            results={
+                "t1": {"status": "failed", "reason": "permanent validation failure"},
+                "t2": {"status": "blocked", "reason": "dependency failed"},
+            },
+        ),
+        health_classification="DEGRADED",
+        policy=PartialResultPolicy(
+            allow_partial_completion=True,
+            max_failed_tasks=2,
+            max_blocked_tasks=2,
+        ),
+    )
+
+    assert assessment.classification == "blocked"
+    assert assessment.verified_task_ids == ()
+    assert assessment.completeness_ratio == 0.0
+    assert assessment.confidence_limit == 0.0
+    assert assessment.synthesis_permitted is False
+    assert "no_verified_results_available" in assessment.reason_codes
+
+
 def test_partial_synthesis_is_blocked_while_any_task_is_unverified():
     assessment = assess_partial_result(
         snapshot(

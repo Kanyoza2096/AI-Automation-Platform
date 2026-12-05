@@ -264,6 +264,9 @@ def assess_partial_result(
     }
     completed_mission_inconsistent = mission_status == "completed" and not all_verified
 
+    no_verified_results = not verified
+    if no_verified_results:
+        reasons.append("no_verified_results_available")
     if unverified:
         reasons.append("unverified_task_remaining")
     if collaboration_unresolved:
@@ -282,6 +285,7 @@ def assess_partial_result(
     if (
         terminal_failure_mission
         or completed_mission_inconsistent
+        or no_verified_results
         or unverified
         or collaboration_unresolved
     ):
