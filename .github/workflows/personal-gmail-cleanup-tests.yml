@@ -53,7 +53,8 @@ jobs:
             services/email_cleanup_scheduler.py \
             services/email_triage_actions.py \
             services/gmail_client.py \
-            routes/email_triage_routes.py
+            routes/email_triage_routes.py \\
+            main.py
       - name: Run personal Gmail policy and action tests
         run: |
           python -m pytest -q \
