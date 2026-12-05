@@ -24,7 +24,17 @@ _scheduler_task: asyncio.Task | None = None
 
 def _enabled() -> bool:
     raw = os.getenv("KDO_EMAIL_CLEANUP_AUTOMATION_ENABLED", "true").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    required = (
+        "GOOGLE_OAUTH_CLIENT_ID",
+        "GOOGLE_OAUTH_CLIENT_SECRET",
+        "GOOGLE_OAUTH_REDIRECT_URI",
+    )
+    if any(not os.getenv(name, "").strip() for name in required):
+        logger.info("personal_gmail_cleanup_waiting_for_google_oauth_configuration")
+        return False
+    return True
 
 
 def _interval_seconds() -> int:
