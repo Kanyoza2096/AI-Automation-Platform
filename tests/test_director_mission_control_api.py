@@ -118,6 +118,9 @@ def test_mission_control_projection_consolidates_read_only_state(monkeypatch):
     assert payload["swarm"]["execution_authority_granted"] is False
     assert payload["collaboration"]["authority"] == "none"
     assert payload["collaboration"]["side_effect_class"] == "advisory_only"
+    assert payload["recovery"]["authority"] == "none"
+    assert payload["recovery"]["partial_result"]["classification"] == "blocked"
+    assert payload["recovery"]["automatic_retry_permitted"] is False
     assert payload["evidence_refs"] == ["evidence-1"]
     assert payload["pending_questions"]["q-1"]["status"] == "pending"
     assert payload["budget"]["tokens_used"] == 100
