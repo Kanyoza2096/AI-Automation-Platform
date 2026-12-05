@@ -436,7 +436,14 @@ class DeadLetterQueue:
 
             self._memory_queue.append(flat_entry)
 
-    def pop_retryable(self, limit: int = 10) -> List[dict]:
+    def pop_retryable(
+        self,
+        limit: int = 10,
+        *,
+        brand_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+    ) -> List[dict]:
+        """Claim due entries, optionally restricted to one tenant brand/workspace."""
         now = datetime.now(timezone.utc)
         retryable: List[dict] = []
         seen_ids: set[str] = set()
@@ -465,9 +472,12 @@ class DeadLetterQueue:
                             self.supabase.table("dead_letter_queue")
                             .select("*")
                             .eq("kind", "publish_failure")
-                            .order("id", desc=False)
-                            .limit(page_size)
                         )
+                        if brand_id:
+                            query = query.eq("payload->>brand_id", str(brand_id))
+                        if workspace_id:
+                            query = query.eq("workspace_id", str(workspace_id))
+                        query = query.order("id", desc=False).limit(page_size)
                         if last_id is not None:
                             query = query.gt("id", last_id)
                         result = query.execute()
@@ -477,6 +487,11 @@ class DeadLetterQueue:
                         for row in rows:
                             if len(retryable) >= limit:
                                 break
+                            row_meta = self._extract_meta(dict(row))
+                            if brand_id and str(row_meta.get("brand_id") or "") != str(brand_id):
+                                continue
+                            if workspace_id and str(row.get("workspace_id") or "") != str(workspace_id):
+                                continue
                             if self._is_ready(dict(row), now):
                                 try:
                                     add_claimed(
@@ -512,6 +527,11 @@ class DeadLetterQueue:
                             break
                         if str(item.get("id")) in seen_ids:
                             continue
+                        item_meta = self._extract_meta(dict(item))
+                        if brand_id and str(item_meta.get("brand_id") or "") != str(brand_id):
+                            continue
+                        if workspace_id and str(item.get("workspace_id") or "") != str(workspace_id):
+                            continue
                         claimed = self._claim_local_entry(dict(item), now)
                         if claimed:
                             existing[index] = claimed
@@ -527,6 +547,13 @@ class DeadLetterQueue:
                 new_queue = deque(maxlen=self._memory_queue.maxlen)
                 for item in self._memory_queue:
                     if len(retryable) >= limit or str(item.get("id")) in seen_ids:
+                        new_queue.append(item)
+                        continue
+                    item_meta = self._extract_meta(dict(item))
+                    if brand_id and str(item_meta.get("brand_id") or "") != str(brand_id):
+                        new_queue.append(item)
+                        continue
+                    if workspace_id and str(item.get("workspace_id") or "") != str(workspace_id):
                         new_queue.append(item)
                         continue
                     claimed = self._claim_local_entry(dict(item), now)
@@ -1238,7 +1265,11 @@ class BrandScheduler:
         `hour` to an int) before passing it to _trigger_workflow, which
         calls `today.isoformat()`.
         """
-        retryable = self._dead_letter_queue.pop_retryable(limit=3)
+        retryable = self._dead_letter_queue.pop_retryable(
+            limit=3,
+            brand_id=str(self.brand.id),
+            workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
+        )
         for entry in retryable:
             self._metrics.retry_attempts_total += 1
             logger.info(
