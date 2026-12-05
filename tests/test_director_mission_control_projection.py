@@ -32,6 +32,16 @@ def test_summarize_consultations_projects_engine_progress_and_followups():
             }
         },
         "task_results": {
+            "task-1": {
+                # This is the same contribution already stored on agent-1.
+                "agent_contributions": [
+                    {
+                        "agent_id": "agent-1",
+                        "engine_id": "research",
+                        "recorded_at": "2026-12-05T10:01:00Z",
+                    }
+                ]
+            },
             "task-2": {
                 "agent_contributions": [
                     {
@@ -45,7 +55,8 @@ def test_summarize_consultations_projects_engine_progress_and_followups():
         "pending_questions": {"q-1": {"to_engine": "research", "task_id": "task-1"}},
         "pending_handoffs": {"task-1": "writer"},
         "collaboration_challenges": [
-            {"challenger_engine": "writer", "task_id": "task-1", "status": "open"}
+            {"challenger_engine": "writer", "task_id": "task-1", "status": "open"},
+            {"challenger_engine": "research", "task_id": "task-1", "status": "resolved"},
         ],
     })
 
@@ -56,6 +67,8 @@ def test_summarize_consultations_projects_engine_progress_and_followups():
     assert by_engine["research"]["tasks"][0]["progress"]["percent"] == 55.0
     assert by_engine["research"]["tasks"][0]["progress"]["status"] == "executing"
     assert by_engine["research"]["pending_question_count"] == 1
+    assert by_engine["research"]["contribution_count"] == 1
+    assert by_engine["research"]["open_challenge_count"] == 0
     assert by_engine["research"]["pending_handoff_count"] == 0
     assert by_engine["writer"]["status"] == "complete"
     assert by_engine["writer"]["contribution_count"] == 1
