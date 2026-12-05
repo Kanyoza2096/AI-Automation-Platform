@@ -35,7 +35,21 @@ def prefilter_email(*, sender: str, subject: str, body: str) -> PrefilterResult:
     The result is a classification only. It is never permission to archive,
     delete, mark read, reply, or otherwise change the mailbox.
     """
-    del subject, body  # Not used to make unsafe keyword-only assumptions.
+    subject_text = str(subject or "").lower()
+    body_text = str(body or "").lower()
+    # Potentially consequential language always goes to the LLM, even when
+    # the sender looks automated. Never let a sender rule suppress security,
+    # payment, access, or deadline-related messages.
+    escalation_signals = (
+        "urgent", "asap", "emergency", "action required", "critical",
+        "security alert", "account compromised", "unauthorized",
+        "payment failed", "invoice overdue", "deadline today",
+    )
+    if any(signal in subject_text for signal in escalation_signals):
+        return PrefilterResult(None, "consequential_subject_requires_llm", 0.0)
+    if any(signal in body_text for signal in escalation_signals):
+        return PrefilterResult(None, "consequential_body_requires_llm", 0.0)
+
     _display_name, address = parseaddr(str(sender or ""))
     address = address.strip().lower()
     if "@" not in address:
