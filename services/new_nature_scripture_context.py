@@ -315,7 +315,16 @@ async def load_new_nature_scripture_context(
         scripture_verse_references,
     )
 
-    results = await knowledge_base.search(topic, top_k=40)
+    try:
+        results = await knowledge_base.search(
+            topic,
+            top_k=40,
+            doc_type="bible_passage_text",
+            exclude_retrieval_excluded=True,
+        )
+    except TypeError:
+        # Compatibility with small repository test doubles and older adapters.
+        results = await knowledge_base.search(topic, top_k=40)
     scores = {
         str(getattr(entry, "id", "")): score
         for entry, score in (results or [])
