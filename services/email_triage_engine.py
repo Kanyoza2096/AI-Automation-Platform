@@ -9,6 +9,7 @@ from uuid import UUID
 
 from core.credential_vault import CredentialVault
 from services.gmail_client import GmailClient, GmailClientError
+from services.email_prefilter import prefilter_email
 
 CATEGORIES = {"URGENT", "REPLY_NEEDED", "FYI", "IGNORE"}
 MIN_CONFIDENCE = 0.65
@@ -281,6 +282,7 @@ class EmailTriageEngine:
             "already_processed": len(processed_ids),
             "urgent": 0, "reply_needed": 0, "fyi": 0,
             "ignore": 0, "needs_review": 0,
+            "prefiltered": 0, "llm_calls": 0,
         }
         rows: list[dict[str, Any]] = []
         for stub in stubs:
@@ -289,12 +291,27 @@ class EmailTriageEngine:
                 continue
             message = await self.gmail.get_message(access_token, message_id)
             parsed = self.gmail.parse_message(message)
-            category, confidence, reason, classification_status = await self._classify(
-                workspace_id=workspace_id,
+            prefilter = prefilter_email(
                 sender=parsed["sender"],
                 subject=parsed["subject"],
                 body=parsed["body"],
             )
+            if prefilter.category is not None and prefilter.confidence >= 0.85:
+                # A deterministic classification avoids the LLM call. It remains
+                # advisory metadata: this engine has no mailbox mutation methods.
+                category = prefilter.category
+                confidence = prefilter.confidence
+                reason = prefilter.reason
+                classification_status = "classified"
+                stats["prefiltered"] += 1
+            else:
+                stats["llm_calls"] += 1
+                category, confidence, reason, classification_status = await self._classify(
+                    workspace_id=workspace_id,
+                    sender=parsed["sender"],
+                    subject=parsed["subject"],
+                    body=parsed["body"],
+                )
             stats["classified"] += 1
             stats[category.lower()] += 1
             rows.append({
