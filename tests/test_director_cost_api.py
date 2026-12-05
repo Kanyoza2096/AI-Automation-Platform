@@ -92,7 +92,7 @@ def test_cost_projection_accepts_model_and_ceiling(monkeypatch):
     assert payload["budget"]["exhausted"] is True
     assert payload["budget"]["exhaustion_reason"] == "mission_cost_ceiling_reached"
     assert payload["dispatch"]["dispatch_permitted"] is False
-    assert "mission_cost_budget_would_be_exceeded" in payload["dispatch"]["reason_codes"]
+    assert "mission_cost_budget_exhausted" in payload["dispatch"]["reason_codes"]
 
 
 def test_cost_projection_exposes_dispatch_assessment(monkeypatch):
