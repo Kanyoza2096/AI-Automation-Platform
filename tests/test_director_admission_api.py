@@ -27,7 +27,12 @@ def _build_app(monkeypatch, *, workspace_id="ws-1"):
 
 
 def test_admission_approval_api_grants_checks_lists_and_revokes(monkeypatch):
-    app, _ = _build_app(monkeypatch)
+    app, director = _build_app(monkeypatch)
+
+    async def load_plan(plan_id):
+        return {"plan_id": plan_id, "created_by": "requester-2"}
+
+    monkeypatch.setattr(director, "load_strategic_plan", load_plan)
     client = TestClient(app)
 
     granted = client.post(
@@ -43,7 +48,7 @@ def test_admission_approval_api_grants_checks_lists_and_revokes(monkeypatch):
     assert granted.status_code == 200
     record = granted.json()
     assert record["workspace_id"] == "ws-1"
-    assert record["requested_by"] == "director"
+    assert record["requested_by"] == "requester-2"
     assert record["approved_by"] == "operator-1"
     assert record["revoked_at"] is None
 
@@ -89,14 +94,19 @@ def test_admission_approval_api_grants_checks_lists_and_revokes(monkeypatch):
 
 
 def test_admission_approval_api_rejects_self_approval(monkeypatch):
-    app, _ = _build_app(monkeypatch)
+    app, director = _build_app(monkeypatch)
+
+    async def load_plan(plan_id):
+        return {"plan_id": plan_id, "created_by": "operator-1"}
+
+    monkeypatch.setattr(director, "load_strategic_plan", load_plan)
     response = TestClient(app).post(
         "/admission/approvals",
         headers=HEADERS,
         json={
             "scope": "mission_admission",
             "subject_id": "plan-1",
-            "requested_by": "operator-1",
+            "requested_by": "forged-other-requester",
             "reason": "self approval",
         },
     )
@@ -142,3 +152,24 @@ def test_admission_revocation_returns_not_found_for_unknown_approval(monkeypatch
     )
 
     assert response.status_code == 404
+
+
+def test_admission_approval_api_rejects_plans_without_requester_provenance(monkeypatch):
+    app, director = _build_app(monkeypatch)
+
+    async def load_plan(plan_id):
+        return {"plan_id": plan_id}
+
+    monkeypatch.setattr(director, "load_strategic_plan", load_plan)
+    response = TestClient(app).post(
+        "/admission/approvals",
+        headers=HEADERS,
+        json={
+            "scope": "mission_admission",
+            "subject_id": "plan-1",
+            "reason": "bounded mission admission",
+        },
+    )
+
+    assert response.status_code == 409
+    assert "requester identity is unavailable" in response.json()["detail"]
