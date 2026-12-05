@@ -1,6 +1,6 @@
 """Least-privilege Gmail API client for personal Email Triage and safe cleanup.
 
-This module deliberately exposes no send, draft, archive, label or delete methods.
+Only message reads and reversible Trash/Untrash operations are exposed; sending, drafting, archiving, permanent deletion and label editing are intentionally unavailable.
 All message content is treated as untrusted input by the classifier.
 """
 from __future__ import annotations
