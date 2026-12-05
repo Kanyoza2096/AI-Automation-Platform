@@ -218,6 +218,12 @@ def _promoted_scripture_entry(
     reference="John 3:1-8",
     content="Jesus teaches Nicodemus about the necessity of new birth.",
     source_url="https://scripture.example.org/kjv/john/3",
+    source_id="publisher-source:kjv:john-3",
+    source_name="Test Public-Domain Scripture Publisher",
+    translation="KJV",
+    translation_version="1769 edition",
+    entry_id="kb-scripture-john-3",
+    trust_class="publisher_primary",
 ):
     import hashlib
     from services.autonomous_knowledge_evidence_reviewer import (
@@ -225,10 +231,7 @@ def _promoted_scripture_entry(
     )
 
     secret = "test-scripture-snapshot-secret"
-    source_id = "publisher-source:kjv:john-3"
-    source_url = source_url
     snapshot_text = f"{reference} — {content}"
-    trust_class = "publisher_primary"
     attestation = build_source_snapshot_attestation(
         secret=secret,
         workspace_id=workspace_id,
@@ -243,12 +246,12 @@ def _promoted_scripture_entry(
         "source_id": source_id,
         "source_url": source_url,
         "source_type": "bible_passage_text",
-        "source_name": "Test Public-Domain Scripture Publisher",
+        "source_name": source_name,
         "trust_class": trust_class,
         "verified": True,
         "scripture_reference": reference,
-        "translation": "KJV",
-        "translation_version": "1769 edition",
+        "translation": translation,
+        "translation_version": translation_version,
         "rights_status": "public_domain",
         "rights_basis": "Publisher declares this edition public domain in the stated jurisdiction.",
         "passage_text_sha256": content_hash,
@@ -258,7 +261,7 @@ def _promoted_scripture_entry(
         "evidence_reviewed_at": "2026-12-04T12:00:00Z",
     }
     return SimpleNamespace(
-        id="kb-scripture-john-3",
+        id=entry_id,
         brand_id=brand_id,
         workspace_id=workspace_id,
         doc_type="bible_passage_text",
@@ -292,6 +295,190 @@ def test_only_promoted_passage_with_signed_snapshot_and_rights_is_eligible():
         requested_reference="Romans 8:1-4",
         snapshot_secret=secret,
     )
+
+
+def test_scripture_range_parser_expands_only_bounded_same_chapter_ranges():
+    from services.scripture_passage_evidence import scripture_verse_references
+
+    assert scripture_verse_references("John 3:1-4") == [
+        "John 3:1", "John 3:2", "John 3:3", "John 3:4"
+    ]
+    assert scripture_verse_references("1 Corinthians 13:4–6") == [
+        "1 Corinthians 13:4", "1 Corinthians 13:5", "1 Corinthians 13:6"
+    ]
+    assert scripture_verse_references("John 3:1-4:2") == []
+    assert scripture_verse_references("John 3:8-2") == []
+    assert scripture_verse_references("Psalm 119:1-176") == []
+
+
+def test_range_aggregation_requires_every_individually_promoted_verse_and_same_source():
+    from services.scripture_passage_evidence import collect_promoted_scripture_verse_range
+
+    verses = []
+    secret = "test-scripture-snapshot-secret"
+    for number in range(1, 5):
+        entry, _ = _promoted_scripture_entry(
+            reference=f"John 3:{number}",
+            content=f"Individually sourced verse {number}.",
+            source_id=f"publisher-source:kjv:john-3:{number}",
+            entry_id=f"kb-scripture-john-3-{number}",
+        )
+        verses.append(entry)
+
+    complete = collect_promoted_scripture_verse_range(
+        verses,
+        requested_reference="John 3:1-4",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    )
+    assert [entry.metadata["scripture_reference"] for entry in complete] == [
+        "John 3:1", "John 3:2", "John 3:3", "John 3:4"
+    ]
+
+    # One missing verse must not produce a partial range.
+    assert collect_promoted_scripture_verse_range(
+        verses[:-1],
+        requested_reference="John 3:1-4",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    ) == []
+
+    mixed_edition = list(verses)
+    entry, _ = _promoted_scripture_entry(
+        reference="John 3:4",
+        content="Same verse from another edition.",
+        source_id="publisher-source:other-edition:john-3:4",
+        translation="WEB",
+        translation_version="2020 edition",
+        entry_id="kb-scripture-john-3-other-4",
+    )
+    mixed_edition[-1] = entry
+    assert collect_promoted_scripture_verse_range(
+        mixed_edition,
+        requested_reference="John 3:1-4",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    ) == []
+
+    mixed_trust_class = list(verses)
+    entry, _ = _promoted_scripture_entry(
+        reference="John 3:4",
+        content="Same verse from a separately classified source.",
+        source_id="publisher-source:kjv:john-3:4-other-trust",
+        trust_class="secondary_reference",
+        entry_id="kb-scripture-john-3-other-trust-4",
+    )
+    mixed_trust_class[-1] = entry
+    assert collect_promoted_scripture_verse_range(
+        mixed_trust_class,
+        requested_reference="John 3:1-4",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        snapshot_secret=secret,
+    ) == []
+
+
+def test_knowledge_base_exact_scripture_lookup_is_tenant_scoped():
+    import asyncio
+    from services.knowledge_base import KnowledgeBase
+
+    valid, _secret = _promoted_scripture_entry(
+        reference="John 3:1",
+        content="Jesus answered.",
+        source_id="publisher-source:john-3:1",
+    )
+    wrong_brand, _secret = _promoted_scripture_entry(
+        reference="John 3:2",
+        content="Jesus continued.",
+        source_id="publisher-source:john-3:2",
+        brand_id="another-brand",
+        entry_id="kb-scripture-john-3-wrong-brand",
+    )
+    wrong_type = SimpleNamespace(
+        id="commentary-entry",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        doc_type="scripture_reflection",
+        content="Commentary on John 3:1",
+        metadata={"source_type": "devotional_commentary", "scripture_reference": "John 3:1"},
+    )
+
+    class Repository:
+        def find_by_brand(self, _brand_id, _workspace_id):
+            return [valid, wrong_brand, wrong_type]
+
+    async def run():
+        kb = KnowledgeBase(
+            brand_id="brand-new-nature-test",
+            workspace_id="workspace-new-nature",
+            repository=Repository(),
+        )
+        await kb.initialize()
+        return await kb.find_scripture_entries_by_references(
+            ["John 3:1", "John 3:2"]
+        )
+
+    found = asyncio.run(run())
+    assert [entry.metadata["scripture_reference"] for entry in found] == ["John 3:1"]
+
+
+def test_bible_knowledge_context_aggregates_complete_range_from_exact_verse_lookup(monkeypatch):
+    import asyncio
+    import services.knowledge_base as knowledge_base
+    from workflows.post_workflow import KnowledgeContextStep
+
+    verses = []
+    secret = "test-scripture-snapshot-secret"
+    for number in range(1, 5):
+        entry, _ = _promoted_scripture_entry(
+            reference=f"John 3:{number}",
+            content=f"Verified text of John 3:{number}.",
+            source_id=f"publisher-source:kjv:john-3:{number}",
+            entry_id=f"kb-scripture-john-3-{number}",
+        )
+        verses.append(entry)
+
+    class RangeKnowledgeBase:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def initialize(self):
+            return None
+
+        async def search(self, _topic, top_k=3):
+            return []
+
+        async def find_scripture_entries_by_references(self, references):
+            assert references == [
+                "John 3:1-4", "John 3:1", "John 3:2", "John 3:3", "John 3:4"
+            ]
+            return verses
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", RangeKnowledgeBase)
+    monkeypatch.setenv("KDO_KB_SOURCE_SNAPSHOT_HMAC_SECRET", secret)
+    brand = SimpleNamespace(
+        id="brand-new-nature-test",
+        name="New Nature in Christ Community",
+        workspace_id="workspace-new-nature",
+        style_category="bible_teaching",
+    )
+    step = KnowledgeContextStep(brand, knowledge_repo=object())
+
+    async def no_recent_posts():
+        return []
+
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "John 3:1-4 — Jesus teaches Nicodemus about new birth"}
+    evidence = asyncio.run(step.async_run(context))
+
+    assert len(evidence) == 4
+    assert context["knowledge_context"].count(";verified=true]") == 4
+    assert "verified_passage_range=John 3:1-4" in context["knowledge_context"]
+    assert "individually_verified_verses=4/4" in context["knowledge_context"]
+    assert all(item["metadata"]["verified"] is True for item in evidence)
 
 
 def test_verified_flag_alone_cannot_qualify_a_scripture_passage():
