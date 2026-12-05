@@ -1108,9 +1108,17 @@ class Director:
             from .orchestration.store import MissionRuntimeStore
             from .orchestration.registry_factory import build_default_adapter_registry
 
+            def _resolve_capability_mode(capability_name: str) -> str | None:
+                capability = self.capabilities.get(capability_name)
+                if capability is None:
+                    return None
+                mode = getattr(capability, "governance_mode", None)
+                return str(getattr(mode, "value", mode) or "")
+
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(self.store),
                 adapters=build_default_adapter_registry(director_store=self.store),
+                advisory_capability_resolver=_resolve_capability_mode,
             )
         except Exception as exc:
             self._mission_approval_reconciliation_pending.update(task.id for task in candidates)
