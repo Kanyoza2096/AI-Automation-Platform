@@ -70,6 +70,7 @@ from .orchestration.director_swarm import (
     SwarmAssessmentUnavailable,
     assess_swarm_roster,
 )
+from .orchestration.collaboration_summary import summarize_collaboration
 from .orchestration.swarm_summary import summarize_swarm
 from .observation_bridge import read_meta_health_evidence, reconcile_supervisor_evidence
 log = logging.getLogger("kanyoza.director")
@@ -256,6 +257,39 @@ class MissionEngineQuestionReconciliationBody(BaseModel):
     resolution: str = Field(..., pattern=r"^(answered|abandoned)$")
     answer: str = Field(default="", max_length=4000)
     reason: str = Field(..., min_length=8, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionChallengeBody(BaseModel):
+    challenge_id: str = Field(..., min_length=8, max_length=128)
+    claim_id: str = Field(..., min_length=1, max_length=128)
+    challenge: str = Field(..., min_length=1, max_length=2000)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=5)
+    round_number: int = Field(default=0, ge=0, le=3)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionDisagreementPositionBody(BaseModel):
+    position: str = Field(..., min_length=1, max_length=2000)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=5)
+
+
+class MissionDisagreementBody(BaseModel):
+    disagreement_id: str = Field(..., min_length=8, max_length=128)
+    task_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    summary: str = Field(..., min_length=1, max_length=2000)
+    claim_ids: list[str] = Field(..., min_length=1, max_length=5)
+    positions: dict[str, MissionDisagreementPositionBody] = Field(...)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=8)
+    round_number: int = Field(default=0, ge=0, le=3)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionDisagreementResolutionBody(BaseModel):
+    resolution: str = Field(..., min_length=1, max_length=4000)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
@@ -759,6 +793,7 @@ def create_app(director: Director):
                 "agents": state.get("agents", {}),
                 "task_results": state.get("task_results", {}),
                 "swarm": summarize_swarm(state),
+                "collaboration": summarize_collaboration(state),
                 "evidence_refs": state.get("evidence_refs", []),
                 "unresolved_disagreements": state.get("unresolved_disagreements", []),
                 "budget": state.get("budget", {}),
@@ -865,6 +900,7 @@ def create_app(director: Director):
                 "agents": state.get("agents", {}),
                 "task_results": state.get("task_results", {}),
                 "swarm": summarize_swarm(state),
+                "collaboration": summarize_collaboration(state),
                 "evidence_refs": state.get("evidence_refs", []),
                 "pending_questions": state.get("pending_questions", {}),
                 "reconciled_questions": state.get("reconciled_questions", []),
@@ -2195,6 +2231,199 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director engine question reconciliation failed: %s", type(exc).__name__)
             raise HTTPException(503, "Engine question reconciliation could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/challenges")
+    async def raise_mission_challenge(
+        mission_id: str,
+        task_id: str,
+        body: MissionChallengeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a challenge with the authenticated human operator as its attestor."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to record a challenge")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            assignment = (snapshot.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
+            if not assignment.get("engine_id"):
+                raise HTTPException(409, "Mission task has no assigned source engine")
+            updated = await runtime.raise_challenge(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                actor_type="operator",
+                actor_id=actor_id,
+                challenge_id=body.challenge_id,
+                claim_id=body.claim_id,
+                challenge=body.challenge,
+                evidence_refs=body.evidence_refs,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                round_number=body.round_number,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "challenge_id": body.challenge_id,
+                "claim_id": body.claim_id,
+                "challenger_engine": None,
+                "challenger_actor_id": actor_id,
+                "challenger_actor_type": "operator",
+                "mission_version": updated.version,
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission challenge failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission challenge could not be durably recorded") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/disagreements")
+    async def detect_mission_disagreement(
+        mission_id: str,
+        body: MissionDisagreementBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a structured disagreement attested by the authenticated operator."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        if body.task_id:
+            task = await _load_visible_task(body.task_id, request, mission_id=mission_id)
+            _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to record a disagreement")
+        runtime = _get_mission_runtime()
+        try:
+            updated = await runtime.detect_disagreement(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                disagreement_id=body.disagreement_id,
+                summary=body.summary,
+                claim_ids=body.claim_ids,
+                positions={
+                    engine_id: {
+                        "position": position.position,
+                        "evidence_refs": position.evidence_refs,
+                    }
+                    for engine_id, position in body.positions.items()
+                },
+                evidence_refs=body.evidence_refs,
+                actor_id=actor_id,
+                actor_type="operator",
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                task_id=body.task_id,
+                round_number=body.round_number,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": body.task_id,
+                "disagreement_id": body.disagreement_id,
+                "detected_by": actor_id,
+                "detected_by_type": "operator",
+                "mission_version": updated.version,
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission disagreement failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission disagreement could not be durably recorded") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/disagreements/{disagreement_id}/resolve")
+    async def resolve_mission_disagreement(
+        mission_id: str,
+        disagreement_id: str,
+        body: MissionDisagreementResolutionBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Resolve an open disagreement as a trusted operator/director."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted operator identity is required to resolve a disagreement")
+        runtime = _get_mission_runtime()
+        try:
+            updated = await runtime.resolve_disagreement(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                disagreement_id=disagreement_id,
+                resolution=body.resolution,
+                actor_id=actor_id,
+                actor_type="operator",
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "disagreement_id": disagreement_id,
+                "mission_version": updated.version,
+                "resolution_provenance": "operator_or_director_attested",
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission disagreement resolution failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission disagreement resolution could not be confirmed") from exc
+
+    @app.get("/missions/{mission_id}/orchestration/collaboration")
+    async def get_mission_collaboration(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return the read-only collaboration ledger for one mission."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            return {
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "mission_phase": snapshot.phase,
+                "collaboration": summarize_collaboration(snapshot.state_snapshot),
+            }
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director collaboration projection failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission collaboration projection is temporarily unavailable") from exc
 
     # ── Core ─────────────────────────────────────────────────────────
 
