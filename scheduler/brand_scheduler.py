@@ -1726,7 +1726,7 @@ class BrandScheduler:
         archive_lookup = getattr(
             self._job_service, "find_archived_by_idempotency_key", None
         )
-        if callable(archive_lookup):
+        if source == "dead_letter_retry" and callable(archive_lookup):
             archived = _job_call(
                 self._job_service,
                 "find_archived_by_idempotency_key",
