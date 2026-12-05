@@ -203,7 +203,7 @@ class DeadLetterQueue:
     MAX_RETRY_ATTEMPTS = 5
     BASE_RETRY_SECONDS = 6 * 60 * 60
     MAX_RETRY_SECONDS = 72 * 60 * 60
-    CLAIM_LEASE_SECONDS = 15 * 60
+    CLAIM_LEASE_SECONDS = 30 * 60
 
     def __init__(
         self,
@@ -1245,6 +1245,8 @@ class BrandScheduler:
                                 self._job_service,
                                 "find_archived_by_job_id",
                                 str(manual_job_id),
+                                brand_id=str(self.brand.id),
+                                workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
                             )
                             if callable(archive_lookup) else None
                         )
@@ -1668,7 +1670,11 @@ class BrandScheduler:
         )
         if callable(archive_lookup):
             archived = _job_call(
-                self._job_service, "find_archived_by_idempotency_key", idempotency_key,
+                self._job_service,
+                "find_archived_by_idempotency_key",
+                idempotency_key,
+                brand_id=str(brand_id),
+                workspace_id=str(workspace_id),
             )
             if archived:
                 logger.info(
