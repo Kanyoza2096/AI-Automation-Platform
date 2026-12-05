@@ -34,9 +34,9 @@ def scripture_reference_from_topic(topic: str) -> str | None:
 
 
 _REFERENCE_COMPONENTS_RE = re.compile(
-    r"(?i)^(?P<book>(?:(?:1|2|3)\\s+)?[A-Za-z]+(?:\\s+[A-Za-z]+){0,3})\\s+"
-    r"(?P<chapter>\\d{1,3}):(?P<start>\\d{1,3})"
-    r"(?:\\s*[-–]\\s*(?:(?P<end_chapter>\\d{1,3}):)?(?P<end>\\d{1,3}))?$"
+    r"(?i)^(?P<book>(?:(?:1|2|3)\s+)?[A-Za-z]+(?:\s+[A-Za-z]+){0,3})\s+"
+    r"(?P<chapter>\d{1,3}):(?P<start>\d{1,3})"
+    r"(?:\s*[-–]\s*(?:(?P<end_chapter>\d{1,3}):)?(?P<end>\d{1,3}))?$"
 )
 _MAX_AGGREGATED_RANGE_VERSES = 50
 
