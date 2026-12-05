@@ -1084,6 +1084,56 @@ def test_lightweight_web_range_requires_complete_distinct_same_provenance_verses
     assert "Nicodemus" in context
 
 
+def test_single_verse_topic_retrieves_surrounding_web_context():
+    import asyncio
+    from services.new_nature_scripture_context import load_new_nature_scripture_context
+    from services.scripture_passage_evidence import normalize_scripture_reference
+
+    # Synthetic content is used only to test contiguous range assembly.
+    entries = [
+        _new_nature_web_entry(
+            verse=n,
+            content=f"Synthetic unit-test verse {n} with distinct contextual wording.",
+        )
+        for n in range(1, 6)
+    ]
+
+    class ContextKnowledgeBase:
+        async def search(
+            self, _topic, top_k=40, doc_type=None,
+            exclude_retrieval_excluded=False,
+        ):
+            assert doc_type == "bible_passage_text"
+            assert exclude_retrieval_excluded is True
+            return [(entries[1], 0.99)]
+
+        async def find_scripture_entries_by_references(self, references):
+            wanted = {
+                normalize_scripture_reference(reference)
+                for reference in references
+            }
+            return [
+                entry for entry in entries
+                if normalize_scripture_reference(
+                    entry.metadata["scripture_reference"]
+                ) in wanted
+            ]
+
+    result = asyncio.run(
+        load_new_nature_scripture_context(
+            ContextKnowledgeBase(),
+            topic="John 3:2",
+            workspace_id="workspace-new-nature",
+            brand_id="brand-new-nature-test",
+        )
+    )
+
+    assert result["passage_reference"] == "John 3:1-5"
+    assert len(result["knowledge_evidence"]) == 5
+    assert result["knowledge_context"].count(";verified=false]") == 5
+    assert ";verified=true]" not in result["knowledge_context"]
+
+
 def test_new_nature_lightweight_context_step_uses_unverified_web_records(monkeypatch):
     import asyncio
     import services.knowledge_base as knowledge_base
