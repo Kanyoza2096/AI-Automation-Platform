@@ -2648,3 +2648,323 @@ async def test_runtime_audited_worker_wave_reconciliation_validates_operator_req
             correlation_id="correlation-123",
         )
     assert calls == []
+
+
+class FailingNativeAdapter(FakeNativeAdapter):
+    """Adapter whose dispatch outcome is uncertain, leaving the task executing."""
+
+    async def invoke(self, context):
+        self.calls.append(context)
+        raise RuntimeError("simulated_uncertain_dispatch")
+
+
+async def _prepare_executing_task(store, *, capability="research.analyze"):
+    registry = AdapterRegistry()
+    owner = FailingNativeAdapter("content_intelligence", "unused", capability=capability)
+    registry.register(owner)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability=capability,
+        idempotency_key="handoff-assign-test",
+        correlation_id="corr-handoff-test",
+    )
+    approved_at = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id="corr-handoff-test",
+    )
+    with pytest.raises(RuntimeError, match="simulated_uncertain_dispatch"):
+        await runtime.execute_approved_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="content_intelligence",
+            objective="Research the approved task.",
+            inputs={"topic": "workspace growth"},
+            operator_id="operator-1",
+            idempotency_prefix="handoff-execute-test",
+            correlation_id="corr-handoff-test",
+        )
+    assert store.task["status"] == "executing"
+    return runtime, registry, owner
+
+
+@pytest.mark.asyncio
+async def test_handoff_transfers_ownership_only_after_recipient_acceptance():
+    store = MemoryMissionStore()
+    runtime, registry, owner = await _prepare_executing_task(store)
+    recipient = FakeNativeAdapter("meta_engine", "Recipient result", capability="research.analyze")
+    registry.register(recipient)
+
+    requested = await runtime.request_handoff(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        actor_engine_id="content_intelligence",
+        to_engine_id="meta_engine",
+        reason="Specialist review required",
+        idempotency_key="handoff-request-1",
+        correlation_id="corr-handoff-test",
+    )
+    assert requested.state_snapshot["pending_handoffs"][store.task_id] == "meta_engine"
+    assert requested.state_snapshot["task_assignments"][store.task_id]["engine_id"] == "content_intelligence"
+    assert requested.state_snapshot["task_status"][store.task_id] == "executing"
+    assert store.task["status"] == "executing"
+    assert owner.calls and recipient.calls == []
+    requested_event = next(
+        event for event in store.events if event["event_type"] == "task.handoff.requested"
+    )
+    assert requested_event["actor_type"] == "operator"
+    assert requested_event["actor_id"] == "operator-1"
+    assert requested_event["payload"]["from_engine"] == "content_intelligence"
+    assert requested_event["recipient_id"] == "meta_engine"
+
+    accepted = await runtime.accept_handoff(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        actor_engine_id="meta_engine",
+        idempotency_key="handoff-accept-1",
+        correlation_id="corr-handoff-test",
+    )
+    assert store.task_id not in accepted.state_snapshot["pending_handoffs"]
+    assert accepted.state_snapshot["task_assignments"][store.task_id]["engine_id"] == "meta_engine"
+    assert accepted.state_snapshot["task_status"][store.task_id] == "approval_required"
+    assert store.task["status"] == "approval_required"
+    assert recipient.calls == []
+    accepted_event = next(
+        event for event in store.events if event["event_type"] == "task.handoff.accepted"
+    )
+    assert accepted_event["actor_type"] == "operator"
+    assert accepted_event["actor_id"] == "operator-1"
+    assert accepted_event["recipient_id"] == "meta_engine"
+
+    with pytest.raises(MissionTaskNotReady, match="canonical_director_approval_not_persisted"):
+        await runtime.execute_approved_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="meta_engine",
+            objective="Continue the transferred task.",
+            inputs={},
+            operator_id="operator-1",
+            idempotency_prefix="handoff-execute-after-accept",
+            correlation_id="corr-handoff-test",
+        )
+    assert recipient.calls == []
+
+
+@pytest.mark.asyncio
+async def test_handoff_rejects_self_unknown_engine_and_capability_mismatch():
+    store = MemoryMissionStore()
+    runtime, registry, _ = await _prepare_executing_task(store)
+    registry.register(FakeNativeAdapter("meta_engine", "Reviewer", capability="review.analyze"))
+
+    with pytest.raises(MissionTransitionRejected, match="handoff_recipient_must_differ"):
+        await runtime.request_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="content_intelligence",
+            to_engine_id="content_intelligence",
+            reason="Self handoff",
+            idempotency_key="handoff-invalid-1",
+            correlation_id="corr-handoff-test",
+        )
+    with pytest.raises(MissionTransitionRejected, match="handoff_request_engine_assignment_mismatch"):
+        await runtime.request_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="meta_engine",
+            to_engine_id="content_intelligence",
+            reason="Not the owner",
+            idempotency_key="handoff-invalid-2",
+            correlation_id="corr-handoff-test",
+        )
+    with pytest.raises(MissionTransitionRejected, match="handoff_recipient_engine_unavailable"):
+        await runtime.request_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="content_intelligence",
+            to_engine_id="unknown_engine",
+            reason="Unregistered recipient",
+            idempotency_key="handoff-invalid-3",
+            correlation_id="corr-handoff-test",
+        )
+    with pytest.raises(MissionTransitionRejected, match="handoff_recipient_capability_unavailable"):
+        await runtime.request_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="content_intelligence",
+            to_engine_id="meta_engine",
+            reason="Recipient cannot perform the capability",
+            idempotency_key="handoff-invalid-4",
+            correlation_id="corr-handoff-test",
+        )
+    assert not [event for event in store.events if event["event_type"].startswith("task.handoff")]
+
+
+@pytest.mark.asyncio
+async def test_handoff_requires_executing_task_and_pending_acceptance():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    registry.register(FakeNativeAdapter("content_intelligence", "Owner"))
+    registry.register(FakeNativeAdapter("meta_engine", "Recipient"))
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="handoff-assign-2",
+        correlation_id="corr-handoff-test",
+    )
+    approved_at = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id="corr-handoff-test",
+    )
+
+    with pytest.raises(MissionTransitionRejected, match="task_must_be_executing_before_handoff"):
+        await runtime.request_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="content_intelligence",
+            to_engine_id="meta_engine",
+            reason="Premature handoff",
+            idempotency_key="handoff-premature-1",
+            correlation_id="corr-handoff-test",
+        )
+    with pytest.raises(MissionTransitionRejected, match="handoff_not_pending"):
+        await runtime.accept_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="meta_engine",
+            idempotency_key="handoff-accept-without-request",
+            correlation_id="corr-handoff-test",
+        )
+
+
+@pytest.mark.asyncio
+async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
+    store = MemoryMissionStore()
+    runtime, registry, _ = await _prepare_executing_task(store)
+    registry.register(FakeNativeAdapter("meta_engine", "Recipient"))
+    registry.register(FakeNativeAdapter("condition_engine", "Alternate recipient"))
+
+    first = await runtime.request_handoff(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        actor_engine_id="content_intelligence",
+        to_engine_id="meta_engine",
+        reason="Specialist review required",
+        idempotency_key="handoff-request-replay",
+        correlation_id="corr-handoff-test",
+    )
+    replay = await runtime.request_handoff(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        actor_engine_id="content_intelligence",
+        to_engine_id="meta_engine",
+        reason="Specialist review required",
+        idempotency_key="handoff-request-replay",
+        correlation_id="corr-handoff-test",
+    )
+    assert replay.version == first.version
+    assert sum(event["event_type"] == "task.handoff.requested" for event in store.events) == 1
+
+    with pytest.raises(MissionRuntimeConflict, match="handoff_idempotency_key_already_used"):
+        await runtime.request_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="content_intelligence",
+            to_engine_id="condition_engine",
+            reason="Specialist review required",
+            idempotency_key="handoff-request-replay",
+            correlation_id="corr-handoff-test",
+        )
+    with pytest.raises(MissionRuntimeConflict, match="handoff_already_pending"):
+        await runtime.request_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="content_intelligence",
+            to_engine_id="condition_engine",
+            reason="Second recipient",
+            idempotency_key="handoff-request-conflict",
+            correlation_id="corr-handoff-test",
+        )
+    with pytest.raises(MissionRuntimeConflict, match="handoff_recipient_mismatch"):
+        await runtime.accept_handoff(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-1",
+            actor_engine_id="condition_engine",
+            idempotency_key="handoff-accept-wrong-engine",
+            correlation_id="corr-handoff-test",
+        )
+
+    accepted = await runtime.accept_handoff(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        actor_engine_id="meta_engine",
+        idempotency_key="handoff-accept-replay",
+        correlation_id="corr-handoff-test",
+    )
+    replayed_accept = await runtime.accept_handoff(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        actor_engine_id="meta_engine",
+        idempotency_key="handoff-accept-replay",
+        correlation_id="corr-handoff-test",
+    )
+    assert replayed_accept.version == accepted.version
+    assert sum(event["event_type"] == "task.handoff.accepted" for event in store.events) == 1
