@@ -26,6 +26,10 @@ def _capability(mode, *, handoff=None):
         risk=Risk.LOW,
         governance_mode=mode,
         governed_handoff=handoff,
+        action_kernel_handler=(
+            lambda _params: {"ok": True}
+            if mode == ExecutionGovernanceMode.ACTION_KERNEL else None
+        ),
     )
 
 
@@ -199,6 +203,7 @@ async def test_action_kernel_boundary_audits_missing_receipt(monkeypatch):
         authority=Authority.AUTO,
         risk=Risk.LOW,
         governance_mode=ExecutionGovernanceMode.ACTION_KERNEL,
+        action_kernel_handler=lambda _params: {"ok": True, "status": "executed"},
     )
     task = director._create_task(
         Sector.HEALTH, "Kernel test", "kernel_test", "test",
@@ -211,6 +216,35 @@ async def test_action_kernel_boundary_audits_missing_receipt(monkeypatch):
     assert result.result["status"] == "outcome_unknown"
     assert any(name == "action_kernel_receipt_missing" for name, _ in events)
     assert any(name == "action_kernel_outcome_unknown" for name, _ in events)
+
+
+@pytest.mark.asyncio
+async def test_action_kernel_capability_without_separate_handler_fails_closed():
+    director = Director(supabase_client=None)
+    calls = []
+
+    async def ordinary_handler(_params):
+        calls.append("ordinary")
+        return {"ok": True, "status": "executed"}
+
+    director.capabilities["unbound_kernel_test"] = Capability(
+        name="unbound_kernel_test",
+        sector=Sector.HEALTH,
+        description="unbound kernel test",
+        handler=ordinary_handler,
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+        governance_mode=ExecutionGovernanceMode.ACTION_KERNEL,
+    )
+    task = director._create_task(
+        Sector.HEALTH, "Unbound kernel test", "unbound_kernel_test", "test",
+    )
+
+    result = await director._execute_async(task.id)
+
+    assert result.status is Status.APPROVAL
+    assert result.error == "execution_governance_denied:action_kernel_handler_not_configured"
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -228,6 +262,11 @@ async def test_action_kernel_boundary_completes_only_with_canonical_receipt():
         authority=Authority.AUTO,
         risk=Risk.LOW,
         governance_mode=ExecutionGovernanceMode.ACTION_KERNEL,
+        action_kernel_handler=lambda _params: {
+            "ok": True,
+            "status": "executed",
+            "result": {"execution_id": "exec-1", "intent_id": "intent-1"},
+        },
     )
     task = director._create_task(
         Sector.HEALTH, "Kernel receipt test", "kernel_receipt_test", "test",
@@ -253,6 +292,7 @@ async def test_direct_execute_api_returns_unknown_when_action_kernel_receipt_mis
         authority=Authority.AUTO,
         risk=Risk.LOW,
         governance_mode=ExecutionGovernanceMode.ACTION_KERNEL,
+        action_kernel_handler=missing_receipt_handler,
     )
 
     result = await director.execute_capability("kernel_direct_test", {})
