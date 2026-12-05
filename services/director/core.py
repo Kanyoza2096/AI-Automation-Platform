@@ -3226,14 +3226,23 @@ class Director:
             }
         try:
             result = await self._invoke_capability_handler(handler, params)
-            if (
+            receipt_missing = (
                 governance.receipt_expected
                 and self.execution_router.canonical_receipt(result) is None
-            ):
+            )
+            if receipt_missing:
                 _publish_event("action_kernel_receipt_missing", {
                     "capability": cap_name,
                     "governance_mode": governance.mode,
                 })
+                if self._handler_result_ok(result):
+                    return {
+                        "ok": False,
+                        "status": "outcome_unknown",
+                        "error": "canonical_action_kernel_receipt_missing",
+                        "capability": cap_name,
+                        "result": result,
+                    }
             ok = self._handler_result_ok(result)
             out = {"ok": ok, "capability": cap_name, "result": result}
             if not ok and isinstance(result, dict):
@@ -3345,9 +3354,7 @@ class Director:
                 )
                 task.result = safe(result if result is not None else {"status": "unknown"})
                 has_canonical_receipt = (
-                    isinstance(result, dict)
-                    and bool(result.get("execution_id"))
-                    and bool(result.get("intent_id"))
+                    self.execution_router.canonical_receipt(result) is not None
                 )
                 if (
                     isinstance(result, dict)
@@ -3361,12 +3368,22 @@ class Director:
                     proposal.outcome = "completed"
                     task.executed_at = now()
                 else:
-                    task.status = Status.APPROVAL
                     status = result.get("status") if isinstance(result, dict) else None
                     reason = status or "unknown"
-                    if isinstance(result, dict) and result.get("ok") is True and not has_canonical_receipt:
-                        reason = "missing_canonical_receipt_ids"
-                    task.error = f"governed_handoff_not_confirmed:{reason}"
+                    missing_receipt_after_success = (
+                        isinstance(result, dict)
+                        and result.get("ok") is True
+                        and not has_canonical_receipt
+                    )
+                    if missing_receipt_after_success:
+                        # The Action Kernel may have committed before its receipt
+                        # was lost. Hold for reconciliation; never make it runnable
+                        # again through an ordinary approval transition.
+                        task.status = Status.FLAGGED
+                        task.error = "governed_handoff_outcome_unknown:missing_canonical_receipt"
+                    else:
+                        task.status = Status.APPROVAL
+                        task.error = f"governed_handoff_not_confirmed:{reason}"
                 await self.store.save_task(task)
                 _publish_event("proposal_governed_handoff_result", {
                     "proposal_id": task.proposal_id,
@@ -3463,6 +3480,37 @@ class Director:
             self._audit_receipt_expectation(
                 task=task, governance=governance, result=result,
             )
+
+            receipt_missing_after_success = (
+                governance.receipt_expected
+                and self.execution_router.canonical_receipt(result) is None
+                and self._handler_result_ok(result)
+            )
+            if receipt_missing_after_success:
+                # The handler crossed a possible side-effect boundary but did
+                # not return the Action Kernel's canonical receipt. Preserve an
+                # unknown outcome and prevent ordinary re-execution/reapproval.
+                task.status = Status.FLAGGED
+                task.error = "action_kernel_receipt_missing_outcome_unknown"
+                task.result = safe({
+                    "status": "outcome_unknown",
+                    "reason": "canonical_action_kernel_receipt_missing",
+                    "handler_result": result,
+                })
+                self.history.append(task)
+                await self.store.save_task(task)
+                _publish_event("action_kernel_outcome_unknown", {
+                    "task_id": task.id,
+                    "capability": task.capability,
+                    "governance_mode": governance.mode,
+                })
+                self._record_decision(
+                    f"Execution outcome unknown: {task.description}",
+                    task.error,
+                    task,
+                    "unknown",
+                )
+                return task
 
             if not self._handler_result_ok(result):
                 err = None
