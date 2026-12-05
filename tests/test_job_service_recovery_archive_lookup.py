@@ -60,7 +60,9 @@ def test_archived_idempotency_lookup_reads_the_recovery_archive():
     assert result == archived_row
     assert client.table_name == "automation_job_recovery_archive"
     assert client.query.filters == [
-        ("idempotency_key", "brand-a-2026-12-05-16-content")
+        ("idempotency_key", "brand-a-2026-12-05-16-content"),
+        ("brand_id", "brand-a"),
+        ("workspace_id", "workspace-a"),
     ]
     assert client.query.limit_value == 1
 
