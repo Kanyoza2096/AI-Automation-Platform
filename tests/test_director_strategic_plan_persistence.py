@@ -212,8 +212,7 @@ def test_strategic_plan_revision_updates_same_proposal_and_is_idempotent(monkeyp
 def test_strategic_plan_revision_rejects_stale_fingerprint_and_tenant_scope(monkeypatch):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
     director = Director(supabase_client=None, strategic_planner=_planner)
-    client = TestClient(create_app(director))
-    headers = {"Authorization": "Bearer master-test-token"}
+    client, headers = _platform_client(director)
     created = client.post("/strategic-plans", headers=headers, json=_objective())
     plan = created.json()
     body = {
