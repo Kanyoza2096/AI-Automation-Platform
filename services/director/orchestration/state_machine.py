@@ -752,7 +752,10 @@ class MissionStateMachine:
             event_task_id = str(agent["task_id"])
             task_result = task_results.setdefault(event_task_id, {})
             contributions = task_result.setdefault("agent_contributions", [])
-            if len(contributions) >= 3:
+            # Match the mission-wide lifetime agent cap. Agents may run in
+            # sequential waves, so the per-task active-agent cap is not a
+            # valid lifetime contribution limit.
+            if len(contributions) >= 8:
                 raise MissionTransitionRejected("task_agent_contribution_limit_exceeded")
             contributions.append({
                 "agent_id": agent_id,
