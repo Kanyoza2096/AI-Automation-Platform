@@ -87,23 +87,67 @@ are not overwritten unless `--force` is supplied. The export is still only a
 local preparation artifact; it is not an import instruction or authority to
 write the database.
 
-## Important retrieval compatibility boundary
+## Retrieval compatibility and current status
 
-This first adapter emits **one candidate per populated single verse**, for
-example `John 3:1`. That is valid for the existing intake schema and its
-explicit-reference validation. It does not by itself produce a candidate for a
-multi-verse passage such as `John 3:1-8`.
+The adapter itself remains an offline **candidate-preparation** tool and emits
+one candidate per populated verse, for example `John 3:1`. It does not create
+range records or perform retrieval. The separate retrieval implementation in
+`services/scripture_passage_evidence.py` and
+`workflows/post_workflow.py` now supports:
 
-The current promoted-passage retrieval helper compares the requested reference
-to the stored `scripture_reference` by normalized exact equality. Therefore,
-a collection of separate verse candidates does not automatically satisfy a
-range request. This adapter does not change that retrieval behavior or add
-range aggregation.
+- Exact whole-passage records that independently pass the existing promoted
+  Scripture verifier.
+- Complete same-chapter ranges of up to 50 verses assembled all-or-nothing
+  from individual verse records that each independently pass that verifier.
+- Tenant/brand binding, unique source IDs, and consistent book/chapter,
+  translation/version, source name, rights basis/status, trust class, and
+  source host across an aggregated range.
 
-**Do not treat this adapter as a signal to bulk-import the corpus for general
-Bible teaching yet.** Before any database import is considered, KDO needs a
-separate, tested design for either preparing explicitly bounded passage-range
-records or assembling a requested range from individually verified verse
-records in the retrieval layer. Any such range must still pass the existing
-trusted source capture, rights review, evidence review, and promotion
-requirements. No governance gate should be bypassed to solve this limitation.
+Missing verses, unpromoted or stale records, invalid attestations, duplicate
+source IDs, mixed provenance, cross-chapter requests, and ranges over 50 verses
+do not produce aggregated Scripture evidence. The workflow retains each
+verse's individual reference and provenance; it does not create a synthetic
+promoted passage record. This retrieval feature does not change review or
+promotion authority.
+
+## Retained dataset checksums
+
+The prepared package manifest and validation report record the source archive
+SHA-256 as:
+
+`0d26cb5c41cc53b928ff333b85635170c760beb14030ad7955ffb1d534a62d71`
+
+The derived `web_classic_66_verses.jsonl` is 20,752,372 bytes and its SHA-256
+was independently recomputed from the retained dataset as:
+
+`12d6c06e67b98d93cc84544f38fef589c980584ed8a5ffc7782ad965f224614c`
+
+The original ZIP is not currently retained in the accessible Library, so a
+fresh ZIP re-hash was not performed during this acceptance pass. Compare any
+newly obtained copy with the manifest digest before reprocessing. The archive
+manifest identifies the WEB 2020 stable text edition and reports HTML
+generation on 24 November 2026; these are distinct pieces of metadata.
+
+## Production database snapshot — 2026-12-05
+
+The separate, previously authorized production import contains 31,098
+populated verse candidate rows for workspace
+`ws-e6eb6528d5b9` / brand `brand-f762c6f893b1`. Each row has a distinct
+stable source ID and source chapter locator. The provenance repair attached
+the archive digest, derived dataset digest, dataset filename/size, archive URL,
+and source HTML generation date to all 31,098 rows.
+
+All 31,098 rows remain unverified; rights review is still
+`not_reviewed`, trusted source capture is `not_captured`, evidence review is
+`not_submitted`, and zero rows are promoted. The local preparation
+`manifest.json` and initial validation report preserve their original
+pre-import snapshot; their statement that no KDO import had yet occurred is
+historical and is superseded by the production-state record in
+`docs/new-nature-scripture-passage-evidence.md`.
+
+This adapter is not an import instruction or an authority to approve, promote,
+or publish the candidate rows. Full teaching from these 31,098 rows remains
+blocked until the existing governed source-capture, evidence-review, and
+promotion process is completed. This work does not enable disabled gates,
+change the evidence-review mode, alter brand/publishing settings, deploy
+services, or publish a test post.
