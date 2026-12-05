@@ -1110,6 +1110,9 @@ def create_app(director: Director):
         model: str = "gpt-4o-mini",
         max_cost_usd: Optional[float] = None,
         output_ratio: float = 0.25,
+        estimated_tokens: int = 0,
+        estimated_provider_calls: int = 0,
+        estimated_cost_usd: float = 0.0,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
         """Return a read-only mission token and cost projection."""
@@ -1119,6 +1122,12 @@ def create_app(director: Director):
             raise HTTPException(422, "max_cost_usd must be non-negative")
         if not 0.0 <= output_ratio <= 1.0:
             raise HTTPException(422, "output_ratio must be between 0 and 1")
+        if estimated_tokens < 0 or estimated_provider_calls < 0:
+            raise HTTPException(
+                422, "estimated token and provider call counts must be non-negative"
+            )
+        if estimated_cost_usd < 0:
+            raise HTTPException(422, "estimated_cost_usd must be non-negative")
         from .orchestration.cost import project_mission_cost
 
         runtime = _get_mission_runtime()
@@ -1131,6 +1140,9 @@ def create_app(director: Director):
                 model=model,
                 max_cost_usd=max_cost_usd,
                 output_ratio=output_ratio,
+                estimated_tokens=estimated_tokens,
+                estimated_provider_calls=estimated_provider_calls,
+                estimated_cost_usd=estimated_cost_usd,
             )
             return projection.to_dict()
         except ValueError as exc:

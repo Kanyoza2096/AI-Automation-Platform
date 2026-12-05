@@ -76,6 +76,159 @@ def test_per_agent_costs_are_reported():
     )
 
 
+def test_token_breakdown_is_attributed_per_engine_and_capability():
+    projection = project_mission_cost(
+        snapshot(
+            {
+                "tokens_used": 1_000,
+                "input_tokens": 800,
+                "output_tokens": 200,
+                "cached_tokens": 300,
+                "reasoning_tokens": 50,
+                "cost_usd": 1.0,
+            },
+            agents={
+                "a1": {
+                    "task_id": "t1",
+                    "engine_id": "research",
+                    "capability": "analysis",
+                    "contribution": {
+                        "usage_tokens": 1_000,
+                        "input_tokens": 800,
+                        "output_tokens": 200,
+                        "cached_tokens": 300,
+                        "reasoning_tokens": 50,
+                    },
+                }
+            },
+        ),
+        model="gpt-4o-mini",
+    )
+
+    assert projection.token_breakdown_source == "recorded"
+    assert projection.cached_tokens == 300
+    assert projection.reasoning_tokens == 50
+    assert projection.estimated_cached_cost_usd == pytest.approx(0.000045)
+    assert projection.estimated_reasoning_cost_usd == pytest.approx(0.00003)
+    assert projection.per_agent[0].engine_id == "research"
+    assert projection.per_agent[0].capability == "analysis"
+    assert projection.per_engine[0].key == "research"
+    assert projection.per_engine[0].cached_tokens == 300
+    assert projection.per_capability[0].key == "analysis"
+    assert projection.per_capability[0].reasoning_tokens == 50
+
+
+def test_dispatch_assessment_permits_when_headroom_is_sufficient():
+    projection = project_mission_cost(
+        snapshot(
+            {
+                "tokens_used": 100_000,
+                "provider_calls": 1,
+                "max_tokens": 1_000_000,
+                "max_provider_calls": 10,
+            }
+        ),
+        estimated_tokens=100_000,
+        estimated_provider_calls=1,
+    )
+
+    assert projection.dispatch.dispatch_permitted is True
+    assert projection.dispatch.headroom_sufficient is True
+    assert projection.dispatch.remaining_tokens_after == 800_000
+    assert projection.dispatch.remaining_provider_calls_after == 8
+    assert projection.dispatch.warning is False
+
+
+def test_dispatch_assessment_blocks_when_token_budget_would_be_exceeded():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 950_000, "max_tokens": 1_000_000}),
+        estimated_tokens=100_000,
+    )
+
+    assert projection.dispatch.dispatch_permitted is False
+    assert "mission_token_budget_would_be_exceeded" in projection.dispatch.reason_codes
+
+
+def test_dispatch_assessment_blocks_when_cost_budget_would_be_exceeded():
+    projection = project_mission_cost(
+        snapshot(
+            {
+                "tokens_used": 1_000_000,
+                "cost_usd": 0.09,
+                "max_cost_usd": 0.10,
+            }
+        ),
+        model="gpt-4o-mini",
+        estimated_tokens=1_000_000,
+    )
+
+    assert projection.dispatch.dispatch_permitted is False
+    assert "mission_cost_budget_would_be_exceeded" in projection.dispatch.reason_codes
+    assert projection.dispatch.estimated_cost_usd > 0
+
+
+def test_dispatch_assessment_uses_projection_cost_ceiling_override():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 1_000, "cost_usd": 0.09, "max_cost_usd": 1.0}),
+        max_cost_usd=0.10,
+        estimated_cost_usd=0.02,
+    )
+
+    assert projection.budget["max_cost_usd"] == pytest.approx(0.10)
+    assert projection.dispatch.dispatch_permitted is False
+    assert "mission_cost_budget_would_be_exceeded" in projection.dispatch.reason_codes
+    assert projection.dispatch.remaining_cost_usd_before == pytest.approx(0.01)
+
+
+def test_dispatch_assessment_uses_estimated_historical_cost_when_unrecorded():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 1_000_000, "max_cost_usd": 0.10}),
+        model="gpt-4o-mini",
+        estimated_cost_usd=0.01,
+    )
+
+    assert projection.cost_source == "estimated"
+    assert projection.estimated_cost_usd > 0.10
+    assert projection.dispatch.dispatch_permitted is False
+    assert "mission_cost_budget_exhausted" in projection.dispatch.reason_codes
+
+
+def test_dispatch_assessment_blocks_when_current_cost_is_at_ceiling():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 100, "cost_usd": 0.10, "max_cost_usd": 0.10}),
+        estimated_cost_usd=0.0,
+    )
+
+    assert projection.dispatch.dispatch_permitted is False
+    assert "mission_cost_budget_exhausted" in projection.dispatch.reason_codes
+
+
+def test_dispatch_assessment_warns_when_headroom_is_low():
+    projection = project_mission_cost(
+        snapshot({"tokens_used": 700_000, "max_tokens": 1_000_000}),
+        estimated_tokens=100_000,
+    )
+
+    assert projection.dispatch.dispatch_permitted is True
+    assert projection.dispatch.warning is True
+    assert "token_headroom_low" in projection.dispatch.warning_reason_codes
+
+
+@pytest.mark.parametrize("invalid_estimate", [-1, 1.5, True])
+def test_dispatch_assessment_rejects_invalid_estimates(invalid_estimate):
+    with pytest.raises(ValueError, match="estimated_tokens_must_be_non_negative_integer"):
+        project_mission_cost(
+            snapshot({"tokens_used": 1}), estimated_tokens=invalid_estimate
+        )
+    with pytest.raises(
+        ValueError, match="estimated_provider_calls_must_be_non_negative_integer"
+    ):
+        project_mission_cost(
+            snapshot({"tokens_used": 1}),
+            estimated_provider_calls=invalid_estimate,
+        )
+
+
 def test_cost_ceiling_marks_budget_exhausted():
     projection = project_mission_cost(
         snapshot({"tokens_used": 1_000_000}),
