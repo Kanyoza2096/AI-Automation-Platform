@@ -485,7 +485,7 @@ async def test_strategic_mission_admission_rejects_unlisted_params_and_unowned_b
     async def verified(plan, max_age_seconds=300):
         return {"verdict": "verified_for_governance_review"}
     monkeypatch.setattr(director, "verify_strategic_plan", verified)
-    _grant_stage_approvals(director)
+    await _grant_stage_approvals(director)
 
     with pytest.raises(ValueError, match="invalid_step_parameters"):
         await director.stage_strategic_mission(
