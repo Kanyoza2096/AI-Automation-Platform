@@ -349,7 +349,15 @@ class KnowledgeContextStep(Step):
                 workspace_id=self._brand.workspace_id,
                 repository=self._repo,
             )
-            await kb.initialize()
+            # Exact-reference Scripture queries use a tenant-scoped database
+            # lookup and do not need the full local TF-IDF index. Build the
+            # index only for broad semantic discovery or non-New-Nature brands.
+            from services.scripture_passage_evidence import scripture_reference_from_topic
+            topic_has_scripture_reference = bool(
+                scripture_reference_from_topic(topic)
+            )
+            if not (is_new_nature and topic_has_scripture_reference):
+                await kb.initialize()
 
             # New Nature's WEB corpus is consumed through the existing
             # lightweight integrity gate. If unavailable, preserve the
@@ -412,10 +420,19 @@ class KnowledgeContextStep(Step):
                 str(getattr(self._brand, "style_category", "") or "").strip().lower()
                 == "bible_teaching"
             )
-            # The existing corpus is mostly devotional commentary. Search a
-            # wider bounded candidate set so a sparse, exact passage source is
-            # not crowded out by the legacy reflections.
-            results = await kb.search(topic, top_k=20 if is_bible_teaching else 3)
+            requested_topic_reference = (
+                scripture_reference_from_topic(topic) if is_bible_teaching else None
+            )
+            # Explicit citations are resolved by exact tenant-scoped repository
+            # lookup below. Avoid loading/searching the entire Scripture corpus
+            # just to find a known verse range.
+            results = (
+                []
+                if requested_topic_reference
+                else await kb.search(
+                    topic, top_k=20 if is_bible_teaching else 3
+                )
+            )
             facts = []
             evidence = []
 
