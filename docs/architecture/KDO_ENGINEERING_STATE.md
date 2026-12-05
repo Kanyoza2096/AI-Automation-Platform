@@ -85,7 +85,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| 2026-12-05 | Phase 1 task handoff lifecycle wiring | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | 4 new runtime tests, 1 new state-machine test and 4 new API tests; 204 focused Director tests passed locally; all 13 required check runs passed on the PR head (`focused-tests`, `swarm-focused`, `cross-subsystem-event-lifecycle`, `supervision-contracts`, `supervision-postgres`, `director-engine-capacity-postgres`, `director-task-dependency-postgres`, `worker-wave-postgres-concurrency`, `production-db-readonly-contract`, `director-strategic-plan-revision-postgres`, `director-cognition-assessment`, `github-connector-contract` x2); `compileall` clean | Open against `staging`; not merged or deployed. Adds `request_handoff`/`accept_handoff` runtime methods and operator routes; acceptance returns the task to `approval_required`; no adapter invocation or authority change. |
+| 2026-12-05 | Candidate Phase 3 operator-mediated task handoff | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | Baseline head recorded 204 focused Director tests and 13 CI check runs green; later review corrections add operator-attribution and acceptance-replay tests, whose current-head CI is pending | Open against `staging`; not merged or deployed. The authenticated workspace operator is the journal actor; source/recipient engine IDs are separate metadata. Remains deferred until Phase 1 passes; no adapter invocation or authority change. |
 | 2026-12-03 | Director full-suite regression comparison | local branch head `5af249c` vs baseline `88609cd` | baseline `88609cd`: 4379 passed, 88 failed, 33 skipped; current: 4393 passed, 78 failed, 33 skipped; zero new failures and 10 prior failures fixed | Local implementation only; not merged or deployed. Full-suite comparison used the same interpreter and ignored the two pre-existing collection errors in `test_legacy_devotional_source.py` and `test_trend_smart_sensor.py`. Remaining failures are outside the Director paths changed here. |
 | 2026-12-03 | Director evidence probe partial-migration handling | local commit `618d3a1` on `director-advanced-cognition-v2` | 4 probe tests; all Director tests 717 passed, 13 skipped, 0 failed | Local implementation only; not merged or deployed. The probe reports absent attempt-receipt or worker-wave tables as unavailable evidence instead of aborting, so a partially migrated environment produces a usable report. No writes or authority changes. |
 | 2026-12-03 | Director collaboration read helper consolidation | local commit `3fcbebc` on `director-advanced-cognition-v2` | collaboration reconciliation/recovery and evidence probe suites 41 passed; all Director tests 716 passed, 13 skipped, 0 failed | Local implementation only; not merged or deployed. Assessment and reconciliation now share the same workspace-scoped run and attempt-receipt queries, preventing column or scope drift. No behavior or authority changed. |
@@ -406,11 +406,11 @@ The active work register is authoritative for ownership. If no owner is recorded
 - The canonical workspace mission graph was rebased onto current `staging` in PR #517 and merged as `fb4e07ca0fb85f0de77e99177ccc6b998289fa5c`; the original PR #515 was closed as superseded. All five required backend workflow groups passed on final PR head `428de502d2f1d8c04b8ad2ca6ccffb3913a442f3`. It remains a read-only projection, does not hydrate the legacy scheduler map, uses keyset pagination, and reports bounded graph truncation explicitly. No live workspace runtime evidence was created by this merge.
 - No adaptive/enforce mode, Engineering Worker, Swarm Runtime, brand schedule, or publishing flag was enabled or changed in this work.
 
-## 18. Roadmap automation — Phase 1 task handoff lifecycle wiring (2026-12-05)
+## 18. Roadmap automation — candidate Phase 3 operator-mediated handoff (2026-12-05)
 
-**Task:** `KDO-P1-003` bounded Phase 1 increment — engine-to-engine task handoff.
+**Task:** `KDO-P3-002` candidate Phase 3 increment — operator-mediated task handoff.
 **Branch / PR:** `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538); open against `staging`, not merged.
-**Gate basis:** Phase 0 remains the project owner's attested pass; Phase 1 is the active gate. No live KDO query, deployment check or runtime-flag change was performed in this run.
+**Gate basis:** Phase 1 is the only admitted implementation phase until its acceptance gate passes. This collaboration lifecycle is Phase 3 and remains deferred. No live KDO query, deployment check or runtime-flag change was performed in this run.
 
 ### Gap
 
@@ -420,7 +420,7 @@ The active work register is authoritative for ownership. If no owner is recorded
 
 - `MissionOrchestrationRuntime.request_handoff()` validates a non-empty reason, a distinct recipient, the persisted task owner, the recipient's registration and capability, and a single pending handoff. Same-key retries replay; conflicting key reuse and a second pending recipient fail closed. It commits only `task.handoff.requested` and never invokes an adapter.
 - `MissionOrchestrationRuntime.accept_handoff()` requires a pending handoff, matches the recipient engine, re-checks registration/capability, and commits `task.handoff.accepted`. The canonical task row moves `executing -> approval_required`, so the transferred task needs a new governed operator approval before execution.
-- `POST /missions/{mission_id}/orchestration/tasks/{task_id}/handoff` derives the requesting engine from the persisted assignment; `.../handoff/accept` derives the accepting engine from the pending handoff. Both require signed operator write access and workspace scope, ignore caller-supplied engine identities, and return `adapter_invoked=false` and `execution_authority_changed=false`.
+- Both routes are operator-mediated. The journal records the signed human workspace operator as `actor_type=operator`; source engine and recipient engine are recorded separately. The route derives source identity from the persisted assignment and acceptance recipient from the pending handoff; caller-supplied engine identities are ignored. Both return `adapter_invoked=false` and `execution_authority_changed=false`. No independent engine authentication is implemented.
 
 ### Tests executed (local, Python 3.13)
 
@@ -429,10 +429,11 @@ The active work register is authoritative for ownership. If no owner is recorded
 - 4 new API tests: operator gating, owner derivation from the assignment, recipient derivation from the pending handoff, and the missing-pending `409`.
 - `pytest tests/test_director_mission_runtime.py tests/test_director_mission_state_machine.py tests/test_director_auth_boundary.py tests/test_director_mission_graph.py tests/test_director_mission_lifecycle_api.py tests/test_director_governed_worker_loop.py tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py tests/test_director_worker_wave_reconciliation_store.py tests/test_director_worker_wave_reconciliation_api.py tests/test_director_worker_wave_batch_reconciliation.py tests/director/test_mission_task_restart_hydration_contract.py` -> 204 passed.
 - `python -m compileall` clean on the changed modules.
-- GitHub CI on PR #538: all 13 check runs completed successfully — `focused-tests`, `swarm-focused`, `cross-subsystem-event-lifecycle`, `supervision-contracts`, `supervision-postgres`, `director-engine-capacity-postgres`, `director-task-dependency-postgres`, `worker-wave-postgres-concurrency`, `production-db-readonly-contract`, `director-strategic-plan-revision-postgres`, `director-cognition-assessment` and both `github-connector-contract` runs. This is repository/CI evidence, not live runtime evidence.
+- At the earlier PR #538 head, all 13 recorded check runs completed successfully. The branch has since received replay and audit-attribution corrections; current-head CI must be re-run before any readiness claim. Prior CI is repository evidence only, not live runtime evidence.
 
 ### Blockers and what remains unproven
 
 - No live workspace mission exercised handoff. No deployment, migration, feature flag, production data, provider call or external action was touched.
-- Handoff has no engine-initiated caller: the routes are operator-authenticated and derive engine identity from persisted state. A real engine-side handoff client remains open.
+- Handoff is operator-mediated; it is not independently authenticated engine-to-engine collaboration. No engine-side caller exists.
+- This is Phase 3 collaboration work and remains unadmitted until Phase 1 passes; the PR is intentionally deferred even if its CI is green.
 - Cross-process/restart PostgreSQL suites, live mission verification/completion, worker-wave live reconciliation and cross-process engine-capacity acceptance remain unproven. The Phase 1 gate stays **NOT PASSED**.
