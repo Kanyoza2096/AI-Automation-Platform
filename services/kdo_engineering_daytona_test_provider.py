@@ -20,7 +20,7 @@ from pathlib import PurePosixPath
 from typing import Any, Callable
 
 from services.kdo_engineering_test_execution_provider import EngineeringTestRequest
-from services.kdo_engineering_workspace_packager import WorkspaceResultValidator
+from services.kdo_engineering_workspace_packager import TaskWorkspacePackager, WorkspaceResultValidator
 
 
 class DaytonaRemoteTestProviderError(RuntimeError):
@@ -590,6 +590,188 @@ class DaytonaRemoteTestProvider:
             .replace("__OUTPUT_LIMIT__", str(self._output_limit))
         )
         return "python -c " + shlex.quote(script)
+
+
+    def apply_patch(
+        self,
+        workspace_path: str,
+        patch_text: str,
+        *,
+        cancellation_event: threading.Event | None = None,
+    ) -> Mapping[str, Any]:
+        """Verify patch application inside Daytona, then mirror the authorized diff into KDO's task worktree.
+
+        The remote sandbox receives only a bounded, secret-conscious workspace
+        archive and a host-validated unified diff. The remote Git operation is
+        non-networked. After the sandbox is independently confirmed deleted,
+        KDO mirrors the same diff into its existing Git worktree using the
+        non-shell Git primitive. This mirror step executes no repository code.
+        """
+        from pathlib import Path
+        from services.kdo_engineering_phase16_12_container_worker import DockerWorkspaceRunner
+        from services.kdo_engineering_repository import apply_patch as apply_repository_patch
+
+        event = cancellation_event if cancellation_event is not None else threading.Event()
+        if not isinstance(event, threading.Event):
+            raise DaytonaRemoteTestProviderError("cancellation_event_invalid")
+        if not isinstance(workspace_path, str) or not workspace_path.strip():
+            raise DaytonaRemoteTestProviderError("task_workspace_required")
+        if not isinstance(patch_text, str) or not patch_text.strip():
+            raise DaytonaRemoteTestProviderError("patch_text_required")
+        if "\\x00" in patch_text or len(patch_text.encode("utf-8")) > 2_000_000:
+            raise DaytonaRemoteTestProviderError("patch_text_invalid_or_too_large")
+        if event.is_set():
+            return {
+                "status": "cancelled", "exit_code": None,
+                "execution_started": False, "workspace_mutation": "not_started",
+                "authoritative": True, "container_cleanup": "not_required",
+            }
+
+        workspace = Path(workspace_path).resolve()
+        try:
+            DockerWorkspaceRunner._validate_patch_targets(None, workspace, patch_text)
+        except Exception as error:
+            raise DaytonaRemoteTestProviderError("patch_path_not_allowed") from error
+
+        try:
+            bundle = TaskWorkspacePackager(
+                managed_root=workspace.parent,
+            ).package(workspace)
+            self._workspace_validator.validate(bundle.archive)
+        except Exception as error:
+            raise DaytonaRemoteTestProviderError("patch_workspace_package_invalid") from error
+
+        client = None
+        sandbox = None
+        execution_id = None
+        remote_status = "unknown"
+        remote_exit_code = None
+        remote_stdout = ""
+        remote_stderr = ""
+        cleanup_confirmed = False
+        try:
+            client = self._client()
+            params = self._create_params()
+            if not self._params_match_safety_contract(
+                params, cpu=self._cpu_cores, memory=self._memory_gib, disk=self._disk_gib,
+            ):
+                raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_parameters_invalid")
+            sandbox = self._v0_api(client).create(params, timeout=self._create_timeout_seconds)
+            execution_id = str(getattr(sandbox, "id", "") or "") or None
+            refresh = getattr(sandbox, "refresh_data", None)
+            if not callable(refresh):
+                raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_refresh_unavailable")
+            self._call_bounded("patch-sandbox-policy-refresh", refresh, self._create_timeout_seconds)
+            if not self._sandbox_matches_safety_contract(sandbox):
+                raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_not_confirmed")
+            if event.is_set():
+                remote_status = "cancelled"
+            else:
+                workdir = self._call_bounded(
+                    "patch-sandbox-working-directory", sandbox.get_work_dir,
+                    self._create_timeout_seconds,
+                )
+                extract_command, archive_path, remote_workspace = self._extractor_command(workdir)
+                filesystem = getattr(sandbox, "fs", None)
+                upload = getattr(filesystem, "upload_file_stream", None)
+                if not callable(upload):
+                    raise DaytonaRemoteTestProviderError("daytona_cancellable_upload_api_unavailable")
+                upload(
+                    bundle.archive, archive_path,
+                    timeout=self._upload_timeout_seconds, cancel_event=event,
+                )
+                if event.is_set():
+                    remote_status = "cancelled"
+                else:
+                    extract_kind, extract_result = self._execute_controlled(
+                        client=client, sandbox=sandbox, command=extract_command,
+                        cwd=workdir, timeout_seconds=min(30, self._create_timeout_seconds),
+                        cancellation_event=event,
+                    )
+                    if extract_kind == "cancelled":
+                        remote_status = "cancelled"
+                    elif extract_kind != "completed":
+                        remote_status = "unknown"
+                    elif getattr(extract_result, "exit_code", None) != 0:
+                        remote_status = "failed"
+                        remote_exit_code = getattr(extract_result, "exit_code", None)
+                        remote_stdout = str(getattr(extract_result, "result", "") or "")
+                    elif event.is_set():
+                        remote_status = "cancelled"
+                    else:
+                        patch_path = posixpath.join(workdir, ".kdo-worker.patch")
+                        upload(
+                            patch_text.encode("utf-8"), patch_path,
+                            timeout=self._upload_timeout_seconds, cancel_event=event,
+                        )
+                        command = (
+                            "git init -q && "
+                            "git -c user.name=KDO -c user.email=kdo-worker@invalid add -A && "
+                            "git -c user.name=KDO -c user.email=kdo-worker@invalid "
+                            "commit --allow-empty -qm KDO_BASELINE && "
+                            "git apply --check --whitespace=error "
+                            + shlex.quote(patch_path)
+                            + " && git apply --whitespace=error "
+                            + shlex.quote(patch_path)
+                        )
+                        apply_kind, apply_result = self._execute_controlled(
+                            client=client, sandbox=sandbox, command=command,
+                            cwd=remote_workspace, timeout_seconds=min(60, self._create_timeout_seconds),
+                            cancellation_event=event,
+                        )
+                        if apply_kind == "cancelled":
+                            remote_status = "cancelled"
+                        elif apply_kind != "completed":
+                            remote_status = "unknown"
+                        else:
+                            remote_exit_code = getattr(apply_result, "exit_code", None)
+                            remote_stdout = str(getattr(apply_result, "result", "") or "")
+                            remote_status = "passed" if remote_exit_code == 0 else "failed"
+        except Exception as error:
+            remote_status = "cancelled" if event.is_set() else "unknown"
+            remote_stderr = type(error).__name__
+        finally:
+            if sandbox is not None and client is not None:
+                cleanup_confirmed = self._cleanup_sandbox(client, sandbox)
+
+        if not cleanup_confirmed:
+            return {
+                "status": "outcome_unknown", "exit_code": None,
+                "execution_id": execution_id, "container_cleanup": "unconfirmed",
+                "remote_status": remote_status, "stdout": remote_stdout[-self._output_limit:],
+                "stderr": remote_stderr[-self._output_limit:], "authoritative": False,
+            }
+        if remote_status != "passed" or event.is_set():
+            return {
+                "status": "cancelled" if event.is_set() else remote_status,
+                "exit_code": None if event.is_set() else remote_exit_code,
+                "execution_id": execution_id, "container_cleanup": "confirmed",
+                "remote_status": remote_status, "stdout": remote_stdout[-self._output_limit:],
+                "stderr": remote_stderr[-self._output_limit:], "authoritative": True,
+            }
+
+        # The remote apply has succeeded and its sandbox is gone. Mirror only
+        # the same already-authorized diff into KDO's managed Git worktree.
+        mirrored = apply_repository_patch(workspace, patch_text)
+        if mirrored.status != "passed" or mirrored.exit_code != 0:
+            return {
+                "status": "failed", "exit_code": mirrored.exit_code,
+                "execution_id": execution_id, "container_cleanup": "confirmed",
+                "remote_status": "passed", "stdout": str(mirrored.stdout)[-self._output_limit:],
+                "stderr": str(mirrored.stderr)[-self._output_limit:],
+                "authoritative": True, "workspace_mirror": "failed",
+            }
+        return {
+            "status": "passed", "exit_code": 0,
+            "execution_id": execution_id, "container_cleanup": "confirmed",
+            "remote_status": "passed", "stdout": remote_stdout[-self._output_limit:],
+            "stderr": remote_stderr[-self._output_limit:],
+            "authoritative": True, "workspace_mirror": "confirmed",
+            "patch_sha256": hashlib.sha256(patch_text.encode("utf-8")).hexdigest(),
+            "workspace_sha256": bundle.sha256,
+            "evidence_authority": "daytona_remote_patch_verified_and_kdo_worktree_mirrored",
+        }
+
 
     def run_tests(self, request: EngineeringTestRequest) -> Mapping[str, Any]:
         """Upload one bounded workspace, run one allowlisted test profile, then delete the sandbox."""
