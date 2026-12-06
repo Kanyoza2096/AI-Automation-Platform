@@ -27,6 +27,7 @@
 | KDO-P1-003 | P1 / Phase 1 | Idempotent replay for canonical task execution | ChatGPT (sole active engineering agent) | [PR #528](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/528) | DEPLOYED — merged and included in live staging SHA; live mission replay acceptance still outstanding | 2026-12-06 |
 | KDO-P1-TEST-001 | P1 / Phase 1 | Align stale Director test contracts and stabilise the HTTP test stack | ChatGPT (sole active engineering agent) | [PR #530](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/530) | DEPLOYED — merged and included in live staging SHA; current-head full-suite count not independently reproduced | 2026-12-06 |
 | KDO-P1-VERIFY-001 | P1 / Phase 1 | Make task verification report persisted provenance and gate the mission lifecycle API in CI | ChatGPT (sole active engineering agent) | [PR #554](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/554) | DEPLOYED — merged and included in live staging SHA; CI workflows and PostgreSQL jobs passed on PR head; live mission acceptance remains open | 2026-12-06 |
+| KDO-P1-HEALTH-001 | P1 / Phase 1 | Make the mandatory mission health gate read the whole persisted journal (bounded) so a fully verified mission stays completable past one event page | OpenHands roadmap automation | `automation/roadmap-20261206-0501` / [PR #559](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/559) | IN PROGRESS — owner directed the Phase 1 queue to proceed; implementation merged under that direction; live Phase 1 gate remains NOT PASSED | 2026-12-06 |
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; not admitted while Phase 1 is open | 2026-12-06 |
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Unassigned | Historical [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | DEFERRED — historical assignment cancelled 2026-12-01; Phase 3 remains blocked by Phase 1 | 2026-12-06 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; cross-cutting controls remain enforced | 2026-12-06 |
@@ -388,3 +389,12 @@ Next owner-dependent inputs: read the four effective Render flag values (includi
 - **Boundary:** the signed workspace operator is the journal actor; source engine is derived from the persisted assignment and recipient from the pending handoff. Acceptance reassigns ownership and returns the task to `approval_required`. No adapter is invoked, no execution authority changes, and this is not independently authenticated engine-to-engine collaboration.
 - **Evidence:** focused runtime, state-machine and auth-boundary handoff tests passed locally. PR CI is the authoritative gate for this merge.
 - **Remaining:** live Phase 1 mission evidence, restart/cross-process acceptance and Phase 3 runtime acceptance remain outstanding.
+
+
+## 12. KDO-P1-HEALTH-001 — Mission journal read bounds (2026-12-06)
+
+- **Defect:** the mandatory health gate read one page of the mission journal and treated the page size as the whole history, so a fully verified mission with more than 500 events was permanently `UNESTABLISHED` and could not be completed.
+- **Change:** `MissionRuntimeStore.list_events_page` walks ascending `sequence_number` pages under the same workspace scope, with `MAX_EVENT_SCAN_LIMIT = 5000`. `MissionOrchestrationRuntime._mission_event_history` stops on a short page and fails closed when the scan ceiling is reached or the cursor does not advance.
+- **Boundary:** health remains read-only and advisory; completion remains operator-initiated and still requires a current `HEALTHY` assessment. Recovery/attempt lookups keep their single-page refusals.
+- **Evidence:** focused runtime/health/state-machine/graph/lifecycle tests passed locally; PR CI is the authoritative check.
+- **Remaining:** no live route call or real PostgreSQL paged read. Phase 1 remains NOT PASSED.

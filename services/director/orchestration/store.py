@@ -69,6 +69,10 @@ class MissionRuntimeStore:
     """Durable mission state/event access layered on Director's pooled store."""
 
     MAX_EVENT_READ_LIMIT = 500
+    # One page is not the whole journal. History reads walk pages up to this
+    # hard ceiling and report truncation instead of treating the page size as
+    # the length of the mission history.
+    MAX_EVENT_SCAN_LIMIT = 5000
 
     def __init__(self, director_store: Any) -> None:
         if not hasattr(director_store, "supabase") or not hasattr(director_store, "_execute_with_retry"):
@@ -759,16 +763,9 @@ class MissionRuntimeStore:
         rows = getattr(response, "data", None) or []
         return dict(rows[0]) if rows else None
 
-    async def list_events(
-        self,
-        *,
-        mission_id: str,
-        scope_type: str,
-        workspace_id: str | None = None,
-        limit: int = 100,
-    ) -> list[dict[str, Any]]:
-        if not 1 <= int(limit) <= self.MAX_EVENT_READ_LIMIT:
-            raise ValueError("mission_event_read_limit_out_of_range")
+    def _scoped_event_query(
+        self, *, mission_id: str, scope_type: str, workspace_id: str | None
+    ):
         query = self._store.supabase.table("director_mission_events").select("*")
         query = query.eq("mission_id", mission_id).eq("scope_type", scope_type)
         if scope_type == "workspace":
@@ -781,8 +778,56 @@ class MissionRuntimeStore:
             query = query.is_("workspace_id", "null")
         else:
             raise ValueError("invalid_mission_scope_type")
+        return query
+
+    async def list_events(
+        self,
+        *,
+        mission_id: str,
+        scope_type: str,
+        workspace_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        if not 1 <= int(limit) <= self.MAX_EVENT_READ_LIMIT:
+            raise ValueError("mission_event_read_limit_out_of_range")
+        query = self._scoped_event_query(
+            mission_id=mission_id, scope_type=scope_type, workspace_id=workspace_id
+        )
         response = await self._execute(
             "read Director mission event timeline",
+            lambda: query.order("sequence_number", desc=False).limit(int(limit)).execute(),
+        )
+        return [dict(row) for row in (getattr(response, "data", None) or [])]
+
+    async def list_events_page(
+        self,
+        *,
+        mission_id: str,
+        scope_type: str,
+        workspace_id: str | None = None,
+        after_sequence: int | None = None,
+        limit: int = MAX_EVENT_READ_LIMIT,
+    ) -> list[dict[str, Any]]:
+        """Read one ascending page of a mission journal, keyed on sequence_number.
+
+        Callers that need the whole history must keep paging until a short page
+        is returned; this method never claims a page is the end of history.
+        """
+        if not 1 <= int(limit) <= self.MAX_EVENT_READ_LIMIT:
+            raise ValueError("mission_event_page_limit_out_of_range")
+        if after_sequence is not None and (
+            isinstance(after_sequence, bool)
+            or not isinstance(after_sequence, int)
+            or after_sequence < 0
+        ):
+            raise ValueError("mission_event_page_cursor_invalid")
+        query = self._scoped_event_query(
+            mission_id=mission_id, scope_type=scope_type, workspace_id=workspace_id
+        )
+        if after_sequence is not None:
+            query = query.gt("sequence_number", int(after_sequence))
+        response = await self._execute(
+            "read Director mission event history page",
             lambda: query.order("sequence_number", desc=False).limit(int(limit)).execute(),
         )
         return [dict(row) for row in (getattr(response, "data", None) or [])]
