@@ -123,6 +123,76 @@ async def test_exact_engine_question_retry_replays_before_duplicate_message_vali
         await machine.commit(ReplayStore(), original.next_snapshot, conflicting)
 
 
+def test_operator_handoff_journal_records_human_actor_and_engine_participants():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"])
+    state["task_status"]["task-a"] = "executing"
+    state["task_assignments"]["task-a"] = {
+        "engine_id": "content_intelligence",
+        "capability": "research.analyze",
+        "attempt": 1,
+    }
+    current = _snapshot(status="running", state=state)
+
+    requested = machine.prepare(current, _command(
+        "task.handoff.requested",
+        actor_type="operator",
+        actor_id="trusted-operator",
+        task_id="task-a",
+        recipient_type="engine",
+        recipient_id="meta_engine",
+        payload={
+            "from_engine": "content_intelligence",
+            "to_engine": "meta_engine",
+            "reason": "Specialist review required",
+        },
+    )).next_snapshot
+
+    assert requested.state_snapshot["pending_handoffs"]["task-a"] == "meta_engine"
+    assert requested.state_snapshot["task_assignments"]["task-a"]["engine_id"] == "content_intelligence"
+
+    accepted = machine.prepare(requested, _command(
+        "task.handoff.accepted",
+        actor_type="operator",
+        actor_id="trusted-operator",
+        task_id="task-a",
+        recipient_type="engine",
+        recipient_id="meta_engine",
+        payload={"engine_id": "meta_engine"},
+    )).next_snapshot
+
+    assert accepted.state_snapshot["task_assignments"]["task-a"]["engine_id"] == "meta_engine"
+    assert accepted.state_snapshot["task_status"]["task-a"] == "approval_required"
+    assert accepted.state_snapshot["pending_handoffs"] == {}
+
+
+def test_operator_handoff_rejects_source_engine_not_matching_assignment():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"])
+    state["task_status"]["task-a"] = "executing"
+    state["task_assignments"]["task-a"] = {
+        "engine_id": "content_intelligence",
+        "capability": "research.analyze",
+        "attempt": 1,
+    }
+    current = _snapshot(status="running", state=state)
+
+    with pytest.raises(MissionTransitionRejected, match="handoff_operator_source_engine_mismatch"):
+        machine.prepare(current, _command(
+            "task.handoff.requested",
+            actor_type="operator",
+            actor_id="trusted-operator",
+            task_id="task-a",
+            recipient_type="engine",
+            recipient_id="meta_engine",
+            payload={
+                "from_engine": "meta_engine",
+                "to_engine": "meta_engine",
+                "reason": "Forged source identity",
+            },
+        ))
+
+
 def test_mission_requires_operator_approval_and_verification_before_completion():
     machine = MissionStateMachine()
     current = _snapshot()
@@ -868,3 +938,25 @@ def test_engine_call_usage_records_cost_and_exhausts_budget():
 def test_mission_cost_budget_rejects_negative_initial_limit():
     with pytest.raises(ValueError, match="max_cost_usd_must_be_.*non_negative_number"):
         MissionStateMachine.initial_state(["task-a"], max_cost_usd=-0.01)
+
+
+def test_pending_handoff_blocks_mission_completion():
+    machine = MissionStateMachine()
+    state = MissionStateMachine.initial_state(["task-a"])
+    state["task_status"]["task-a"] = "verified"
+    state["task_assignments"]["task-a"] = {
+        "engine_id": "content_intelligence",
+        "capability": "research.analyze",
+        "attempt": 1,
+    }
+    state["pending_handoffs"]["task-a"] = "meta_engine"
+    current = _snapshot(status="running", state=state)
+
+    with pytest.raises(MissionTransitionRejected, match="mission_has_unresolved_collaboration"):
+        machine.prepare(current, _command("mission.completed"))
+
+    state["pending_handoffs"].clear()
+    completed = machine.prepare(
+        _snapshot(status="running", state=state), _command("mission.completed")
+    )
+    assert completed.next_snapshot.status == "completed"

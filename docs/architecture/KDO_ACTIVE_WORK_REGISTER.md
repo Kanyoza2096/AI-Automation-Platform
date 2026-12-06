@@ -30,6 +30,7 @@
 | KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; not admitted while Phase 1 is open | 2026-12-06 |
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Unassigned | Historical [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | DEFERRED — historical assignment cancelled 2026-12-01; Phase 3 remains blocked by Phase 1 | 2026-12-06 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; cross-cutting controls remain enforced | 2026-12-06 |
+| KDO-P3-002 | P3 / Phase 3 | Add operator-mediated durable task handoff around the existing engine ownership state transitions, with explicit human attribution and fresh approval | OpenHands roadmap automation | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | IN PROGRESS — owner directed Phase 3 to proceed before live Phase 1 evidence; implementation merged under that direction; Phase 1 gate remains NOT PASSED | 2026-12-06 |
 
 ## 2A. Permanent architecture and coordination
 
@@ -377,3 +378,13 @@ The source implementation PRs #483, #528, #530 and #554 are merged and included 
 Completion implementation is operator-initiated through the explicit `POST /missions/{id}/orchestration/complete` route, which derives completion from verified persisted outcomes. Owner acceptance of that semantic remains pending. The exact local suite count 989 passed / 19 skipped is not independently verified on the current staging SHA.
 
 Next owner-dependent inputs: read the four effective Render flag values (including linked groups), confirm the authorised staging workspace/session, and accept the completion semantic after reviewing the live evidence. Do not mark the gate PASSED until all runtime evidence and owner sign-off are recorded.
+
+
+## 11. KDO-P3-002 — Owner-directed Phase 3 handoff advancement (2026-12-06)
+
+- **Owner direction:** proceed with the remaining roadmap phases before live Phase 1 evidence is captured; testing is deferred to a later verification pass.
+- **Status:** the operator-mediated handoff implementation is merged in this PR under that direction. This does not mark Phase 1 or Phase 3 PASSED.
+- **Scope:** `MissionOrchestrationRuntime.request_handoff()` / `accept_handoff()`, the two operator routes `POST /missions/{mission_id}/orchestration/tasks/{task_id}/handoff` and `.../handoff/accept`, state-machine coverage, and runtime/auth-boundary tests.
+- **Boundary:** the signed workspace operator is the journal actor; source engine is derived from the persisted assignment and recipient from the pending handoff. Acceptance reassigns ownership and returns the task to `approval_required`. No adapter is invoked, no execution authority changes, and this is not independently authenticated engine-to-engine collaboration.
+- **Evidence:** focused runtime, state-machine and auth-boundary handoff tests passed locally. PR CI is the authoritative gate for this merge.
+- **Remaining:** live Phase 1 mission evidence, restart/cross-process acceptance and Phase 3 runtime acceptance remain outstanding.

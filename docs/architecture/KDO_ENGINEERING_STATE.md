@@ -514,3 +514,12 @@ The project owner supplied these Render values for the backend service:
 These values are owner-reported; they were not independently read from Render by this evidence run. The first three satisfy the requested mission-runtime and observability flag checks as owner attestation. Persistent supervision is a separate opt-in, platform-scoped read-only loop hook in `Director._main_loop`; with this value false, that hook is disabled. It does not by itself establish that the mission runtime API is disabled.
 
 **Still unknown:** `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. Source treats this as a separate flag, default-off, independent of worker-wave observability. The owner has not supplied its value. Therefore the bounded reconciliation acceptance test must remain blocked until its effective value is established. No flags were changed.
+
+
+## 21. Owner-directed Phase 3 handoff advancement — 2026-12-06
+
+- The project owner directed the roadmap automation to proceed with the remaining phases before live Phase 1 evidence is captured; testing is deferred to a later verification pass.
+- PR #538 (`automation/roadmap-20261205-0506`) adds operator-mediated `request_handoff()` / `accept_handoff()` runtime methods, the two mission-scoped handoff routes, state-machine coverage and focused runtime/auth-boundary tests. It is merged under that owner direction.
+- The handoff is operator-mediated: the signed workspace operator is the journal actor, the source engine comes from the persisted assignment, and the recipient comes from the pending handoff. Acceptance returns the task to `approval_required`. No adapter runs and no execution authority changes.
+- Focused local handoff tests passed. PR CI is the authoritative check for this merge.
+- Phase 1 remains **NOT PASSED**. The live mission, restart/cross-process and owner sign-off evidence in `KDO_PHASE1_READINESS_20261204.md` is still outstanding. Phase 3 runtime acceptance is also not established by this merge.

@@ -787,12 +787,16 @@ class MissionStateMachine:
             self._require_active(current.status)
             task_id = command.task_id or self._require_text(payload, "task_id")
             to_engine = self._require_text(payload, "to_engine")
-            if command.actor_type not in {"engine", "director"}:
+            if command.actor_type not in {"engine", "director", "operator"}:
                 raise MissionTransitionRejected("handoff_request_actor_invalid")
             if task_id not in assignments or task_status.get(task_id) != "executing":
                 raise MissionTransitionRejected("task_must_be_executing_before_handoff")
+            source_engine = self._require_text(payload, "from_engine")
             if command.actor_type == "engine" and assignments[task_id].get("engine_id") != command.actor_id:
                 raise MissionTransitionRejected("handoff_request_engine_assignment_mismatch")
+            if command.actor_type == "operator":
+                if not command.actor_id or assignments[task_id].get("engine_id") != source_engine:
+                    raise MissionTransitionRejected("handoff_operator_source_engine_mismatch")
             if command.recipient_type != "engine" or command.recipient_id != to_engine:
                 raise MissionTransitionRejected("handoff_recipient_mismatch")
             pending_handoffs[task_id] = to_engine
@@ -806,7 +810,13 @@ class MissionStateMachine:
             if not to_engine:
                 raise MissionTransitionRejected("handoff_not_pending")
             engine_id = str(payload.get("engine_id") or to_engine)
-            if engine_id != to_engine or command.actor_type != "engine" or command.actor_id != to_engine:
+            if (
+                engine_id != to_engine
+                or command.actor_type != "operator"
+                or not command.actor_id
+                or command.recipient_type != "engine"
+                or command.recipient_id != to_engine
+            ):
                 raise MissionTransitionRejected("handoff_recipient_mismatch")
             assignment = dict(assignments[task_id])
             assignment["engine_id"] = engine_id
