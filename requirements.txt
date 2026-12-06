@@ -4,7 +4,7 @@ gunicorn>=21.2
 honcho>=2.0,<3
 pydantic>=2.5,<3
 pydantic-settings>=2.1
-httpx>=0.26,<0.28
+httpx>=0.28,<0.29
 supabase>=2.6.0,<3
 redis>=5.0
 python-socketio>=5.10
@@ -27,3 +27,4 @@ requests-oauthlib>=2.0
 stripe>=10.0
 psycopg[binary]>=3.1
 PyYAML>=6.0
+daytona[v0-sdk]==2.8.0

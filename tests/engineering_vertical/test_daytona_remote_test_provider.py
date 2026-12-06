@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,13 +25,15 @@ class _NotFound(Exception):
 class _FakeFileSystem:
     def __init__(self):
         self.uploaded = None
+        self.uploads = []
 
     def upload_file_stream(self, source, remote_path, *, timeout, cancel_event):
         assert isinstance(source, bytes)
-        assert remote_path.endswith(".kdo-worker-workspace.tar.gz")
         assert timeout > 0
         assert not cancel_event.is_set()
-        self.uploaded = (source, remote_path)
+        self.uploads.append((source, remote_path))
+        if remote_path.endswith(".kdo-worker-workspace.tar.gz"):
+            self.uploaded = (source, remote_path)
 
 
 class _FakeProcess:
@@ -109,6 +112,28 @@ class _FakeSandbox:
         self.stop_event.set()
 
 
+class _FakeDaytonaV0:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def create(self, params, *, timeout):
+        self.owner.created_with = (params, timeout)
+        return self.owner.sandbox
+
+    def delete(self, sandbox, *, timeout):
+        self.owner.delete_calls += 1
+        self.owner.deleted = True
+        sandbox.state = "destroyed"
+
+    def get(self, sandbox_id):
+        self.owner.get_calls += 1
+        if self.owner.get_after_delete == "not_found" and self.owner.deleted:
+            raise _NotFound("sandbox was deleted")
+        if self.owner.get_after_delete == "none" and self.owner.deleted:
+            return None
+        return self.owner.sandbox
+
+
 class _FakeDaytona:
     def __init__(self, sandbox, *, get_after_delete="not_found"):
         self.sandbox = sandbox
@@ -118,23 +143,7 @@ class _FakeDaytona:
         self.stop_calls = 0
         self.delete_calls = 0
         self.get_calls = 0
-
-    def create(self, params, *, timeout):
-        self.created_with = (params, timeout)
-        return self.sandbox
-
-    def delete(self, sandbox, *, timeout):
-        self.delete_calls += 1
-        self.deleted = True
-        sandbox.state = "destroyed"
-
-    def get(self, sandbox_id):
-        self.get_calls += 1
-        if self.get_after_delete == "not_found" and self.deleted:
-            raise _NotFound("sandbox was deleted")
-        if self.get_after_delete == "none" and self.deleted:
-            return None
-        return self.sandbox
+        self.v0 = _FakeDaytonaV0(self)
 
 
 def _request(tmp_path, *, timeout_seconds=30, profile="pytest", cancel_event=None, archive=None):
@@ -166,10 +175,132 @@ def _provider(client, *, create_params=None):
     return DaytonaRemoteTestProvider(
         api_key="synthetic-placeholder",
         image_name="registry.example/kdo-worker@sha256:" + "a" * 64,
-        expected_sdk_version="0.190.0",
+        expected_sdk_version="2.8.0",
         client_factory=lambda: client,
         create_params_factory=lambda: params,
     )
+
+
+def test_sdk_v2_uses_v0_types_and_passes_target_to_create_params(monkeypatch):
+    captured = {}
+
+    class _Config:
+        def __init__(self, **kwargs):
+            captured["config"] = kwargs
+
+    class _Resources:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _CreateParams:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _Client:
+        def __init__(self, config):
+            captured["client_config"] = config
+            self.v0 = SimpleNamespace()
+
+    root_module = types.ModuleType("daytona")
+    root_module.__path__ = []
+    root_module.Daytona = _Client
+    root_module.DaytonaConfig = _Config
+    v0_module = types.ModuleType("daytona.v0")
+    v0_module.CreateSandboxFromImageParams = _CreateParams
+    v0_module.Resources = _Resources
+    monkeypatch.setitem(sys.modules, "daytona", root_module)
+    monkeypatch.setitem(sys.modules, "daytona.v0", v0_module)
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "2.8.0")
+
+    provider = DaytonaRemoteTestProvider(
+        api_key="synthetic-placeholder",
+        image_name="registry.example/kdo-worker@sha256:" + "a" * 64,
+        expected_sdk_version="2.8.0",
+        target="us",
+    )
+    provider.validate_runtime_dependency()
+    provider._client()
+    params = provider._create_params()
+
+    assert captured["config"] == {"api_key": "synthetic-placeholder"}
+    assert params.target == "us"
+    assert params.resources.cpu == 1
+    assert params.resources.memory == 2
+    assert params.resources.disk == 5
+    assert not hasattr(params, "api_url")
+
+
+def test_daytona_patch_provider_verifies_remote_apply_then_mirrors_into_git_worktree(tmp_path, monkeypatch):
+    root = tmp_path / "managed"
+    task = root / "tenant-a" / "task-a"
+    task.mkdir(parents=True)
+    target = task / "sample.py"
+    target.write_text("VALUE = 1\\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=task, check=True)
+    subprocess.run(["git", "config", "user.name", "KDO Test"], cwd=task, check=True)
+    subprocess.run(["git", "config", "user.email", "kdo-test@example.invalid"], cwd=task, check=True)
+    subprocess.run(["git", "add", "sample.py"], cwd=task, check=True)
+    subprocess.run(["git", "commit", "-qm", "baseline"], cwd=task, check=True)
+
+    target.write_text("VALUE = 2\\n", encoding="utf-8")
+    patch = subprocess.run(
+        ["git", "diff", "--no-ext-diff", "--", "sample.py"],
+        cwd=task, capture_output=True, text=True, check=True,
+    ).stdout
+    target.write_text("VALUE = 1\\n", encoding="utf-8")
+
+    sandbox = _FakeSandbox()
+    client = _FakeDaytona(sandbox)
+    provider = _provider(client)
+    remote_commands = []
+
+    def execute_controlled(**kwargs):
+        remote_commands.append(kwargs["command"])
+        return "completed", SimpleNamespace(exit_code=0, result="verified")
+
+    monkeypatch.setattr(provider, "_execute_controlled", execute_controlled)
+    result = provider.apply_patch(str(task), patch)
+
+    assert result["status"] == "passed"
+    assert result["remote_status"] == "passed"
+    assert result["container_cleanup"] == "confirmed"
+    assert result["workspace_mirror"] == "confirmed"
+    assert result["authoritative"] is True
+    assert target.read_text(encoding="utf-8") == "VALUE = 2\\n"
+    assert len(sandbox.fs.uploads) == 2
+    assert sandbox.fs.uploads[0][1].endswith(".kdo-worker-workspace.tar.gz")
+    assert sandbox.fs.uploads[1][1].endswith(".kdo-worker.patch")
+    assert any("KDO_WORKSPACE_ARCHIVE_VERIFIED" in command for command in remote_commands)
+    assert any("git apply --check" in command and "git apply --whitespace=error" in command for command in remote_commands)
+    assert client.delete_calls == 1
+    assert client.get_calls == 1
+
+
+def test_daytona_patch_provider_does_not_mirror_when_cleanup_is_unconfirmed(tmp_path, monkeypatch):
+    root = tmp_path / "managed"
+    task = root / "tenant-a" / "task-a"
+    task.mkdir(parents=True)
+    target = task / "sample.py"
+    target.write_text("VALUE = 1\\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=task, check=True)
+    subprocess.run(["git", "config", "user.name", "KDO Test"], cwd=task, check=True)
+    subprocess.run(["git", "config", "user.email", "kdo-test@example.invalid"], cwd=task, check=True)
+    subprocess.run(["git", "add", "sample.py"], cwd=task, check=True)
+    subprocess.run(["git", "commit", "-qm", "baseline"], cwd=task, check=True)
+    target.write_text("VALUE = 2\\n", encoding="utf-8")
+    patch = subprocess.run(["git", "diff", "--no-ext-diff", "--", "sample.py"], cwd=task, capture_output=True, text=True, check=True).stdout
+    target.write_text("VALUE = 1\\n", encoding="utf-8")
+
+    sandbox = _FakeSandbox()
+    client = _FakeDaytona(sandbox, get_after_delete="still_exists")
+    provider = _provider(client)
+    monkeypatch.setattr(provider, "_execute_controlled", lambda **kwargs: ("completed", SimpleNamespace(exit_code=0, result="verified")))
+
+    result = provider.apply_patch(str(task), patch)
+
+    assert result["status"] == "outcome_unknown"
+    assert result["container_cleanup"] == "unconfirmed"
+    assert target.read_text(encoding="utf-8") == "VALUE = 1\\n"
 
 
 def test_provider_uploads_task_archive_runs_only_allowlisted_profile_and_verifies_cleanup(tmp_path):
@@ -280,7 +411,7 @@ def test_provider_constructor_requires_digest_pinned_runtime_image():
         DaytonaRemoteTestProvider(
             api_key="synthetic-placeholder",
             image_name="python:3.12",
-            expected_sdk_version="0.190.0",
+            expected_sdk_version="2.8.0",
             client_factory=lambda: object(),
         )
 
@@ -295,7 +426,7 @@ def test_provider_requires_exact_expected_sdk_version(monkeypatch):
     )
     monkeypatch.setattr(
         "services.kdo_engineering_daytona_test_provider.importlib.metadata.version",
-        lambda _name: "0.191.0",
+        lambda _name: "2.1.1",
     )
     with pytest.raises(DaytonaRemoteTestProviderError, match="sdk_version_mismatch"):
         provider._client()

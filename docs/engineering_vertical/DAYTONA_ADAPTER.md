@@ -156,25 +156,22 @@ layers. They must not be conflated:
    the exact job/plan/lease into the Council/Action Kernel authorizer. The
    heartbeat supervisor fences finalization and marks uncertain work for
    reconciliation; it does not safely kill arbitrary Python threads.
-2. **Build/patch generation remains the governed host-side operation.**
+2. **Build/patch generation remains governed by KDO.**
    `KDOPhase162Workflow.execute_approved_build` creates the task worktree and
    invokes the configured build executor with
    `(workspace_path, task_contract, approved_steps, cancellation_event=...)`.
-   The existing gateway build executor proposes a unified diff and applies it
-   through the checked repository patch primitive after Action Kernel
-   authorization. A remote test provider must not replace this executor.
-3. **The isolated test runner is the viable provider seam.** The dynamic quality
-   pipeline accepts a host-created `test_runner_factory` that returns a
-   `DockerWorkspaceRunner`. The digest-pinned Docker runner is used for both
-   initial builder diffs and later QA repair diffs, as well as allowlisted test
-   execution. Patch input is mounted read-only; the task worktree is the only
-   writable mount; network is disabled; the root filesystem is read-only;
-   capabilities are dropped; and CPU/memory/PID/time limits are bounded.
-   Container removal is checked against the Docker daemon. A timeout or
-   cancellation after patch execution starts is `outcome_unknown` and is not
-   automatically retried. A future remote test provider may replace only the
-   test runner, not the governed build executor, queue, workflow, patch applier,
-   Action Kernel callbacks, admission receipt verifier or lease supervisor.
+   The gateway proposes a unified diff; Action Kernel authorization is checked
+   before any patch operation. KDO still owns the task worktree, workflow, queue,
+   lease fencing and final acceptance.
+3. **Daytona isolates both patch verification and test execution in remote mode.**
+   The trusted Daytona provider receives a bounded, secret-conscious workspace
+   archive and the already-authorized diff. It applies the diff in a private,
+   network-blocked, digest-pinned sandbox and verifies cleanup. Only after that
+   succeeds does KDO mirror the same diff into its managed Git worktree using a
+   non-shell Git operation that executes no repository code. The dynamic QA
+   repair path uses the same provider. Allowlisted tests run in a separate
+   disposable Daytona sandbox from the updated worktree. Unknown outcomes or
+   unconfirmed cleanup block the pipeline; no automatic retry is inferred.
 
 ### Remote test contract added
 
@@ -194,24 +191,21 @@ independent lifecycle verification before production integration.
 
 ### Remaining host-level integration blocker
 
-The worker process now supports an explicit host runtime mode. Docker remains
-the default and retains its CLI/daemon preflight. A remote-test deployment may
-skip only that Docker preflight when both trusted configuration gates are set:
-`KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` and
-`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true`. The trusted worker composition must
-also inject a provider implementing `run_tests(request)`; otherwise composition
-fails closed. This is a generic provider seam, not a verified Daytona runtime.
-Do not set these flags on the live worker until a concrete provider has passed
-the lifecycle and isolation gates below.
+The worker process supports an explicit host runtime mode. Docker remains
+the default and retains its CLI/daemon preflight. In Daytona mode, both patch
+verification and allowlisted tests are delegated to the trusted remote provider;
+the worker therefore does not require a local Docker daemon. Both trusted gates
+must be set: `KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` and
+`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true`. Composition fails closed unless
+the provider implements both `apply_patch(workspace_path, patch_text)` and
+`run_tests(request)`.
 
-The provider-neutral remote test contract is wired into
-`make_containerized_dynamic_quality_executor`, worker composition and the
-trusted worker host through an injected provider. The new
-`DaytonaRemoteTestProvider` implements that seam for the isolated test runner.
-The staging composition constructs it only when both
-`KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` and
-`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true` are explicitly configured and all
-host-only Daytona settings are supplied. Docker remains the default.
+The Daytona provider implements both operations. Patch application is verified
+inside a disposable remote sandbox; after independent sandbox deletion
+confirmation, KDO mirrors the same authorized diff into the local task Git
+worktree. Test runs use a separate disposable sandbox built from that updated
+worktree. The provider is injected into the dynamic quality pipeline and the
+initial gateway builder. Docker remains the default.
 
 No live Daytona API key has been used and no sandbox has been created. The
 provider has not yet been exercised against the current hosted service, so its
@@ -246,59 +240,53 @@ worker cancellation event, then independently checks the archive manifest and
 file paths in the sandbox before writing files into a fresh task directory.
 Credential paths, traversal paths, links and special files are rejected.
 
-The provider runs only one of the host-selected commands: `pytest`,
-`unittest`, or `compileall`. It does not accept arbitrary shell commands,
-model-selected runtimes or provider-side secrets. Build/patch generation stays
-in KDO. Results remain advisory. A nonzero test exit is a failed test result;
-a missing exit code, ambiguous provider response, failed stop, or unconfirmed
-cleanup produces `unknown`. On cancellation or timeout it requests
-`Sandbox.stop(..., force=True)`, waits for a stopped/destroyed state, deletes
-the sandbox and performs a separate lookup to verify absence. Failure at any
-stage prevents the provider result from being treated as a pass.
+The provider supports two bounded operations: (1) applying an
+Action-Kernel-authorized unified diff inside a private Daytona sandbox, and
+(2) running only one of the host-selected test profiles: `pytest`,
+`unittest`, or `compileall`. It does not accept arbitrary model-selected
+commands, runtimes or provider-side secrets. After remote patch verification,
+the provider independently confirms sandbox deletion before mirroring the same
+diff into KDO's task Git worktree; this mirror is a non-shell Git operation and
+does not execute repository code. Test results remain advisory. A nonzero test
+exit is a failed test result; a missing exit code, ambiguous provider response,
+failed stop, or unconfirmed cleanup produces `unknown`. On cancellation or
+timeout it requests `Sandbox.stop(..., force=True)`, waits for a stopped or
+destroyed state, deletes the sandbox and performs a separate lookup to verify
+absence. Failure at any stage prevents a pass from being recorded.
 
 ### Host-only settings
 
 The trusted staging/production composition requires these settings only when
-remote test mode is explicitly selected:
+remote workspace mode is explicitly selected:
 
 - `KDO_ENGINEERING_DAYTONA_API_KEY`: secret supplied through the trusted host
   secret manager; never place it in source control, workspace archives or task
   environment variables.
 - `KDO_ENGINEERING_DAYTONA_WORKER_IMAGE`: immutable OCI image reference with
   a SHA-256 digest.
+  The v0 image-create API requires a publicly accessible registry image. For the GHCR workflow, the package is private by default and must be explicitly made public before Daytona can pull it. The image contains dependencies only, not KDO source or credentials; private-registry credentials in the Daytona docs are a v2 feature and are not used by this v0 adapter.
 - `KDO_ENGINEERING_DAYTONA_SDK_VERSION`: exact installed Python distribution
   version. Trusted host composition checks both the installed version and the
   required SDK imports before the worker can poll or claim a job.
 - Optional `KDO_ENGINEERING_DAYTONA_CPU_CORES`,
   `KDO_ENGINEERING_DAYTONA_MEMORY_GIB`,
-  `KDO_ENGINEERING_DAYTONA_DISK_GIB`,
-  `KDO_ENGINEERING_DAYTONA_TARGET`, and
-  `KDO_ENGINEERING_DAYTONA_API_URL`.
+  `KDO_ENGINEERING_DAYTONA_DISK_GIB`, and
+  `KDO_ENGINEERING_DAYTONA_TARGET` (passed per v0 sandbox-create request).
 
 No defaults turn remote mode on. Docker remains the default unless a trusted
-deployment explicitly sets both remote execution gates and supplies a provider.
+deployment explicitly sets both remote execution gates and supplies a provider
+that implements both patch and test execution.
 The host factory constructs the Daytona adapter lazily, then preflights the
 installed SDK version and required imports before worker polling; this does not
-create a client session or sandbox. The Daytona SDK has not yet been added to
-the backend's base dependency set because the currently supported hosted SDK
-version still needs vendor confirmation. Remote-mode composition therefore
-fails closed until an operator packages a supported SDK version and pins the
-matching environment value. The digest-pinned sandbox image must also contain
-the Python runtime and any test-profile dependencies in advance; the runtime
-sandbox has no outbound network for downloading packages.
+create a client session or sandbox. The backend pins `daytona[v0-sdk]==2.8.0`,
+and trusted host composition requires `KDO_ENGINEERING_DAYTONA_SDK_VERSION=2.8.0`.
+The digest-pinned sandbox image must contain Git, the Python runtime and all
+selected test-profile dependencies in advance; the runtime sandbox has no
+outbound network for downloading packages.
 
 ### SDK provenance and acceptance limits
 
-The public `daytonaio/daytona` repository reports that its main branch is no
-longer maintained and core development moved to a private codebase in June
-2026. The implementation was developed against API surfaces documented in
-the public `v0.190.0` source tag, including file upload, process execution,
-image-based sandbox creation, network blocking, resource configuration and
-forced sandbox stop. This is source inspection of an archived tag, not proof
-that `v0.190.0` is the currently supported hosted SDK release or that the
-hosted service honors these settings identically today. The exact distribution
-version is therefore host-configured and checked at runtime; it must be
-confirmed against current Daytona vendor documentation before deployment.
+The backend dependency is pinned to Daytona Python SDK 2.8.0, the latest stable release published on PyPI on 2026-12-03. The SDK's `v0-sdk` extra exposes the legacy platform API through `Daytona().v0`. The official Python SDK reference documents v0 namespace calls, the v0 create parameters, file upload/download, process execution, sandbox lifecycle and WebSocket state updates with polling fallback. This is documentation-level compatibility evidence, not proof that the hosted account accepts this image or resource policy. The trusted host checks the exact installed distribution version before polling.
 
 Focused tests use fake SDK clients and do not invoke Daytona. They cover archive
 validation, workspace upload, allowlisted command selection, remote policy
@@ -307,8 +295,41 @@ not prove actual network isolation, disk/PID quotas, forced process termination,
 provider cleanup after host crash, restart reconciliation, or hosted SDK
 compatibility.
 
-No Daytona credentials were supplied, no live sandbox was created, and no
-worker flag, Render setting, database record, or deployment was changed for
-this implementation. The Engineering Worker remains disabled. Do not enable
+The Daytona API key is configured in the trusted Render environment, but no live
+Daytona API request or sandbox creation has been performed. No worker flag,
+Render setting, database record, or deployment was changed for this implementation. The Engineering Worker remains disabled. Do not enable
 remote test mode until the hosted-service compatibility and isolation gates,
 including disposable synthetic task execution, have independent evidence.
+
+
+## Daytona SDK v2 migration — 2026-12-06
+
+The current Daytona documentation identifies the Python SDK 2.x `v0` namespace
+as the compatibility surface for this adapter. PyPI lists 2.8.0 as the latest
+stable release, and KDO now pins `daytona[v0-sdk]==2.8.0`. The trusted host
+requires the exact `KDO_ENGINEERING_DAYTONA_SDK_VERSION=2.8.0` setting and
+checks the installed distribution version before worker polling.
+
+This update does not claim that the existing upload, process execution,
+cancellation, network policy, resource reporting, or cleanup calls have been
+validated against a live v2 sandbox. The supplied getting-started excerpt
+confirms client construction and `v0.create()`, but not every advanced
+operation used by this provider. Before enabling remote tests, check those
+methods against the current Python SDK reference and run a disposable hosted
+Hello World plus lifecycle test. The worker remains disabled and no sandbox
+has been created by this change.
+
+### SDK v2 configuration correction (2026-12-06)
+
+The adapter now follows the current official SDK 2.x v0 reference more strictly:
+
+- `DaytonaConfig` receives only the API key. SDK 2.x rejects the legacy `api_url` constructor option; `KDO_ENGINEERING_DAYTONA_API_URL` is not a supported setting for this v0 integration and must not be configured.
+- v0 types, including `CreateSandboxFromImageParams` and `Resources`, are imported from `daytona.v0`, not the root `daytona` package.
+- An optional region `target` is attached to the v0 create parameters rather than the shared `DaytonaConfig`; the deprecated config-level target is not used.
+- The v0 namespace provides WebSocket lifecycle state updates with polling fallback. The adapter does not depend on event callbacks for correctness; KDO continues to rely on its own durable job state, bounded lifecycle calls, and restart reconciliation.
+
+The regression test uses a synthetic SDK module to verify the import namespace, constructor arguments, and per-create target placement. It does not contact Daytona. A hosted sandbox acceptance test remains mandatory before activation.
+
+The trusted adapter now caps configured Daytona resources at 4 vCPU, 8 GiB memory, and 10 GiB disk, matching the currently documented organization-level maximums; account-specific lower limits can still reject a create request.
+
+Official reference: https://www.daytona.io/docs/en/python-sdk/

@@ -74,8 +74,12 @@ def build_worker_dependencies(
     elif config.test_execution_mode == "remote":
         if config.remote_tests_enabled is not True:
             raise EngineeringWorkerCompositionError("remote_test_execution_requires_explicit_opt_in")
-        if remote_test_provider is None or not callable(getattr(remote_test_provider, "run_tests", None)):
-            raise EngineeringWorkerCompositionError("trusted_remote_test_provider_required")
+        if (
+            remote_test_provider is None
+            or not callable(getattr(remote_test_provider, "run_tests", None))
+            or not callable(getattr(remote_test_provider, "apply_patch", None))
+        ):
+            raise EngineeringWorkerCompositionError("trusted_remote_workspace_provider_required")
 
     # Enforce scoped Council/Action Kernel authorization at the shared composition
     # boundary, not only in the gateway convenience wrapper. Otherwise a trusted
@@ -188,20 +192,25 @@ def build_gateway_worker_dependencies(
     if not callable(pipeline_authorize):
         raise EngineeringWorkerCompositionError("pipeline_authorizer_required")
     workspace_id = config.workspace_id
-    patch_runner = DockerWorkspaceRunner(
-        workspace_root=managed_workspace_root,
-        image=pinned_worker_image,
-        docker_binary=docker_binary,
-        timeout_seconds=min(300, test_timeout_seconds),
-        memory_limit=memory_limit,
-        cpu_limit=cpu_limit,
-        pids_limit=pids_limit,
-    )
+    patch_runner = None
+    if config.test_execution_mode == "docker":
+        patch_runner = DockerWorkspaceRunner(
+            workspace_root=managed_workspace_root,
+            image=pinned_worker_image,
+            docker_binary=docker_binary,
+            timeout_seconds=min(300, test_timeout_seconds),
+            memory_limit=memory_limit,
+            cpu_limit=cpu_limit,
+            pids_limit=pids_limit,
+        )
+        patch_applier = patch_runner.apply_patch
+    else:
+        patch_applier = remote_test_provider.apply_patch
     build_executor = make_gateway_build_executor(
         gateway=gateway,
         workspace_root=str(managed_workspace_root),
         authorize=pipeline_authorize,
-        patch_applier=patch_runner.apply_patch,
+        patch_applier=patch_applier,
     )
     registry_factory = make_gateway_quality_registry_factory(
         gateway=gateway, workspace_id=workspace_id,

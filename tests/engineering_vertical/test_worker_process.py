@@ -79,7 +79,7 @@ def test_docker_preflight_uses_allowlisted_runtime_environment():
     assert "DATABASE_URL" not in captured["env"]
 
 
-def test_remote_runtime_mode_skips_docker_preflight_only_with_explicit_opt_in(monkeypatch):
+def test_remote_runtime_mode_uses_daytona_for_patch_and_tests_without_docker_preflight(monkeypatch):
     import sys
     import types
     import services.kdo_engineering_worker_process as process
@@ -96,7 +96,10 @@ def test_remote_runtime_mode_skips_docker_preflight_only_with_explicit_opt_in(mo
         "KDO_ENGINEERING_REMOTE_TESTS_ENABLED": "true",
     }
     monkeypatch.setattr(process, "_load_factory", lambda spec: lambda **kwargs: {})
-    monkeypatch.setattr(process, "validate_docker_runtime", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Docker preflight must not run in explicitly selected remote mode")))
+    monkeypatch.setattr(
+        process, "validate_docker_runtime",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Docker must not be required in Daytona mode")),
+    )
     monkeypatch.setattr(process, "build_trusted_gateway_worker_host", lambda **kwargs: {
         "run": lambda **run_kwargs: {"status": "stopped"}
     })

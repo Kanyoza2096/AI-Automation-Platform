@@ -1,7 +1,9 @@
 """Honcho process entrypoint for the isolated KDO engineering worker.
 
 The web process never imports this module. The worker is inert by default.
-Enabling it requires a trusted host factory and a reachable Docker daemon.
+Enabling it requires a trusted host factory and the selected isolated execution
+runtime. Docker mode requires a reachable Docker daemon; Daytona mode handles both
+governed patch verification and allowlisted test execution.
 """
 from __future__ import annotations
 
@@ -75,11 +77,17 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     # factory paths fail deterministically without opening DB or Docker handles.
     host_factory = _load_factory(factory_spec)
 
-    # Verify the execution runtime before constructing DB clients or claiming jobs.
-    if config.test_execution_mode == "docker":
+    # Remote mode now routes BOTH patch application and allowlisted tests
+    # through the trusted Daytona workspace provider. KDO mirrors only the
+    # already-authorized, remotely verified diff into its managed Git worktree.
+    if config.test_execution_mode == "remote":
+        if config.remote_tests_enabled is not True:
+            raise RuntimeError("worker_test_execution_mode_not_authorized")
+        logger.info(
+            "Daytona remote workspace selected for governed patch verification and test execution."
+        )
+    elif config.test_execution_mode == "docker":
         validate_docker_runtime(env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"), environ=env)
-    elif config.test_execution_mode == "remote" and config.remote_tests_enabled is True:
-        logger.info("Remote test execution selected by explicit worker deployment configuration.")
     else:
         raise RuntimeError("worker_test_execution_mode_not_authorized")
 

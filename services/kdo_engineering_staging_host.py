@@ -50,7 +50,7 @@ def _build_daytona_remote_test_provider(
     config: ProductionWorkerConfig,
     environ: Mapping[str, str],
 ):
-    """Construct Daytona only for an explicitly selected remote-test deployment."""
+    """Construct Daytona only for an explicitly selected remote patch-and-test deployment."""
     if config.test_execution_mode != "remote":
         return None
     if config.remote_tests_enabled is not True:
@@ -69,14 +69,13 @@ def _build_daytona_remote_test_provider(
             ),
             memory_gib=_bounded_int_setting(
                 environ, "KDO_ENGINEERING_DAYTONA_MEMORY_GIB",
-                default=2, minimum=1, maximum=16,
+                default=2, minimum=1, maximum=8,
             ),
             disk_gib=_bounded_int_setting(
                 environ, "KDO_ENGINEERING_DAYTONA_DISK_GIB",
-                default=5, minimum=2, maximum=50,
+                default=5, minimum=2, maximum=10,
             ),
             target=environ.get("KDO_ENGINEERING_DAYTONA_TARGET"),
-            api_url=environ.get("KDO_ENGINEERING_DAYTONA_API_URL"),
         )
         provider.validate_runtime_dependency()
         return provider
@@ -84,7 +83,7 @@ def _build_daytona_remote_test_provider(
         raise
     except Exception as exc:
         raise StagingWorkerHostConfigurationError(
-            "daytona_remote_test_provider_configuration_invalid"
+            "daytona_remote_workspace_provider_configuration_invalid"
         ) from exc
 
 
@@ -303,7 +302,12 @@ def _build_host_arguments(
     if not source_path.is_dir():
         raise StagingWorkerHostConfigurationError("engineering_source_repository_path_missing")
     managed_root = Path(_required(env, "KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT")).resolve()
-    image = _required(env, "KDO_ENGINEERING_WORKER_IMAGE")
+    image_setting = (
+        "KDO_ENGINEERING_DAYTONA_WORKER_IMAGE"
+        if config.test_execution_mode == "remote"
+        else "KDO_ENGINEERING_WORKER_IMAGE"
+    )
+    image = _required(env, image_setting)
     if "@sha256:" not in image:
         raise StagingWorkerHostConfigurationError("digest_pinned_worker_image_required")
 
