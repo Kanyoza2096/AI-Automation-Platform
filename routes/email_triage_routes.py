@@ -17,6 +17,7 @@ from services.email_triage_engine import EmailTriageEngine, EmailTriageError, Em
 from services.gmail_client import GmailClient, GmailClientError
 
 router = APIRouter(prefix="/api/v1/email-triage", tags=["personal-email-triage"])
+logger = logging.getLogger(__name__)
 
 
 class _OAuthCallbackAccessLogRedaction(logging.Filter):
@@ -275,7 +276,7 @@ async def run_manual_triage(account_id: str, context: RequestContext = Depends(r
     try:
         engine = EmailTriageEngine()
     except (EmailTriageError, GmailClientError) as exc:
-        _access_logger.error(
+        logger.error(
             "personal_gmail_triage_engine_init_failed",
             extra={
                 "email_triage_run_id": run_id,
@@ -291,7 +292,7 @@ async def run_manual_triage(account_id: str, context: RequestContext = Depends(r
             workspace_id=str(identity.workspace_id),
             account_id=account_id,
         )
-        _access_logger.info(
+        logger.info(
             "personal_gmail_triage_completed",
             extra={
                 "email_triage_run_id": run_id,
@@ -305,7 +306,7 @@ async def run_manual_triage(account_id: str, context: RequestContext = Depends(r
             "stats": result, "diagnostic_id": run_id,
         }
     except EmailTriageError as exc:
-        _access_logger.warning(
+        logger.warning(
             "personal_gmail_triage_failed",
             extra={
                 "email_triage_run_id": run_id,
@@ -319,7 +320,7 @@ async def run_manual_triage(account_id: str, context: RequestContext = Depends(r
         } else 503
         raise HTTPException(status_code=status_code, detail=str(exc)) from None
     except GmailClientError as exc:
-        _access_logger.warning(
+        logger.warning(
             "personal_gmail_triage_failed",
             extra={
                 "email_triage_run_id": run_id,
@@ -330,7 +331,7 @@ async def run_manual_triage(account_id: str, context: RequestContext = Depends(r
         )
         raise HTTPException(status_code=503, detail="Gmail could not be read. No mailbox changes were made.") from None
     except Exception as exc:
-        _access_logger.error(
+        logger.error(
             "personal_gmail_triage_unexpected_failure",
             extra={
                 "email_triage_run_id": run_id,
