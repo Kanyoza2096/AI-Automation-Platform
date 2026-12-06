@@ -108,9 +108,11 @@ secret; never expose it to the browser or commit it to source control.
 
 Supported model IDs:
 
-- nvidia/nemotron-3-ultra-550b-a55b — default general reasoning model.
-- poolside/laguna-xs-2.1 — preferred for code_intelligence,
-  engineering_worker, and software_engineering callers.
+- poolside/laguna-xs-2.1 — preferred for routine classification,
+  email triage, structured responses, ordinary chat, and routine engineering.
+- nvidia/nemotron-3-ultra-550b-a55b — reserved for Director synthesis,
+  strategic analysis, complex reasoning, substantial generation, and complex
+  engineering tasks.
 
 The AI Brain chooses the model by workload rather than sending every call
 to the largest reasoning model:
