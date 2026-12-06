@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import html
+import logging
 import os
 import re
 from email.header import decode_header, make_header
@@ -14,6 +15,9 @@ from typing import Any, Mapping
 from urllib.parse import urlencode, urlparse
 
 import httpx
+
+
+logger = logging.getLogger(__name__)
 
 
 class GmailClientError(RuntimeError):
@@ -89,7 +93,7 @@ class GmailClient:
             "client_secret": self.client_secret,
             "redirect_uri": self.redirect_uri,
             "grant_type": "authorization_code",
-        })
+        }, operation="oauth_code_exchange")
 
     async def refresh_access_token(self, refresh_token: str) -> dict[str, Any]:
         if not refresh_token:
@@ -99,21 +103,42 @@ class GmailClient:
             "client_id": self.client_id,
             "client_secret": self.client_secret,
             "grant_type": "refresh_token",
-        })
+        }, operation="oauth_token_refresh")
 
-    async def _post_token(self, data: Mapping[str, str]) -> dict[str, Any]:
+    async def _post_token(
+        self, data: Mapping[str, str], *, operation: str = "oauth_token_exchange"
+    ) -> dict[str, Any]:
         try:
             response = await self._http.post(self.TOKEN_ENDPOINT, data=dict(data))
             response.raise_for_status()
             payload = response.json()
-        except (httpx.HTTPError, ValueError):
+        except httpx.HTTPStatusError as exc:
+            logger.error(
+                "personal_gmail_google_request_failed",
+                extra={
+                    "email_triage_operation": operation,
+                    "email_triage_error_type": type(exc).__name__,
+                    "email_triage_http_status": exc.response.status_code,
+                },
+            )
+            raise GmailClientError("google_token_exchange_failed") from None
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.error(
+                "personal_gmail_google_request_failed",
+                extra={
+                    "email_triage_operation": operation,
+                    "email_triage_error_type": type(exc).__name__,
+                },
+            )
             raise GmailClientError("google_token_exchange_failed") from None
         if not isinstance(payload, dict) or not payload.get("access_token"):
             raise GmailClientError("google_token_response_invalid")
         return payload
 
     async def user_info(self, access_token: str) -> dict[str, Any]:
-        payload = await self._get_json(self.USERINFO_ENDPOINT, access_token=access_token)
+        payload = await self._get_json(
+            self.USERINFO_ENDPOINT, access_token=access_token, operation="userinfo"
+        )
         if not payload.get("sub") or not payload.get("email") or payload.get("email_verified") is not True:
             raise GmailClientError("google_account_identity_unverified")
         return payload
@@ -124,6 +149,7 @@ class GmailClient:
             f"{self.GMAIL_API}/users/me/messages",
             access_token=access_token,
             params={"q": "is:unread in:inbox", "maxResults": limit},
+            operation="list_unread",
         )
         messages = payload.get("messages") or []
         return [item for item in messages if isinstance(item, dict) and item.get("id")][:limit]
@@ -142,6 +168,7 @@ class GmailClient:
             f"{self.GMAIL_API}/users/me/messages",
             access_token=access_token,
             params=params,
+            operation="list_cleanup_candidates",
         )
         messages = payload.get("messages") or []
         return {
@@ -175,6 +202,7 @@ class GmailClient:
             f"{self.GMAIL_API}/users/me/messages/{message_id}",
             access_token=access_token,
             params={"format": "full"},
+            operation="get_message",
         )
 
     async def _get_json(
@@ -183,6 +211,7 @@ class GmailClient:
         *,
         access_token: str,
         params: Mapping[str, Any] | None = None,
+        operation: str = "google_api",
     ) -> dict[str, Any]:
         if not access_token:
             raise GmailClientError("google_access_token_missing")
@@ -194,7 +223,24 @@ class GmailClient:
             )
             response.raise_for_status()
             payload = response.json()
-        except (httpx.HTTPError, ValueError):
+        except httpx.HTTPStatusError as exc:
+            logger.error(
+                "personal_gmail_google_request_failed",
+                extra={
+                    "email_triage_operation": operation,
+                    "email_triage_error_type": type(exc).__name__,
+                    "email_triage_http_status": exc.response.status_code,
+                },
+            )
+            raise GmailClientError("google_api_request_failed") from None
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.error(
+                "personal_gmail_google_request_failed",
+                extra={
+                    "email_triage_operation": operation,
+                    "email_triage_error_type": type(exc).__name__,
+                },
+            )
             raise GmailClientError("google_api_request_failed") from None
         if not isinstance(payload, dict):
             raise GmailClientError("google_api_response_invalid")

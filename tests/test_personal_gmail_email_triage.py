@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
+
+import httpx
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
@@ -11,7 +14,7 @@ from fastapi import HTTPException
 from core.request_context import RequestContext
 from routes.email_triage_routes import _OAuthCallbackAccessLogRedaction, _owner_identity
 from services.email_triage_engine import parse_classification, state_digest
-from services.gmail_client import GmailClient
+from services.gmail_client import GmailClient, GmailClientError
 
 
 def _gmail():
@@ -135,3 +138,36 @@ def test_oauth_callback_access_log_redacts_code_and_state():
     assert "secret-code" not in rendered_args
     assert "secret-state" not in rendered_args
     assert "[REDACTED]" in rendered_args
+
+
+
+def test_gmail_api_failure_logs_operation_and_status_without_secrets(caplog):
+    class ForbiddenHTTPClient:
+        async def get(self, url, *, params=None, headers=None):
+            request = httpx.Request("GET", url)
+            return httpx.Response(
+                403,
+                request=request,
+                json={"error": "private-google-response-detail"},
+            )
+
+    client = GmailClient(
+        client_id="client-id",
+        client_secret="client-secret",
+        redirect_uri="https://kdo.example/api/v1/email-triage/oauth/callback",
+        http_client=ForbiddenHTTPClient(),
+    )
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(GmailClientError, match="google_api_request_failed"):
+            asyncio.run(client.list_unread("access-token-must-not-be-logged"))
+
+    failure = next(
+        record for record in caplog.records
+        if record.getMessage() == "personal_gmail_google_request_failed"
+    )
+    assert failure.email_triage_operation == "list_unread"
+    assert failure.email_triage_http_status == 403
+    assert failure.email_triage_error_type == "HTTPStatusError"
+    assert "access-token-must-not-be-logged" not in caplog.text
+    assert "private-google-response-detail" not in caplog.text
