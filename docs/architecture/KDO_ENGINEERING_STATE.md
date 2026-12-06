@@ -443,7 +443,9 @@ The active work register is authoritative for ownership. If no owner is recorded
 - `KDO-P1-003` does not change mission admission, approval, verification or execution authority. Replay returns a result that already exists; it never authorizes new work.
 
 
-## 18. Roadmap automation — Phase 1 task-verification truthfulness (2026-12-05)
+## 18. Roadmap automation — Phase 1 task-verification truthfulness (historical 2026-12-05; superseded by §19 for current deployment status)
+
+> This section records the pre-merge/pre-deployment checkpoint. Its statements that PR #554 was not merged/deployed and that PostgreSQL runtime evidence was outstanding are historical; §19 records the current verified status.
 
 **Task:** KDO-P1-VERIFY-001 — one bounded Phase 1 increment.
 **Gate basis:** Phase 0 remains an owner attestation; Phase 1 remains the active gate. This run did not query live KDO, Render, or any provider.
