@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Request, HTTPException
+from core.security.deps import require_human_workspace_admin
 from typing import Optional
 from api.dependencies import *
 from api.v1_models import *
@@ -329,7 +330,7 @@ async def reset_persona(_auth: bool = Depends(require_workspace_operator)):
     "/ai/provider-verification/run",
     dependencies=[create_rate_limit_dependency("ai-provider-verification", max_per_minute=2)],
 )
-async def run_ai_provider_verification(ctx=Depends(require_workspace_operator)):
+async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin)):
     """Exercise adaptive model selection with synthetic, non-executing prompts.
 
     This diagnostic is restricted to workspace operators, rate-limited, and
