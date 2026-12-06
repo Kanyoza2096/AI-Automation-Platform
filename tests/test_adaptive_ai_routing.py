@@ -130,3 +130,45 @@ def test_gateway_applies_email_triage_caller_route(monkeypatch):
     assert result.ok is True
     assert result.model == "poolside/laguna-xs-2.1"
     assert selected == [("poolside/laguna-xs-2.1", True)]
+
+def test_gateway_preserves_explicit_strategic_analysis_capability(monkeypatch):
+    from types import SimpleNamespace
+    from ai.gateway import LLMGateway
+
+    selected = []
+
+    class FakeAdapter:
+        def analyze(self, **kwargs):
+            selected.append(kwargs["model"])
+            return SimpleNamespace(
+                status="succeeded",
+                provider="nvidia_nim",
+                model=kwargs["model"],
+                raw_output="Evidence synthesized.",
+                structured_output=None,
+                usage=None,
+                correlation_id=kwargs["correlation_id"],
+                request_fingerprint="adaptive-strategic-analysis",
+                finish_reason="stop",
+                error=None,
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nvapi-test")
+    monkeypatch.setattr(
+        "services.connectors.ai_registry.create_ai_provider_adapter",
+        lambda provider, **kwargs: FakeAdapter(),
+    )
+
+    result = LLMGateway().complete(
+        "Synthesize the evidence and explain the strategic trade-offs.",
+        caller="ai_chat",
+        capability="strategic_analysis",
+        max_tokens=512,
+    )
+
+    assert result.ok is True
+    assert result.model == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert selected == ["nvidia/nemotron-3-ultra-550b-a55b"]
