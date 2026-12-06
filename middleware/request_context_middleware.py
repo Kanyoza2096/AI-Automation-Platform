@@ -53,6 +53,11 @@ SERVICE_AUTH_ONLY_EXACT: Set[str] = {
 
 
 PUBLIC_EXACT: Set[str] = {
+    # Google redirects here without the KDO bearer token. The callback
+    # validates its single-use, short-lived OAuth state and restores the
+    # owner/workspace recorded by the authenticated /oauth/start request.
+    # Keep this exact path public; all account and mutation routes stay gated.
+    "/api/v1/email-triage/oauth/callback",
     "/",
     "/api/v1/architecture/laws",
     "/api/v1/architecture/health-model",
