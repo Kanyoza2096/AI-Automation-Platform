@@ -70,11 +70,11 @@ def test_provider_registry_is_explicit():
     assert isinstance(gemini, GeminiAIAdapter)
 
 
-def test_policy_selects_nvidia_primary_with_cloudflare_fallback():
+def test_policy_selects_laguna_for_routine_work_with_cloudflare_fallback():
     for workload in ("classification", "summarization", "interpretation", "content_generation", "structured_json", "chat"):
         routes = select_ai_route(workload)
         assert routes[0].provider == "nvidia_nim"
-        assert routes[0].model == "nvidia/nemotron-3-ultra-550b-a55b"
+        assert routes[0].model == "poolside/laguna-xs-2.1"
         assert routes[1].provider == "cloudflare_ai"
 
     assert select_ai_route("classification")[1].model == "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
@@ -311,10 +311,10 @@ def test_llm_gateway_rejects_structured_output_truncated_at_token_limit(monkeypa
     assert result.finish_reason == "length"
 
 
-def test_structured_json_prefers_nemotron_then_cloudflare():
+def test_structured_json_prefers_laguna_then_cloudflare():
     routes = select_ai_route("structured_json")
     assert [(route.provider, route.model) for route in routes] == [
-        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
         ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
     ]
 
