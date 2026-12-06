@@ -156,25 +156,22 @@ layers. They must not be conflated:
    the exact job/plan/lease into the Council/Action Kernel authorizer. The
    heartbeat supervisor fences finalization and marks uncertain work for
    reconciliation; it does not safely kill arbitrary Python threads.
-2. **Build/patch generation remains the governed host-side operation.**
+2. **Build/patch generation remains governed by KDO.**
    `KDOPhase162Workflow.execute_approved_build` creates the task worktree and
    invokes the configured build executor with
    `(workspace_path, task_contract, approved_steps, cancellation_event=...)`.
-   The existing gateway build executor proposes a unified diff and applies it
-   through the checked repository patch primitive after Action Kernel
-   authorization. A remote test provider must not replace this executor.
-3. **The isolated test runner is the viable provider seam.** The dynamic quality
-   pipeline accepts a host-created `test_runner_factory` that returns a
-   `DockerWorkspaceRunner`. The digest-pinned Docker runner is used for both
-   initial builder diffs and later QA repair diffs, as well as allowlisted test
-   execution. Patch input is mounted read-only; the task worktree is the only
-   writable mount; network is disabled; the root filesystem is read-only;
-   capabilities are dropped; and CPU/memory/PID/time limits are bounded.
-   Container removal is checked against the Docker daemon. A timeout or
-   cancellation after patch execution starts is `outcome_unknown` and is not
-   automatically retried. A future remote test provider may replace only the
-   test runner, not the governed build executor, queue, workflow, patch applier,
-   Action Kernel callbacks, admission receipt verifier or lease supervisor.
+   The gateway proposes a unified diff; Action Kernel authorization is checked
+   before any patch operation. KDO still owns the task worktree, workflow, queue,
+   lease fencing and final acceptance.
+3. **Daytona isolates both patch verification and test execution in remote mode.**
+   The trusted Daytona provider receives a bounded, secret-conscious workspace
+   archive and the already-authorized diff. It applies the diff in a private,
+   network-blocked, digest-pinned sandbox and verifies cleanup. Only after that
+   succeeds does KDO mirror the same diff into its managed Git worktree using a
+   non-shell Git operation that executes no repository code. The dynamic QA
+   repair path uses the same provider. Allowlisted tests run in a separate
+   disposable Daytona sandbox from the updated worktree. Unknown outcomes or
+   unconfirmed cleanup block the pipeline; no automatic retry is inferred.
 
 ### Remote test contract added
 
@@ -194,24 +191,21 @@ independent lifecycle verification before production integration.
 
 ### Remaining host-level integration blocker
 
-The worker process now supports an explicit host runtime mode. Docker remains
-the default and retains its CLI/daemon preflight. A remote-test deployment may
-skip only that Docker preflight when both trusted configuration gates are set:
-`KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` and
-`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true`. The trusted worker composition must
-also inject a provider implementing `run_tests(request)`; otherwise composition
-fails closed. This is a generic provider seam, not a verified Daytona runtime.
-Do not set these flags on the live worker until a concrete provider has passed
-the lifecycle and isolation gates below.
+The worker process supports an explicit host runtime mode. Docker remains
+the default and retains its CLI/daemon preflight. In Daytona mode, both patch
+verification and allowlisted tests are delegated to the trusted remote provider;
+the worker therefore does not require a local Docker daemon. Both trusted gates
+must be set: `KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` and
+`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true`. Composition fails closed unless
+the provider implements both `apply_patch(workspace_path, patch_text)` and
+`run_tests(request)`.
 
-The provider-neutral remote test contract is wired into
-`make_containerized_dynamic_quality_executor`, worker composition and the
-trusted worker host through an injected provider. The new
-`DaytonaRemoteTestProvider` implements that seam for the isolated test runner.
-The staging composition constructs it only when both
-`KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` and
-`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true` are explicitly configured and all
-host-only Daytona settings are supplied. Docker remains the default.
+The Daytona provider implements both operations. Patch application is verified
+inside a disposable remote sandbox; after independent sandbox deletion
+confirmation, KDO mirrors the same authorized diff into the local task Git
+worktree. Test runs use a separate disposable sandbox built from that updated
+worktree. The provider is injected into the dynamic quality pipeline and the
+initial gateway builder. Docker remains the default.
 
 No live Daytona API key has been used and no sandbox has been created. The
 provider has not yet been exercised against the current hosted service, so its
@@ -246,15 +240,19 @@ worker cancellation event, then independently checks the archive manifest and
 file paths in the sandbox before writing files into a fresh task directory.
 Credential paths, traversal paths, links and special files are rejected.
 
-The provider runs only one of the host-selected commands: `pytest`,
-`unittest`, or `compileall`. It does not accept arbitrary shell commands,
-model-selected runtimes or provider-side secrets. Build/patch generation stays
-in KDO. Results remain advisory. A nonzero test exit is a failed test result;
-a missing exit code, ambiguous provider response, failed stop, or unconfirmed
-cleanup produces `unknown`. On cancellation or timeout it requests
-`Sandbox.stop(..., force=True)`, waits for a stopped/destroyed state, deletes
-the sandbox and performs a separate lookup to verify absence. Failure at any
-stage prevents the provider result from being treated as a pass.
+The provider supports two bounded operations: (1) applying an
+Action-Kernel-authorized unified diff inside a private Daytona sandbox, and
+(2) running only one of the host-selected test profiles: `pytest`,
+`unittest`, or `compileall`. It does not accept arbitrary model-selected
+commands, runtimes or provider-side secrets. After remote patch verification,
+the provider independently confirms sandbox deletion before mirroring the same
+diff into KDO's task Git worktree; this mirror is a non-shell Git operation and
+does not execute repository code. Test results remain advisory. A nonzero test
+exit is a failed test result; a missing exit code, ambiguous provider response,
+failed stop, or unconfirmed cleanup produces `unknown`. On cancellation or
+timeout it requests `Sandbox.stop(..., force=True)`, waits for a stopped or
+destroyed state, deletes the sandbox and performs a separate lookup to verify
+absence. Failure at any stage prevents a pass from being recorded.
 
 ### Host-only settings
 
@@ -275,14 +273,13 @@ remote test mode is explicitly selected:
   `KDO_ENGINEERING_DAYTONA_TARGET` (passed per v0 sandbox-create request).
 
 No defaults turn remote mode on. Docker remains the default unless a trusted
-deployment explicitly sets both remote execution gates and supplies a provider.
+deployment explicitly sets both remote execution gates and supplies a provider
+that implements both patch and test execution.
 The host factory constructs the Daytona adapter lazily, then preflights the
 installed SDK version and required imports before worker polling; this does not
-create a client session or sandbox. The Daytona SDK has not yet been added to
-the backend's base dependency set because the currently supported hosted SDK
-version still needs vendor confirmation. Remote-mode composition therefore
-fails closed until an operator packages a supported SDK version and pins the
-matching environment value. The digest-pinned sandbox image must also contain
+create a client session or sandbox. The backend now declares the Daytona SDK v2 v0 compatibility extra. Trusted
+host composition still checks the exact installed SDK version and required
+imports before worker polling. The digest-pinned sandbox image must also contain
 the Python runtime and any test-profile dependencies in advance; the runtime
 sandbox has no outbound network for downloading packages.
 
