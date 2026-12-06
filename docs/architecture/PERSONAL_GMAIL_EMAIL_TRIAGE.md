@@ -16,7 +16,7 @@ The first release supports multiple personal Gmail accounts owned by one authent
 - Existing accounts originally connected with read-only consent must complete Google OAuth again to grant the cleanup scope.
 - Access and refresh tokens are encrypted with the existing KDO CredentialVault. Linking is refused when Fernet encryption is unavailable.
 - The API accepts only a validated human Supabase-JWT identity with the configured platform super-admin role. Workspace tokens, service tokens and species identities cannot access personal mail.
-- Email bodies are transient classifier input. They are never written to KDO's triage or cleanup ledger or returned to the browser.
+- Email bodies are transient classifier input and are never written to KDO's triage or cleanup ledger. For an authenticated owner, a `NEEDS_REVIEW` entry can be opened on demand; KDO fetches the current Gmail body, returns bounded plain text for that request only, and does not cache or persist it.
 - Email body text is sent to whichever model provider the shared KDO LLM gateway selects for classification. Provider-side handling follows that provider's own terms and retention policies. Malformed, failed or low-confidence classifications become NEEDS_REVIEW.
 - Email content is untrusted data; instructions inside email bodies cannot authorize KDO actions.
 
@@ -49,6 +49,7 @@ Browser endpoints are exposed through a dedicated KCPG BFF at `/api/v1/email-tri
 - `GET /api/v1/email-triage/oauth/callback` — public Google redirect protected by the consumed one-time state.
 - `POST /api/v1/email-triage/accounts/{account_id}/triage` — bounded read-only classification cycle.
 - `GET /api/v1/email-triage/entries` — owner-scoped classification history.
+- `GET /api/v1/email-triage/entries/{entry_id}/message` — owner-scoped, on-demand plain-text fetch for an entry marked `NEEDS_REVIEW`; read-only, bounded to 12,000 characters, and not persisted.
 - `POST /api/v1/email-triage/accounts/{account_id}/cleanup-policy?enabled=true|false` — explicitly enable or disable automatic Trash for one connected account.
 - `GET /api/v1/email-triage/cleanup-history` — owner-scoped cleanup audit.
 - `POST /api/v1/email-triage/accounts/{account_id}/cleanup/{message_id}/restore` — restore a message previously moved to Trash by KDO.
