@@ -53,21 +53,25 @@ def make_containerized_dynamic_quality_executor(
     # patch-application isolation requirement.
     if not isinstance(pinned_worker_image, str) or "@sha256:" not in pinned_worker_image:
         raise EngineeringPipelineCompositionError("digest_pinned_patch_image_required")
-    patch_runner = DockerWorkspaceRunner(
-        workspace_root=workspace_root,
-        image=pinned_worker_image,
-        docker_binary=docker_binary,
-        timeout_seconds=min(300, test_timeout_seconds),
-        memory_limit=memory_limit,
-        cpu_limit=cpu_limit,
-        pids_limit=pids_limit,
-    )
+    patch_runner = None
+    remote_runner_factory = None
     if test_execution_mode == "docker":
-        runner = patch_runner
+        patch_runner = DockerWorkspaceRunner(
+            workspace_root=workspace_root,
+            image=pinned_worker_image,
+            docker_binary=docker_binary,
+            timeout_seconds=min(300, test_timeout_seconds),
+            memory_limit=memory_limit,
+            cpu_limit=cpu_limit,
+            pids_limit=pids_limit,
+        )
     else:
-        if remote_test_provider is None or not callable(getattr(remote_test_provider, "run_tests", None)):
-            raise EngineeringPipelineCompositionError("trusted_remote_test_provider_required")
-        runner = None
+        if (
+            remote_test_provider is None
+            or not callable(getattr(remote_test_provider, "run_tests", None))
+            or not callable(getattr(remote_test_provider, "apply_patch", None))
+        ):
+            raise EngineeringPipelineCompositionError("trusted_remote_workspace_provider_required")
         remote_runner_factory = make_remote_test_runner_factory(
             provider=remote_test_provider, workspace_root=workspace_root,
             test_profile=test_profile, timeout_seconds=test_timeout_seconds,
@@ -85,7 +89,7 @@ def make_containerized_dynamic_quality_executor(
             raise EngineeringPipelineCompositionError("task_scoped_workspace_required")
         if test_execution_mode == "remote":
             return remote_runner_factory(str(workspace), task_contract, steps, cancellation_event=cancellation_event)
-        return make_docker_workspace_test_runner(runner, str(workspace), test_profile=test_profile, cancellation_event=cancellation_event)
+        return make_docker_workspace_test_runner(patch_runner, str(workspace), test_profile=test_profile, cancellation_event=cancellation_event)
 
     def sandboxed_patch_applier_factory(
         workspace_path: str,
@@ -103,10 +107,12 @@ def make_containerized_dynamic_quality_executor(
             raise EngineeringPipelineCompositionError("task_scoped_workspace_required")
 
         def apply(patch_text: str):
+            if test_execution_mode == "remote":
+                return remote_test_provider.apply_patch(
+                    str(workspace), patch_text, cancellation_event=cancellation_event,
+                )
             return patch_runner.apply_patch(
-                str(workspace),
-                patch_text,
-                cancellation_event=cancellation_event,
+                str(workspace), patch_text, cancellation_event=cancellation_event,
             )
         return apply
 
