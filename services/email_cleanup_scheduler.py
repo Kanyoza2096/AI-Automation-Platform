@@ -52,14 +52,14 @@ def _interval_seconds() -> int:
 
 async def run_email_cleanup_once() -> dict[str, int]:
     """Run a bounded cleanup cycle only for accounts with owner-enabled policy."""
-    from services.email_triage_engine import EmailTriageEngine, EmailTriageError, EmailTriageStore
-    from services.gmail_client import GmailClient, GmailClientError
+    from services.email_triage_engine import EmailTriageEngine, EmailTriageStore
+    from services.gmail_client import GmailClient
 
     store = EmailTriageStore()
     gmail = GmailClient.from_env()
     engine = EmailTriageEngine(store=store, gmail=gmail)
-    totals = {"accounts_seen": 0, "accounts_claimed": 0, "messages_scanned": 0,
-              "messages_trashed": 0, "llm_calls": 0}
+    totals = {"accounts_seen": 0, "accounts_claimed": 0,
+              "messages_processed": 0, "messages_trashed": 0, "llm_calls": 0}
     try:
         accounts = store.list_auto_cleanup_accounts(limit=MAX_ACCOUNTS_PER_CYCLE)
         totals["accounts_seen"] = len(accounts)
@@ -75,9 +75,11 @@ async def run_email_cleanup_once() -> dict[str, int]:
             ):
                 continue
             totals["accounts_claimed"] += 1
+            account_totals = {"messages_processed": 0, "messages_trashed": 0, "llm_calls": 0}
             try:
-                # The engine currently enforces a 20-message maximum per call.
-                # Five bounded batches provide a strict 100-message account cap.
+                # Each engine call evaluates at most 20 new message records.
+                # Five sequential batches therefore cap this account at 100
+                # newly processed messages per scheduler cycle.
                 for _ in range(CLEANUP_BATCHES_PER_CYCLE):
                     result = await asyncio.wait_for(
                         engine.cleanup_account(
@@ -89,18 +91,20 @@ async def run_email_cleanup_once() -> dict[str, int]:
                         timeout=ACCOUNT_TIMEOUT_SECONDS,
                     )
                     scanned = int(result.get("scanned") or 0)
-                    totals["messages_scanned"] += scanned
-                    totals["messages_trashed"] += int(result.get("trashed") or 0)
-                    totals["llm_calls"] += int(result.get("llm_calls") or 0)
-                    if not result.get("enabled") or scanned < CLEANUP_BATCH_SIZE:
+                    already_processed = int(result.get("already_processed") or 0)
+                    newly_processed = max(0, scanned - already_processed)
+                    account_totals["messages_processed"] += newly_processed
+                    account_totals["messages_trashed"] += int(result.get("trashed") or 0)
+                    account_totals["llm_calls"] += int(result.get("llm_calls") or 0)
+                    if not result.get("enabled") or newly_processed < CLEANUP_BATCH_SIZE:
                         break
+                for key, value in account_totals.items():
+                    totals[key] += value
                 logger.info(
                     "personal_gmail_cleanup_account_completed",
                     extra={
                         "event": "personal_gmail_cleanup_account_completed",
-                        "messages_scanned": totals["messages_scanned"],
-                        "messages_trashed": totals["messages_trashed"],
-                        "llm_calls": totals["llm_calls"],
+                        **account_totals,
                         "account_cycle_limit": MAX_MESSAGES_PER_ACCOUNT_CYCLE,
                     },
                 )
