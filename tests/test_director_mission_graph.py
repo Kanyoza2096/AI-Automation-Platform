@@ -891,6 +891,74 @@ async def test_canonical_mission_graph_is_scoped_to_workspace_and_mission():
 
 
 @pytest.mark.asyncio
+async def test_canonical_mission_graph_uses_row_ownership_when_payload_predates_scope_fields():
+    class RowScopedStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            assert workspace_id == "ws-a"
+            return [
+                {
+                    "id": "legacy-task",
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
+                    "status": Status.COMPLETED.value,
+                    # Legacy payload: no scope_type/workspace_id in the JSON body.
+                    "payload": {
+                        "id": "legacy-task",
+                        "capability": "self_diagnostic",
+                        "status": Status.COMPLETED.value,
+                        "mission_id": "mission-a",
+                    },
+                }
+            ]
+
+    director = Director(supabase_client=None)
+    director.store = RowScopedStore()
+
+    graph = await director.canonical_mission_graph(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+
+    assert graph["task_count"] == 1
+    assert [node["task_id"] for node in graph["nodes"]] == ["legacy-task"]
+
+
+@pytest.mark.asyncio
+
+
+@pytest.mark.asyncio
+async def test_canonical_mission_graph_rejects_payload_that_contradicts_row_ownership():
+    class ContradictoryStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            assert workspace_id == "ws-a"
+            return [
+                {
+                    "id": "foreign-task",
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
+                    "status": Status.COMPLETED.value,
+                    "payload": {
+                        "id": "foreign-task",
+                        "scope_type": "workspace",
+                        "workspace_id": "ws-b",
+                        "capability": "self_diagnostic",
+                        "status": Status.COMPLETED.value,
+                        "mission_id": "mission-a",
+                    },
+                }
+            ]
+
+    director = Director(supabase_client=None)
+    director.store = ContradictoryStore()
+
+    graph = await director.canonical_mission_graph(
+        workspace_id="ws-a", mission_id="mission-a"
+    )
+
+    assert graph["task_count"] == 0
+    assert graph["nodes"] == []
+
+
+@pytest.mark.asyncio
 async def test_canonical_mission_graph_fails_closed_when_store_is_unavailable():
     class UnavailableStore:
         async def list_workspace_tasks(self, *, workspace_id, limit=2000):
