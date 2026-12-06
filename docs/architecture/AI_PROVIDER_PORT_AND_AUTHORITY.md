@@ -11,7 +11,7 @@ OBSERVE
   ↓
 AI Provider Port
   ↓
-Cloudflare / Gemini / OpenAI / other adapters
+NVIDIA NIM / Cloudflare Workers AI / legacy adapters
   ↓
 AIReceipt
   ↓
@@ -42,7 +42,7 @@ A successful `AIReceipt` must contain non-empty `raw_output`, provider/model pro
 
 NVIDIA NIM is the primary provider behind the AI Provider Port. Nemotron 3 Ultra is the default model for general reasoning and interpretation; Poolside Laguna XS 2.1 is preferred for software-engineering callers. Both use the NVIDIA hosted OpenAI-compatible endpoint and the same server-side credential. Cloudflare Workers AI is the configured fallback. The default policy does not route these workloads through OpenRouter or Gemini. KDO policy selects an ordered provider/model chain for each task; application code does not depend on a vendor-specific model API.
 
-The first implementation uses the Cloudflare OpenAI-compatible Workers AI endpoint. Cloudflare documents this endpoint at `/accounts/{account_id}/ai/v1/chat/completions`; API-token authentication is used. The model is supplied by policy and can be changed without changing the KDO core.
+The Cloudflare fallback adapter uses the OpenAI-compatible Workers AI endpoint at `/accounts/{account_id}/ai/v1/chat/completions` with API-token authentication. NVIDIA NIM uses the hosted endpoint configured by NVIDIA_NIM_BASE_URL. Both adapters are selected through KDO policy and can be changed without changing the KDO core.
 
 ## Authority rule
 
@@ -65,7 +65,7 @@ An AI recommendation that is not in the KDO-permitted action set is rejected. Th
 The live AI certification requires:
 
 1. a real Render base URL and bearer token;
-2. Cloudflare account ID and Workers AI API token configured on the Render service;
+2. the configured provider credentials (the current certification script exercises the Cloudflare path; NVIDIA NIM requires its own live smoke test);
 3. a successful `AIReceipt` with non-empty output;
 4. explicit proof that `action_intent_created` is false at the provider boundary.
 
@@ -73,9 +73,9 @@ This proves provider invocation and authority separation. It does not, by itself
 
 ## Runtime consumer integration
 
-The AI Provider Fabric is now the preferred inference path for the existing LLM Gateway when Cloudflare Workers AI credentials are configured.
+The AI Provider Fabric is the preferred inference path for the existing LLM Gateway when NVIDIA NIM or Cloudflare credentials are configured.
 
-Consumer services do not call Cloudflare directly:
+Consumer services do not call NVIDIA or Cloudflare directly:
 
 ```text
 Content Engine / Content Intelligence / AI Chat
@@ -86,7 +86,9 @@ Content Engine / Content Intelligence / AI Chat
                     ↓
             AI Provider Port
                     ↓
-        Cloudflare Workers AI
+        NVIDIA NIM (primary)
+                    ↓ on failure
+        Cloudflare Workers AI (fallback)
                     ↓
                 AIReceipt
                     ↓
@@ -95,7 +97,7 @@ Content Engine / Content Intelligence / AI Chat
 
 The gateway preserves the authoritative `AIReceipt` on the runtime intelligence result. Structured generation additionally parses and validates the provider output before application use.
 
-Cloudflare is the primary policy route, not a Core dependency. If Cloudflare credentials are missing or its call fails, the gateway attempts OpenRouter and then Gemini when those providers are configured. Removing or changing Cloudflare credentials changes provider availability/routing; it does not change Content Engine, AI Chat, Content Intelligence, Governance, or the Action Kernel contracts.
+NVIDIA NIM is the primary policy route, with Cloudflare Workers AI as the configured fallback. The default workload policy no longer selects OpenRouter or Gemini. Legacy adapters remain registered for explicit legacy callers, but are not part of the default route. Removing or changing provider credentials changes availability/routing; it does not change Content Engine, AI Chat, Content Intelligence, Governance, or the Action Kernel contracts.
 
 
 ## NVIDIA NIM provider
