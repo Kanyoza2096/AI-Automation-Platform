@@ -340,7 +340,7 @@ The adapter now follows the current official SDK 2.x v0 reference more strictly:
 - `DaytonaConfig` receives only the API key. SDK 2.x rejects the legacy `api_url` constructor option; `KDO_ENGINEERING_DAYTONA_API_URL` is not a supported setting for this v0 integration and must not be configured.
 - v0 types, including `CreateSandboxFromImageParams` and `Resources`, are imported from `daytona.v0`, not the root `daytona` package.
 - An optional region `target` is attached to the v0 create parameters rather than the shared `DaytonaConfig`; the deprecated config-level target is not used.
-- The current Python SDK reference documents WebSocket state updates for the v0 namespace with polling fallback. This is an SDK lifecycle transport detail, not KDO's durable job state or restart-reconciliation mechanism.
+- The SDK 2.x sandbox-state events hub belongs to the v2 namespace; this adapter deliberately uses the v0 namespace and must not assume that v2 WebSocket events are available. KDO continues to rely on its own durable job state, bounded lifecycle calls, and restart reconciliation.
 
 The regression test uses a synthetic SDK module to verify the import namespace, constructor arguments, and per-create target placement. It does not contact Daytona. A hosted sandbox acceptance test remains mandatory before activation.
 
