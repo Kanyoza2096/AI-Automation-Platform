@@ -255,3 +255,19 @@ The 2026-12-04 audit is retained as a historical snapshot. The following updates
 - No authorised staging mission was created or executed in this evidence refresh. Mission timeline, event provenance, live health classification, restart hydration and expired-wave reconciliation remain unproven. No external action or provider replay was performed.
 
 **Updated gate recommendation: Phase 1 remains NOT PASSED.** The roadmap records Phase 0 as owner-declared passed on 2026-12-03; that owner attestation is distinct from independent P0 live verification. Phase 1 now has stronger merged-source, CI, migration and deployment evidence, but still needs effective flag values, one authorised bounded read-only mission, live timeline/health evidence, restart graph/task hydration, safe expired-wave reconciliation, rollback review and owner sign-off. The reported 989 passed / 19 skipped full-suite count was not independently reproduced against the current staging SHA.
+
+
+## 10. Owner-supplied runtime flag values — 2026-12-06
+
+
+### Owner-supplied runtime flag values — 2026-12-06
+
+The project owner supplied these Render values for the backend service:
+- `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED=true`
+- `KDO_DIRECTOR_MISSION_RUNTIME_V2=true`
+- `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED=true`
+- `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED=false`
+
+These values are owner-reported; they were not independently read from Render by this evidence run. The first three satisfy the requested mission-runtime and observability flag checks as owner attestation. Persistent supervision is a separate opt-in, platform-scoped read-only loop hook in `Director._main_loop`; with this value false, that hook is disabled. It does not by itself establish that the mission runtime API is disabled.
+
+**Still unknown:** `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. Source treats this as a separate flag, default-off, independent of worker-wave observability. The owner has not supplied its value. Therefore the bounded reconciliation acceptance test must remain blocked until its effective value is established. No flags were changed.
