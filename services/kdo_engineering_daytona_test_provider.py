@@ -737,7 +737,7 @@ class DaytonaRemoteTestProvider:
         if not cleanup_confirmed:
             return {
                 "status": "outcome_unknown", "exit_code": None,
-                "execution_id": execution_id, "container_cleanup": "unconfirmed",
+                "execution_id": execution_id, "container_cleanup": "unconfirmed", "sandbox_cleanup": "unconfirmed",
                 "remote_status": remote_status, "stdout": remote_stdout[-self._output_limit:],
                 "stderr": remote_stderr[-self._output_limit:], "authoritative": False,
             }
@@ -745,25 +745,46 @@ class DaytonaRemoteTestProvider:
             return {
                 "status": "cancelled" if event.is_set() else remote_status,
                 "exit_code": None if event.is_set() else remote_exit_code,
-                "execution_id": execution_id, "container_cleanup": "confirmed",
+                "execution_id": execution_id, "container_cleanup": "confirmed", "sandbox_cleanup": "confirmed",
                 "remote_status": remote_status, "stdout": remote_stdout[-self._output_limit:],
                 "stderr": remote_stderr[-self._output_limit:], "authoritative": True,
             }
 
         # The remote apply has succeeded and its sandbox is gone. Mirror only
         # the same already-authorized diff into KDO's managed Git worktree.
+        if event.is_set():
+            return {
+                "status": "cancelled", "exit_code": None,
+                "execution_id": execution_id, "container_cleanup": "confirmed",
+                "sandbox_cleanup": "confirmed", "workspace_mutation": "not_started",
+                "authoritative": True,
+            }
         mirrored = apply_repository_patch(workspace, patch_text)
+        if mirrored.status == "timed_out":
+            return {
+                "status": "outcome_unknown", "exit_code": None,
+                "execution_id": execution_id, "container_cleanup": "confirmed",
+                "sandbox_cleanup": "confirmed", "workspace_mirror": "outcome_unknown",
+                "authoritative": False,
+            }
         if mirrored.status != "passed" or mirrored.exit_code != 0:
             return {
                 "status": "failed", "exit_code": mirrored.exit_code,
                 "execution_id": execution_id, "container_cleanup": "confirmed",
-                "remote_status": "passed", "stdout": str(mirrored.stdout)[-self._output_limit:],
+                "remote_status": "passed", "sandbox_cleanup": "confirmed", "stdout": str(mirrored.stdout)[-self._output_limit:],
                 "stderr": str(mirrored.stderr)[-self._output_limit:],
                 "authoritative": True, "workspace_mirror": "failed",
             }
+        if event.is_set():
+            return {
+                "status": "outcome_unknown", "exit_code": None,
+                "execution_id": execution_id, "container_cleanup": "confirmed",
+                "sandbox_cleanup": "confirmed", "workspace_mirror": "completed_during_cancellation",
+                "authoritative": False,
+            }
         return {
             "status": "passed", "exit_code": 0,
-            "execution_id": execution_id, "container_cleanup": "confirmed",
+            "execution_id": execution_id, "container_cleanup": "confirmed", "sandbox_cleanup": "confirmed",
             "remote_status": "passed", "stdout": remote_stdout[-self._output_limit:],
             "stderr": remote_stderr[-self._output_limit:],
             "authoritative": True, "workspace_mirror": "confirmed",
