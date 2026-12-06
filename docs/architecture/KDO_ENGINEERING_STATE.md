@@ -4,7 +4,7 @@
 
 **Repository:** Kanyoza2096/AI-Automation-Platform  
 **Operational branch reported by project owner:** `staging`  
-**Last initialized:** 2026-12-04  
+**Last updated:** 2026-12-06  
 **Update rule:** Every agent must update this file when it claims, completes, blocks or hands off work. Never turn an assumption into a verified fact.
 
 ## Permanent architecture and coordination mandate
@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P1 — Durable Swarm Runtime.
 - **Current roadmap phase:** Phase 1 — Swarm Runtime foundation.
 - **Current milestone:** close the remaining Phase 1 lifecycle, persistence, dependency and restart gaps. The project owner states Phase 0 passed on production-code test evidence; this file records that as an owner attestation, not an independent live re-verification.
-- **State confidence:** Phase 1 work is proceeding on `staging`. On 2026-12-04, backend PRs #521, #522 and #524 merged; migrations 203 and 204 were applied to active KDO Supabase. These close the inline Action Kernel decision-reference bypass, add cross-process engine-capacity leases, and make task dependency updates atomic and ownership-scoped. CI passed, but the source/schema changes are not yet verified on the live Render backend. Live workspace mission verification/completion and worker-wave acceptance remain unproven.
+- **State confidence:** The source stack is merged and present on live staging commit `e4a144489ad2a5c0d75b4815c9c8669e680cb36c` (Render deploy `dep-dcale740916s73dpcblg`). CI and active KDO migration history provide strong implementation evidence. Effective runtime flags, an authenticated live mission, canonical workspace graph hydration and expired-wave reconciliation after restart remain unverified.
 
 ## 2. Current task checklist
 
@@ -66,8 +66,8 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #471 (d1ce37e) added provider-attempt correlation; PR #472 (cfd439f) persists final synthesis and safely finalizes only fully persisted results; both merged and deployed. Backend focused cross-subsystem suite: 338 passed. Frontend PR #174 (c00479c) adds operator-gated recovery controls and is deployed; Phase 154 UI certification and production build passed. Live workspace assessment/finalization has not yet been exercised; ambiguous dispatches remain held and no provider replay is permitted. Issues #444/#450 remain open pending end-to-end evidence. |
-| 1 — Swarm Runtime | IN PROGRESS / NOT PASSED | Phase 0 is treated as owner-attested, not independently live-verified. PR #522 added cross-process engine-capacity leases (migration 203); PR #524 added atomic, ownership-scoped task dependency persistence/cycle checks (migration 204). Both migrations are applied to KDO; focused Swarm, Persistent Supervision, Engineering Vertical, event-lifecycle and multi-session PostgreSQL tests passed on PR #524. Remaining: live Render deployment/runtime confirmation, workspace task hydration acceptance after restart, a governed worker-wave reconciliation caller test, fresh supervisory cycle, and live mission verification/completion. AI Engineering Worker remains OFF. PR #419 remains diverged/non-mergeable and must not be merged blindly. |
+| 0 — Intelligence foundation | OWNER-DECLARED PASSED — 2026-12-03 | The roadmap records the project owner's Phase 0 declaration based on production-code test evidence. This is an owner attestation, not an independent live re-verification; outstanding P0 live evidence is not silently represented as independently verified. |
+| 1 — Swarm Runtime | IN PROGRESS / NOT PASSED | PRs #483, #528, #530 and #554 merged and are included in live staging deploy `dep-dcale740916s73dpcblg` at SHA `e4a144489ad2a5c0d75b4815c9c8669e680cb36c`. PR #554 CI passed the supervision PostgreSQL suite and the worker-wave, engine-capacity, task-dependency and strategic-plan PostgreSQL jobs. Active KDO migration history confirms 191–194 and 203–205. Remaining: read effective runtime flags; run one authorised read-only mission and capture timeline/health/provenance; prove graph/task hydration and expired reserved-wave reconciliation after restart; obtain owner acceptance and sign-off. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
 | 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
@@ -479,3 +479,18 @@ The active work register is authoritative for ownership. If no owner is recorded
 - No Render deployment, live route call, database write, migration, feature flag, secret or external action was performed. The repaired routes are not confirmed deployed.
 - Mission completion remains operator-initiated; this run did not change completion semantics.
 - Phase 1 remains **NOT PASSED**: the live end-to-end mission, deployed rollout, restart acceptance and disposable-PostgreSQL concurrency evidence listed in `KDO_PHASE1_READINESS_20261204.md` §4–§5 are still outstanding.
+
+
+## 19. Phase 1 runtime evidence checkpoint — 2026-12-06
+
+- **Live deployment:** Render service `srv-dc1vqrafngtc738qfh40`, deployment `dep-dcale740916s73dpcblg`, SHA `e4a144489ad2a5c0d75b4815c9c8669e680cb36c`, started 12:37:48 UTC and live 12:38:20 UTC. One instance. Startup completed 36 started / 0 degraded; Director routes mounted; startup restored 145 Director tasks and held 32 legacy tasks for reconciliation. This is not canonical workspace mission graph proof.
+- **Merged source:** PRs #483, #528, #530 and #554 are merged and present in the deployed SHA.
+- **CI:** PR #554 head `25a6308179aa539d1ec6591cb53aebf3dc3a453d` passed Persistent Director Supervision `supervision-contracts` and `supervision-postgres` (run `47546351110`). Director Swarm Focused run `47545981809` passed worker-wave PostgreSQL concurrency, engine capacity PostgreSQL, task dependency PostgreSQL, strategic-plan revision PostgreSQL, production read-only contract and swarm-focused jobs. Cross-Subsystem Event Lifecycle, Engineering Vertical, Director Admission PostgreSQL and Backend Connector Contract workflows on that PR head passed.
+- **Database:** active KDO Supabase migration history confirms `director_worker_wave_reconciliation_192`, `director_worker_wave_finish_state_guard_193`, `director_collaboration_attempt_receipts_194`, `203_director_engine_capacity_leases`, `204_director_task_dependency_atomic` and `205_director_durable_admission_authority`.
+- **Health/completion source:** `GET /missions/{mission_id}/health` exists and is read-only. Completion is an explicit operator-triggered `POST /missions/{mission_id}/orchestration/complete`, deriving completion from persisted verified task outcomes. Owner acceptance remains pending.
+- **Reconciliation source:** worker-wave reconciliation is behind `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`; the inspected runtime path calls the audited store operation and does not invoke an adapter or retry provider work.
+- **Unknowns:** Render's service-level environment listing reveals flag names but not values. The reconciliation flag is absent from that direct list; linked groups are not included. All four effective flag values remain unknown.
+- **Not yet done:** no authorised staging workspace or authenticated mission session was established; no live mission/timeline/health response; no event correlation/sequence/actor-recipient validation; no post-restart graph/task hydration; no expired reserved-wave reconciliation. No external action, publish, adapter execution or provider replay was performed.
+- **Test-count caveat:** the quoted local full-suite total of 989 passed / 19 skipped was not independently reproduced on the current staging SHA.
+- **Rollback:** prior deployment candidate `dep-dcalbld9el5s739rnsng` (commit `5ca3c3e7d574ec10894ee48097d7b20c39b2aa01`) is the immediately preceding Render deployment. It is deactivated; confirm artifact retention and configuration compatibility before rollback. No rollback was executed.
+- **Gate:** Phase 1 remains **NOT PASSED**. Runtime proof and owner sign-off are still required.
