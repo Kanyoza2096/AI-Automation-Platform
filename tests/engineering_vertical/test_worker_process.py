@@ -79,7 +79,7 @@ def test_docker_preflight_uses_allowlisted_runtime_environment():
     assert "DATABASE_URL" not in captured["env"]
 
 
-def test_remote_runtime_mode_still_requires_docker_for_governed_patch_application(monkeypatch):
+def test_remote_runtime_mode_uses_daytona_for_patch_and_tests_without_docker_preflight(monkeypatch):
     import sys
     import types
     import services.kdo_engineering_worker_process as process
@@ -95,11 +95,10 @@ def test_remote_runtime_mode_still_requires_docker_for_governed_patch_applicatio
         "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
         "KDO_ENGINEERING_REMOTE_TESTS_ENABLED": "true",
     }
-    docker_preflight = []
     monkeypatch.setattr(process, "_load_factory", lambda spec: lambda **kwargs: {})
     monkeypatch.setattr(
         process, "validate_docker_runtime",
-        lambda *args, **kwargs: docker_preflight.append((args, kwargs)),
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Docker must not be required in Daytona mode")),
     )
     monkeypatch.setattr(process, "build_trusted_gateway_worker_host", lambda **kwargs: {
         "run": lambda **run_kwargs: {"status": "stopped"}
@@ -108,9 +107,6 @@ def test_remote_runtime_mode_still_requires_docker_for_governed_patch_applicatio
     fake_psycopg = types.SimpleNamespace(connect=lambda *args, **kwargs: object())
     monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
     assert process.run_worker(env) == 0
-    assert len(docker_preflight) == 1
-    assert docker_preflight[0][0][0] == "docker"
-    assert docker_preflight[0][1]["environ"] is env
 
 
 def test_remote_runtime_mode_without_opt_in_fails_before_database_import(monkeypatch):
