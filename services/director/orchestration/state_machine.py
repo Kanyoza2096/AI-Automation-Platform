@@ -843,7 +843,7 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("agent_id_already_exists")
             active_agents = [
                 item for item in state["agents"].values()
-                if item.get("status") in {"spawned", "running"}
+                if item.get("status") in {"spawned", "running", "outcome_unknown"}
             ]
             if len(state["agents"]) >= 8 or len(active_agents) >= 4:
                 raise MissionTransitionRejected("mission_agent_capacity_exceeded")
@@ -895,15 +895,15 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("agent_not_found")
             target = self._require_text(payload, "status")
             allowed = {
-                "spawned": {"running", "failed", "terminated"},
-                "running": {"completed", "failed", "terminated"},
+                "spawned": {"running", "failed", "terminated", "outcome_unknown"},
+                "running": {"completed", "failed", "terminated", "outcome_unknown"},
             }
             if target not in allowed.get(agent.get("status"), set()):
                 raise MissionTransitionRejected("agent_status_transition_invalid")
-            if target in {"failed", "terminated"}:
+            if target in {"failed", "terminated", "outcome_unknown"}:
                 agent["reason"] = self._require_text(payload, "reason")[:1000]
             agent["status"] = target
-            if target in {"completed", "failed", "terminated"}:
+            if target in {"completed", "failed", "terminated", "outcome_unknown"}:
                 agent["finished_at"] = str(payload.get("finished_at") or "")[:64]
             event_task_id = str(agent["task_id"])
             next_status, next_phase = "running", "collaboration"
@@ -1490,7 +1490,7 @@ class MissionStateMachine:
             if unresolved or pending_handoffs or state["pending_questions"]:
                 raise MissionTransitionRejected("mission_has_unresolved_collaboration")
             if any(
-                item.get("status") in {"spawned", "running"}
+                item.get("status") in {"spawned", "running", "outcome_unknown"}
                 for item in state["agents"].values()
             ):
                 raise MissionTransitionRejected("mission_has_active_agents")
@@ -1517,7 +1517,7 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("mission_cancellation_requires_operator_or_system")
             reason = self._require_text(payload, "reason")
             for agent in state["agents"].values():
-                if agent.get("status") in {"spawned", "running"}:
+                if agent.get("status") in {"spawned", "running", "outcome_unknown"}:
                     agent["status"] = "terminated"
                     agent["reason"] = "Mission cancelled: " + reason[:900]
             next_status, next_phase = "cancelled", "recovery"
