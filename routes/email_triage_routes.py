@@ -1,6 +1,7 @@
 """Authenticated personal Gmail account linking, triage and owner-authorised cleanup."""
 from __future__ import annotations
 
+import hashlib
 import html
 import logging
 import secrets
@@ -269,9 +270,20 @@ async def list_triage_entries(
 @router.post("/accounts/{account_id}/triage")
 async def run_manual_triage(account_id: str, context: RequestContext = Depends(require_auth_context)):
     identity = _owner_identity(context)
+    run_id = uuid4().hex[:12]
+    account_ref = hashlib.sha256(account_id.encode("utf-8")).hexdigest()[:12]
     try:
         engine = EmailTriageEngine()
-    except (EmailTriageError, GmailClientError):
+    except (EmailTriageError, GmailClientError) as exc:
+        _access_logger.error(
+            "personal_gmail_triage_engine_init_failed",
+            extra={
+                "email_triage_run_id": run_id,
+                "email_triage_account_ref": account_ref,
+                "email_triage_error_code": str(exc)[:64],
+                "email_triage_error_type": type(exc).__name__,
+            },
+        )
         raise HTTPException(status_code=503, detail="Email Triage is not configured") from None
     try:
         result = await engine.process_account(
@@ -279,14 +291,57 @@ async def run_manual_triage(account_id: str, context: RequestContext = Depends(r
             workspace_id=str(identity.workspace_id),
             account_id=account_id,
         )
-        return {"ok": True, "account_id": account_id, "mode": "read_only_manual", "stats": result}
+        _access_logger.info(
+            "personal_gmail_triage_completed",
+            extra={
+                "email_triage_run_id": run_id,
+                "email_triage_account_ref": account_ref,
+                "email_triage_scanned": int(result.get("scanned", 0)),
+                "email_triage_classified": int(result.get("classified", 0)),
+            },
+        )
+        return {
+            "ok": True, "account_id": account_id, "mode": "read_only_manual",
+            "stats": result, "diagnostic_id": run_id,
+        }
     except EmailTriageError as exc:
+        _access_logger.warning(
+            "personal_gmail_triage_failed",
+            extra={
+                "email_triage_run_id": run_id,
+                "email_triage_account_ref": account_ref,
+                "email_triage_error_code": str(exc)[:64],
+                "email_triage_error_type": type(exc).__name__,
+            },
+        )
         status_code = 404 if str(exc) in {"email_account_not_found", "email_account_workspace_mismatch"} else 409 if str(exc) in {
             "email_account_not_connected", "email_account_requires_reauthentication"
         } else 503
         raise HTTPException(status_code=status_code, detail=str(exc)) from None
-    except GmailClientError:
+    except GmailClientError as exc:
+        _access_logger.warning(
+            "personal_gmail_triage_failed",
+            extra={
+                "email_triage_run_id": run_id,
+                "email_triage_account_ref": account_ref,
+                "email_triage_error_code": str(exc)[:64],
+                "email_triage_error_type": type(exc).__name__,
+            },
+        )
         raise HTTPException(status_code=503, detail="Gmail could not be read. No mailbox changes were made.") from None
+    except Exception as exc:
+        _access_logger.error(
+            "personal_gmail_triage_unexpected_failure",
+            extra={
+                "email_triage_run_id": run_id,
+                "email_triage_account_ref": account_ref,
+                "email_triage_error_type": type(exc).__name__,
+            },
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=f"Read-only email triage failed unexpectedly. No mailbox changes were made. Diagnostic ID: {run_id}",
+        ) from None
     finally:
         await engine.aclose()
 
