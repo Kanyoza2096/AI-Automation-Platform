@@ -510,12 +510,12 @@ def make_llm_strategic_planner(gateway: Any) -> Callable[..., dict[str, Any]]:
         summary = data.get("summary")
         steps = data.get("steps")
         if not isinstance(summary, str) or not summary.strip():
-            # Some structured-output providers return the required steps but
-            # omit the summary despite the response schema. Derive a bounded,
-            # truthful summary from those same proposed step objectives rather
-            # than spending another model call or rejecting an otherwise
-            # complete plan. The plan validator still checks every step,
-            # capability, dependency and evidence reference before persistence.
+            # Prefer a summary grounded in the proposed steps. Some providers
+            # omit both the summary and usable step objectives; in that case,
+            # derive a concise fallback from the already-validated operator
+            # objective. No additional model call is made. The plan builder
+            # still validates all steps, capabilities, dependencies and
+            # evidence references before persistence.
             step_objectives = [
                 item.get("objective", "").strip()
                 for item in steps
@@ -525,6 +525,14 @@ def make_llm_strategic_planner(gateway: Any) -> Callable[..., dict[str, Any]]:
             ] if isinstance(steps, (list, tuple)) else []
             if len(step_objectives) >= 2:
                 summary = ("Advisory plan covering: " + " ".join(step_objectives[:2]))[:600]
+            else:
+                title = str(objective.get("title", "")).strip()
+                criteria = objective.get("success_criteria", [])
+                criterion = next(
+                    (item.strip() for item in criteria if isinstance(item, str) and item.strip()),
+                    "the stated success criteria",
+                ) if isinstance(criteria, (list, tuple)) else "the stated success criteria"
+                summary = (f"Advisory proposal for {title}: {criterion}")[:600]
 
         return {"summary": summary, "steps": steps}
 
