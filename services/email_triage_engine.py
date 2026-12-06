@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 from uuid import UUID
@@ -11,6 +12,24 @@ from core.credential_vault import CredentialVault
 from services.gmail_client import GmailClient, GmailClientError
 from services.email_prefilter import prefilter_email
 from services.email_cleanup_policy import assess_cleanup_candidate
+
+logger = logging.getLogger(__name__)
+
+
+def _log_safe_store_failure(operation: str, exc: Exception) -> None:
+    """Log bounded diagnostic metadata without exception text or mailbox data."""
+    extra: dict[str, Any] = {
+        "email_triage_operation": operation,
+        "email_triage_error_type": type(exc).__name__,
+    }
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and 0 < len(code) <= 32 and all(ch.isalnum() or ch in "_-" for ch in code):
+        extra["email_triage_database_code"] = code
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and 100 <= status_code <= 599:
+        extra["email_triage_http_status"] = status_code
+    logger.error("personal_gmail_store_operation_failed", extra=extra)
+
 
 CATEGORIES = {"URGENT", "REPLY_NEEDED", "FYI", "IGNORE"}
 MIN_CONFIDENCE = 0.65
@@ -115,7 +134,8 @@ class EmailTriageStore:
                 .eq("owner_id", owner_id).eq("id", account_id).limit(1).execute()
             )
             return dict(result.data[0]) if result.data else None
-        except Exception:
+        except Exception as exc:
+            _log_safe_store_failure("account_lookup", exc)
             raise EmailTriageError("email_account_lookup_failed") from None
 
     def update_tokens(
@@ -128,7 +148,8 @@ class EmailTriageStore:
                 "token_expires_at": token_expires_at,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }).eq("owner_id", owner_id).eq("id", account_id).execute()
-        except Exception:
+        except Exception as exc:
+            _log_safe_store_failure("token_refresh_persistence", exc)
             raise EmailTriageError("email_token_refresh_persistence_failed") from None
 
     def list_processed_ids(self, account_id: str, message_ids: list[str]) -> set[str]:
@@ -144,7 +165,8 @@ class EmailTriageStore:
                 for row in (result.data or [])
                 if isinstance(row, dict) and row.get("gmail_message_id")
             }
-        except Exception:
+        except Exception as exc:
+            _log_safe_store_failure("triage_history_lookup", exc)
             raise EmailTriageError("email_triage_history_lookup_failed") from None
 
     def save_entries(self, rows: list[dict[str, Any]]) -> None:
@@ -154,7 +176,8 @@ class EmailTriageStore:
             self.client.table("email_triage_entries").upsert(
                 rows, on_conflict="account_id,gmail_message_id"
             ).execute()
-        except Exception:
+        except Exception as exc:
+            _log_safe_store_failure("triage_history_persistence", exc)
             raise EmailTriageError("email_triage_history_persistence_failed") from None
 
     def list_entries(self, owner_id: str, *, workspace_id: str, account_id: str | None, limit: int) -> list[dict[str, Any]]:
@@ -177,7 +200,8 @@ class EmailTriageStore:
             self.client.table("email_triage_accounts").update({
                 "last_triaged_at": now, "updated_at": now,
             }).eq("owner_id", owner_id).eq("id", account_id).execute()
-        except Exception:
+        except Exception as exc:
+            _log_safe_store_failure("account_triage_timestamp_update", exc)
             raise EmailTriageError("email_account_update_failed") from None
 
 
