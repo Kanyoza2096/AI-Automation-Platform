@@ -196,6 +196,25 @@ def test_llm_adapter_uses_structured_director_gateway_and_redacts_execution_payl
         assert field in prompt
 
 
+def test_llm_adapter_derives_summary_when_provider_omits_it():
+    class SummaryOmittingGateway:
+        def complete_structured(self, prompt, **kwargs):
+            data = generated_plan()
+            data.pop("summary")
+            return SimpleNamespace(ok=True, data=data)
+
+    director = Director(supabase_client=None)
+    adapter = make_llm_strategic_planner(SummaryOmittingGateway())
+
+    result = adapter(objective=objective(), context=director.strategic_context())
+
+    assert result["summary"] == (
+        "Advisory plan covering: Review the evidence behind the quality gap. "
+        "Recommend a schedule optimization based on the review."
+    )
+    assert result["steps"] == generated_plan()["steps"]
+
+
 def test_llm_adapter_fails_closed_when_gateway_is_unavailable():
     class UnavailableGateway:
         def complete_structured(self, prompt, **kwargs):
