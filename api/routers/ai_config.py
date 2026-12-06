@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Request, HTTPException
+from core.security.deps import require_human_workspace_admin
 from typing import Optional
 from api.dependencies import *
 from api.v1_models import *
@@ -323,3 +324,167 @@ async def reset_persona(_auth: bool = Depends(require_workspace_operator)):
     except Exception as exc:
         return _safe_err(exc, "POST /api/v1/persona/reset")
 
+
+
+@router.post(
+    "/ai/provider-verification/run",
+    dependencies=[create_rate_limit_dependency("ai-provider-verification", max_per_minute=2)],
+)
+async def run_ai_provider_verification(ctx=Depends(require_human_workspace_admin)):
+    """Exercise adaptive model selection with synthetic, non-executing prompts.
+
+    This diagnostic is restricted to workspace operators, rate-limited, and
+    reports only provider/model provenance, route attempts, usage and latency.
+    It does not read Gmail, persist messages, create ActionIntents, or dispatch
+    Director missions.
+    """
+    import uuid
+    from ai.gateway import get_llm_gateway
+
+    workspace_id = str(getattr(ctx, "workspace_id", "") or "").strip()
+    if not workspace_id:
+        return _err("A verified workspace context is required", 403)
+
+    run_id = uuid.uuid4().hex
+    gateway = get_llm_gateway()
+    if gateway is None:
+        return _ok({
+            "status": "unavailable",
+            "run_id": run_id,
+            "workspace_id": workspace_id,
+            "execution_authority": "none",
+            "checks": [],
+            "reason_code": "llm_gateway_unavailable",
+        }, 503)
+
+    def summarize(result, expected_model, error_code=None):
+        if result is None:
+            return {
+                "status": "failed",
+                "ok": False,
+                "expected": {"provider": "nvidia_nim", "model": expected_model},
+                "actual": None,
+                "attempted_routes": [],
+                "usage": None,
+                "latency_ms": None,
+                "finish_reason": None,
+                "correlation_id": None,
+                "error_code": error_code or "verification_call_failed",
+            }
+
+        provider = getattr(result, "provider", None)
+        model = getattr(result, "model", None)
+        succeeded = bool(getattr(result, "ok", False))
+        primary_verified = (
+            succeeded
+            and provider == "nvidia_nim"
+            and model == expected_model
+        )
+        fallback_used = succeeded and not primary_verified
+        receipt = getattr(result, "ai_receipt", None)
+        usage = getattr(receipt, "usage", None) if receipt is not None else None
+        usage_summary = None
+        if usage is not None:
+            usage_summary = {
+                "prompt_tokens": getattr(usage, "prompt_tokens", None),
+                "completion_tokens": getattr(usage, "completion_tokens", None),
+                "total_tokens": getattr(usage, "total_tokens", None),
+                "cost": getattr(usage, "cost", None),
+            }
+        return {
+            "status": (
+                "primary_verified" if primary_verified
+                else "fallback_used" if fallback_used
+                else "failed"
+            ),
+            "ok": succeeded,
+            "expected": {"provider": "nvidia_nim", "model": expected_model},
+            "actual": {"provider": provider, "model": model} if provider or model else None,
+            "attempted_routes": [
+                str(item)[:180]
+                for item in (getattr(result, "attempted", None) or [])
+            ],
+            "usage": usage_summary,
+            "latency_ms": round(float(getattr(result, "latency_ms", 0.0) or 0.0), 1),
+            "finish_reason": getattr(result, "finish_reason", None),
+            "correlation_id": getattr(result, "request_id", None),
+            "error_code": (
+                str(getattr(result, "reason", "") or "provider_or_validation_failure")[:120]
+                if not succeeded else None
+            ),
+        }
+
+    routine_result = None
+    director_result = None
+    routine_error = None
+    director_error = None
+
+    try:
+        routine_result = await _async_wrap(
+            gateway.complete_structured,
+            (
+                "Classify this entirely synthetic email for its recipient. "
+                "The message is: 'Your weekly service summary is ready.' "
+                "Return category FYI, a confidence value from 0 to 1, and a short reason."
+            ),
+            schema_hint=(
+                'Return one JSON object with keys "category", "confidence", and "reason".'
+            ),
+            workspace_id=workspace_id,
+            temperature=0.0,
+            max_tokens=180,
+            required_keys=["category", "confidence", "reason"],
+            caller="email_triage",
+            correlation_id=f"kdo-ai-verify-{run_id}-routine",
+        )
+    except Exception as exc:
+        routine_error = f"gateway_exception:{type(exc).__name__}"
+
+    try:
+        director_result = await gateway.complete_async_structured(
+            (
+                "Synthesize these fictional specialist observations. "
+                "Observer A reports the service is stable. Observer B reports "
+                "intermittent latency. Observer C says the available sample is "
+                "too small to establish a trend. Produce a cautious synthesis, "
+                "state the disagreement, and recommend the next evidence to collect. "
+                "This is advisory analysis only; do not execute or dispatch anything."
+            ),
+            schema_hint=(
+                'Return one JSON object with keys "executive_assessment", '
+                '"disagreements", and "recommendation".'
+            ),
+            workspace_id=workspace_id,
+            temperature=0.1,
+            max_tokens=480,
+            required_keys=["executive_assessment", "disagreements", "recommendation"],
+            caller="director",
+            correlation_id=f"kdo-ai-verify-{run_id}-director",
+        )
+    except Exception as exc:
+        director_error = f"gateway_exception:{type(exc).__name__}"
+
+    routine = summarize(
+        routine_result,
+        "poolside/laguna-xs-2.1",
+        routine_error,
+    )
+    director = summarize(
+        director_result,
+        "nvidia/nemotron-3-ultra-550b-a55b",
+        director_error,
+    )
+    checks = {"routine_email_classification": routine, "director_synthesis": director}
+    passed = all(item["status"] == "primary_verified" for item in checks.values())
+    any_success = any(item["ok"] for item in checks.values())
+    overall_status = "passed" if passed else "partial" if any_success else "failed"
+
+    return _ok({
+        "status": overall_status,
+        "run_id": run_id,
+        "workspace_id": workspace_id,
+        "checks": checks,
+        "execution_authority": "none",
+        "side_effects": "none",
+        "note": "Synthetic prompts only; no Gmail, publishing, mission, or Action Kernel operation was invoked.",
+    })

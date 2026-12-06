@@ -172,3 +172,130 @@ def test_gateway_preserves_explicit_strategic_analysis_capability(monkeypatch):
     assert result.ok is True
     assert result.model == "nvidia/nemotron-3-ultra-550b-a55b"
     assert selected == ["nvidia/nemotron-3-ultra-550b-a55b"]
+
+
+def test_operator_provider_verification_runs_real_gateway_paths_and_reports_provenance(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from api.routers.ai_config import run_ai_provider_verification
+
+    calls = []
+
+    def result(provider, model, correlation_id, attempted):
+        receipt = SimpleNamespace(
+            usage=SimpleNamespace(
+                prompt_tokens=120,
+                completion_tokens=24,
+                total_tokens=144,
+                cost=None,
+            )
+        )
+        return SimpleNamespace(
+            ok=True,
+            provider=provider,
+            model=model,
+            latency_ms=321.4,
+            finish_reason="stop",
+            request_id=correlation_id,
+            attempted=attempted,
+            ai_receipt=receipt,
+            data={"verified": True},
+            reason="",
+        )
+
+    class FakeGateway:
+        def complete_structured(self, prompt, **kwargs):
+            calls.append(("routine", kwargs["caller"], kwargs["workspace_id"], kwargs["max_tokens"]))
+            return result(
+                "nvidia_nim",
+                "poolside/laguna-xs-2.1",
+                kwargs["correlation_id"],
+                ["nvidia_nim:poolside/laguna-xs-2.1"],
+            )
+
+        async def complete_async_structured(self, prompt, **kwargs):
+            calls.append(("director", kwargs["caller"], kwargs["workspace_id"], kwargs["max_tokens"]))
+            return result(
+                "nvidia_nim",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+                kwargs["correlation_id"],
+                ["nvidia_nim:nvidia/nemotron-3-ultra-550b-a55b"],
+            )
+
+    monkeypatch.setattr("ai.gateway.get_llm_gateway", lambda: FakeGateway())
+    response = asyncio.run(
+        run_ai_provider_verification(
+            ctx=SimpleNamespace(workspace_id="ws-verification-test")
+        )
+    )
+    payload = json.loads(response.body)
+
+    assert payload["ok"] is True
+    assert payload["status"] == "passed"
+    assert payload["execution_authority"] == "none"
+    assert payload["side_effects"] == "none"
+    assert payload["checks"]["routine_email_classification"]["status"] == "primary_verified"
+    assert payload["checks"]["director_synthesis"]["status"] == "primary_verified"
+    assert payload["checks"]["routine_email_classification"]["actual"]["model"] == "poolside/laguna-xs-2.1"
+    assert payload["checks"]["director_synthesis"]["actual"]["model"] == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert payload["checks"]["routine_email_classification"]["usage"]["total_tokens"] == 144
+    assert calls == [
+        ("routine", "email_triage", "ws-verification-test", 180),
+        ("director", "director", "ws-verification-test", 480),
+    ]
+
+
+def test_operator_provider_verification_marks_cloudflare_as_fallback(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from api.routers.ai_config import run_ai_provider_verification
+
+    class FakeGateway:
+        def complete_structured(self, prompt, **kwargs):
+            return SimpleNamespace(
+                ok=True,
+                provider="cloudflare_ai",
+                model="@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+                latency_ms=500.0,
+                finish_reason="stop",
+                request_id=kwargs["correlation_id"],
+                attempted=[
+                    "nvidia_nim:poolside/laguna-xs-2.1",
+                    "cloudflare_ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+                ],
+                ai_receipt=None,
+                data={"verified": True},
+                reason="",
+            )
+
+        async def complete_async_structured(self, prompt, **kwargs):
+            return SimpleNamespace(
+                ok=True,
+                provider="nvidia_nim",
+                model="nvidia/nemotron-3-ultra-550b-a55b",
+                latency_ms=900.0,
+                finish_reason="stop",
+                request_id=kwargs["correlation_id"],
+                attempted=["nvidia_nim:nvidia/nemotron-3-ultra-550b-a55b"],
+                ai_receipt=None,
+                data={"verified": True},
+                reason="",
+            )
+
+    monkeypatch.setattr("ai.gateway.get_llm_gateway", lambda: FakeGateway())
+    response = asyncio.run(
+        run_ai_provider_verification(
+            ctx=SimpleNamespace(workspace_id="ws-verification-test")
+        )
+    )
+    payload = json.loads(response.body)
+
+    assert payload["status"] == "partial"
+    assert payload["checks"]["routine_email_classification"]["status"] == "fallback_used"
+    assert payload["checks"]["routine_email_classification"]["attempted_routes"] == [
+        "nvidia_nim:poolside/laguna-xs-2.1",
+        "cloudflare_ai:@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+    ]
+    assert payload["checks"]["director_synthesis"]["status"] == "primary_verified"
