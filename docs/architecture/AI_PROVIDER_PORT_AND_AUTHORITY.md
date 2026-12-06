@@ -40,7 +40,7 @@ A successful `AIReceipt` must contain non-empty `raw_output`, provider/model pro
 
 ## Provider symmetry
 
-Cloudflare Workers AI is the primary provider behind the AI Provider Port. OpenRouter free-model routing is the first fallback and Gemini is the final configured fallback. KDO policy selects an ordered provider/model chain for each task; application code does not depend on a vendor-specific model API.
+NVIDIA NIM is the primary provider behind the AI Provider Port. Nemotron 3 Ultra is the default model for general reasoning and interpretation; Poolside Laguna XS 2.1 is preferred for software-engineering callers. Both use the NVIDIA hosted OpenAI-compatible endpoint and the same server-side credential. Cloudflare Workers AI is the configured fallback. The default policy does not route these workloads through OpenRouter or Gemini. KDO policy selects an ordered provider/model chain for each task; application code does not depend on a vendor-specific model API.
 
 The first implementation uses the Cloudflare OpenAI-compatible Workers AI endpoint. Cloudflare documents this endpoint at `/accounts/{account_id}/ai/v1/chat/completions`; API-token authentication is used. The model is supplied by policy and can be changed without changing the KDO core.
 
@@ -96,3 +96,27 @@ Content Engine / Content Intelligence / AI Chat
 The gateway preserves the authoritative `AIReceipt` on the runtime intelligence result. Structured generation additionally parses and validates the provider output before application use.
 
 Cloudflare is the primary policy route, not a Core dependency. If Cloudflare credentials are missing or its call fails, the gateway attempts OpenRouter and then Gemini when those providers are configured. Removing or changing Cloudflare credentials changes provider availability/routing; it does not change Content Engine, AI Chat, Content Intelligence, Governance, or the Action Kernel contracts.
+
+
+## NVIDIA NIM provider
+
+The native nvidia_nim adapter uses NVIDIA_NIM_API_KEY and defaults to
+https://integrate.api.nvidia.com/v1. Configure the key as a Render backend
+secret; never expose it to the browser or commit it to source control.
+
+Supported model IDs:
+
+- nvidia/nemotron-3-ultra-550b-a55b — default general reasoning model.
+- poolside/laguna-xs-2.1 — preferred for code_intelligence,
+  engineering_worker, and software_engineering callers.
+
+The routing order is NVIDIA first, then Cloudflare Workers AI. Engineering
+callers try Laguna, then Nemotron, then Cloudflare. Other default workloads try
+Nemotron, then Cloudflare. The provider adapter creates only an AIReceipt;
+KDO validation, authorization, and Action Kernel boundaries remain unchanged.
+
+Relevant optional environment settings:
+
+- KDO_AI_NVIDIA_NIM_ENABLED (default 1)
+- NVIDIA_NIM_BASE_URL (default https://integrate.api.nvidia.com/v1)
+- NVIDIA_NIM_TIMEOUT (default 90 seconds)
