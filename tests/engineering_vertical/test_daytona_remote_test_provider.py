@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -176,6 +177,55 @@ def _provider(client, *, create_params=None):
         client_factory=lambda: client,
         create_params_factory=lambda: params,
     )
+
+
+def test_sdk_v2_uses_v0_types_and_passes_target_to_create_params(monkeypatch):
+    captured = {}
+
+    class _Config:
+        def __init__(self, **kwargs):
+            captured["config"] = kwargs
+
+    class _Resources:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _CreateParams:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class _Client:
+        def __init__(self, config):
+            captured["client_config"] = config
+            self.v0 = SimpleNamespace()
+
+    root_module = types.ModuleType("daytona")
+    root_module.__path__ = []
+    root_module.Daytona = _Client
+    root_module.DaytonaConfig = _Config
+    v0_module = types.ModuleType("daytona.v0")
+    v0_module.CreateSandboxFromImageParams = _CreateParams
+    v0_module.Resources = _Resources
+    monkeypatch.setitem(sys.modules, "daytona", root_module)
+    monkeypatch.setitem(sys.modules, "daytona.v0", v0_module)
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "2.1.0")
+
+    provider = DaytonaRemoteTestProvider(
+        api_key="synthetic-placeholder",
+        image_name="registry.example/kdo-worker@sha256:" + "a" * 64,
+        expected_sdk_version="2.1.0",
+        target="us",
+    )
+    provider.validate_runtime_dependency()
+    provider._client()
+    params = provider._create_params()
+
+    assert captured["config"] == {"api_key": "synthetic-placeholder"}
+    assert params.target == "us"
+    assert params.resources.cpu == 1
+    assert params.resources.memory == 2
+    assert params.resources.disk == 5
+    assert not hasattr(params, "api_url")
 
 
 def test_provider_uploads_task_archive_runs_only_allowlisted_profile_and_verifies_cleanup(tmp_path):
