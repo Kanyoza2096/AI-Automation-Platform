@@ -70,11 +70,11 @@ def test_provider_registry_is_explicit():
     assert isinstance(gemini, GeminiAIAdapter)
 
 
-def test_policy_selects_nvidia_primary_with_cloudflare_fallback():
+def test_policy_selects_laguna_for_routine_work_with_cloudflare_fallback():
     for workload in ("classification", "summarization", "interpretation", "content_generation", "structured_json", "chat"):
         routes = select_ai_route(workload)
         assert routes[0].provider == "nvidia_nim"
-        assert routes[0].model == "nvidia/nemotron-3-ultra-550b-a55b"
+        assert routes[0].model == "poolside/laguna-xs-2.1"
         assert routes[1].provider == "cloudflare_ai"
 
     assert select_ai_route("classification")[1].model == "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
@@ -311,10 +311,10 @@ def test_llm_gateway_rejects_structured_output_truncated_at_token_limit(monkeypa
     assert result.finish_reason == "length"
 
 
-def test_structured_json_prefers_nemotron_then_cloudflare():
+def test_structured_json_prefers_laguna_then_cloudflare():
     routes = select_ai_route("structured_json")
     assert [(route.provider, route.model) for route in routes] == [
-        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
         ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
     ]
 
@@ -1157,13 +1157,19 @@ def test_provider_registry_registers_nvidia_nim():
     assert isinstance(adapter, NvidiaNIMAdapter)
 
 
-def test_nvidia_policy_routes_laguna_for_engineering_and_nemotron_for_general_workloads():
+def test_nvidia_policy_routes_laguna_for_routine_and_nemotron_for_director_reasoning():
     from services.ai_policy import select_ai_route
 
-    general = select_ai_route("chat")
-    assert [(r.provider, r.model) for r in general] == [
-        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+    routine = select_ai_route("chat")
+    assert [(r.provider, r.model) for r in routine] == [
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
         ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
+    ]
+
+    director = select_ai_route("director_synthesis")
+    assert [(r.provider, r.model) for r in director] == [
+        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
 
     engineering = select_ai_route("chat", caller="code_intelligence")
@@ -1214,7 +1220,7 @@ def test_gateway_uses_nvidia_as_primary_and_cloudflare_as_fallback(monkeypatch):
     assert result.text == "Cloudflare fallback"
     assert attempted == [
         ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
-        ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
+        ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
 
 

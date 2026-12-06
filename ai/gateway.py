@@ -679,9 +679,15 @@ class LLMGateway:
             (caller or "").strip().lower() in engineering_callers
             or capability in ("code", "engineering", "software_engineering")
         ):
-            task = "software_engineering"
+            base_task = "software_engineering"
+        elif capability in {
+            "classification", "email_triage", "summarization", "interpretation",
+            "director_synthesis", "strategic_analysis", "complex_reasoning",
+            "document_generation",
+        }:
+            base_task = capability
         else:
-            task = (
+            base_task = (
                 "structured_json"
                 if capability in ("structured_json", "structured")
                 else "content_generation"
@@ -690,6 +696,19 @@ class LLMGateway:
             )
 
         try:
+            from services.ai_policy import classify_ai_workload
+            task = classify_ai_workload(
+                base_task,
+                caller=caller,
+                prompt=prompt,
+                max_tokens=max_tokens,
+            )
+            logger.info(
+                "AI fabric: adaptive workload selected task=%s caller=%s "
+                "capability=%s prompt_chars=%d max_tokens=%s",
+                task, (caller or "").strip().lower() or "unspecified",
+                capability, len(prompt or ""), max_tokens,
+            )
             routes = select_ai_route(task)
         except ValueError as exc:
             return IntelligenceResult(

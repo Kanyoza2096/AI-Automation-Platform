@@ -29,6 +29,7 @@ on:
       - "services/ai_provider.py"
       - "services/ai_policy.py"
       - "tests/test_ai_provider_fabric.py"
+      - "tests/test_adaptive_ai_routing.py"
       - "lifecycle.py"
       - "services/director/stores.py"
       - "services/director/api.py"
@@ -211,6 +212,7 @@ jobs:
             tests/test_director_strategic_context.py \
             tests/test_director_strategic_planning.py \
             tests/test_ai_provider_fabric.py \
+            tests/test_adaptive_ai_routing.py \
             tests/test_ai_chat_action_proposals.py \
             tests/test_ai_engine_collaboration.py \
             tests/director/test_collaboration_attempt_receipts.py \
