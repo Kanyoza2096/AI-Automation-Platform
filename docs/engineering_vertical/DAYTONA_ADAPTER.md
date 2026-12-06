@@ -344,4 +344,6 @@ The adapter now follows the current official SDK 2.x v0 reference more strictly:
 
 The regression test uses a synthetic SDK module to verify the import namespace, constructor arguments, and per-create target placement. It does not contact Daytona. A hosted sandbox acceptance test remains mandatory before activation.
 
+The trusted adapter now caps configured Daytona resources at 4 vCPU, 8 GiB memory, and 10 GiB disk, matching the currently documented organization-level maximums; account-specific lower limits can still reject a create request.
+
 Official reference: https://www.daytona.io/docs/en/python-sdk/
