@@ -16,6 +16,8 @@ on:
       - "migrations/*engineering*"
       - "requirements.txt"
       - "requirements-dev.txt"
+      - "docker/daytona-worker/**"
+      - ".github/workflows/publish-daytona-worker-image.yml"
       - "Procfile.dev"
       - "scripts/run_kdo_engineering_worker.py"
       - ".github/workflows/engineering-vertical-tests.yml"
@@ -196,6 +198,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  daytona-image-build:
+    if: contains(toJSON(github.event.pull_request.changed_files), 'docker/daytona-worker')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build Daytona sandbox image without publishing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/daytona-worker/Dockerfile
+          push: false
+
   focused-tests:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
