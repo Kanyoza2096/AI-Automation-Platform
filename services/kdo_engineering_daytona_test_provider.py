@@ -629,7 +629,7 @@ class DaytonaRemoteTestProvider:
 
         workspace = Path(workspace_path).resolve()
         try:
-            DockerWorkspaceRunner._validate_patch_targets(None, workspace, patch_text)
+            DockerWorkspaceRunner._validate_patch_targets(workspace, patch_text)
         except Exception as error:
             raise DaytonaRemoteTestProviderError("patch_path_not_allowed") from error
 
