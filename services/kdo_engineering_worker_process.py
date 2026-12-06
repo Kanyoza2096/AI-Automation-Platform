@@ -77,18 +77,19 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     # factory paths fail deterministically without opening DB or Docker handles.
     host_factory = _load_factory(factory_spec)
 
-    # Docker is required in BOTH modes: the governed pipeline applies initial
-    # builder and repair patches through DockerWorkspaceRunner. Daytona replaces
-    # only the isolated test-runner stage; it does not replace patch isolation.
-    if config.test_execution_mode == "remote" and config.remote_tests_enabled is not True:
-        raise RuntimeError("worker_test_execution_mode_not_authorized")
-    if config.test_execution_mode not in {"docker", "remote"}:
-        raise RuntimeError("worker_test_execution_mode_not_authorized")
-    validate_docker_runtime(env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"), environ=env)
+    # Remote mode now routes BOTH patch application and allowlisted tests
+    # through the trusted Daytona workspace provider. KDO mirrors only the
+    # already-authorized, remotely verified diff into its managed Git worktree.
     if config.test_execution_mode == "remote":
+        if config.remote_tests_enabled is not True:
+            raise RuntimeError("worker_test_execution_mode_not_authorized")
         logger.info(
-            "Daytona remote tests selected; Docker remains required for governed patch application."
+            "Daytona remote workspace selected for governed patch verification and test execution."
         )
+    elif config.test_execution_mode == "docker":
+        validate_docker_runtime(env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"), environ=env)
+    else:
+        raise RuntimeError("worker_test_execution_mode_not_authorized")
 
     import psycopg
 
