@@ -17,7 +17,8 @@ from urllib.parse import urlencode, urlparse
 import httpx
 
 
-logger = logging.getLogger(__name__)
+# Production logging is configured only for the kanyoza.* namespace.
+logger = logging.getLogger("kanyoza.email_triage.gmail")
 
 
 class GmailClientError(RuntimeError):
