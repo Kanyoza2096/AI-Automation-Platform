@@ -302,7 +302,12 @@ def _build_host_arguments(
     if not source_path.is_dir():
         raise StagingWorkerHostConfigurationError("engineering_source_repository_path_missing")
     managed_root = Path(_required(env, "KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT")).resolve()
-    image = _required(env, "KDO_ENGINEERING_WORKER_IMAGE")
+    image_setting = (
+        "KDO_ENGINEERING_DAYTONA_WORKER_IMAGE"
+        if config.test_execution_mode == "remote"
+        else "KDO_ENGINEERING_WORKER_IMAGE"
+    )
+    image = _required(env, image_setting)
     if "@sha256:" not in image:
         raise StagingWorkerHostConfigurationError("digest_pinned_worker_image_required")
 
