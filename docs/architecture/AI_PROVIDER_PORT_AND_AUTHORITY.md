@@ -112,10 +112,26 @@ Supported model IDs:
 - poolside/laguna-xs-2.1 — preferred for code_intelligence,
   engineering_worker, and software_engineering callers.
 
-The routing order is NVIDIA first, then Cloudflare Workers AI. Engineering
-callers try Laguna, then Nemotron, then Cloudflare. Other default workloads try
-Nemotron, then Cloudflare. The provider adapter creates only an AIReceipt;
-KDO validation, authorization, and Action Kernel boundaries remain unchanged.
+The AI Brain chooses the model by workload rather than sending every call
+to the largest reasoning model:
+
+- Routine classification, email triage, short structured responses, and
+  ordinary chat prefer NVIDIA Laguna XS 2.1.
+- Director synthesis, strategic analysis, complex reasoning, and substantial
+  document generation prefer NVIDIA Nemotron 3 Ultra.
+- Routine software-engineering work prefers Laguna; a large engineering
+  prompt paired with a substantial output budget may be promoted to the
+  complex-engineering route, which tries Nemotron first.
+- Cloudflare Workers AI remains the cross-provider fallback. It is not a
+  second premium reasoning pass.
+
+Workload selection is deterministic: explicit caller intent takes priority,
+then bounded prompt-size/output-budget signals classify otherwise-unlabelled
+work. Email triage remains on the routine route even for a long email. The
+selector does not make a second LLM call to decide which LLM to use.
+
+The provider adapter creates only an AIReceipt; KDO validation,
+authorization, and Action Kernel boundaries remain unchanged.
 
 Relevant optional environment settings:
 
