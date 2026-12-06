@@ -201,6 +201,45 @@ class EventConsumer:
         except Exception:
             logger.exception("Failed to release event claim id=%s", event_id)
 
+    @staticmethod
+    def _is_valid_director_job_recovery_request(payload: Dict[str, Any]) -> bool:
+        """Validate both recovery triggers without granting execution authority."""
+        if not isinstance(payload, dict):
+            return False
+        trigger = payload.get("trigger")
+        stale_backlog = trigger == "automation_job_stale_backlog"
+        if (
+            trigger not in {
+                "automation_job_failure_threshold",
+                "automation_job_stale_backlog",
+            }
+            or payload.get("recovery_mode") != "bounded_advisory_sweep"
+            or payload.get("automatic_retry") is not False
+            or payload.get("publication_replay_allowed") is not False
+        ):
+            return False
+
+        def valid_count(value: Any) -> bool:
+            return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+        failed = payload.get("failed_jobs")
+        stale = payload.get("stale_jobs", 0)
+        retry_pending = payload.get("retry_pending_jobs", 0)
+        age = payload.get("oldest_active_minutes", 0)
+        if (
+            not str(payload.get("correlation_id") or "").strip()
+            or not valid_count(failed)
+            or not valid_count(stale)
+            or not valid_count(retry_pending)
+            or isinstance(age, bool)
+            or not isinstance(age, (int, float))
+            or age < 0
+        ):
+            return False
+        if stale_backlog:
+            return stale + retry_pending > 0 and age >= 360
+        return failed >= 9
+
     def _handle_director_job_recovery_request(self, payload: Dict[str, Any]) -> bool:
         """Idempotently admit an advisory platform recovery mission.
 
@@ -208,20 +247,11 @@ class EventConsumer:
         Admitted diagnosis tasks remain approval_required; Director may run only
         their separate read-only advisory specialists, never task execution actions.
         """
-        if (
-            payload.get("trigger") != "automation_job_failure_threshold"
-            or payload.get("recovery_mode") != "bounded_advisory_sweep"
-            or payload.get("automatic_retry") is not False
-            or payload.get("publication_replay_allowed") is not False
-        ):
+        if not self._is_valid_director_job_recovery_request(payload):
             logger.error("Rejecting malformed or unsafe Director recovery request")
             return True
-
+        stale_backlog_request = payload.get("trigger") == "automation_job_stale_backlog"
         correlation_id = str(payload.get("correlation_id") or "").strip()
-        failed_jobs = payload.get("failed_jobs")
-        if not correlation_id or isinstance(failed_jobs, bool) or not isinstance(failed_jobs, int) or failed_jobs < 9:
-            logger.error("Rejecting Director recovery request with invalid identity/threshold")
-            return True
 
         intelligence = payload.get("failure_intelligence")
         if not isinstance(intelligence, dict) or intelligence.get("status") != "available":
@@ -236,7 +266,7 @@ class EventConsumer:
             allowed_categories = {
                 "caption_quality", "voice_compliance", "evidence_grounding",
                 "semantic_validation", "gateway_caller_policy",
-                "provider_availability", "unclassified",
+                "provider_availability", "unclassified", "stale_backlog",
             }
             ranked = sorted(
                 (
@@ -381,7 +411,8 @@ class EventConsumer:
                     # Redelivery for an already-finalized cohort must still sweep
                     # any newly failed jobs, but must not respawn agents into a
                     # terminal mission (the state machine correctly rejects that).
-                    await run_failed_job_sweep()
+                    if not stale_backlog_request:
+                        await run_failed_job_sweep()
                     logger.info(
                         "director_recovery_terminal_mission_sweep_only mission_id=%s status=%s",
                         mission_id,
@@ -471,7 +502,7 @@ class EventConsumer:
                     if task_input.get("failure_category") == "provider_availability"
                     for job_id in task_input.get("job_ids", [])
                 ))[:8]
-                if provider_job_ids:
+                if provider_job_ids and not stale_backlog_request:
                     from services.governed_provider_recovery import (
                         recover_provider_availability_jobs,
                     )
@@ -491,8 +522,10 @@ class EventConsumer:
                         len(recovery_result.get("rejected") or []),
                     )
 
-                # Sweep after read-only diagnosis and governed provider recovery.
-                await run_failed_job_sweep()
+                # Failure-threshold events retain their existing governed sweep.
+                # Stale-backlog events are strictly diagnostic: never sweep/requeue.
+                if not stale_backlog_request:
+                    await run_failed_job_sweep()
 
                 # Recovery diagnosis is advisory. Close the mission as
                 # partial once all specialists have finished; canonical tasks
