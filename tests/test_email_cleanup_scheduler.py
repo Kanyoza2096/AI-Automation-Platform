@@ -35,3 +35,9 @@ def test_cleanup_interval_is_bounded(monkeypatch):
     assert scheduler._interval_seconds() == scheduler.MIN_INTERVAL_SECONDS
     monkeypatch.setenv("KDO_EMAIL_CLEANUP_INTERVAL_SECONDS", "999999")
     assert scheduler._interval_seconds() == scheduler.MAX_INTERVAL_SECONDS
+
+
+def test_cleanup_cycle_is_hard_capped_at_100_messages_per_account():
+    assert scheduler.MAX_MESSAGES_PER_ACCOUNT_CYCLE == 100
+    assert scheduler.CLEANUP_BATCH_SIZE == 20
+    assert scheduler.CLEANUP_BATCHES_PER_CYCLE == 5

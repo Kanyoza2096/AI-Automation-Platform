@@ -16,7 +16,10 @@ DEFAULT_INTERVAL_SECONDS = 900
 MIN_INTERVAL_SECONDS = 300
 MAX_INTERVAL_SECONDS = 3600
 MAX_ACCOUNTS_PER_CYCLE = 10
-LEASE_SECONDS = 600
+MAX_MESSAGES_PER_ACCOUNT_CYCLE = 100
+CLEANUP_BATCH_SIZE = 20
+CLEANUP_BATCHES_PER_CYCLE = MAX_MESSAGES_PER_ACCOUNT_CYCLE // CLEANUP_BATCH_SIZE
+LEASE_SECONDS = 1800
 ACCOUNT_TIMEOUT_SECONDS = 240
 
 _scheduler_task: asyncio.Task | None = None
@@ -49,13 +52,14 @@ def _interval_seconds() -> int:
 
 async def run_email_cleanup_once() -> dict[str, int]:
     """Run a bounded cleanup cycle only for accounts with owner-enabled policy."""
-    from services.email_triage_engine import EmailTriageEngine, EmailTriageError, EmailTriageStore
-    from services.gmail_client import GmailClient, GmailClientError
+    from services.email_triage_engine import EmailTriageEngine, EmailTriageStore
+    from services.gmail_client import GmailClient
 
     store = EmailTriageStore()
     gmail = GmailClient.from_env()
     engine = EmailTriageEngine(store=store, gmail=gmail)
-    totals = {"accounts_seen": 0, "accounts_claimed": 0, "messages_trashed": 0, "llm_calls": 0}
+    totals = {"accounts_seen": 0, "accounts_claimed": 0,
+              "messages_processed": 0, "messages_trashed": 0, "llm_calls": 0}
     try:
         accounts = store.list_auto_cleanup_accounts(limit=MAX_ACCOUNTS_PER_CYCLE)
         totals["accounts_seen"] = len(accounts)
@@ -71,25 +75,37 @@ async def run_email_cleanup_once() -> dict[str, int]:
             ):
                 continue
             totals["accounts_claimed"] += 1
+            account_totals = {"messages_processed": 0, "messages_trashed": 0, "llm_calls": 0}
             try:
-                result = await asyncio.wait_for(
-                    engine.cleanup_account(
-                        owner_id=owner_id,
-                        workspace_id=workspace_id,
-                        account_id=account_id,
-                        max_messages=10,
-                    ),
-                    timeout=ACCOUNT_TIMEOUT_SECONDS,
-                )
-                totals["messages_trashed"] += int(result.get("trashed") or 0)
-                totals["llm_calls"] += int(result.get("llm_calls") or 0)
+                # Each engine call evaluates at most 20 new message records.
+                # Five sequential batches therefore cap this account at 100
+                # newly processed messages per scheduler cycle.
+                for _ in range(CLEANUP_BATCHES_PER_CYCLE):
+                    result = await asyncio.wait_for(
+                        engine.cleanup_account(
+                            owner_id=owner_id,
+                            workspace_id=workspace_id,
+                            account_id=account_id,
+                            max_messages=CLEANUP_BATCH_SIZE,
+                        ),
+                        timeout=ACCOUNT_TIMEOUT_SECONDS,
+                    )
+                    scanned = int(result.get("scanned") or 0)
+                    already_processed = int(result.get("already_processed") or 0)
+                    newly_processed = max(0, scanned - already_processed)
+                    account_totals["messages_processed"] += newly_processed
+                    account_totals["messages_trashed"] += int(result.get("trashed") or 0)
+                    account_totals["llm_calls"] += int(result.get("llm_calls") or 0)
+                    if not result.get("enabled") or newly_processed < CLEANUP_BATCH_SIZE:
+                        break
+                for key, value in account_totals.items():
+                    totals[key] += value
                 logger.info(
                     "personal_gmail_cleanup_account_completed",
                     extra={
                         "event": "personal_gmail_cleanup_account_completed",
-                        "messages_scanned": int(result.get("scanned") or 0),
-                        "messages_trashed": int(result.get("trashed") or 0),
-                        "llm_calls": int(result.get("llm_calls") or 0),
+                        **account_totals,
+                        "account_cycle_limit": MAX_MESSAGES_PER_ACCOUNT_CYCLE,
                     },
                 )
             except asyncio.CancelledError:
