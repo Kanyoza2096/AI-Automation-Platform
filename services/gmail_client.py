@@ -225,14 +225,35 @@ class GmailClient:
             response.raise_for_status()
             payload = response.json()
         except httpx.HTTPStatusError as exc:
-            logger.error(
-                "personal_gmail_google_request_failed",
-                extra={
-                    "email_triage_operation": operation,
-                    "email_triage_error_type": type(exc).__name__,
-                    "email_triage_http_status": exc.response.status_code,
-                },
-            )
+            # Google error payloads can identify API-not-enabled vs scope/permission
+            # failures. Record only bounded machine-readable reason codes; never
+            # log response messages, tokens, addresses, or message content.
+            google_error_status = None
+            google_error_reason = None
+            try:
+                error_payload = exc.response.json()
+                error_data = error_payload.get("error", {}) if isinstance(error_payload, dict) else {}
+                if isinstance(error_data, dict):
+                    raw_status = error_data.get("status")
+                    if isinstance(raw_status, str) and raw_status.replace("_", "").isalnum():
+                        google_error_status = raw_status[:64]
+                    errors = error_data.get("errors", [])
+                    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                        raw_reason = errors[0].get("reason")
+                        if isinstance(raw_reason, str) and raw_reason.replace("_", "").isalnum():
+                            google_error_reason = raw_reason[:64]
+            except (ValueError, TypeError):
+                pass
+            extra = {
+                "email_triage_operation": operation,
+                "email_triage_error_type": type(exc).__name__,
+                "email_triage_http_status": exc.response.status_code,
+            }
+            if google_error_status:
+                extra["email_triage_google_error_status"] = google_error_status
+            if google_error_reason:
+                extra["email_triage_google_error_reason"] = google_error_reason
+            logger.error("personal_gmail_google_request_failed", extra=extra)
             raise GmailClientError("google_api_request_failed") from None
         except (httpx.HTTPError, ValueError) as exc:
             logger.error(
