@@ -106,6 +106,12 @@ def test_remote_pipeline_mode_uses_injected_provider_and_keeps_result_advisory(t
     (task_dir / "sample.py").write_text("value = 1\n", encoding="utf-8")
     captured = {}
     class Provider:
+        def apply_patch(self, workspace_path, patch_text, *, cancellation_event=None):
+            return {
+                "status": "passed", "exit_code": 0, "authoritative": True,
+                "container_cleanup": "confirmed", "evidence_authority": "daytona_remote_patch_verified",
+            }
+
         def run_tests(self, request):
             captured["request"] = request
             return {
@@ -132,7 +138,7 @@ def test_remote_pipeline_mode_uses_injected_provider_and_keeps_result_advisory(t
 
 def test_remote_pipeline_mode_fails_closed_without_trusted_provider(tmp_path):
     root = tmp_path / "managed"; root.mkdir()
-    with pytest.raises(EngineeringPipelineCompositionError, match="trusted_remote_test_provider_required"):
+    with pytest.raises(EngineeringPipelineCompositionError, match="trusted_remote_workspace_provider_required"):
         make_containerized_dynamic_quality_executor(
             workspace_root=root, pinned_worker_image="registry.example/worker@sha256:" + "a"*64,
             build_executor=lambda *a, **kw: {}, registry_factory=lambda *args: _registry(),
