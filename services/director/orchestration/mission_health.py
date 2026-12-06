@@ -271,9 +271,21 @@ def _verified_task_lifecycle_reason(
         isinstance(item, Mapping) and _text(item.get("ref"))
         for item in raw_refs
     )
+    verification_actor_type = verification_event.get("actor_type")
+    verification_actor_id = _text(verification_event.get("actor_id"))
+    verification_provenance = _text(verification_payload.get("verification_provenance"))
+    verification_attested_by = _text(verification_payload.get("verification_attested_by"))
+    actor_valid = (
+        verification_actor_type in {"director", "system"}
+        or (
+            verification_actor_type == "operator"
+            and verification_provenance == "operator_attested"
+            and verification_attested_by == verification_actor_id
+        )
+    )
     if (
-        verification_event.get("actor_type") not in {"director", "system"}
-        or not _text(verification_event.get("actor_id"))
+        not actor_valid
+        or not verification_actor_id
         or not (_text(verification_payload.get("verification_ref")) or has_evidence_refs)
     ):
         return "verified_task_verification_provenance_or_evidence_missing"
@@ -366,7 +378,7 @@ def assess_mission_health(
         or mission_status not in _MISSION_STATUSES
         or not isinstance(raw_state, Mapping)
     ):
-        reasons.append("canonical_snapshot_identity_version_or_state_invalid")
+        reasons.append("canonical_snapshot_identity_or_version_invalid")
         return result(UNESTABLISHED)
 
     if (
@@ -409,7 +421,7 @@ def assess_mission_health(
         return result(UNESTABLISHED)
 
     if history_complete is not True or not _is_sequence(events):
-        reasons.append("mission_event_history_incomplete_or_malformed")
+        reasons.append("mission_event_history_incomplete_or_truncated")
         return result(UNESTABLISHED)
     if len(events) != version:
         reasons.append("mission_event_history_does_not_cover_snapshot_version")
@@ -499,17 +511,6 @@ def assess_mission_health(
             return result(UNESTABLISHED)
 
         if status == "verified" and "task.verified" in task_event_types:
-            lifecycle_reason = _verified_task_lifecycle_reason(
-                task_events,
-                _mapping(assignments.get(task_id)),
-                _mapping(task_results.get(task_id)),
-            )
-            if lifecycle_reason:
-                reasons.append(lifecycle_reason)
-                return result(UNESTABLISHED)
-            return result(UNESTABLISHED)
-
-        if status == "verified":
             lifecycle_reason = _verified_task_lifecycle_reason(
                 task_events,
                 _mapping(assignments.get(task_id)),
@@ -1013,7 +1014,7 @@ def assess_mission_health(
         if degraded_evidence:
             reasons.append("mission_has_recovery_or_worker_wave_review_items")
             return result(DEGRADED)
-        reasons.append("all_tasks_verified_with_complete_version_bound_evidence")
+        reasons.append("all_tasks_verified_with_complete_scoped_evidence")
         return result(HEALTHY)
 
     if any(status in {"failed", "blocked", "cancelled"} for status in canonical_statuses.values()):

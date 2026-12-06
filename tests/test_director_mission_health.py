@@ -290,34 +290,33 @@ def test_all_verified_running_mission_is_healthy_and_completion_ready():
 
 
 def test_health_assessment_serializes_read_only_contract():
-    result = assess(snapshot())
+    snap = snapshot()
+    result = assess(snap)
     payload = result.to_dict()
-    assert payload == {
-        "classification": HEALTHY,
-        "mission_id": "mission-1",
-        "scope_type": "workspace",
-        "workspace_id": "workspace-1",
-        "mission_version": 7,
-        "reason_codes": ["all_tasks_verified_with_complete_scoped_evidence"],
-        "evidence_event_ids": ["event-task-1"],
-        "task_counts": {"verified": 1},
-        "read_only": True,
-        "automatic_retry_permitted": False,
-        "execution_authority_granted": False,
-    }
+    assert payload["classification"] == HEALTHY
+    assert payload["mission_id"] == "mission-1"
+    assert payload["scope_type"] == "workspace"
+    assert payload["workspace_id"] == "workspace-1"
+    assert payload["mission_version"] == snap.version
+    assert payload["reason_codes"] == ["all_tasks_verified_with_complete_scoped_evidence"]
+    assert payload["evidence_event_ids"] == [event["event_id"] for event in verified_events(snap)]
+    assert payload["task_counts"] == {"verified": 1}
+    assert payload["read_only"] is True
+    assert payload["automatic_retry_permitted"] is False
+    assert payload["execution_authority_granted"] is False
 
 
 def test_stale_expected_version_is_unestablished():
     snap = snapshot(version=8)
     result = assess(snap, expected_version=7)
     assert result.classification == UNESTABLISHED
-    assert "canonical_snapshot_identity_version_or_state_invalid" in result.reason_codes
+    assert "canonical_snapshot_identity_or_version_invalid" in result.reason_codes
 
 
 def test_incomplete_history_prevents_healthy():
     result = assess(snapshot(), history_complete=False)
     assert result.classification == UNESTABLISHED
-    assert "mission_event_history_incomplete_or_malformed" in result.reason_codes
+    assert "mission_event_history_incomplete_or_truncated" in result.reason_codes
 
 
 @pytest.mark.parametrize("value", [1, "true", None, False])
@@ -440,6 +439,7 @@ def test_partial_failure_preserves_successful_result_references():
                     "engine_id": "engine-a",
                     "capability": "research",
                     "summary": "Verified contribution retained",
+                    "completed_at": "2026-11-30T00:00:01+00:00",
                 }
             }
         },

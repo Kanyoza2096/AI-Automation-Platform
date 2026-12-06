@@ -3656,6 +3656,7 @@ def _prepend_journal_pages(store, count):
     for offset, event in enumerate(store.events):
         event["sequence_number"] = count + offset + 1
     store.events = filler + store.events
+    store.row["version"] = len(store.events)
 
 
 @pytest.mark.asyncio
