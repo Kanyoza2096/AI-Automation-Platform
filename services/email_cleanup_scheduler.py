@@ -16,7 +16,10 @@ DEFAULT_INTERVAL_SECONDS = 900
 MIN_INTERVAL_SECONDS = 300
 MAX_INTERVAL_SECONDS = 3600
 MAX_ACCOUNTS_PER_CYCLE = 10
-LEASE_SECONDS = 600
+MAX_MESSAGES_PER_ACCOUNT_CYCLE = 100
+CLEANUP_BATCH_SIZE = 20
+CLEANUP_BATCHES_PER_CYCLE = MAX_MESSAGES_PER_ACCOUNT_CYCLE // CLEANUP_BATCH_SIZE
+LEASE_SECONDS = 1800
 ACCOUNT_TIMEOUT_SECONDS = 240
 
 _scheduler_task: asyncio.Task | None = None
@@ -55,7 +58,8 @@ async def run_email_cleanup_once() -> dict[str, int]:
     store = EmailTriageStore()
     gmail = GmailClient.from_env()
     engine = EmailTriageEngine(store=store, gmail=gmail)
-    totals = {"accounts_seen": 0, "accounts_claimed": 0, "messages_trashed": 0, "llm_calls": 0}
+    totals = {"accounts_seen": 0, "accounts_claimed": 0, "messages_scanned": 0,
+              "messages_trashed": 0, "llm_calls": 0}
     try:
         accounts = store.list_auto_cleanup_accounts(limit=MAX_ACCOUNTS_PER_CYCLE)
         totals["accounts_seen"] = len(accounts)
@@ -72,24 +76,32 @@ async def run_email_cleanup_once() -> dict[str, int]:
                 continue
             totals["accounts_claimed"] += 1
             try:
-                result = await asyncio.wait_for(
-                    engine.cleanup_account(
-                        owner_id=owner_id,
-                        workspace_id=workspace_id,
-                        account_id=account_id,
-                        max_messages=10,
-                    ),
-                    timeout=ACCOUNT_TIMEOUT_SECONDS,
-                )
-                totals["messages_trashed"] += int(result.get("trashed") or 0)
-                totals["llm_calls"] += int(result.get("llm_calls") or 0)
+                # The engine currently enforces a 20-message maximum per call.
+                # Five bounded batches provide a strict 100-message account cap.
+                for _ in range(CLEANUP_BATCHES_PER_CYCLE):
+                    result = await asyncio.wait_for(
+                        engine.cleanup_account(
+                            owner_id=owner_id,
+                            workspace_id=workspace_id,
+                            account_id=account_id,
+                            max_messages=CLEANUP_BATCH_SIZE,
+                        ),
+                        timeout=ACCOUNT_TIMEOUT_SECONDS,
+                    )
+                    scanned = int(result.get("scanned") or 0)
+                    totals["messages_scanned"] += scanned
+                    totals["messages_trashed"] += int(result.get("trashed") or 0)
+                    totals["llm_calls"] += int(result.get("llm_calls") or 0)
+                    if not result.get("enabled") or scanned < CLEANUP_BATCH_SIZE:
+                        break
                 logger.info(
                     "personal_gmail_cleanup_account_completed",
                     extra={
                         "event": "personal_gmail_cleanup_account_completed",
-                        "messages_scanned": int(result.get("scanned") or 0),
-                        "messages_trashed": int(result.get("trashed") or 0),
-                        "llm_calls": int(result.get("llm_calls") or 0),
+                        "messages_scanned": totals["messages_scanned"],
+                        "messages_trashed": totals["messages_trashed"],
+                        "llm_calls": totals["llm_calls"],
+                        "account_cycle_limit": MAX_MESSAGES_PER_ACCOUNT_CYCLE,
                     },
                 )
             except asyncio.CancelledError:
