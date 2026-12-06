@@ -76,7 +76,6 @@ def _build_daytona_remote_test_provider(
                 default=5, minimum=2, maximum=50,
             ),
             target=environ.get("KDO_ENGINEERING_DAYTONA_TARGET"),
-            api_url=environ.get("KDO_ENGINEERING_DAYTONA_API_URL"),
         )
         provider.validate_runtime_dependency()
         return provider
