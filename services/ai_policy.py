@@ -121,8 +121,13 @@ def classify_ai_workload(
     }:
         return normalized_task
 
-    # Do not promote routine classification/triage merely because an email or
-    # evidence bundle is long. Only otherwise-unlabelled work uses this signal.
+    # Classification and structured extraction are deliberately routine by
+    # default. A caller must explicitly identify a synthesis/analysis task to
+    # unlock Nemotron; input length alone must not make routine triage premium.
+    if normalized_task in {"classification", "email_triage", "structured_json"}:
+        return normalized_task
+
+    # Only otherwise-unlabelled work uses the prompt-size/output-budget signal.
     if prompt_chars >= 8000 and output_budget >= 1800:
         if normalized_task == "content_generation":
             return "document_generation"
