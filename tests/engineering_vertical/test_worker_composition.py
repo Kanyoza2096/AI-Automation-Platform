@@ -275,9 +275,9 @@ def test_remote_mode_requires_explicit_opt_in_and_trusted_provider(tmp_path):
     with pytest.raises(EngineeringWorkerBootstrapError, match="remote_test_execution_requires_explicit_opt_in"):
         build_worker_dependencies(config=config(test_execution_mode="remote"), **args)
     remote_config = config(test_execution_mode="remote", remote_tests_enabled=True)
-    with pytest.raises(EngineeringWorkerCompositionError, match="trusted_remote_test_provider_required"):
+    with pytest.raises(EngineeringWorkerCompositionError, match="trusted_remote_workspace_provider_required"):
         build_worker_dependencies(config=remote_config, **args)
-    provider = type("Provider", (), {"run_tests": lambda self, request: {}})()
+    provider = type("Provider", (), {"run_tests": lambda self, request: {}, "apply_patch": lambda self, workspace, patch, **kwargs: {}})()
     deps = build_worker_dependencies(config=remote_config, remote_test_provider=provider, **args)
     assert callable(deps["executor"])
     assert deps["executor"].worker_authorizer is not None
