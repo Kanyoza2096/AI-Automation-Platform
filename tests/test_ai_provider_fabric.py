@@ -1220,7 +1220,7 @@ def test_gateway_uses_nvidia_as_primary_and_cloudflare_as_fallback(monkeypatch):
     assert result.text == "Cloudflare fallback"
     assert attempted == [
         ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
-        ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
+        ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
 
 
