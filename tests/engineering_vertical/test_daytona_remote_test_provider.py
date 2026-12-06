@@ -175,7 +175,7 @@ def _provider(client, *, create_params=None):
     return DaytonaRemoteTestProvider(
         api_key="synthetic-placeholder",
         image_name="registry.example/kdo-worker@sha256:" + "a" * 64,
-        expected_sdk_version="2.1.0",
+        expected_sdk_version="2.8.0",
         client_factory=lambda: client,
         create_params_factory=lambda: params,
     )
@@ -210,12 +210,12 @@ def test_sdk_v2_uses_v0_types_and_passes_target_to_create_params(monkeypatch):
     v0_module.Resources = _Resources
     monkeypatch.setitem(sys.modules, "daytona", root_module)
     monkeypatch.setitem(sys.modules, "daytona.v0", v0_module)
-    monkeypatch.setattr("importlib.metadata.version", lambda name: "2.1.0")
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "2.8.0")
 
     provider = DaytonaRemoteTestProvider(
         api_key="synthetic-placeholder",
         image_name="registry.example/kdo-worker@sha256:" + "a" * 64,
-        expected_sdk_version="2.1.0",
+        expected_sdk_version="2.8.0",
         target="us",
     )
     provider.validate_runtime_dependency()
@@ -411,7 +411,7 @@ def test_provider_constructor_requires_digest_pinned_runtime_image():
         DaytonaRemoteTestProvider(
             api_key="synthetic-placeholder",
             image_name="python:3.12",
-            expected_sdk_version="2.1.0",
+            expected_sdk_version="2.8.0",
             client_factory=lambda: object(),
         )
 
