@@ -13,7 +13,8 @@ from services.gmail_client import GmailClient, GmailClientError
 from services.email_prefilter import prefilter_email
 from services.email_cleanup_policy import assess_cleanup_candidate
 
-logger = logging.getLogger(__name__)
+# Production logging is configured only for the kanyoza.* namespace.
+logger = logging.getLogger("kanyoza.email_triage.engine")
 
 
 def _log_safe_store_failure(operation: str, exc: Exception) -> None:
