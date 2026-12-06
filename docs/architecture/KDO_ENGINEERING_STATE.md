@@ -87,6 +87,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
+| 2026-12-06 | Phase 4 lifecycle-bound mission health evidence (`KDO-P4-HEALTH-001`) | [PR #482](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/482), branch `agent-c/phase4-mission-health-followup` | Focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. All required checks green on the rebased head. | Merged under owner direction. Health-gated completion now requires complete task lifecycle evidence while preserving operator-attested verification, paged journal reads and canonical reason codes. No migration, flag, secret, production data or external action. Phase 4 acceptance remains deferred while Phase 1 is open. |
 | 2026-12-06 | Phase 1 restart mission-graph ownership (`KDO-P1-GRAPH-001`) | [PR #558](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/558), branch `automation/roadmap-20261205-2100` | Two new mission-graph regression tests plus the focused Phase 1 set passed locally; PR CI is the merge gate. | Merged under owner direction. Row ownership now fills missing legacy payload scope and contradictory ownership still fails closed. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-06 | Phase 1 durable agent-execution claim (`KDO-P1-CLAIM-001`) | [PR #569](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/569), branch `automation/roadmap-20261206-1306` | Two new runtime regression tests plus the focused runtime suite passed locally; PR CI is the merge gate. | Merged under owner direction. A replayed claim raises `agent_execution_claim_already_committed` before adapter dispatch. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-06 | Phase 1 outcome-derived mission completion (`KDO-P1-COMPLETE-001`) | [PR #560](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/560), branch `automation/roadmap-20261206-0902` | Focused runtime/advisory/lifecycle tests passed locally; full Director suite 993 passed, 7 skipped on the PR branch. PR CI is the merge gate. | Merged under owner direction; `auto_complete` remains opt-in. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
@@ -567,3 +568,13 @@ These values are owner-reported; they were not independently read from Render by
 - **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. No authority change.
 - **Evidence:** two new mission-graph regression tests passed locally. PR CI is the authoritative merge gate.
 - **Remaining:** no live production row was read through this path. Phase 1 remains **NOT PASSED**.
+
+
+## 26. Phase 4 lifecycle-bound mission health evidence — 2026-12-06
+
+- **Task:** `KDO-P4-HEALTH-001`; branch `agent-c/phase4-mission-health-followup`; PR #482.
+- **Defect:** the health-gated completion path could return HEALTHY from a terminal status and result summary without proving the full task lifecycle belonged to the same task, attempt and actor.
+- **Change:** health now validates event sequence provenance, terminal-event/status agreement, assignment/start/completion/verification identity, result provenance and advisory verification authority before returning HEALTHY. Operator-attested verification is accepted only when `verification_provenance` and `verification_attested_by` match the verification actor. Paged journal reads and the canonical staging reason codes are preserved.
+- **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. The projection remains read-only and never grants retry authority.
+- **Evidence:** focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. Required staging checks green on merge `fb50ebb7`.
+- **Remaining:** no live failure-injection or recovery acceptance run. Phase 4 acceptance remains deferred while Phase 1 is open; Phase 1 remains **NOT PASSED**.
