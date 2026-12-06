@@ -382,6 +382,14 @@ class DaytonaRemoteTestProvider:
         self._daytona_client = Daytona(config)
         return self._daytona_client
 
+    @staticmethod
+    def _v0_api(client: Any) -> Any:
+        """Return the explicitly versioned v0 API exposed by Daytona SDK v2."""
+        api = getattr(client, "v0", None)
+        if api is None:
+            raise DaytonaRemoteTestProviderError("daytona_v0_namespace_unavailable")
+        return api
+
     def _create_params(self) -> Any:
         if self._create_params_factory is not None:
             return self._create_params_factory()
@@ -482,7 +490,7 @@ class DaytonaRemoteTestProvider:
         try:
             remaining = self._call_bounded(
                 "cleanup-verification",
-                lambda: client.get(sandbox_id),
+                lambda: self._v0_api(client).get(sandbox_id),
                 self._delete_timeout_seconds,
             )
         except Exception as error:
@@ -498,7 +506,7 @@ class DaytonaRemoteTestProvider:
         except Exception:
             pass
         try:
-            client.delete(sandbox, timeout=self._delete_timeout_seconds)
+            self._v0_api(client).delete(sandbox, timeout=self._delete_timeout_seconds)
         except Exception:
             # The independent get below, not the delete response, decides cleanup.
             pass
@@ -643,7 +651,7 @@ class DaytonaRemoteTestProvider:
                 disk=self._disk_gib,
             ):
                 raise DaytonaRemoteTestProviderError("daytona_sandbox_policy_parameters_invalid")
-            sandbox = client.create(params, timeout=self._create_timeout_seconds)
+            sandbox = self._v0_api(client).create(params, timeout=self._create_timeout_seconds)
             execution_id = str(getattr(sandbox, "id", "") or "") or None
             refresh = getattr(sandbox, "refresh_data", None)
             if not callable(refresh):
