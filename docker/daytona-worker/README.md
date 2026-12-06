@@ -12,7 +12,7 @@ This image is intentionally separate from the KDO Render application image.
 1. Open the repository's **Actions** tab.
 2. Run **Publish Daytona Sandbox Runtime Image** manually.
 3. The workflow publishes a commit-tagged GHCR image and prints its immutable digest reference in the workflow summary.
-4. The GHCR package is private by default. Configure a read-only GHCR registry credential for `ghcr.io` in the Daytona project before the first pull. Do not put that registry credential in KDO task environments or sandbox archives.
+4. The GHCR package is private by default. This adapter uses the Daytona v0 create API, whose documented image source must be publicly accessible; the private-registry credential workflow is documented for Daytona v2 and is not used here. If you approve public distribution of this dependency-only image, change the GHCR package visibility to **Public** in its package settings. The image contains no KDO source code or credentials. Do not expose a private registry token in KDO task environments or sandbox archives.
 5. Set the digest reference from the workflow summary as `KDO_ENGINEERING_DAYTONA_WORKER_IMAGE` in the trusted Render environment.
 
 Also set `KDO_ENGINEERING_DAYTONA_SDK_VERSION=2.8.0` to match the pinned backend dependency.
