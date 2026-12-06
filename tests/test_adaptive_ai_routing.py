@@ -75,3 +75,45 @@ def test_complex_software_engineering_prefers_nemotron_but_keeps_laguna_fallback
         ("nvidia_nim", "poolside/laguna-xs-2.1"),
         ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
     ]
+
+def test_gateway_applies_email_triage_caller_route(monkeypatch):
+    from types import SimpleNamespace
+    from ai.gateway import LLMGateway
+
+    selected = []
+
+    class FakeAdapter:
+        def analyze(self, **kwargs):
+            selected.append((kwargs["model"], kwargs["structured"]))
+            return SimpleNamespace(
+                status="succeeded",
+                provider="nvidia_nim",
+                model=kwargs["model"],
+                raw_output='{"category":"reference"}',
+                structured_output={"category": "reference"},
+                usage=None,
+                correlation_id=kwargs["correlation_id"],
+                request_fingerprint="adaptive-email-triage",
+                finish_reason="stop",
+                error=None,
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nvapi-test")
+    monkeypatch.setattr(
+        "services.connectors.ai_registry.create_ai_provider_adapter",
+        lambda provider, **kwargs: FakeAdapter(),
+    )
+
+    result = LLMGateway().complete(
+        "Classify this email and return only the required fields.",
+        caller="email_triage",
+        capability="structured_json",
+        max_tokens=256,
+    )
+
+    assert result.ok is True
+    assert result.model == "poolside/laguna-xs-2.1"
+    assert selected == [("poolside/laguna-xs-2.1", True)]
