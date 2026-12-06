@@ -164,7 +164,7 @@ def test_gmail_api_failure_logs_operation_and_status_without_secrets(caplog):
 
     failure = next(
         record for record in caplog.records
-        if record.message == "personal_gmail_google_request_failed"
+        if record.getMessage() == "personal_gmail_google_request_failed"
     )
     assert failure.email_triage_operation == "list_unread"
     assert failure.email_triage_http_status == 403
