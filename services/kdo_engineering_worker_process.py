@@ -1,7 +1,9 @@
 """Honcho process entrypoint for the isolated KDO engineering worker.
 
 The web process never imports this module. The worker is inert by default.
-Enabling it requires a trusted host factory and a reachable Docker daemon.
+Enabling it requires a trusted host factory and a reachable Docker daemon. Daytona
+is used only for remote test execution; Docker remains required for governed patch
+application in both test modes.
 """
 from __future__ import annotations
 
@@ -75,13 +77,18 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     # factory paths fail deterministically without opening DB or Docker handles.
     host_factory = _load_factory(factory_spec)
 
-    # Verify the execution runtime before constructing DB clients or claiming jobs.
-    if config.test_execution_mode == "docker":
-        validate_docker_runtime(env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"), environ=env)
-    elif config.test_execution_mode == "remote" and config.remote_tests_enabled is True:
-        logger.info("Remote test execution selected by explicit worker deployment configuration.")
-    else:
+    # Docker is required in BOTH modes: the governed pipeline applies initial
+    # builder and repair patches through DockerWorkspaceRunner. Daytona replaces
+    # only the isolated test-runner stage; it does not replace patch isolation.
+    if config.test_execution_mode == "remote" and config.remote_tests_enabled is not True:
         raise RuntimeError("worker_test_execution_mode_not_authorized")
+    if config.test_execution_mode not in {"docker", "remote"}:
+        raise RuntimeError("worker_test_execution_mode_not_authorized")
+    validate_docker_runtime(env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"), environ=env)
+    if config.test_execution_mode == "remote":
+        logger.info(
+            "Daytona remote tests selected; Docker remains required for governed patch application."
+        )
 
     import psycopg
 
