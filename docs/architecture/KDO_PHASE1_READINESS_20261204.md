@@ -226,16 +226,11 @@ python -m pytest \
 
 ---
 
-## 7. Gate recommendation
+## 7. Gate recommendation (historical 2026-12-04; current decision in §9)
 
 - **Phase 1 gate:** keep **NOT PASSED**.
-- **Rationale:** source and focused tests are strong (263 passed), but the gate
-  requires live task identity/status/owner/evidence, enforced dependencies,
-  independent restart persistence, controlled duplicate execution, and mission state
-  that reflects actual outcomes. The first is unproven live; the last is only
-  partially implemented (operator-initiated completion, unexposed health).
-- **What would flip it:** successful completion of P0 + P1, with recorded deployment
-  SHA, live timeline, restart evidence, and PostgreSQL suite results.
+- **Rationale at that checkpoint:** source and focused tests were strong, but live mission, restart and runtime acceptance were not evidenced.
+- **Current correction:** the roadmap records Phase 0 as owner-declared passed on 2026-12-03. PR #554 CI and the PostgreSQL suites are now verified, the current staging SHA is deployed, and a read-only mission-health route exists. Phase 1 still requires effective runtime flag values, one authorised live mission with timeline/health/provenance, post-restart graph/task hydration, expired reserved-wave reconciliation, rollback review and owner sign-off.
 
 ## 8. Safety statement
 
