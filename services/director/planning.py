@@ -506,6 +506,26 @@ def make_llm_strategic_planner(gateway: Any) -> Callable[..., dict[str, Any]]:
         data = getattr(result, "data", None)
         if not isinstance(data, Mapping):
             raise StrategicPlanningError("llm_strategic_planner_output_invalid")
-        return {"summary": data.get("summary"), "steps": data.get("steps")}
+
+        summary = data.get("summary")
+        steps = data.get("steps")
+        if not isinstance(summary, str) or not summary.strip():
+            # Some structured-output providers return the required steps but
+            # omit the summary despite the response schema. Derive a bounded,
+            # truthful summary from those same proposed step objectives rather
+            # than spending another model call or rejecting an otherwise
+            # complete plan. The plan validator still checks every step,
+            # capability, dependency and evidence reference before persistence.
+            step_objectives = [
+                item.get("objective", "").strip()
+                for item in steps
+                if isinstance(item, Mapping)
+                and isinstance(item.get("objective"), str)
+                and item.get("objective", "").strip()
+            ] if isinstance(steps, (list, tuple)) else []
+            if len(step_objectives) >= 2:
+                summary = ("Advisory plan covering: " + " ".join(step_objectives[:2]))[:600]
+
+        return {"summary": summary, "steps": steps}
 
     return generate
