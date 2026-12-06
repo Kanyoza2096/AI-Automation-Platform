@@ -699,7 +699,7 @@ class LLMGateway:
             )
             logger.info(
                 "AI fabric: adaptive workload selected task=%s caller=%s "
-                "capability=%s prompt_chars=%d max_tokens=%d",
+                "capability=%s prompt_chars=%d max_tokens=%s",
                 task, (caller or "").strip().lower() or "unspecified",
                 capability, len(prompt or ""), max_tokens,
             )
