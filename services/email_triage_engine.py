@@ -46,7 +46,7 @@ def state_digest(state: str) -> str:
     return hashlib.sha256(state.encode("utf-8")).hexdigest()
 
 
-def parse_classification(data: Any) -> tuple[str, float, str, str]:
+def parse_classification(data: Any, *, min_confidence: float = MIN_CONFIDENCE) -> tuple[str, float, str, str]:
     """Validate model output; uncertain/malformed output becomes NEEDS_REVIEW."""
     if not isinstance(data, Mapping):
         return "NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review"
@@ -61,7 +61,7 @@ def parse_classification(data: Any) -> tuple[str, float, str, str]:
         return "NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review"
     if category not in CATEGORIES or not 0.0 <= confidence <= 1.0:
         return "NEEDS_REVIEW", 0.0, "classification_invalid", "needs_review"
-    if confidence < MIN_CONFIDENCE:
+    if confidence < min_confidence:
         return "NEEDS_REVIEW", confidence, reason or "confidence_below_threshold", "needs_review"
     return category, confidence, reason, "classified"
 
@@ -366,6 +366,7 @@ class EmailTriageEngine:
 
     async def _classify(
         self, *, workspace_id: str, sender: str, subject: str, body: str,
+        min_confidence: float = MIN_CONFIDENCE,
     ) -> tuple[str, float, str, str]:
         gateway = self.gateway
         if gateway is None:
@@ -407,7 +408,7 @@ class EmailTriageEngine:
             return "NEEDS_REVIEW", 0.0, "classifier_request_failed", "needs_review"
         if not getattr(result, "ok", False):
             return "NEEDS_REVIEW", 0.0, "classifier_unavailable", "needs_review"
-        return parse_classification(getattr(result, "data", None))
+        return parse_classification(getattr(result, "data", None), min_confidence=min_confidence)
 
     async def get_review_message(
         self, *, owner_id: str, workspace_id: str, entry_id: str
@@ -707,12 +708,13 @@ class EmailTriageEngine:
                         sender=parsed["sender"],
                         subject=parsed["subject"],
                         body=parsed["body"],
+                        min_confidence=0.60,
                     )
 
                 if (
                     classification_status != "classified"
                     or category != "IGNORE"
-                    or confidence < 0.98
+                    or confidence < 0.60
                 ):
                     safe_category = category if category in {
                         "URGENT", "REPLY_NEEDED", "FYI", "IGNORE", "NEEDS_REVIEW"
@@ -761,7 +763,7 @@ class EmailTriageEngine:
                         idempotency_key=f"personal-gmail-trash:{account_id}:{message_id}",
                         source="email_triage_auto_cleanup",
                         metadata={
-                            "cleanup_policy": "old_promotions_high_confidence_v1",
+                            "cleanup_policy": "old_promotions_owner_threshold_60_v2",
                             "classification_source": "deterministic" if candidate.deterministic_ignore else "llm",
                             "classification_confidence": confidence,
                         },
