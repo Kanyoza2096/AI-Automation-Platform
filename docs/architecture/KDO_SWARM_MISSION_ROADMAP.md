@@ -263,3 +263,16 @@ If a gate fails, record the blocker and evidence, fix the dependency, and do not
 3. Run the mission with the local read-only Meta Engine snapshot adapter (`meta_engine`, authority `none`, side-effect class `read_only`), then capture mission ID, timeline, health and all event provenance fields. This adapter consumes an existing in-process snapshot and does not initiate probes or recovery.
 4. Prove graph hydration and task retrieval after a controlled restart or second instance; reconcile only an expired reserved-only wave and verify no adapter invocation or provider retry.
 5. Owner accepts operator-initiated completion semantics, reviews rollback readiness, and signs the gate. Until then the gate remains NOT PASSED.
+
+
+### Owner-supplied runtime flag values — 2026-12-06
+
+The project owner supplied these Render values for the backend service:
+- `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED=true`
+- `KDO_DIRECTOR_MISSION_RUNTIME_V2=true`
+- `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED=true`
+- `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED=false`
+
+These values are owner-reported; they were not independently read from Render by this evidence run. The first three satisfy the requested mission-runtime and observability flag checks as owner attestation. Persistent supervision is a separate opt-in, platform-scoped read-only loop hook in `Director._main_loop`; with this value false, that hook is disabled. It does not by itself establish that the mission runtime API is disabled.
+
+**Still unknown:** `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. Source treats this as a separate flag, default-off, independent of worker-wave observability. The owner has not supplied its value. Therefore the bounded reconciliation acceptance test must remain blocked until its effective value is established. No flags were changed.
