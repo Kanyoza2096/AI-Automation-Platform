@@ -292,7 +292,6 @@ class DaytonaRemoteTestProvider:
         memory_gib: int = 2,
         disk_gib: int = 5,
         target: str | None = None,
-        api_url: str | None = None,
         client_factory: Callable[[], Any] | None = None,
         create_params_factory: Callable[[], Any] | None = None,
         workspace_validator: WorkspaceResultValidator | None = None,
@@ -332,7 +331,6 @@ class DaytonaRemoteTestProvider:
         self._memory_gib = memory_gib
         self._disk_gib = disk_gib
         self._target = target.strip() if isinstance(target, str) and target.strip() else None
-        self._api_url = api_url.strip() if isinstance(api_url, str) and api_url.strip() else None
         self._client_factory = client_factory
         self._create_params_factory = create_params_factory
         self._workspace_validator = workspace_validator or WorkspaceResultValidator()
@@ -355,12 +353,8 @@ class DaytonaRemoteTestProvider:
         if installed_version != self._expected_sdk_version:
             raise DaytonaRemoteTestProviderError("daytona_sdk_version_mismatch")
         try:
-            from daytona import (
-                CreateSandboxFromImageParams,
-                Daytona,
-                DaytonaConfig,
-                Resources,
-            )
+            from daytona import Daytona, DaytonaConfig
+            from daytona.v0 import CreateSandboxFromImageParams, Resources
         except ImportError as exc:
             raise DaytonaRemoteTestProviderError("daytona_sdk_import_failed") from exc
         # Resolve the lazy SDK symbols now, before the worker can claim a job.
@@ -374,11 +368,7 @@ class DaytonaRemoteTestProvider:
             return self._daytona_client
         self.validate_runtime_dependency()
         from daytona import Daytona, DaytonaConfig
-        config = DaytonaConfig(
-            api_key=self._api_key,
-            api_url=self._api_url,
-            target=self._target,
-        )
+        config = DaytonaConfig(api_key=self._api_key)
         self._daytona_client = Daytona(config)
         return self._daytona_client
 
@@ -394,7 +384,7 @@ class DaytonaRemoteTestProvider:
         if self._create_params_factory is not None:
             return self._create_params_factory()
         try:
-            from daytona import CreateSandboxFromImageParams, Resources
+            from daytona.v0 import CreateSandboxFromImageParams, Resources
         except ImportError as exc:
             raise DaytonaRemoteTestProviderError("daytona_sdk_create_params_unavailable") from exc
         return CreateSandboxFromImageParams(
@@ -411,6 +401,7 @@ class DaytonaRemoteTestProvider:
             domain_allow_list=None,
             auto_stop_interval=10,
             ephemeral=True,
+            target=self._target,
         )
 
     @staticmethod
