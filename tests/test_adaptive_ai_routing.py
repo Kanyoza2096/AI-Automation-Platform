@@ -22,6 +22,19 @@ def test_email_triage_stays_on_laguna_even_with_large_message_and_output_budget(
     ]
 
 
+def test_generic_classification_is_not_promoted_by_input_size_alone():
+    task = classify_ai_workload(
+        "classification",
+        caller="classifier",
+        prompt="x" * 14000,
+        max_tokens=3000,
+    )
+    assert task == "classification"
+    assert _models(task)[0] == (
+        "nvidia_nim", "poolside/laguna-xs-2.1",
+    )
+
+
 def test_director_caller_selects_nemotron_without_a_second_model_call():
     task = classify_ai_workload(
         "structured_json",
