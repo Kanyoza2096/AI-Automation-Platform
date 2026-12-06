@@ -40,6 +40,8 @@
 - [ ] Verify the new recovery assessment/finalization action against a real workspace collaboration run in the live UI.
 
 ### Cross-cutting current checks
+
+> Historical checkpoint items below are retained for audit and are not a current branch/agent status snapshot. The current staging head and Phase 1 acceptance status are recorded in §19.
 - [x] Reconcile Agent B's branch against current `staging`: staging `b4198546323a759b403e41529a0d3ba34f2dc4eb`; the branch was 16 ahead / 3 behind at checkpoint start and remains 3 commits behind after documentation-only checkpoint updates. PR #441 remains draft/open/unmerged and changes only the two coordination documents. No merge into staging was performed.
 - [x] Verify PR #419: open, non-draft, unmerged and non-mergeable; current comparison is 44 commits ahead / 45 behind. Ten audited worker-wave source, migration and test files have identical blob SHAs on PR #419 and staging; do not merge the diverged PR blindly.
 - [ ] Verify status of PR #421 (stale backlog diagnostics); do not assume it is merged or deployed.
@@ -52,7 +54,7 @@
 - [x] Keep all publishing brands and scheduled publishing PAUSED per the project owner's 2026-12-02 instruction; do not resume without explicit owner authorization.
 - [ ] Do not publish test content to real social accounts.
 
-## 2026-12-04 Director readiness checkpoint
+## 2026-12-04 Director readiness checkpoint (historical; superseded by §19 for current deployment state)
 
 - **Merged backend changes:** PR #521 (`6b39f39`) closes Action Kernel inline decision-reference authorization gaps; PR #522 (`94e1f996`) adds cross-process native-engine capacity leases; PR #524 (`04c38e4`) makes task dependency updates atomic and ownership-scoped.
 - **Applied KDO migrations:** 203 `director_engine_capacity_leases` and 204 `director_task_dependency_atomic`. The capacity lease tables are RLS-enabled with no direct table grants. The dependency RPC is executable only by `service_role`; browser roles are denied.
@@ -69,7 +71,7 @@
 | 0 — Intelligence foundation | OWNER-DECLARED PASSED — 2026-12-03 | The roadmap records the project owner's Phase 0 declaration based on production-code test evidence. This is an owner attestation, not an independent live re-verification; outstanding P0 live evidence is not silently represented as independently verified. |
 | 1 — Swarm Runtime | IN PROGRESS / NOT PASSED | PRs #483, #528, #530 and #554 merged and are included in live staging deploy `dep-dcale740916s73dpcblg` at SHA `e4a144489ad2a5c0d75b4815c9c8669e680cb36c`. PR #554 CI passed the supervision PostgreSQL suite and the worker-wave, engine-capacity, task-dependency and strategic-plan PostgreSQL jobs. Active KDO migration history confirms 191–194 and 203–205. Remaining: read effective runtime flags; run one authorised read-only mission and capture timeline/health/provenance; prove graph/task hydration and expired reserved-wave reconciliation after restart; obtain owner acceptance and sign-off. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
-| 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
+| 3 — Collaboration | NOT ADMITTED / NOT ESTABLISHED | Phase 3 remains deferred until the Phase 1 gate passes. Historical Agent D assessment and A–E allocations are not active assignments; no current parallel implementation is authorised. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
 | 5 — Resource intelligence | NOT ESTABLISHED | Verify measurable/enforced budgets, quotas and safe exhaustion |
 | 6 — Governance/admission | NOT ESTABLISHED | Verify permissions, approvals, audit, revocation and separation of recommendation/admission |
