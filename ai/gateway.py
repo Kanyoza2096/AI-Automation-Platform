@@ -680,6 +680,12 @@ class LLMGateway:
             or capability in ("code", "engineering", "software_engineering")
         ):
             base_task = "software_engineering"
+        elif capability in {
+            "classification", "email_triage", "summarization", "interpretation",
+            "director_synthesis", "strategic_analysis", "complex_reasoning",
+            "document_generation",
+        }:
+            base_task = capability
         else:
             base_task = (
                 "structured_json"
