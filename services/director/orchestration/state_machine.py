@@ -895,7 +895,7 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("agent_not_found")
             target = self._require_text(payload, "status")
             allowed = {
-                "spawned": {"running", "failed", "terminated"},
+                "spawned": {"running", "failed", "terminated", "outcome_unknown"},
                 "running": {"completed", "failed", "terminated", "outcome_unknown"},
             }
             if target not in allowed.get(agent.get("status"), set()):
@@ -1517,7 +1517,7 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("mission_cancellation_requires_operator_or_system")
             reason = self._require_text(payload, "reason")
             for agent in state["agents"].values():
-                if agent.get("status") in {"spawned", "running"}:
+                if agent.get("status") in {"spawned", "running", "outcome_unknown"}:
                     agent["status"] = "terminated"
                     agent["reason"] = "Mission cancelled: " + reason[:900]
             next_status, next_phase = "cancelled", "recovery"
