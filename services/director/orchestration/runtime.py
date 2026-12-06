@@ -107,6 +107,7 @@ class MissionOrchestrationRuntime:
         thread_id: str | None = None,
         round_number: int = 0,
         evidence_refs: Sequence[Mapping[str, Any]] = (),
+        refuse_replayed_claim: str | None = None,
     ) -> MissionRuntimeSnapshot:
         snapshot, _ = await self._commit_with_replay(
             current,
@@ -123,6 +124,7 @@ class MissionOrchestrationRuntime:
             thread_id=thread_id,
             round_number=round_number,
             evidence_refs=evidence_refs,
+            refuse_replayed_claim=refuse_replayed_claim,
         )
         return snapshot
 
@@ -143,6 +145,7 @@ class MissionOrchestrationRuntime:
         thread_id: str | None = None,
         round_number: int = 0,
         evidence_refs: Sequence[Mapping[str, Any]] = (),
+        refuse_replayed_claim: str | None = None,
     ) -> tuple[MissionRuntimeSnapshot, bool]:
         event_payload = dict(payload or {})
         sync_rules = {
@@ -199,6 +202,10 @@ class MissionOrchestrationRuntime:
                 task_sync=task_sync,
             ),
         )
+        if replayed and refuse_replayed_claim:
+            # A replayed claim proves another writer already owns this attempt.
+            # Callers must stop before invoking an adapter a second time.
+            raise MissionRuntimeConflict(refuse_replayed_claim)
         if task_id and rule and self.task_state_callback is not None:
             try:
                 self.task_state_callback(task_id, task_sync["target_status"], callback_result, callback_error)
@@ -418,8 +425,14 @@ class MissionOrchestrationRuntime:
         correlation_id: str,
         reason: str | None = None,
         director_id: str = "director",
+        claim: bool = False,
     ) -> MissionRuntimeSnapshot:
-        """Advance a persisted agent lifecycle under Director control."""
+        """Advance a persisted agent lifecycle under Director control.
+
+        ``claim`` marks the transition as a durable execution claim: a replayed
+        claim means another writer already owns the attempt, so the caller must
+        not dispatch the adapter again.
+        """
         if status not in {"running", "completed", "failed", "terminated", "outcome_unknown"}:
             raise MissionTransitionRejected("agent_status_invalid")
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
@@ -439,6 +452,9 @@ class MissionOrchestrationRuntime:
             actor_id=director_id,
             correlation_id=correlation_id,
             payload=payload,
+            refuse_replayed_claim=(
+                "agent_execution_claim_already_committed" if claim else None
+            ),
         )
 
     async def ensure_task_dependencies_ready(
@@ -630,6 +646,7 @@ class MissionOrchestrationRuntime:
                 idempotency_key=f"{idempotency_prefix}:running",
                 correlation_id=correlation_id,
                 director_id=director_id,
+                claim=True,
             )
         except Exception:
             await self.adapters.release_capacity(capacity_lease)
