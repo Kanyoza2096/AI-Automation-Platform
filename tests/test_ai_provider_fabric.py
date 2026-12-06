@@ -1068,9 +1068,13 @@ def test_nvidia_nim_adapter_uses_shared_endpoint_and_model_selection():
         assert request.url == "https://integrate.api.nvidia.com/v1/chat/completions"
         assert request.headers["Authorization"] == "Bearer nvapi-test"
         assert payload["stream"] is False
-        assert payload["max_tokens"] == 321
-        assert payload["temperature"] == 0.15
-        assert payload["response_format"] == {"type": "json_object"}
+        if len(observed) == 1:
+            assert payload["max_tokens"] == 321
+            assert payload["temperature"] == 0.15
+            assert payload["response_format"] == {"type": "json_object"}
+        else:
+            assert "max_tokens" not in payload
+            assert "response_format" not in payload
         return httpx.Response(200, json={
             "choices": [{
                 "message": {"content": '{"ok":true}'},
