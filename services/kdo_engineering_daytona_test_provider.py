@@ -618,7 +618,7 @@ class DaytonaRemoteTestProvider:
             raise DaytonaRemoteTestProviderError("task_workspace_required")
         if not isinstance(patch_text, str) or not patch_text.strip():
             raise DaytonaRemoteTestProviderError("patch_text_required")
-        if "\\x00" in patch_text or len(patch_text.encode("utf-8")) > 2_000_000:
+        if "\x00" in patch_text or len(patch_text.encode("utf-8")) > 2_000_000:
             raise DaytonaRemoteTestProviderError("patch_text_invalid_or_too_large")
         if event.is_set():
             return {
