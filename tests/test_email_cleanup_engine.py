@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from services.email_triage_engine import EmailTriageEngine
+from services.email_triage_engine import EmailTriageEngine, parse_classification
 from services.gmail_client import GmailClient
 
 
@@ -152,3 +152,20 @@ async def test_cleanup_rejects_account_connected_in_another_workspace():
         await engine.cleanup_account(
             owner_id=OWNER, workspace_id=WORKSPACE, account_id=ACCOUNT, max_messages=1
         )
+
+
+def test_cleanup_classification_threshold_accepts_60_percent_but_not_below():
+    accepted = parse_classification(
+        {"category": "IGNORE", "confidence": 0.60, "reason": "Unwanted promotion"},
+        min_confidence=0.60,
+    )
+    rejected = parse_classification(
+        {"category": "IGNORE", "confidence": 0.59, "reason": "Uncertain"},
+        min_confidence=0.60,
+    )
+
+    assert accepted[0] == "IGNORE"
+    assert accepted[1] == 0.60
+    assert accepted[3] == "classified"
+    assert rejected[0] == "NEEDS_REVIEW"
+    assert rejected[3] == "needs_review"
