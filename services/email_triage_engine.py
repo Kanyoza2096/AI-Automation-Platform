@@ -195,6 +195,19 @@ class EmailTriageStore:
         except Exception:
             raise EmailTriageError("email_triage_history_list_failed") from None
 
+    def get_review_entry(self, owner_id: str, workspace_id: str, entry_id: str) -> dict[str, Any] | None:
+        """Load one reviewable entry through the authenticated owner/workspace boundary."""
+        try:
+            result = (
+                self.client.table("email_triage_entries")
+                .select("id,account_id,gmail_message_id,category,classification_status")
+                .eq("id", entry_id).eq("owner_id", owner_id)
+                .eq("workspace_id", workspace_id).limit(1).execute()
+            )
+            return dict(result.data[0]) if result.data else None
+        except Exception:
+            raise EmailTriageError("email_triage_entry_lookup_failed") from None
+
     def touch_account(self, owner_id: str, account_id: str) -> None:
         try:
             now = datetime.now(timezone.utc).isoformat()
@@ -395,6 +408,86 @@ class EmailTriageEngine:
         if not getattr(result, "ok", False):
             return "NEEDS_REVIEW", 0.0, "classifier_unavailable", "needs_review"
         return parse_classification(getattr(result, "data", None))
+
+    async def get_review_message(
+        self, *, owner_id: str, workspace_id: str, entry_id: str
+    ) -> dict[str, Any]:
+        """Fetch plain-text Gmail content on demand for an owner-scoped NEEDS_REVIEW entry.
+
+        Message content is returned to the authenticated owner only; it is never
+        persisted in the triage ledger and this method performs no mailbox mutation.
+        """
+        try:
+            UUID(owner_id)
+            UUID(entry_id)
+        except (TypeError, ValueError):
+            raise EmailTriageError("email_triage_entry_identity_invalid") from None
+
+        entry = self.store.get_review_entry(owner_id, workspace_id, entry_id)
+        if not entry:
+            raise EmailTriageError("email_triage_entry_not_found")
+        if (
+            str(entry.get("classification_status") or "") != "needs_review"
+            or str(entry.get("category") or "").upper() != "NEEDS_REVIEW"
+        ):
+            raise EmailTriageError("email_triage_entry_not_reviewable")
+
+        account_id = str(entry.get("account_id") or "")
+        try:
+            UUID(account_id)
+        except (TypeError, ValueError):
+            raise EmailTriageError("email_account_identity_invalid") from None
+        account = self.store.get_account(owner_id, account_id)
+        if not account:
+            raise EmailTriageError("email_account_not_found")
+        if str(account.get("workspace_id") or "") != str(workspace_id):
+            raise EmailTriageError("email_account_workspace_mismatch")
+        if account.get("status") != "connected":
+            raise EmailTriageError("email_account_not_connected")
+
+        access_token = self.store.vault.decrypt(str(account.get("access_token_ciphertext") or ""))
+        refresh_token = self.store.vault.decrypt(str(account.get("refresh_token_ciphertext") or ""))
+        if not access_token or not refresh_token:
+            raise EmailTriageError("email_account_requires_reauthentication")
+
+        try:
+            expires_at = datetime.fromisoformat(
+                str(account.get("token_expires_at")).replace("Z", "+00:00")
+            )
+        except (TypeError, ValueError):
+            expires_at = datetime.min.replace(tzinfo=timezone.utc)
+
+        if expires_at <= datetime.now(timezone.utc) + timedelta(seconds=90):
+            refreshed = await self.gmail.refresh_access_token(refresh_token)
+            access_token = str(refreshed["access_token"])
+            expires_at = datetime.now(timezone.utc) + timedelta(
+                seconds=max(60, int(refreshed.get("expires_in") or 3600))
+            )
+            self.store.update_tokens(
+                owner_id, account_id,
+                access_token_ciphertext=self.store.vault.encrypt(access_token),
+                token_expires_at=expires_at.isoformat(),
+            )
+
+        message_id = str(entry.get("gmail_message_id") or "")
+        if not message_id:
+            raise EmailTriageError("email_triage_message_id_missing")
+        message = await self.gmail.get_message(access_token, message_id)
+        parsed = self.gmail.parse_message(message, max_body_chars=12000)
+        if str(parsed.get("message_id") or "") != message_id:
+            raise EmailTriageError("email_triage_message_identity_mismatch")
+
+        return {
+            "entry_id": entry_id,
+            "account_id": account_id,
+            "message": {
+                "sender": str(parsed.get("sender") or "")[:500],
+                "subject": str(parsed.get("subject") or "(no subject)")[:500],
+                "date": str(parsed.get("date") or "")[:120],
+                "body": str(parsed.get("body") or "")[:12000],
+                "body_truncated": bool(parsed.get("body_truncated")),
+            },
+        }
 
     async def process_account(self, *, owner_id: str, workspace_id: str, account_id: str) -> dict[str, Any]:
         try:
