@@ -1,9 +1,9 @@
 """Honcho process entrypoint for the isolated KDO engineering worker.
 
 The web process never imports this module. The worker is inert by default.
-Enabling it requires a trusted host factory and a reachable Docker daemon. Daytona
-is used only for remote test execution; Docker remains required for governed patch
-application in both test modes.
+Enabling it requires a trusted host factory and the selected isolated execution
+runtime. Docker mode requires a reachable Docker daemon; Daytona mode handles both
+governed patch verification and allowlisted test execution.
 """
 from __future__ import annotations
 
