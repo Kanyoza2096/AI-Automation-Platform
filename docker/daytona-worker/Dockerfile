@@ -7,8 +7,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     HOME=/home/daytona
 
-WORKDIR /home/daytona
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl build-essential pkg-config libcairo2-dev libpango1.0-dev \
     libgdk-pixbuf-2.0-dev libffi-dev libssl-dev libxml2-dev libxslt1-dev \
