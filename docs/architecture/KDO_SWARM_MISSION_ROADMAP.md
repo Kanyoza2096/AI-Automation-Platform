@@ -234,3 +234,45 @@ Prioritize dependency gates over visually impressive features. A phase is not co
 For each milestone: inspect existing implementation → identify gap → define narrow task → claim ownership → implement incrementally → run focused and regression tests → review diff/security/governance → merge through the agreed branch workflow → verify deployment and runtime evidence → update engineering state and checklist.
 
 If a gate fails, record the blocker and evidence, fix the dependency, and do not mark the phase complete. The roadmap defines the destination; the engineering state file defines current reality.
+
+
+## Phase 1 runtime evidence checkpoint — 2026-12-06
+
+**Gate result: NOT PASSED. Owner sign-off: PENDING.** This checkpoint records verified progress and does not convert source or CI evidence into runtime acceptance.
+
+### Verified source, CI, database and deployment evidence
+- Backend staging head and live Render deployment: `e4a144489ad2a5c0d75b4815c9c8669e680cb36c`; deployment `dep-dcale740916s73dpcblg`; service `srv-dc1vqrafngtc738qfh40`; started 2026-12-06 12:37:48 UTC and became live 12:38:20 UTC. Render reports one instance.
+- Startup logs at 12:38:53–12:38:55 UTC report boot complete (36 started, 0 degraded), Director routes mounted, 145 Director tasks restored and 32 legacy tasks held/flagged for reconciliation. This is startup evidence, **not** proof of canonical workspace mission-graph hydration.
+- PRs #483, #528, #530 and #554 are merged into `staging`; the current deployed SHA contains them.
+- PR #554 head `25a6308179aa539d1ec6591cb53aebf3dc3a453d`: Persistent Director Supervision CI run `47546351110` passed both `supervision-contracts` and `supervision-postgres`; Director Swarm Focused CI run `47545981809` passed `swarm-focused`, worker-wave PostgreSQL concurrency, engine-capacity PostgreSQL, task-dependency PostgreSQL, strategic-plan-revision PostgreSQL and production read-only contract jobs. Cross-Subsystem Event Lifecycle, Engineering Vertical, Director Admission PostgreSQL and Backend Connector Contract workflows on the PR head also completed successfully.
+- Active KDO Supabase migration history confirms worker-wave migrations 191–194 and Director migrations 203, 204 and 205 are applied. This confirms schema history on the active KDO project, not a separate disposable staging database.
+- Current source exposes read-only `GET /missions/{mission_id}/health`. Completion is an explicit operator-triggered `POST /missions/{mission_id}/orchestration/complete`; the state machine derives completion only after persisted task verification and lifecycle checks. This is the implemented operator-initiated completion model; owner acceptance is still required.
+- Worker-wave reconciliation is exposed behind `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. The inspected reconciliation runtime path writes an audited database reconciliation and does not invoke an adapter or retry provider work.
+
+### Runtime acceptance still outstanding
+- Render's service-level environment listing reveals the names of `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED`, `KDO_DIRECTOR_MISSION_RUNTIME_V2` and `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED`, but not their values. `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` is not in the service-level list; linked environment groups are omitted by that listing. All four effective values remain **UNKNOWN**; none were changed.
+- No authenticated, authorised staging workspace was established for this run. No mission was created or executed. Therefore there is no live mission ID, timeline, event-level correlation/sequence/actor-recipient validation, or live health response.
+- No post-restart `GET /missions/graph`, persisted workspace-task hydration, or expired-reserved-wave reconciliation was exercised. The deployment restart/startup logs above do not substitute for those checks.
+- No external action, publish, adapter execution, provider replay or worker-wave retry was performed in this checkpoint.
+- The reported local full-suite count of 989 passed / 19 skipped was not independently reproduced against this exact staging SHA.
+- A rollback candidate is the immediately preceding Render deployment `dep-dcalbld9el5s739rnsng` (commit `5ca3c3e7d574ec10894ee48097d7b20c39b2aa01`). It is currently deactivated; verify artifact retention and configuration compatibility before any rollback. No rollback was performed.
+
+### Required next actions
+1. Owner reads and records the four effective flag values in Render, including linked environment groups; do not change them as part of evidence collection.
+2. Owner identifies/confirms the authorised staging workspace and supplies an authenticated Command Center session for the bounded read-only mission.
+3. Run the mission with the local read-only Meta Engine snapshot adapter (`meta_engine`, authority `none`, side-effect class `read_only`), then capture mission ID, timeline, health and all event provenance fields. This adapter consumes an existing in-process snapshot and does not initiate probes or recovery.
+4. Prove graph hydration and task retrieval after a controlled restart or second instance; reconcile only an expired reserved-only wave and verify no adapter invocation or provider retry.
+5. Owner accepts operator-initiated completion semantics, reviews rollback readiness, and signs the gate. Until then the gate remains NOT PASSED.
+
+
+### Owner-supplied runtime flag values — 2026-12-06
+
+The project owner supplied these Render values for the backend service:
+- `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED=true`
+- `KDO_DIRECTOR_MISSION_RUNTIME_V2=true`
+- `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED=true`
+- `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED=false`
+
+These values are owner-reported; they were not independently read from Render by this evidence run. The first three satisfy the requested mission-runtime and observability flag checks as owner attestation. Persistent supervision is a separate opt-in, platform-scoped read-only loop hook in `Director._main_loop`; with this value false, that hook is disabled. It does not by itself establish that the mission runtime API is disabled.
+
+**Still unknown:** `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. Source treats this as a separate flag, default-off, independent of worker-wave observability. The owner has not supplied its value. Therefore the bounded reconciliation acceptance test must remain blocked until its effective value is established. No flags were changed.
