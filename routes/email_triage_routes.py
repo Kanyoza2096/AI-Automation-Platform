@@ -269,6 +269,41 @@ async def list_triage_entries(
         raise HTTPException(status_code=503, detail="Email triage history is unavailable") from None
 
 
+@router.get("/entries/{entry_id}/message")
+async def get_triage_review_message(
+    entry_id: str,
+    context: RequestContext = Depends(require_auth_context),
+):
+    """Fetch a NEEDS_REVIEW message body live from Gmail without changing the mailbox."""
+    identity = _owner_identity(context)
+    try:
+        engine = EmailTriageEngine()
+    except (EmailTriageError, GmailClientError):
+        raise HTTPException(status_code=503, detail="Personal Email Triage is not configured") from None
+    try:
+        return await engine.get_review_message(
+            owner_id=str(identity.principal_id),
+            workspace_id=str(identity.workspace_id),
+            entry_id=entry_id,
+        )
+    except EmailTriageError as exc:
+        code = str(exc)
+        status_code = 404 if code in {
+            "email_triage_entry_not_found",
+            "email_account_not_found",
+            "email_account_workspace_mismatch",
+        } else 409 if code in {
+            "email_triage_entry_not_reviewable",
+            "email_account_not_connected",
+            "email_account_requires_reauthentication",
+        } else 503
+        raise HTTPException(status_code=status_code, detail=code) from None
+    except GmailClientError:
+        raise HTTPException(status_code=503, detail="Gmail could not load this message. No mailbox changes were made.") from None
+    finally:
+        await engine.aclose()
+
+
 @router.post("/accounts/{account_id}/triage")
 async def run_manual_triage(account_id: str, context: RequestContext = Depends(require_auth_context)):
     identity = _owner_identity(context)
