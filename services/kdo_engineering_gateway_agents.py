@@ -312,7 +312,7 @@ def make_gateway_build_executor(*, gateway: Any, workspace_root: str,
             "prompt_manifest": manifest,
             "gateway_request_id": str(getattr(result, "request_id", "") or ""),
             "patch_application": dict(applied),
-            "evidence_authority": str(applied.get("evidence_authority", "isolated_patch_application_verified")),
+            "evidence_authority": str(applied.get("evidence_authority", "isolated_docker_patch_application")),
             "tests_run": False,
             "release_authorized": False,
         }
