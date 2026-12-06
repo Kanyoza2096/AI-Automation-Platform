@@ -62,7 +62,7 @@ def test_cloudflare_empty_output_is_failed():
 
 
 def test_provider_registry_is_explicit():
-    assert supported_ai_providers() == ("cloudflare_ai", "openrouter", "gemini")
+    assert supported_ai_providers() == ("nvidia_nim", "cloudflare_ai", "openrouter", "gemini")
     adapter = create_ai_provider_adapter("cloudflare_ai", account_id="acct", token="token", client=client(lambda r: httpx.Response(200, json={"result":{"response":"ok"}})))
     assert isinstance(adapter, CloudflareAIAdapter)
     from services.connectors.gemini_ai_adapter import GeminiAIAdapter
@@ -70,17 +70,15 @@ def test_provider_registry_is_explicit():
     assert isinstance(gemini, GeminiAIAdapter)
 
 
-def test_policy_selects_cloudflare_primary_with_ordered_fallbacks():
+def test_policy_selects_nvidia_primary_with_cloudflare_fallback():
     for workload in ("classification", "summarization", "interpretation", "content_generation", "structured_json", "chat"):
         routes = select_ai_route(workload)
-        assert routes[0].provider == "cloudflare_ai"
-        assert routes[1].provider == "openrouter"
-        assert routes[1].model == "openrouter/free"
-        assert routes[2].provider == "gemini"
-        assert routes[2].model == "gemini-3.5-flash-lite"
+        assert routes[0].provider == "nvidia_nim"
+        assert routes[0].model == "nvidia/nemotron-3-ultra-550b-a55b"
+        assert routes[1].provider == "cloudflare_ai"
 
-    assert select_ai_route("classification")[0].model == "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
-    assert select_ai_route("content_generation")[0].model == "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    assert select_ai_route("classification")[1].model == "@cf/meta/llama-3.1-8b-instruct-fp8-fast"
+    assert select_ai_route("content_generation")[1].model == "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 
 def test_kdo_formulates_action_intent_from_ai_data_not_from_provider():
@@ -313,12 +311,11 @@ def test_llm_gateway_rejects_structured_output_truncated_at_token_limit(monkeypa
     assert result.finish_reason == "length"
 
 
-def test_structured_json_prefers_cloudflare_then_openrouter_and_gemini():
+def test_structured_json_prefers_nemotron_then_cloudflare():
     routes = select_ai_route("structured_json")
     assert [(route.provider, route.model) for route in routes] == [
+        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
         ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
-        ("openrouter", "openrouter/free"),
-        ("gemini", "gemini-3.5-flash-lite"),
     ]
 
 
@@ -1055,3 +1052,197 @@ def test_llm_gateway_skips_openrouter_without_key_and_uses_fallback(monkeypatch)
     assert result.ok is True
     assert result.provider == "cloudflare_ai"
     assert attempted == ["cloudflare_ai"]
+
+
+# NVIDIA NIM hosted-provider coverage
+def test_nvidia_nim_adapter_uses_shared_endpoint_and_model_selection():
+    from services.connectors.nvidia_nim_adapter import (
+        NvidiaNIMAdapter, NEMOTRON_MODEL, LAGUNA_MODEL,
+    )
+
+    observed = []
+
+    def handler(request):
+        observed.append(request)
+        payload = json.loads(request.content)
+        assert request.url == "https://integrate.api.nvidia.com/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer nvapi-test"
+        assert payload["stream"] is False
+        if len(observed) == 1:
+            assert payload["max_tokens"] == 321
+            assert payload["temperature"] == 0.15
+            assert payload["response_format"] == {"type": "json_object"}
+        else:
+            assert "max_tokens" not in payload
+            assert "response_format" not in payload
+        return httpx.Response(200, json={
+            "choices": [{
+                "message": {"content": '{"ok":true}'},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+        })
+
+    adapter = NvidiaNIMAdapter(api_key="nvapi-test", model=NEMOTRON_MODEL, client=client(handler))
+    first = adapter.analyze(
+        user_prompt="Return JSON", correlation_id="nim-nemotron",
+        structured=True, temperature=0.15, max_output_tokens=321,
+    )
+    second = adapter.analyze(
+        user_prompt="Review this code", correlation_id="nim-laguna", model=LAGUNA_MODEL,
+    )
+    assert first.status == "succeeded"
+    assert first.provider == "nvidia_nim"
+    assert first.model == NEMOTRON_MODEL
+    assert first.structured_output == {"ok": True}
+    assert first.usage.total_tokens == 18
+    assert first.finish_reason == "stop"
+    assert second.status == "succeeded"
+    assert second.model == LAGUNA_MODEL
+    assert json.loads(observed[1].content)["model"] == LAGUNA_MODEL
+    assert not hasattr(adapter, "execute")
+    assert not hasattr(adapter, "execute_action")
+
+
+def test_nvidia_nim_requires_key_and_rejects_unknown_model():
+    from services.connectors.nvidia_nim_adapter import NvidiaNIMAdapter
+
+    with pytest.raises(ValueError, match="NVIDIA_NIM_API_KEY"):
+        NvidiaNIMAdapter(api_key="")
+    with pytest.raises(ValueError, match="unsupported NVIDIA NIM model"):
+        NvidiaNIMAdapter(api_key="nvapi-test", model="some/other-model")
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [(429, "uncertain"), (503, "uncertain"), (400, "failed")],
+)
+def test_nvidia_nim_maps_provider_errors_for_fallback(status_code, expected):
+    from services.connectors.nvidia_nim_adapter import NvidiaNIMAdapter
+
+    adapter = NvidiaNIMAdapter(
+        api_key="nvapi-test",
+        client=client(lambda request: httpx.Response(status_code, json={"error": "provider error"})),
+    )
+    receipt = adapter.analyze(user_prompt="hello", correlation_id=f"nim-{status_code}")
+    assert receipt.status == expected
+    assert receipt.raw_output == ""
+
+
+def test_nvidia_nim_empty_output_is_failed():
+    from services.connectors.nvidia_nim_adapter import NvidiaNIMAdapter
+
+    adapter = NvidiaNIMAdapter(
+        api_key="nvapi-test",
+        client=client(lambda request: httpx.Response(200, json={
+            "choices": [{"message": {"content": ""}, "finish_reason": "stop"}],
+        })),
+    )
+    receipt = adapter.analyze(user_prompt="hello", correlation_id="nim-empty")
+    assert receipt.status == "failed"
+    assert "empty output" in receipt.error
+
+
+def test_provider_registry_registers_nvidia_nim():
+    from services.connectors.nvidia_nim_adapter import NvidiaNIMAdapter
+
+    assert "nvidia_nim" in supported_ai_providers()
+    adapter = create_ai_provider_adapter(
+        "nvidia_nim",
+        api_key="nvapi-test",
+        client=client(lambda request: httpx.Response(200, json={
+            "choices": [{"message": {"content": "ok"}}],
+        })),
+    )
+    assert isinstance(adapter, NvidiaNIMAdapter)
+
+
+def test_nvidia_policy_routes_laguna_for_engineering_and_nemotron_for_general_workloads():
+    from services.ai_policy import select_ai_route
+
+    general = select_ai_route("chat")
+    assert [(r.provider, r.model) for r in general] == [
+        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
+    ]
+
+    engineering = select_ai_route("chat", caller="code_intelligence")
+    assert [(r.provider, r.model) for r in engineering] == [
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
+        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
+    ]
+
+
+def test_gateway_uses_nvidia_as_primary_and_cloudflare_as_fallback(monkeypatch):
+    from ai.gateway import LLMGateway
+    from services.ai_provider import AIReceipt
+
+    attempted = []
+
+    class FakeAdapter:
+        def __init__(self, provider, outcome):
+            self.provider = provider
+            self.outcome = outcome
+        def analyze(self, **kwargs):
+            attempted.append((self.provider, kwargs["model"]))
+            status, raw = self.outcome
+            return AIReceipt(
+                status=status, provider=self.provider, model=kwargs["model"],
+                raw_output=raw, structured_output=None, usage=None,
+                correlation_id=kwargs["correlation_id"], request_fingerprint="f",
+                error=None if status == "succeeded" else "provider unavailable",
+            )
+        def close(self):
+            pass
+
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nvapi-test")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf-token")
+
+    def factory(provider, **kwargs):
+        if provider == "nvidia_nim":
+            return FakeAdapter(provider, ("uncertain", ""))
+        return FakeAdapter(provider, ("succeeded", "Cloudflare fallback"))
+
+    monkeypatch.setattr("services.connectors.ai_registry.create_ai_provider_adapter", factory)
+    result = LLMGateway().complete(
+        "Explain this system", caller="director", capability="chat",
+    )
+    assert result.ok is True
+    assert result.provider == "cloudflare_ai"
+    assert result.text == "Cloudflare fallback"
+    assert attempted == [
+        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
+    ]
+
+
+def test_gateway_selects_laguna_for_code_intelligence_caller(monkeypatch):
+    from ai.gateway import LLMGateway
+    from services.ai_provider import AIReceipt
+
+    observed = []
+
+    class FakeAdapter:
+        def analyze(self, **kwargs):
+            observed.append(kwargs["model"])
+            return AIReceipt(
+                status="succeeded", provider="nvidia_nim", model=kwargs["model"],
+                raw_output="Reviewed code", structured_output=None, usage=None,
+                correlation_id=kwargs["correlation_id"], request_fingerprint="f",
+            )
+        def close(self):
+            pass
+
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nvapi-test")
+    monkeypatch.setattr(
+        "services.connectors.ai_registry.create_ai_provider_adapter",
+        lambda *args, **kwargs: FakeAdapter(),
+    )
+    result = LLMGateway().complete(
+        "Review this change", caller="code_intelligence", capability="chat",
+    )
+    assert result.ok is True
+    assert result.model == "poolside/laguna-xs-2.1"
+    assert observed == ["poolside/laguna-xs-2.1"]
