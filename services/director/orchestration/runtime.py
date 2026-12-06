@@ -1731,6 +1731,7 @@ class MissionOrchestrationRuntime:
         actor_id: str,
         idempotency_key: str,
         correlation_id: str,
+        auto_complete: bool = False,
     ) -> MissionRuntimeSnapshot:
         actor_id = str(actor_id or "").strip()
         if not actor_id:
@@ -1742,7 +1743,7 @@ class MissionOrchestrationRuntime:
             for item in (state.get("evidence_refs") or [])
             if isinstance(item, Mapping) and item.get("ref") and item.get("task_id") == task_id
         ]
-        return await self._commit(
+        snapshot = await self._commit(
             current,
             event_type="task.verified",
             idempotency_key=idempotency_key,
@@ -1757,6 +1758,15 @@ class MissionOrchestrationRuntime:
             },
             evidence_refs=refs,
         )
+        if auto_complete:
+            return await self._derive_completion_after_verification(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                verified_snapshot=snapshot,
+                idempotency_key=idempotency_key,
+                correlation_id=correlation_id,
+            )
+        return snapshot
 
     async def promote_advisory_task(
         self,
@@ -1769,6 +1779,7 @@ class MissionOrchestrationRuntime:
         actor_id: str,
         idempotency_key: str,
         correlation_id: str,
+        auto_complete: bool = False,
     ) -> MissionRuntimeSnapshot:
         """Verify a read-only task from an operator-attested swarm contribution.
 
@@ -1824,7 +1835,7 @@ class MissionOrchestrationRuntime:
         ][:12]
         if not evidence_refs:
             raise MissionTransitionRejected("advisory_contribution_evidence_required")
-        return await self._commit(
+        snapshot = await self._commit(
             current,
             event_type="task.advisory.verified",
             idempotency_key=idempotency_key,
@@ -1847,6 +1858,15 @@ class MissionOrchestrationRuntime:
             },
             evidence_refs=evidence_refs,
         )
+        if auto_complete and workspace_id is not None:
+            return await self._derive_completion_after_verification(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                verified_snapshot=snapshot,
+                idempotency_key=idempotency_key,
+                correlation_id=correlation_id,
+            )
+        return snapshot
 
     async def raise_challenge(
         self,
@@ -2848,17 +2868,47 @@ class MissionOrchestrationRuntime:
         idempotency_key: str,
         correlation_id: str,
     ) -> MissionRuntimeSnapshot:
+        snapshot, assessment = await self._commit_completion_when_healthy(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
+        )
+        if snapshot is None:
+            raise MissionTransitionRejected(
+                f"mission_health_not_healthy:{assessment.classification.lower()}"
+            )
+        return snapshot
+
+    async def _commit_completion_when_healthy(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+        swallow_version_conflict: bool = False,
+    ) -> tuple[MissionRuntimeSnapshot | None, MissionHealthAssessment]:
+        """Commit ``mission.completed`` only when persisted outcomes are HEALTHY.
+
+        Returns ``(snapshot, assessment)``. ``snapshot`` is ``None`` when the
+        health projection is not HEALTHY (or a concurrent change is swallowed),
+        so callers can decide whether that is an error. A mission that is
+        already completed returns its current snapshot without a second append.
+        """
         assessment = await self.assess_mission_health(
             mission_id=mission_id, workspace_id=workspace_id,
         )
         if assessment.classification != HEALTHY:
-            raise MissionTransitionRejected(
-                f"mission_health_not_healthy:{assessment.classification.lower()}"
-            )
+            return None, assessment
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        if getattr(current, "status", None) == "completed":
+            return current, assessment
         if current.version != assessment.mission_version:
+            if swallow_version_conflict:
+                return None, assessment
             raise MissionRuntimeConflict("mission_changed_during_health_assessment")
-        return await self._commit(
+        snapshot = await self._commit(
             current,
             event_type="mission.completed",
             idempotency_key=idempotency_key,
@@ -2866,6 +2916,32 @@ class MissionOrchestrationRuntime:
             actor_id="director",
             correlation_id=correlation_id,
         )
+        return snapshot, assessment
+
+    async def _derive_completion_after_verification(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        verified_snapshot: MissionRuntimeSnapshot,
+        idempotency_key: str,
+        correlation_id: str,
+    ) -> MissionRuntimeSnapshot:
+        """Derive mission completion from the just-persisted verified outcomes.
+
+        Completion is applied only when the health projection classifies the
+        mission HEALTHY. The verification always stands: a non-healthy mission,
+        a concurrent change, or an already-completed mission returns the
+        verified snapshot unchanged. No adapter or external action runs here.
+        """
+        completed, _ = await self._commit_completion_when_healthy(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            idempotency_key=f"{idempotency_key}:derived-completion",
+            correlation_id=correlation_id,
+            swallow_version_conflict=True,
+        )
+        return completed or verified_snapshot
 
     async def timeline(
         self, *, mission_id: str, workspace_id: str, limit: int = 100
