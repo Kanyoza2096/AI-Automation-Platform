@@ -1489,6 +1489,21 @@ def create_app() -> FastAPI:
     _mount_event_api(app)
     _mount_director_proxy(app)
 
+    # Vendor-backed Daytona acceptance is opt-in and one-shot. It is only
+    # exposed when a short-lived operator token is deliberately configured.
+    if os.getenv("KDO_ENGINEERING_DAYTONA_ACCEPTANCE_TOKEN", "").strip():
+        try:
+            from services.kdo_engineering_daytona_acceptance import (
+                register_daytona_acceptance_route,
+            )
+            register_daytona_acceptance_route(app)
+            logger.info("One-shot Daytona acceptance diagnostic route mounted.")
+        except Exception as exc:
+            logger.error(
+                "Daytona acceptance diagnostic route failed to mount: %s",
+                type(exc).__name__,
+            )
+
     @app.get("/")
     @app.head("/")
     async def root():
