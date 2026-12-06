@@ -257,7 +257,7 @@ absence. Failure at any stage prevents a pass from being recorded.
 ### Host-only settings
 
 The trusted staging/production composition requires these settings only when
-remote test mode is explicitly selected:
+remote workspace mode is explicitly selected:
 
 - `KDO_ENGINEERING_DAYTONA_API_KEY`: secret supplied through the trusted host
   secret manager; never place it in source control, workspace archives or task
@@ -277,24 +277,15 @@ deployment explicitly sets both remote execution gates and supplies a provider
 that implements both patch and test execution.
 The host factory constructs the Daytona adapter lazily, then preflights the
 installed SDK version and required imports before worker polling; this does not
-create a client session or sandbox. The backend now declares the Daytona SDK v2 v0 compatibility extra. Trusted
-host composition still checks the exact installed SDK version and required
-imports before worker polling. The digest-pinned sandbox image must also contain
-the Python runtime and any test-profile dependencies in advance; the runtime
-sandbox has no outbound network for downloading packages.
+create a client session or sandbox. The backend pins `daytona[v0-sdk]==2.8.0`,
+and trusted host composition requires `KDO_ENGINEERING_DAYTONA_SDK_VERSION=2.8.0`.
+The digest-pinned sandbox image must contain Git, the Python runtime and all
+selected test-profile dependencies in advance; the runtime sandbox has no
+outbound network for downloading packages.
 
 ### SDK provenance and acceptance limits
 
-The public `daytonaio/daytona` repository reports that its main branch is no
-longer maintained and core development moved to a private codebase in June
-2026. The implementation was developed against API surfaces documented in
-the public `v0.190.0` source tag, including file upload, process execution,
-image-based sandbox creation, network blocking, resource configuration and
-forced sandbox stop. This is source inspection of an archived tag, not proof
-that `v0.190.0` is the currently supported hosted SDK release or that the
-hosted service honors these settings identically today. The exact distribution
-version is therefore host-configured and checked at runtime; it must be
-confirmed against current Daytona vendor documentation before deployment.
+The backend dependency is pinned to Daytona Python SDK 2.8.0, the latest stable release published on PyPI on 2026-12-03. The SDK's `v0-sdk` extra exposes the legacy platform API through `Daytona().v0`. The official Python SDK reference documents v0 namespace calls, the v0 create parameters, file upload/download, process execution, sandbox lifecycle and WebSocket state updates with polling fallback. This is documentation-level compatibility evidence, not proof that the hosted account accepts this image or resource policy. The trusted host checks the exact installed distribution version before polling.
 
 Focused tests use fake SDK clients and do not invoke Daytona. They cover archive
 validation, workspace upload, allowlisted command selection, remote policy
@@ -303,23 +294,20 @@ not prove actual network isolation, disk/PID quotas, forced process termination,
 provider cleanup after host crash, restart reconciliation, or hosted SDK
 compatibility.
 
-No Daytona credentials were supplied, no live sandbox was created, and no
-worker flag, Render setting, database record, or deployment was changed for
-this implementation. The Engineering Worker remains disabled. Do not enable
+The Daytona API key is configured in the trusted Render environment, but no live
+Daytona API request or sandbox creation has been performed. No worker flag,
+Render setting, database record, or deployment was changed for this implementation. The Engineering Worker remains disabled. Do not enable
 remote test mode until the hosted-service compatibility and isolation gates,
 including disposable synthetic task execution, have independent evidence.
 
 
 ## Daytona SDK v2 migration — 2026-12-06
 
-The current Daytona documentation supplied for this integration identifies the
-Python SDK installation range as `daytona[v0-sdk]>=2,<3` and documents the
-versioned client namespace `daytona.v0.create()`. KDO now declares that SDK
-range and routes sandbox create/get/delete operations through the explicit
-`client.v0` namespace. The adapter retains an exact installed-version
-comparison against the trusted `KDO_ENGINEERING_DAYTONA_SDK_VERSION` setting;
-the range in requirements is not a substitute for recording the exact resolved
-version in the worker deployment.
+The current Daytona documentation identifies the Python SDK 2.x `v0` namespace
+as the compatibility surface for this adapter. PyPI lists 2.8.0 as the latest
+stable release, and KDO now pins `daytona[v0-sdk]==2.8.0`. The trusted host
+requires the exact `KDO_ENGINEERING_DAYTONA_SDK_VERSION=2.8.0` setting and
+checks the installed distribution version before worker polling.
 
 This update does not claim that the existing upload, process execution,
 cancellation, network policy, resource reporting, or cleanup calls have been
@@ -337,7 +325,7 @@ The adapter now follows the current official SDK 2.x v0 reference more strictly:
 - `DaytonaConfig` receives only the API key. SDK 2.x rejects the legacy `api_url` constructor option; `KDO_ENGINEERING_DAYTONA_API_URL` is not a supported setting for this v0 integration and must not be configured.
 - v0 types, including `CreateSandboxFromImageParams` and `Resources`, are imported from `daytona.v0`, not the root `daytona` package.
 - An optional region `target` is attached to the v0 create parameters rather than the shared `DaytonaConfig`; the deprecated config-level target is not used.
-- The SDK 2.x sandbox-state events hub belongs to the v2 namespace; this adapter deliberately uses the v0 namespace and must not assume that v2 WebSocket events are available. KDO continues to rely on its own durable job state, bounded lifecycle calls, and restart reconciliation.
+- The v0 namespace provides WebSocket lifecycle state updates with polling fallback. The adapter does not depend on event callbacks for correctness; KDO continues to rely on its own durable job state, bounded lifecycle calls, and restart reconciliation.
 
 The regression test uses a synthetic SDK module to verify the import namespace, constructor arguments, and per-create target placement. It does not contact Daytona. A hosted sandbox acceptance test remains mandatory before activation.
 
