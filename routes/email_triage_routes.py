@@ -17,7 +17,8 @@ from services.email_triage_engine import EmailTriageEngine, EmailTriageError, Em
 from services.gmail_client import GmailClient, GmailClientError
 
 router = APIRouter(prefix="/api/v1/email-triage", tags=["personal-email-triage"])
-logger = logging.getLogger(__name__)
+# Production logging is configured only for the kanyoza.* namespace.
+logger = logging.getLogger("kanyoza.email_triage.routes")
 
 
 class _OAuthCallbackAccessLogRedaction(logging.Filter):
