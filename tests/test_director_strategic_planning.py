@@ -215,6 +215,26 @@ def test_llm_adapter_derives_summary_when_provider_omits_it():
     assert result["steps"] == generated_plan()["steps"]
 
 
+def test_llm_adapter_uses_objective_fallback_when_step_objectives_are_missing():
+    class SummaryAndStepObjectiveOmittingGateway:
+        def complete_structured(self, prompt, **kwargs):
+            data = generated_plan()
+            data.pop("summary")
+            for step in data["steps"]:
+                step.pop("objective")
+            return SimpleNamespace(ok=True, data=data)
+
+    director = Director(supabase_client=None)
+    adapter = make_llm_strategic_planner(SummaryAndStepObjectiveOmittingGateway())
+
+    result = adapter(objective=objective(), context=director.strategic_context())
+
+    assert result["summary"] == (
+        "Advisory proposal for Improve content quality: "
+        "Quality score improves based on verified observations."
+    )
+
+
 def test_llm_adapter_fails_closed_when_gateway_is_unavailable():
     class UnavailableGateway:
         def complete_structured(self, prompt, **kwargs):
