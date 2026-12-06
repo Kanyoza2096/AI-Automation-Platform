@@ -313,8 +313,8 @@ class DaytonaRemoteTestProvider:
             raise DaytonaRemoteTestProviderError("daytona_sdk_exact_version_required")
         for name, value, minimum, maximum in (
             ("cpu_cores", cpu_cores, 1, 4),
-            ("memory_gib", memory_gib, 1, 16),
-            ("disk_gib", disk_gib, 2, 50),
+            ("memory_gib", memory_gib, 1, 8),
+            ("disk_gib", disk_gib, 2, 10),
             ("create_timeout_seconds", create_timeout_seconds, 30, 300),
             ("upload_timeout_seconds", upload_timeout_seconds, 5, 300),
             ("stop_timeout_seconds", stop_timeout_seconds, 5, 120),
