@@ -109,6 +109,28 @@ class _FakeSandbox:
         self.stop_event.set()
 
 
+class _FakeDaytonaV0:
+    def __init__(self, owner):
+        self.owner = owner
+
+    def create(self, params, *, timeout):
+        self.owner.created_with = (params, timeout)
+        return self.owner.sandbox
+
+    def delete(self, sandbox, *, timeout):
+        self.owner.delete_calls += 1
+        self.owner.deleted = True
+        sandbox.state = "destroyed"
+
+    def get(self, sandbox_id):
+        self.owner.get_calls += 1
+        if self.owner.get_after_delete == "not_found" and self.owner.deleted:
+            raise _NotFound("sandbox was deleted")
+        if self.owner.get_after_delete == "none" and self.owner.deleted:
+            return None
+        return self.owner.sandbox
+
+
 class _FakeDaytona:
     def __init__(self, sandbox, *, get_after_delete="not_found"):
         self.sandbox = sandbox
@@ -118,23 +140,7 @@ class _FakeDaytona:
         self.stop_calls = 0
         self.delete_calls = 0
         self.get_calls = 0
-
-    def create(self, params, *, timeout):
-        self.created_with = (params, timeout)
-        return self.sandbox
-
-    def delete(self, sandbox, *, timeout):
-        self.delete_calls += 1
-        self.deleted = True
-        sandbox.state = "destroyed"
-
-    def get(self, sandbox_id):
-        self.get_calls += 1
-        if self.get_after_delete == "not_found" and self.deleted:
-            raise _NotFound("sandbox was deleted")
-        if self.get_after_delete == "none" and self.deleted:
-            return None
-        return self.sandbox
+        self.v0 = _FakeDaytonaV0(self)
 
 
 def _request(tmp_path, *, timeout_seconds=30, profile="pytest", cancel_event=None, archive=None):
@@ -166,7 +172,7 @@ def _provider(client, *, create_params=None):
     return DaytonaRemoteTestProvider(
         api_key="synthetic-placeholder",
         image_name="registry.example/kdo-worker@sha256:" + "a" * 64,
-        expected_sdk_version="0.190.0",
+        expected_sdk_version="2.1.0",
         client_factory=lambda: client,
         create_params_factory=lambda: params,
     )
@@ -280,7 +286,7 @@ def test_provider_constructor_requires_digest_pinned_runtime_image():
         DaytonaRemoteTestProvider(
             api_key="synthetic-placeholder",
             image_name="python:3.12",
-            expected_sdk_version="0.190.0",
+            expected_sdk_version="2.1.0",
             client_factory=lambda: object(),
         )
 
@@ -295,7 +301,7 @@ def test_provider_requires_exact_expected_sdk_version(monkeypatch):
     )
     monkeypatch.setattr(
         "services.kdo_engineering_daytona_test_provider.importlib.metadata.version",
-        lambda _name: "0.191.0",
+        lambda _name: "2.1.1",
     )
     with pytest.raises(DaytonaRemoteTestProviderError, match="sdk_version_mismatch"):
         provider._client()
