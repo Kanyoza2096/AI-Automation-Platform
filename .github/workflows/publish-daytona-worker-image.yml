@@ -51,7 +51,7 @@ jobs:
           {
             echo "## Daytona sandbox runtime image"
             echo
-            echo "`$IMAGE`"
+            printf '`%s`\n' "$IMAGE"
             echo
-            echo "Configure this exact reference as KDO_ENGINEERING_DAYTONA_WORKER_IMAGE."
+            printf 'Configure this exact reference as `KDO_ENGINEERING_DAYTONA_WORKER_IMAGE`.\n'
           } >> "$GITHUB_STEP_SUMMARY"
