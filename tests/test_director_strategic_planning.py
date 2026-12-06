@@ -166,6 +166,10 @@ def test_llm_adapter_uses_structured_director_gateway_and_redacts_execution_payl
     assert kwargs["workspace_id"] == "platform"
     assert kwargs["required_keys"] == ["summary", "steps"]
     assert kwargs["response_schema"]["type"] == "object"
+    # Keep the provider-facing JSON schema aligned with build_strategic_plan,
+    # which rejects plans containing fewer than two steps.
+    assert kwargs["response_schema"]["properties"]["steps"]["minItems"] == 2
+    assert kwargs["response_schema"]["properties"]["steps"]["maxItems"] == 6
     assert kwargs["response_schema"]["properties"]["steps"]["items"]["required"] == [
         "step_id", "capability", "sector", "objective", "target",
         "verification_method", "depends_on", "acceptance_criteria",

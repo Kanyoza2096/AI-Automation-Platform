@@ -65,7 +65,7 @@ from .analysis import (
 )
 from .core import Director, auto_discover_engines
 from .admission import AdmissionDenied, AdmissionError
-from .planning import StrategicPlannerUnavailable
+from .planning import StrategicPlannerUnavailable, StrategicPlanningError
 from .orchestration.director_swarm import (
     SwarmAssessmentError,
     SwarmAssessmentUnavailable,
@@ -3107,6 +3107,25 @@ def create_app(director: Director):
                 "retryable": True,
                 "side_effects": False,
             })
+        except StrategicPlanningError as exc:
+            # Preserve a safe, machine-readable validation code in logs so an
+            # advisory plan rejection can be diagnosed without logging the
+            # objective, prompt, or model-generated content.
+            validation_code = re.sub(
+                r"[^A-Za-z0-9_.-]", "_",
+                str(exc).strip() or "strategic_plan_validation_rejected",
+            )[:120]
+            request_id = (
+                request.headers.get("x-request-id")
+                or request.headers.get("x-correlation-id")
+                or "unknown"
+            )
+            log.warning(
+                "strategic_plan_creation_rejected request_id=%s validation_code=%s",
+                str(request_id)[:128],
+                validation_code,
+            )
+            raise HTTPException(400, validation_code)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         except RuntimeError as exc:
