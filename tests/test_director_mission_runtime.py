@@ -2658,6 +2658,116 @@ async def test_registered_swarm_agent_replays_persisted_contribution_without_dis
 
 
 @pytest.mark.asyncio
+async def test_agent_execution_claim_replay_is_refused_before_second_dispatch():
+    """Two instances racing on one attempt must dispatch the adapter once.
+
+    The durable ``{prefix}:running`` event is the claim boundary. A second
+    writer that still holds the pre-claim projection gets a replay from the
+    journal; that replay must stop the attempt before the adapter runs.
+    """
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter(
+        "content_intelligence",
+        "Three evidence-backed findings were collected.",
+    )
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-claim-race",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-claim-race",
+        correlation_id="corr-claim-race",
+    )
+
+    # This process read the mission before the other writer claimed the agent.
+    stale_row = copy.deepcopy(store.row)
+    await runtime.update_agent_status(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-claim-race",
+        status="running",
+        idempotency_key="swarm-agent-run-claim-race:running",
+        correlation_id="corr-claim-race",
+    )
+    store.row = stale_row
+    events_before = len(store.events)
+
+    with pytest.raises(
+        MissionRuntimeConflict, match="agent_execution_claim_already_committed"
+    ):
+        await runtime.execute_agent(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            agent_id="swarm-researcher-claim-race",
+            objective="Research the admitted mission topic.",
+            inputs={"topic": "Malawi SME digital adoption"},
+            idempotency_prefix="swarm-agent-run-claim-race",
+            correlation_id="corr-claim-race",
+        )
+
+    assert researcher.calls == []
+    assert len(store.events) == events_before
+    assert [event["event_type"] for event in store.events] == [
+        "agent.spawned",
+        "agent.status.changed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_agent_status_replay_without_claim_stays_idempotent():
+    """Only the execution claim is refusal-guarded; lifecycle replay is unchanged."""
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    registry.register(FakeNativeAdapter("content_intelligence", "Findings."))
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-researcher-lifecycle-replay",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="swarm-agent-spawn-lifecycle-replay",
+        correlation_id="corr-lifecycle-replay",
+    )
+
+    stale_row = copy.deepcopy(store.row)
+    first = await runtime.update_agent_status(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-lifecycle-replay",
+        status="running",
+        idempotency_key="swarm-agent-run-lifecycle-replay:running",
+        correlation_id="corr-lifecycle-replay",
+    )
+    store.row = stale_row
+    replayed = await runtime.update_agent_status(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-researcher-lifecycle-replay",
+        status="running",
+        idempotency_key="swarm-agent-run-lifecycle-replay:running",
+        correlation_id="corr-lifecycle-replay",
+    )
+
+    assert replayed.version == store.row["version"]
+    assert first.version == store.row["version"] + 1
+    assert [event["event_type"] for event in store.events] == [
+        "agent.spawned",
+        "agent.status.changed",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_registered_swarm_agent_holds_dispatch_until_dependencies_complete():
     store = MemoryMissionStore()
     registry = AdapterRegistry()

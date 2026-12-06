@@ -87,6 +87,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
+| 2026-12-06 | Phase 1 durable agent-execution claim (`KDO-P1-CLAIM-001`) | [PR #569](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/569), branch `automation/roadmap-20261206-1306` | Two new runtime regression tests plus the focused runtime suite passed locally; PR CI is the merge gate. | Merged under owner direction. A replayed claim raises `agent_execution_claim_already_committed` before adapter dispatch. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-06 | Phase 1 outcome-derived mission completion (`KDO-P1-COMPLETE-001`) | [PR #560](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/560), branch `automation/roadmap-20261206-0902` | Focused runtime/advisory/lifecycle tests passed locally; full Director suite 993 passed, 7 skipped on the PR branch. PR CI is the merge gate. | Merged under owner direction; `auto_complete` remains opt-in. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-06 | Phase 1 mission journal read bounds (`KDO-P1-HEALTH-001`) | [PR #559](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/559), branch `automation/roadmap-20261206-0501` | Focused runtime/health/state-machine/graph/lifecycle tests passed locally; PR CI is the merge gate. | Merged under owner direction; no migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-04 | Phase 1 task-execution idempotent replay (`KDO-P1-003`) | [PR #528](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/528), head `bf61395` | `tests/test_director_mission_runtime.py` 52 passed (3 new: completed-attempt replay, changed-engine replay conflict, unresolved-attempt retry not replayed); focused Director subset 111 passed; CI-shaped swarm groups 16/5/9/5/5/26 passed; all-Director run 772 passed, 18 skipped, 7 failed (the same 7 fail on clean `staging`); all nine GitHub checks passed on the PR head | Local code/test and CI evidence only. No migration, runtime flag, deployment, production data, provider call or external action. Not merged, not deployed, not live-verified. |
@@ -545,3 +546,13 @@ These values are owner-reported; they were not independently read from Render by
 - **Boundary:** no adapter, provider, Action Kernel, migration, feature flag, secret, production data or external action. No new authority.
 - **Evidence:** focused runtime, advisory and lifecycle tests passed locally. PR CI is the authoritative merge gate.
 - **Remaining:** no deployed rollout or live route call. Making derived completion the default needs live evidence and owner sign-off. Phase 1 remains **NOT PASSED**.
+
+
+## 24. Phase 1 durable agent-execution claim — 2026-12-06
+
+- **Task:** `KDO-P1-CLAIM-001`; branch `automation/roadmap-20261206-1306`; PR #569.
+- **Defect:** a replayed `agent.status.changed` claim was treated as success, so two writers could dispatch the same advisory attempt. The duplicate was only detected after the second side effect.
+- **Change:** `refuse_replayed_claim` on the commit helpers, `claim` on `update_agent_status`, and `claim=True` for the agent `running` transition. A replay raises `MissionRuntimeConflict("agent_execution_claim_already_committed")` before adapter dispatch.
+- **Boundary:** non-claim lifecycle replays and crash repair are unchanged. No migration, schema, secret, runtime flag, deployment, provider, production data or external action. No new authority.
+- **Evidence:** two new runtime regression tests passed locally. PR CI is the authoritative merge gate.
+- **Remaining:** no live route call and no deployed rollout. Phase 1 remains **NOT PASSED**.
