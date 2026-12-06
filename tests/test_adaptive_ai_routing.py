@@ -1,0 +1,77 @@
+"""Regression tests for task-aware KDO model selection."""
+from __future__ import annotations
+
+from services.ai_policy import classify_ai_workload, select_ai_route
+
+
+def _models(task: str):
+    return [(route.provider, route.model) for route in select_ai_route(task)]
+
+
+def test_email_triage_stays_on_laguna_even_with_large_message_and_output_budget():
+    task = classify_ai_workload(
+        "structured_json",
+        caller="email_triage",
+        prompt="x" * 12000,
+        max_tokens=2500,
+    )
+    assert task == "email_triage"
+    assert _models(task) == [
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
+        ("cloudflare_ai", "@cf/meta/llama-3.1-8b-instruct-fp8-fast"),
+    ]
+
+
+def test_director_caller_selects_nemotron_without_a_second_model_call():
+    task = classify_ai_workload(
+        "structured_json",
+        caller="director",
+        prompt="Synthesize specialist evidence and identify disagreements.",
+        max_tokens=900,
+    )
+    assert task == "director_synthesis"
+    assert _models(task) == [
+        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+    ]
+
+
+def test_unlabelled_large_generation_is_promoted_to_document_generation():
+    task = classify_ai_workload(
+        "content_generation",
+        caller="content",
+        prompt="Context " * 1200,
+        max_tokens=2200,
+    )
+    assert task == "document_generation"
+    assert _models(task)[0] == (
+        "nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b",
+    )
+
+
+def test_routine_structured_json_uses_laguna_not_nemotron():
+    task = classify_ai_workload(
+        "structured_json",
+        caller="business_onboarding",
+        prompt="Extract the supplied business profile fields.",
+        max_tokens=450,
+    )
+    assert task == "structured_json"
+    assert _models(task)[0] == (
+        "nvidia_nim", "poolside/laguna-xs-2.1",
+    )
+
+
+def test_complex_software_engineering_prefers_nemotron_but_keeps_laguna_fallback():
+    task = classify_ai_workload(
+        "software_engineering",
+        caller="engineering_worker",
+        prompt="Review the architecture and code paths. " * 240,
+        max_tokens=2400,
+    )
+    assert task == "software_engineering_complex"
+    assert _models(task) == [
+        ("nvidia_nim", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("nvidia_nim", "poolside/laguna-xs-2.1"),
+        ("cloudflare_ai", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+    ]
