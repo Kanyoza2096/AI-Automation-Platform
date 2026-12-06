@@ -69,11 +69,11 @@ def _build_daytona_remote_test_provider(
             ),
             memory_gib=_bounded_int_setting(
                 environ, "KDO_ENGINEERING_DAYTONA_MEMORY_GIB",
-                default=2, minimum=1, maximum=16,
+                default=2, minimum=1, maximum=8,
             ),
             disk_gib=_bounded_int_setting(
                 environ, "KDO_ENGINEERING_DAYTONA_DISK_GIB",
-                default=5, minimum=2, maximum=50,
+                default=5, minimum=2, maximum=10,
             ),
             target=environ.get("KDO_ENGINEERING_DAYTONA_TARGET"),
         )
