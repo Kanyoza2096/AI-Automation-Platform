@@ -264,6 +264,7 @@ remote workspace mode is explicitly selected:
   environment variables.
 - `KDO_ENGINEERING_DAYTONA_WORKER_IMAGE`: immutable OCI image reference with
   a SHA-256 digest.
+  The v0 image-create API requires a publicly accessible registry image. For the GHCR workflow, the package is private by default and must be explicitly made public before Daytona can pull it. The image contains dependencies only, not KDO source or credentials; private-registry credentials in the Daytona docs are a v2 feature and are not used by this v0 adapter.
 - `KDO_ENGINEERING_DAYTONA_SDK_VERSION`: exact installed Python distribution
   version. Trusted host composition checks both the installed version and the
   required SDK imports before the worker can poll or claim a job.
