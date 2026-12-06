@@ -475,6 +475,128 @@ def test_cloudflare_route_model_is_not_overridden_by_legacy_global_setting(monke
     assert kwargs["model"] == "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 
+def test_structured_gateway_falls_back_when_nested_schema_is_invalid(monkeypatch):
+    from ai.gateway import LLMGateway
+    from services.ai_provider import AIReceipt
+
+    observed = []
+
+    class Route:
+        def __init__(self, provider, model):
+            self.provider = provider
+            self.model = model
+
+    class FakeAdapter:
+        def __init__(self, provider, **kwargs):
+            self.provider = provider
+
+        def analyze(self, **kwargs):
+            observed.append(self.provider)
+            if self.provider == "openrouter":
+                data = {"plan": {"steps": [{"task_id": 42}]}}
+            else:
+                data = {"plan": {"steps": [{"task_id": "task-42"}]}}
+            return AIReceipt(
+                status="succeeded", provider=self.provider, model="test-model",
+                raw_output=json.dumps(data), structured_output=data, usage=None,
+                correlation_id=kwargs["correlation_id"], request_fingerprint="f",
+            )
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "token")
+    monkeypatch.setattr(
+        "services.connectors.ai_registry.create_ai_provider_adapter",
+        lambda provider, **kwargs: FakeAdapter(provider, **kwargs),
+    )
+    monkeypatch.setattr(
+        "services.ai_policy.select_ai_route",
+        lambda task: (Route("openrouter", "openrouter/free"), Route("cloudflare_ai", "fallback-model")),
+    )
+
+    schema = {
+        "type": "OBJECT",
+        "required": ["plan"],
+        "properties": {
+            "plan": {
+                "type": "OBJECT",
+                "required": ["steps"],
+                "properties": {
+                    "steps": {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "OBJECT",
+                            "required": ["task_id"],
+                            "properties": {"task_id": {"type": "STRING"}},
+                        },
+                    },
+                },
+            },
+        },
+    }
+    result = LLMGateway().complete_structured(
+        "Return a plan", caller="director", response_schema=schema,
+    )
+
+    assert result.ok is True
+    assert result.provider == "cloudflare_ai"
+    assert result.data["plan"]["steps"][0]["task_id"] == "task-42"
+    assert observed == ["openrouter", "cloudflare_ai"]
+
+
+def test_parse_structured_json_rejects_non_object_roots():
+    from ai.gateway import parse_structured_json
+
+    assert parse_structured_json('[1, 2]') is None
+    assert parse_structured_json('"plain text"') is None
+
+
+def test_structured_schema_validator_rejects_wrong_nested_types_and_extra_keys():
+    from ai.gateway import _structured_schema_error
+
+    schema = {
+        "type": "OBJECT",
+        "required": ["items"],
+        "additionalProperties": False,
+        "properties": {
+            "items": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "required": ["name"],
+                    "properties": {"name": {"type": "STRING"}},
+                },
+            },
+        },
+    }
+    assert _structured_schema_error({"items": [{"name": 7}]}, schema) == "$.items[0].name:type_mismatch"
+    assert _structured_schema_error({"items": [{}]}, schema) == "$.items[0]:missing_required"
+    assert _structured_schema_error({"items": [{"name": "ok"}], "extra": True}, schema) == "$:unexpected_property"
+    assert _structured_schema_error({"items": [{"name": "ok"}]}, schema) is None
+
+
+def test_structured_schema_validator_fails_closed_on_unknown_keywords():
+    from ai.gateway import _structured_schema_error
+
+    schema = {
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "dependentRequired": {"name": ["id"]},
+    }
+    assert _structured_schema_error({"name": "example"}, schema) == "unsupported_schema_keyword"
+
+    annotation_schema = {
+        "title": "Example",
+        "description": "A supported annotation.",
+        "type": "object",
+        "properties": {"name": {"type": "string", "description": "Display name"}},
+    }
+    assert _structured_schema_error({"name": "example"}, annotation_schema) is None
+
+
 def test_structured_gateway_skips_provider_with_invalid_article_shape(monkeypatch):
     from ai.gateway import LLMGateway
     from services.ai_provider import AIReceipt

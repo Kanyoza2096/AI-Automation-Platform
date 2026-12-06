@@ -364,7 +364,7 @@ def parse_structured_json(text: str) -> Optional[Dict[str, Any]]:
         raw = re.sub(r"\s*```$", "", raw)
     try:
         data = json.loads(raw)
-        return data if isinstance(data, dict) else {"value": data}
+        return data if isinstance(data, dict) else None
     except Exception:
         pass
     m = re.search(r"\{[\s\S]*\}", raw)
@@ -372,9 +372,171 @@ def parse_structured_json(text: str) -> Optional[Dict[str, Any]]:
         return None
     try:
         data = json.loads(m.group(0))
-        return data if isinstance(data, dict) else {"value": data}
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+
+def _structured_schema_error(value: Any, schema: Optional[Dict[str, Any]], path: str = "$") -> Optional[str]:
+    """Validate the structural JSON-Schema subset used by KDO structured stages.
+
+    Supports types, required/properties, array items, enum/const, additionalProperties,
+    string lengths/patterns and numeric bounds. Unsupported validation keywords fail
+    closed rather than being silently treated as validated.
+    """
+    if not isinstance(schema, dict):
+        return "schema_not_object"
+
+    supported = {
+        "type", "nullable", "enum", "const", "required", "properties",
+        "additionalProperties", "items", "minItems", "maxItems",
+        "minLength", "maxLength", "pattern", "minimum", "maximum",
+        "exclusiveMinimum", "exclusiveMaximum",
+    }
+    annotations = {
+        "$schema", "$id", "$anchor", "$comment",
+        "title", "description", "default", "examples", "deprecated",
+        "readOnly", "writeOnly",
+    }
+    # Reject both known unsupported validation keywords and any future/unknown
+    # keyword: silently ignoring a constraint would falsely claim validation.
+    if set(schema).difference(supported | annotations):
+        return "unsupported_schema_keyword"
+
+    if schema.get("nullable") is True and value is None:
+        return None
+
+    expected = schema.get("type")
+    if expected is None:
+        if "properties" in schema or "required" in schema:
+            expected = "object"
+        elif "items" in schema:
+            expected = "array"
+
+    def matches_type(candidate: Any, kind: Any) -> bool:
+        if isinstance(kind, list):
+            return bool(kind) and any(matches_type(candidate, item) for item in kind)
+        if not isinstance(kind, str):
+            return False
+        name = kind.strip().lower()
+        if name in {"object", "map"}:
+            return isinstance(candidate, dict)
+        if name in {"array", "list"}:
+            return isinstance(candidate, list)
+        if name == "string":
+            return isinstance(candidate, str)
+        if name in {"integer", "int"}:
+            return isinstance(candidate, int) and not isinstance(candidate, bool)
+        if name in {"number", "float"}:
+            return isinstance(candidate, (int, float)) and not isinstance(candidate, bool)
+        if name in {"boolean", "bool"}:
+            return isinstance(candidate, bool)
+        if name == "null":
+            return candidate is None
+        return False
+
+    if expected is not None and not matches_type(value, expected):
+        return f"{path}:type_mismatch"
+    if "enum" in schema:
+        enum_values = schema["enum"]
+        if not isinstance(enum_values, list):
+            return f"{path}:invalid_enum_schema"
+        if value not in enum_values:
+            return f"{path}:enum_mismatch"
+    if "const" in schema and value != schema["const"]:
+        return f"{path}:const_mismatch"
+
+    if isinstance(value, dict):
+        required = schema.get("required", [])
+        properties = schema.get("properties", {})
+        if not isinstance(required, list) or any(not isinstance(key, str) for key in required):
+            return f"{path}:invalid_required_schema"
+        if not isinstance(properties, dict):
+            return f"{path}:invalid_properties_schema"
+        if any(key not in value for key in required):
+            return f"{path}:missing_required"
+        additional = schema.get("additionalProperties", True)
+        if not isinstance(additional, (bool, dict)):
+            return f"{path}:invalid_additional_properties_schema"
+        for key, child in value.items():
+            if key in properties:
+                child_schema = properties[key]
+                if not isinstance(child_schema, dict):
+                    return f"{path}.{key}:invalid_property_schema"
+                error = _structured_schema_error(child, child_schema, f"{path}.{key}")
+                if error:
+                    return error
+            elif additional is False:
+                return f"{path}:unexpected_property"
+            elif isinstance(additional, dict):
+                error = _structured_schema_error(child, additional, f"{path}.{key}")
+                if error:
+                    return error
+
+    if isinstance(value, list):
+        min_items = schema.get("minItems", 0)
+        max_items = schema.get("maxItems")
+        if not isinstance(min_items, int) or isinstance(min_items, bool) or min_items < 0:
+            return f"{path}:invalid_min_items_schema"
+        if max_items is not None and (
+            not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 0
+        ):
+            return f"{path}:invalid_max_items_schema"
+        if len(value) < min_items:
+            return f"{path}:too_few_items"
+        if max_items is not None and len(value) > max_items:
+            return f"{path}:too_many_items"
+        items_schema = schema.get("items")
+        if items_schema is not None and not isinstance(items_schema, dict):
+            return f"{path}:unsupported_items_schema"
+        if isinstance(items_schema, dict):
+            for index, child in enumerate(value):
+                error = _structured_schema_error(child, items_schema, f"{path}[{index}]")
+                if error:
+                    return error
+
+    if isinstance(value, str):
+        min_length = schema.get("minLength", 0)
+        max_length = schema.get("maxLength")
+        if not isinstance(min_length, int) or isinstance(min_length, bool) or min_length < 0:
+            return f"{path}:invalid_min_length_schema"
+        if max_length is not None and (
+            not isinstance(max_length, int) or isinstance(max_length, bool) or max_length < 0
+        ):
+            return f"{path}:invalid_max_length_schema"
+        if len(value) < min_length:
+            return f"{path}:too_short"
+        if max_length is not None and len(value) > max_length:
+            return f"{path}:too_long"
+        pattern = schema.get("pattern")
+        if pattern is not None:
+            if not isinstance(pattern, str):
+                return f"{path}:invalid_pattern_schema"
+            import re
+            try:
+                if re.search(pattern, value) is None:
+                    return f"{path}:pattern_mismatch"
+            except re.error:
+                return f"{path}:invalid_pattern_schema"
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        for bound_name in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+            bound = schema.get(bound_name)
+            if bound is not None and (
+                not isinstance(bound, (int, float)) or isinstance(bound, bool)
+            ):
+                return f"{path}:invalid_numeric_bound_schema"
+        if schema.get("minimum") is not None and value < schema["minimum"]:
+            return f"{path}:below_minimum"
+        if schema.get("maximum") is not None and value > schema["maximum"]:
+            return f"{path}:above_maximum"
+        if schema.get("exclusiveMinimum") is not None and value <= schema["exclusiveMinimum"]:
+            return f"{path}:below_exclusive_minimum"
+        if schema.get("exclusiveMaximum") is not None and value >= schema["exclusiveMaximum"]:
+            return f"{path}:above_exclusive_maximum"
+
+    return None
 
 
 def _extract_usage_tokens(receipt: Any) -> Optional[int]:
@@ -913,23 +1075,28 @@ class LLMGateway:
                     )
                     continue
 
-                if capability in ("structured_json", "structured") and required_keys:
+                if capability in ("structured_json", "structured") and (required_keys or response_schema):
                     candidate = getattr(receipt, "structured_output", None)
                     if not isinstance(candidate, dict):
                         candidate = parse_structured_json(raw_output)
                     missing = (
                         [key for key in required_keys if key not in candidate]
-                        if isinstance(candidate, dict) else list(required_keys)
+                        if isinstance(candidate, dict) and required_keys else []
                     )
-                    if missing:
+                    schema_error = (
+                        _structured_schema_error(candidate, response_schema)
+                        if isinstance(candidate, dict) and response_schema else None
+                    )
+                    if not isinstance(candidate, dict) or missing or schema_error:
                         last_error = (
                             "structured_parse_failed" if not isinstance(candidate, dict)
-                            else f"missing_keys:{','.join(missing)}"
+                            else f"missing_keys:{','.join(missing)}" if missing
+                            else f"structured_schema_invalid:{schema_error}"
                         )
                         logger.warning(
                             "AI fabric: %s returned invalid structured shape "
                             "(correlation_id=%s model=%s reason=%s) — trying next route",
-                            provider_name, correlation_id, selected_model, last_error,
+                            provider_name, correlation_id, selected_model, last_error[:180],
                         )
                         continue
 
@@ -1440,6 +1607,25 @@ class LLMGateway:
                     capability="structured_json",
                     workspace_id=workspace_id,
                     request_id=result.request_id,
+                    finish_reason=result.finish_reason,
+                    attempted=list(result.attempted),
+                )
+        if response_schema:
+            schema_error = _structured_schema_error(data, response_schema)
+            if schema_error:
+                return IntelligenceResult(
+                    ok=False,
+                    mode=IntelligenceMode.DEGRADED,
+                    text=result.text,
+                    data=data,
+                    reason=f"structured_schema_invalid:{schema_error}"[:240],
+                    provider=result.provider,
+                    model=result.model,
+                    latency_ms=result.latency_ms,
+                    capability="structured_json",
+                    workspace_id=workspace_id,
+                    request_id=result.request_id,
+                    ai_receipt=result.ai_receipt,
                     finish_reason=result.finish_reason,
                     attempted=list(result.attempted),
                 )
