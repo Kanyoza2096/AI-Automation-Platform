@@ -153,7 +153,8 @@ class DockerWorkspaceRunner:
         if candidate == self.workspace_root: raise ContainerWorkerError("workspace_must_be_task_scoped_child")
         return candidate
 
-    def _validate_patch_targets(self, workspace: Path, patch_text: str) -> None:
+    @staticmethod
+    def _validate_patch_targets(workspace: Path, patch_text: str) -> None:
         """Apply the same protected-path policy to initial and QA repair diffs."""
         blocked = (
             re.compile(
