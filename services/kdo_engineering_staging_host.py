@@ -50,7 +50,7 @@ def _build_daytona_remote_test_provider(
     config: ProductionWorkerConfig,
     environ: Mapping[str, str],
 ):
-    """Construct Daytona only for an explicitly selected remote-test deployment."""
+    """Construct Daytona only for an explicitly selected remote patch-and-test deployment."""
     if config.test_execution_mode != "remote":
         return None
     if config.remote_tests_enabled is not True:
@@ -83,7 +83,7 @@ def _build_daytona_remote_test_provider(
         raise
     except Exception as exc:
         raise StagingWorkerHostConfigurationError(
-            "daytona_remote_test_provider_configuration_invalid"
+            "daytona_remote_workspace_provider_configuration_invalid"
         ) from exc
 
 
