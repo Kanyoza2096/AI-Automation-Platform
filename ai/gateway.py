@@ -162,7 +162,7 @@ class IntelligenceResult:
 _DEFAULT_ALLOWED_CALLERS = frozenset({
     "content", "director", "content_engine", "content_intelligence",
     "code_intelligence", "ai_chat", "tool_agent",
-    "business_onboarding", "ai_business_understanding",
+    "business_onboarding", "ai_business_understanding", "email_triage",
     # v2.4 — "eval" is a diagnostic caller. Without it here, evaluate()
     # returned "caller_not_allowed" in default config.
     "eval",
@@ -562,9 +562,31 @@ class LLMGateway:
             "timeout": float(os.getenv("OPENROUTER_AI_TIMEOUT", "25")),
         }
 
+    @staticmethod
+    def _nvidia_nim_kwargs(model: str) -> Dict[str, Any]:
+        return {
+            "api_key": (
+                os.getenv("NVIDIA_NIM_API_KEY", "").strip()
+                or os.getenv("NVIDIA_API_KEY", "").strip()
+            ),
+            "model": model,
+            "base_url": os.getenv(
+                "NVIDIA_NIM_BASE_URL", "https://integrate.api.nvidia.com/v1"
+            ).strip(),
+            "timeout": float(os.getenv("NVIDIA_NIM_TIMEOUT", "90")),
+        }
+
     def _ai_fabric_configured(self) -> bool:
         if os.getenv("KDO_AI_FABRIC_DISABLED", "").lower() in ("1", "true", "yes"):
             return False
+        if (
+            (
+                os.getenv("NVIDIA_NIM_API_KEY", "").strip()
+                or os.getenv("NVIDIA_API_KEY", "").strip()
+            )
+            and os.getenv("KDO_AI_NVIDIA_NIM_ENABLED", "1").lower() not in ("0", "false", "no")
+        ):
+            return True
         if (
             os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
             and os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
@@ -628,6 +650,7 @@ class LLMGateway:
         max_tokens: int,
         capability: str,
         workspace_id: str,
+        caller: str = "",
         response_schema: Optional[Dict[str, Any]] = None,
         required_keys: Optional[List[str]] = None,
         correlation_id: Optional[str] = None,
@@ -649,15 +672,43 @@ class LLMGateway:
                 request_id=correlation_id,
             )
 
-        task = (
-            "structured_json"
-            if capability in ("structured_json", "structured")
-            else "content_generation"
-            if capability in ("content", "generation", "content_generation")
-            else "chat"
-        )
+        engineering_callers = {
+            "code_intelligence", "engineering_worker", "software_engineering"
+        }
+        if (
+            (caller or "").strip().lower() in engineering_callers
+            or capability in ("code", "engineering", "software_engineering")
+        ):
+            base_task = "software_engineering"
+        elif capability in {
+            "classification", "email_triage", "summarization", "interpretation",
+            "director_synthesis", "strategic_analysis", "complex_reasoning",
+            "document_generation",
+        }:
+            base_task = capability
+        else:
+            base_task = (
+                "structured_json"
+                if capability in ("structured_json", "structured")
+                else "content_generation"
+                if capability in ("content", "generation", "content_generation")
+                else "chat"
+            )
 
         try:
+            from services.ai_policy import classify_ai_workload
+            task = classify_ai_workload(
+                base_task,
+                caller=caller,
+                prompt=prompt,
+                max_tokens=max_tokens,
+            )
+            logger.info(
+                "AI fabric: adaptive workload selected task=%s caller=%s "
+                "capability=%s prompt_chars=%d max_tokens=%s",
+                task, (caller or "").strip().lower() or "unspecified",
+                capability, len(prompt or ""), max_tokens,
+            )
             routes = select_ai_route(task)
         except ValueError as exc:
             return IntelligenceResult(
@@ -683,7 +734,21 @@ class LLMGateway:
                 correlation_id, capability, provider_name, selected_model,
             )
 
-            if provider_name == "cloudflare_ai":
+            if provider_name == "nvidia_nim":
+                kwargs = self._nvidia_nim_kwargs(selected_model)
+                if (
+                    not kwargs["api_key"]
+                    or os.getenv("KDO_AI_NVIDIA_NIM_ENABLED", "1").lower()
+                    in ("0", "false", "no")
+                ):
+                    last_error = f"{provider_name}_not_configured"
+                    logger.warning(
+                        "AI fabric: skipping NVIDIA NIM — API key missing or provider disabled "
+                        "(capability=%s model=%s)",
+                        capability, selected_model,
+                    )
+                    continue
+            elif provider_name == "cloudflare_ai":
                 kwargs = self._cf_kwargs(selected_model)
                 if not kwargs["account_id"] or not kwargs["token"]:
                     last_error = f"{provider_name}_not_configured"
@@ -1238,6 +1303,7 @@ class LLMGateway:
                 max_tokens=max_tokens,
                 capability=capability,
                 workspace_id=workspace_id,
+                caller=caller,
                 response_schema=response_schema,
                 required_keys=required_keys,
                 correlation_id=correlation_id,

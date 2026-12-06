@@ -22,7 +22,7 @@ def _app(monkeypatch, fake_store):
     async def canonical_context(request, call_next):
         request.state.request_context = SimpleNamespace(
             workspace_id="workspace-a", principal_id="trusted-operator",
-            role="viewer", species_privileges=False,
+            role="operator", species_privileges=False,
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -49,6 +49,13 @@ class FakeStore:
     async def assess_stale_worker_waves(self, **kwargs):
         self.calls.append(("assess", kwargs))
         return self.stale
+
+    async def reconcile_worker_wave(self, **kwargs):
+        self.calls.append(("reconcile", kwargs))
+        return {
+            "wave_id": kwargs["wave_id"], "status": "needs_reconciliation",
+            "recovery": "outcome_unknown", "automatic_retry_permitted": False,
+        }
 
 
 def _wave():
@@ -124,6 +131,7 @@ def test_worker_wave_detail_hides_cross_scope_wave(monkeypatch):
         headers={"Authorization": "Bearer valid-user-session"},
     )
     assert response.status_code == 404
+
 
 
 def test_worker_wave_observability_flag_defaults_closed(monkeypatch):

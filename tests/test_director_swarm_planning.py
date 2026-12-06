@@ -140,3 +140,70 @@ def test_no_mission_tasks_means_no_swarm():
             complexity_score=0.5, task_ids=[],
             candidates=[], registry=Registry(),
         )
+
+
+def test_plan_records_complexity_target_and_marginal_value_stop():
+    plan = plan_swarm(
+        complexity_score=0.2,
+        task_ids=["t1", "t2"],
+        candidates=[
+            candidate("a1", "t1", "research", "research.analyze"),
+            candidate("a2", "t1", "condition", "brand.health"),
+            candidate("a3", "t2", "meta", "platform.health"),
+            candidate("a4", "t2", "research", "research.analyze"),
+        ],
+        registry=Registry(),
+    )
+
+    assert plan.target_agent_count == 2
+    assert "complexity_target:2" in plan.rationale
+    assert "selected:2" in plan.rationale
+    assert "deferred_target_reached:2" in plan.rationale
+    assert "marginal_value_stop:target_reached" in plan.rationale
+
+
+def test_plan_records_binding_caps_in_rationale():
+    plan = plan_swarm(
+        complexity_score=1.0,
+        task_ids=["t1", "t2"],
+        candidates=[
+            candidate("a1", "t1", "research", "research.analyze", priority=10, tokens=4000),
+            candidate("a2", "t1", "condition", "brand.health", priority=9, tokens=4000),
+            candidate("a3", "t1", "meta", "platform.health", priority=8, tokens=4000),
+            candidate("a4", "t2", "research", "research.analyze", priority=7, tokens=4000),
+        ],
+        registry=Registry(),
+        limits=SwarmLimits(
+            max_agents=8,
+            max_parallel_agents=3,
+            max_agents_per_task=2,
+            max_total_estimated_tokens=9000,
+        ),
+    )
+
+    assert "deferred_per_task_cap:1" in plan.rationale
+    assert "deferred_token_cap:1" in plan.rationale
+    assert "cap_hit:max_agents_per_task" in plan.rationale
+    assert "cap_hit:max_total_estimated_tokens" in plan.rationale
+
+
+def test_plan_rationale_is_stable_across_replays():
+    kwargs = {
+        "complexity_score": 0.9,
+        "task_ids": ["t1", "t2"],
+        "candidates": [
+            candidate("a1", "t1", "research", "research.analyze", priority=3),
+            candidate("a2", "t2", "condition", "brand.health", priority=2),
+            candidate("a3", "t1", "meta", "platform.health", priority=1),
+        ],
+        "limits": SwarmLimits(
+            max_agents=2, max_parallel_agents=2, max_agents_per_task=2
+        ),
+    }
+
+    first = plan_swarm(registry=Registry(), **kwargs)
+    second = plan_swarm(registry=Registry(), **kwargs)
+
+    assert first.rationale == second.rationale
+    assert first.selected == second.selected
+    assert first.deferred == second.deferred

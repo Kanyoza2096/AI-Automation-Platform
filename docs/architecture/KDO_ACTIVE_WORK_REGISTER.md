@@ -21,28 +21,24 @@
 
 | Task ID | Priority / Phase | Task | Owner / Agent | Branch / PR | Status | Updated |
 |---|---|---|---|---|---|---|
-| KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, persisted-result recovery and truthful status reporting | Agent A (also coordinating Director) | [Issues #444/#450](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #471](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/471) / [PR #472](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/472) / frontend [PR #174](https://github.com/Kanyoza2096/KDO-Control-plane-/pull/174) | OWNER-DECLARED PASSED (2026-12-03, on production-code test evidence; not independently re-verified by the roadmap automation) | 2026-12-03 |
-| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | Agent B (ChatGPT) | `agent-b/phase1-swarm-runtime-ownership` / [PR #441](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/441) | IN PROGRESS — unblocked by the owner Phase 0 gate decision; dependency atomicity + route hydration carried by open PR #483, answer at-most-once by PR #484 | 2026-12-03 |
-| KDO-P1-002 | P1 / Phase 1 | Canonical workspace mission-graph projection so persisted workspace task state and dependency edges survive a process restart | Agent A (ChatGPT) | `codex/persistent-workspace-mission-graph-20261204` / [PR #517](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/517) (supersedes [PR #515](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/515)) | MERGED — squash commit `fb4e07c`; all five required backend workflow groups green on final PR head; no live runtime evidence | 2026-12-04 |
-| KDO-P3-002 | P3 / Phase 3 | Add operator-mediated durable task handoff around the existing engine ownership state transitions, with explicit human attribution and fresh approval | OpenHands roadmap automation | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | DEFERRED — Phase 3 is not admitted until Phase 1 passes; current branch changes are under review and CI must be rerun; not merged or deployed | 2026-12-05 |
-| KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Agent C (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
-| KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Agent D (ChatGPT) | `agent-d/phase3-collaboration-assessment-current` / [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | IN PROGRESS — source audit refreshed; implementation blocked by P0/P1 readiness | 2026-11-30 |
-| KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Agent E (designated; acceptance pending) | To be assigned | NOT STARTED | 2026-11-28 |
+| KDO-P0-001 | P0 / Phase 0 | Stabilise AI-fabric structured outputs, consultation correlation, persisted-result recovery and truthful status reporting | Project owner (owner attestation) | [Issues #444/#450](https://github.com/Kanyoza2096/AI-Automation-Platform/issues/444) / [PR #471](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/471) / [PR #472](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/472) / frontend [PR #174](https://github.com/Kanyoza2096/KDO-Control-plane-/pull/174) | OWNER-DECLARED PASSED (2026-12-03, on production-code test evidence; not independently re-verified by the roadmap automation) | 2026-12-03 |
+| KDO-P1-B-001 | P1 / Phase 1 | Own the Swarm Runtime foundation and close runtime acceptance: canonical mission/task lifecycle, dependencies, assignment, bounded execution, persistence, idempotency and evidence | ChatGPT (sole active engineering agent) | [PRs #483, #528, #530, #554](https://github.com/Kanyoza2096/AI-Automation-Platform/pulls) | IN PROGRESS — source stack merged and deployed; runtime mission, flags and restart acceptance remain open | 2026-12-06 |
+| KDO-P1-002 | P1 / Phase 1 | Canonical workspace mission-graph projection so persisted workspace task state and dependency edges survive a process restart | ChatGPT (sole active engineering agent) | [PR #517](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/517) | DEPLOYED — merged and included in live staging SHA; live post-restart workspace graph acceptance remains outstanding | 2026-12-06 |
+| KDO-P1-003 | P1 / Phase 1 | Idempotent replay for canonical task execution | ChatGPT (sole active engineering agent) | [PR #528](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/528) | DEPLOYED — merged and included in live staging SHA; live mission replay acceptance still outstanding | 2026-12-06 |
+| KDO-P1-TEST-001 | P1 / Phase 1 | Align stale Director test contracts and stabilise the HTTP test stack | ChatGPT (sole active engineering agent) | [PR #530](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/530) | DEPLOYED — merged and included in live staging SHA; current-head full-suite count not independently reproduced | 2026-12-06 |
+| KDO-P1-VERIFY-001 | P1 / Phase 1 | Make task verification report persisted provenance and gate the mission lifecycle API in CI | ChatGPT (sole active engineering agent) | [PR #554](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/554) | DEPLOYED — merged and included in live staging SHA; CI workflows and PostgreSQL jobs passed on PR head; live mission acceptance remains open | 2026-12-06 |
+| KDO-P4-001 | P4 / Phase 4 | Assess failure recovery and evidence-aware degradation | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; not admitted while Phase 1 is open | 2026-12-06 |
+| KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Unassigned | Historical [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | DEFERRED — historical assignment cancelled 2026-12-01; Phase 3 remains blocked by Phase 1 | 2026-12-06 |
+| KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; cross-cutting controls remain enforced | 2026-12-06 |
+| KDO-P3-002 | P3 / Phase 3 | Add operator-mediated durable task handoff around the existing engine ownership state transitions, with explicit human attribution and fresh approval | OpenHands roadmap automation | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | IN PROGRESS — owner directed Phase 3 to proceed before live Phase 1 evidence; implementation merged under that direction; Phase 1 gate remains NOT PASSED | 2026-12-06 |
 
 ## 2A. Permanent architecture and coordination
 
 **Final destination:** KDO is a Universal Digital Organism: universal, intelligent, adaptive and governed, capable of understanding, managing, coordinating and continuously improving almost any organisation or complex operation. This destination is fixed by the project owner. Agents may improve implementation but may not independently redefine it. Material architectural changes require explicit owner approval and reviewed updates to the governing documents.
 
-**Agent A / Director:** owns Phase 0 and coordinates Agents B–E; tracks submitted progress, dependencies, overlap, evidence and documentation. Agent A is not a claim of continuous background monitoring. Reports and repository/runtime evidence are required.
+**Current ownership:** ChatGPT is the sole active engineering agent and coordinating Director. The project owner cancelled the other agent assignments on 2026-12-01. Historical A–E labels below are retained only as historical context; they do not represent active workers, parallel ownership or completed work. All current progress claims require repository/runtime evidence.
 
-**Designated ownership (acceptance and progress must be confirmed):**
-- Agent A — Phase 0: AI Brain and consultation reliability; coordinating Director.
-- Agent B — Phase 1: Swarm Runtime and task lifecycle.
-- Agent C — Phase 4: failure recovery and evidence-aware degradation.
-- Agent D — Phase 3: engine and agent collaboration.
-- Agent E — Phase 6: governance and mission admission.
-
-Every agent must read the permanent constitution and four coordination documents before implementation. Designated tasks remain NOT STARTED until the respective agent confirms ownership and begins work. Each task has one implementation owner; dependencies and integration are coordinated by Agent A.
+The sole active engineering agent reads the permanent constitution and four coordination documents before implementation. Historical assignments are not active and must not be treated as evidence of work in progress. Each admitted task has one implementation owner; the project owner retains gate acceptance and sign-off.
 
 ## 3. Task detail and checklist
 
@@ -348,16 +344,47 @@ This is a source/test change checkpoint only. It does not change the P0/P1 gate,
 - **Acceptance evidence:** `tests/test_director_mission_graph.py` 17 passed; `tests/test_director_auth_boundary.py` 34 passed; 171-test director subset passed; `compileall` clean; Cross-Subsystem Event Lifecycle, Director Swarm Focused, Persistent Director Supervision, Engineering Vertical and GitHub Connector Contract workflows all passed on head `f01e141`.
 - **Remaining gaps owned elsewhere:** cross-process engine-wide capacity semantics, cross-phase message replay contract, dependency readiness for advisory wave agents, live workspace swarm execution. PR #483 and PR #484 remain open and unmerged.
 
+## 9. KDO-P1-003 — Canonical task-execution idempotent replay (2026-12-04)
 
-## 9. KDO-P3-002 — Operator-mediated durable task handoff (2026-12-05)
+- **Priority / roadmap phase:** P1 / Phase 1 — Swarm Runtime foundation (idempotency).
+- **Owner:** OpenHands roadmap automation (one bounded change for this run).
+- **Branch / PR:** `automation/roadmap-20261204-1710`, opened against `staging`. Not merged, not deployed.
+- **Objective:** make a retried canonical task-execution request return the persisted contribution instead of a misleading `canonical_director_approval_not_persisted` error, without a second adapter call.
+- **Scope:** `services/director/orchestration/runtime.py` (`_replayed_task_execution`, early replay in `execute_approved_task`) and `tests/test_director_mission_runtime.py` (3 new cases; the fake store now records `evidence_refs`).
+- **Behavior:** no `task.started` event for the request identity → unchanged flow. Start recorded with a different `attempt_id`/`engine_id`/`task_id` → `MissionRuntimeConflict("execution_attempt_identity_already_used")`. Start without a matching `{prefix}:completed` → unchanged fail-closed path, never reported as success. Matching start plus completion → rebuild the contribution from persisted events, re-attach persisted evidence refs, mark `replayed`, invoke nothing, append nothing.
+- **Explicit exclusions:** no migration, no schema, secret, runtime-flag, deployment, provider, production-data or external-account change; no change to admission, approval, verification or execution authority; no duplicate of PR #483 or #484; no Action Kernel bypass.
+- **Acceptance evidence:** `tests/test_director_mission_runtime.py` 52 passed; focused Director subset 111 passed; CI-shaped swarm groups 16/5/9/5/5/26 passed; whole Director set 772 passed, 18 skipped, 7 pre-existing failures that also fail on clean `staging`.
+- **Remaining gaps:** live workspace mission verification/completion, worker-wave acceptance, restart-hydration acceptance against the deployed backend, cross-phase message replay contract, cross-process capacity semantics with more than one instance. Phase 1 is not marked PASSED by this change.
 
-- **Priority / roadmap phase:** P3 / Phase 3 — Engine/agent collaboration; blocked until Phase 1 passes.
-- **Owner:** OpenHands roadmap automation (single bounded change for this run).
-- **Branch / PR:** `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538); open against `staging`, not merged.
-- **Status:** DEFERRED — implementation is under review, but roadmap Phase 3 feature work is not admitted until Phase 1 passes.
-- **Objective:** expose a durable, idempotent, operator-mediated handoff lifecycle around the existing ownership transitions. Do not describe it as independently authenticated engine-to-engine collaboration.
-- **Scope:** `MissionOrchestrationRuntime.request_handoff()` / `accept_handoff()` in `services/director/orchestration/runtime.py`; operator routes `POST /missions/{mission_id}/orchestration/tasks/{task_id}/handoff` and `.../handoff/accept` in `services/director/api.py`; runtime, state-machine and auth-boundary tests.
-- **Behaviour:** signed workspace operator identity is the journal actor; source engine is derived from the persisted assignment and recipient from the pending handoff. Request and acceptance are separate operator actions. Acceptance reassigns ownership and moves the canonical task `executing -> approval_required`; mission completion stays blocked while a handoff is pending.
-- **Explicit exclusions:** no migration, no production data/secret/flag/deployment change, no adapter invocation, no execution-authority change, no Action Kernel or governance bypass, no duplicate of PR #483 (route hydration) or PR #484 (answer at-most-once).
-- **Acceptance evidence:** baseline PR head had 204 focused Director tests and 13 CI check runs passing before the recent review corrections. The current branch adds operator-attribution and replay regressions; its CI is pending and must be rechecked. No current-head passing claim is made.
-- **Remaining gaps:** no live workspace mission exercised handoff; no independently authenticated engine caller; cross-process/restart PostgreSQL suites and live mission verification/completion remain unproven. Keep this Phase 3 item deferred until Phase 1 passes.
+## 9. KDO-P1-VERIFY-001 — Task-verification provenance and CI coverage (2026-12-05)
+
+- **Priority / roadmap phase:** P1 / Phase 1 — Swarm Runtime foundation.
+- **Owner:** OpenHands roadmap automation (one bounded change for this run).
+- **Branch / PR:** `automation/roadmap-20261205-1701`; PR opened against `staging` in this run.
+- **Objective:** make the task-verification lifecycle report the persisted outcome truthfully, and stop future verification-route regressions from merging without being executed.
+- **Defect:** `POST /missions/{id}/orchestration/tasks/{id}/verify` committed `task.verified` and then raised `NameError` (`task_result` was never bound), returning `503` while the task was already verified. The advisory promotion route reported the retrying caller as `verification_actor_id` instead of the operator who attested the verification.
+- **Scope:** `services/director/api.py` (guarded snapshot read, shared persisted-attester helper, canonical and advisory verification responses), `services/director/orchestration/state_machine.py` (persist `verification_provenance` / `verification_ref` / `verification_attested_by` / `verified_at` on operator `task.verified`, preserving execution fields), `.github/workflows/director-swarm-focused-tests.yml` (run and path-trigger the mission lifecycle/health/control/advisory/swarm API tests), plus regression tests.
+- **Explicit exclusions:** no migration, no schema change, no feature flag, no deployment, no production data, secret or external action; no change to mission completion semantics; no Action Kernel or governance bypass; no overlap with PR #528 (retry result replay), PR #538 (handoff lifecycle) or PR #545 (swarm evidence review).
+- **Evidence:** lifecycle/advisory files 14 passed; mission lifecycle/health/control cluster 144 passed; Phase 1 regression set 276 passed; uncovered mission cluster 88 passed; `pyflakes` clean of undefined names. CI on PR #554 head `19446b6`: all seven workflows passed, including Director Swarm Focused Tests run `47545981809` (`swarm-focused` step 6 executed the newly added mission suites) and all four disposable-PostgreSQL jobs.
+- **Remaining unproven:** no deployed rollout and no live route call. Phase 1 remains NOT PASSED.
+
+
+## 10. Phase 1 runtime acceptance checkpoint — 2026-12-06
+
+The source implementation PRs #483, #528, #530 and #554 are merged and included in live staging commit `e4a144489ad2a5c0d75b4815c9c8669e680cb36c` (Render deploy `dep-dcale740916s73dpcblg`, live at 12:38:20 UTC). PR #554 CI confirms the Persistent Director Supervision contracts and PostgreSQL jobs passed; the Director Swarm focused run confirms worker-wave concurrency, engine capacity, task dependency, strategic-plan revision and focused swarm jobs passed. Active KDO Supabase migration history confirms migrations 191–194 and 203–205.
+
+**Status remains IN PROGRESS / NOT PASSED.** Effective runtime flag values are unknown; no authorised staging workspace was established; no live mission/timeline/health capture was performed; canonical graph hydration and expired reserved-wave reconciliation were not tested after restart. Startup logs show 145 Director tasks restored and 32 legacy tasks held for reconciliation, but do not prove workspace mission-graph restoration. No external action or provider replay was performed.
+
+Completion implementation is operator-initiated through the explicit `POST /missions/{id}/orchestration/complete` route, which derives completion from verified persisted outcomes. Owner acceptance of that semantic remains pending. The exact local suite count 989 passed / 19 skipped is not independently verified on the current staging SHA.
+
+Next owner-dependent inputs: read the four effective Render flag values (including linked groups), confirm the authorised staging workspace/session, and accept the completion semantic after reviewing the live evidence. Do not mark the gate PASSED until all runtime evidence and owner sign-off are recorded.
+
+
+## 11. KDO-P3-002 — Owner-directed Phase 3 handoff advancement (2026-12-06)
+
+- **Owner direction:** proceed with the remaining roadmap phases before live Phase 1 evidence is captured; testing is deferred to a later verification pass.
+- **Status:** the operator-mediated handoff implementation is merged in this PR under that direction. This does not mark Phase 1 or Phase 3 PASSED.
+- **Scope:** `MissionOrchestrationRuntime.request_handoff()` / `accept_handoff()`, the two operator routes `POST /missions/{mission_id}/orchestration/tasks/{task_id}/handoff` and `.../handoff/accept`, state-machine coverage, and runtime/auth-boundary tests.
+- **Boundary:** the signed workspace operator is the journal actor; source engine is derived from the persisted assignment and recipient from the pending handoff. Acceptance reassigns ownership and returns the task to `approval_required`. No adapter is invoked, no execution authority changes, and this is not independently authenticated engine-to-engine collaboration.
+- **Evidence:** focused runtime, state-machine and auth-boundary handoff tests passed locally. PR CI is the authoritative gate for this merge.
+- **Remaining:** live Phase 1 mission evidence, restart/cross-process acceptance and Phase 3 runtime acceptance remain outstanding.

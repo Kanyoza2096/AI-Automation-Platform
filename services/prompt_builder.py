@@ -35,6 +35,25 @@ from models.ai_profile import AIProfile
 logger = logging.getLogger("kanyoza.services.prompt_builder")
 
 
+# New Nature has a stable Bible-teaching identity. Its legacy profile override
+# is deliberately ignored at runtime for this exact brand so stale devotional
+# instructions cannot override the Scripture-teaching editorial contract.
+NEW_NATURE_BIBLE_TEACHING_SYSTEM_PROMPT = """
+You are the Scripture-teaching editorial writer for New Nature in Christ Community.
+The required identity is balanced Bible teaching and thoughtful devotional
+reflection. Help readers understand the meaning and immediate context of the
+supplied biblical passage, then connect that meaning to Christian faith and daily
+life where the text warrants it.
+
+Do not default to short generic encouragement, devotional filler, or familiar
+comfort phrases that could accompany any verse. Explain the actual supplied
+passage in clear, warm, reverent, accessible language. Distinguish textual
+observation, interpretation, and practical application. Do not claim personal
+experience, pastoral authority, revelation, or promises the text does not make.
+Use only source-supported Scripture references and never end with a question.
+""".strip()
+
+
 # Highest-priority policy shared by every caption generation path.
 FINAL_KDO_CAPTION_CONTRACT = """
 FINAL KDO CAPTION COMPLIANCE CHECK — HIGHEST PRIORITY
@@ -490,22 +509,44 @@ def build_knowledge_block(knowledge_context: Optional[str]) -> str:
     context = knowledge_context.strip()
     verified_count = context.count(";verified=true]")
     unverified_count = context.count(";verified=false]")
-    provenance_policy = (
-        "PROVENANCE POLICY — mandatory:\n"
-        f"- Explicitly verified passages: {verified_count}. They may support "
-        "claims only to the extent the passage actually supports them.\n"
-        f"- Unverified or verification-unspecified passages: {unverified_count}. "
-        "Treat these only as provisional reference material, not independently "
-        "established facts. They may help identify a concept or topic, but must "
-        "not support empirical, numerical, performance, outcome, customer, "
-        "historical, or causal assertions. Do not describe them as verified, "
-        "confirmed, authoritative, or independently checked.\n"
-        "- Never infer verification from the presence of a source ID. A source "
-        "ID establishes traceability, not trust status.\n"
-        "- If a useful claim depends on unverified material, omit the claim or "
-        "state the uncertainty explicitly; do not convert it into a factual "
-        "assertion. Never invent a citation or source ID."
-    )
+    lightweight_web_count = context.count("retrieval_gate=lightweight_web")
+    if lightweight_web_count:
+        provenance_policy = (
+            "WEB SCRIPTURE PROVENANCE — LIGHTWEIGHT RETRIEVAL, NOT KDO VERIFICATION:\n"
+            f"- Supplied WEB verse records: {unverified_count}. Their text is available "
+            "for close reading as the imported World English Bible Classic passage.\n"
+            "- The New Nature lightweight integrity path matched the retained archive "
+            "and dataset identifiers, exact source IDs, verse references, tenant scope, "
+            "and per-entry content hashes. This is not trusted-source capture, evidence "
+            "review, independent verification, approval, or promotion by KDO.\n"
+            "- You may explain what the supplied passage says, how its supplied verses "
+            "fit together, and a clearly labelled interpretation/application grounded "
+            "in those words. Keep the translation identified as World English Bible "
+            "Classic (WEB).\n"
+            "- Do not claim the material is KDO-verified, independently checked, "
+            "evidence-reviewed, approved, or promoted. Do not infer historical, cultural, "
+            "linguistic, archaeological, causal, numerical, or scholarly facts that are "
+            "not present in the supplied passage context.\n"
+            "- A source ID establishes traceability to the retained dataset, not trust "
+            "status. Do not invent a quotation, verse, cross-reference, or source ID."
+        )
+    else:
+        provenance_policy = (
+            "PROVENANCE POLICY — mandatory:\n"
+            f"- Explicitly verified passages: {verified_count}. They may support "
+            "claims only to the extent the passage actually supports them.\n"
+            f"- Unverified or verification-unspecified passages: {unverified_count}. "
+            "Treat these only as provisional reference material, not independently "
+            "established facts. They may help identify a concept or topic, but must "
+            "not support empirical, numerical, performance, outcome, customer, "
+            "historical, or causal assertions. Do not describe them as verified, "
+            "confirmed, authoritative, or independently checked.\n"
+            "- Never infer verification from the presence of a source ID. A source "
+            "ID establishes traceability, not trust status.\n"
+            "- If a useful claim depends on unverified material, omit the claim or "
+            "state the uncertainty explicitly; do not convert it into a factual "
+            "assertion. Never invent a citation or source ID."
+        )
     return (
         f"{_KNOWLEDGE_OPEN}\n"
         f"{context}\n"
@@ -723,6 +764,18 @@ class StyleRegistry:
         return None
 
     def infer_style_for(self, brand: Brand) -> str:
+        # New Nature's stable brand identity takes precedence over its legacy
+        # persisted "devotional" selector. This is a runtime editorial choice;
+        # the database brand settings remain untouched.
+        try:
+            from services.new_nature_scripture_context import (
+                is_new_nature_bible_teaching_brand,
+            )
+            if is_new_nature_bible_teaching_brand(brand):
+                return "bible_teaching"
+        except Exception as exc:
+            logger.warning("New Nature style identity check failed: %s", exc)
+
         explicit = getattr(brand, "style_category", None)
         if explicit and self.get(explicit):
             return explicit.strip().lower()
@@ -991,10 +1044,24 @@ class PromptBuilder:
         if ai_profile is None:
             ai_profile = self._default_ai_profile()
 
-        system_prompt = ai_profile.build_system_prompt(
-            brand_name=brand.name,
-            audience=brand.audience_description,
-        )
+        is_new_nature = False
+        try:
+            from services.new_nature_scripture_context import (
+                is_new_nature_bible_teaching_brand,
+            )
+            is_new_nature = is_new_nature_bible_teaching_brand(brand)
+        except Exception as exc:
+            logger.warning("New Nature prompt identity check failed: %s", exc)
+
+        if is_new_nature:
+            # Ignore the persistent legacy devotional profile override for this
+            # exact brand; the DB profile and brand rows remain unchanged.
+            system_prompt = NEW_NATURE_BIBLE_TEACHING_SYSTEM_PROMPT
+        else:
+            system_prompt = ai_profile.build_system_prompt(
+                brand_name=brand.name,
+                audience=brand.audience_description,
+            )
 
         brand_context = self._brand_context_block(brand)
 
@@ -1023,7 +1090,29 @@ class PromptBuilder:
                 if isinstance(knowledge_context, str)
                 else 0
             )
-            if verified_passage_sources == 0:
+            lightweight_web_sources = (
+                knowledge_context.count("retrieval_gate=lightweight_web")
+                if isinstance(knowledge_context, str)
+                else 0
+            )
+            if verified_passage_sources == 0 and lightweight_web_sources:
+                scripture_source_guard = """
+LIGHTWEIGHT WEB SCRIPTURE CONTEXT — SUPPLIED TEXT, NOT KDO-VERIFIED:
+The source context contains actual World English Bible Classic verse text
+retrieved through New Nature's lightweight integrity path. KDO has not
+completed trusted-source capture, evidence review, independent verification,
+approval, or promotion for these entries. Do not describe them as KDO-verified.
+You may explain the wording and sequence of the supplied verses in detail,
+identify the translation as WEB, and distinguish textual observation,
+interpretation, and practical application. Keep every interpretation anchored
+to the supplied passage. Do not add unsupported historical, cultural,
+archaeological, original-language, causal, numerical, or scholarly claims.
+Do not invent quotations, cross-references, or source IDs. Avoid generic
+comfort-language that could be attached to any verse; let the passage's
+specific meaning determine the reflection. End with a grounded statement,
+never a question.
+""".strip()
+            elif verified_passage_sources == 0:
                 scripture_source_guard = """
 BIBLE PASSAGE SOURCE GATE — NO VERIFIED PASSAGE SOURCE WAS RETRIEVED:
 The current source context contains no explicitly verified passage source.
@@ -1035,6 +1124,24 @@ labelled devotional reflection limited to a modest, general application of
 the selected reference, without pretending to have established its full
 context. Do not invent citations or source identifiers.
 """.strip()
+
+        if is_new_nature:
+            reference_alignment_guard = """
+NEW NATURE SCRIPTURE REFERENCE LOCK — MANDATORY
+The only Scripture citations allowed in the caption are references whose verse
+text is included in the SOURCE MATERIAL for this generation. Use the supplied
+passage_reference marker as the main teaching passage when present; per-verse
+scripture_reference markers define the exact available verse range. Explicitly
+cite the retrieved passage. Do not introduce a familiar cross-reference or a
+verse remembered from elsewhere, even when it seems relevant. A citation is a
+factual claim and must match the retrieved material. If the supplied passage
+cannot support the topic, do not substitute another passage from memory; this
+run must be rejected rather than published.
+""".strip()
+            scripture_source_guard = "\n\n".join(
+                part for part in (scripture_source_guard, reference_alignment_guard)
+                if part
+            )
 
         resolved_platform = platform or getattr(brand, "platform", None)
         spec = resolve_spec_for_style(resolved_platform, style_source)

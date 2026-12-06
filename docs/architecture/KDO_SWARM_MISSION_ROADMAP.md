@@ -31,6 +31,20 @@ All three stages serve the same fixed final architecture. Do not build a busines
 **Last established roadmap:** 2026-11-28  
 **Change control:** Update only through an explicit, reviewed roadmap change.
 
+## 0. Owner execution directive (2026-12-03; revised 2026-12-04)
+
+The destination in this document is unchanged. The execution strategy is constrained by the following owner-approved directive:
+
+- **Phase 0 is owner-declared passed.** The project owner states Phase 0 passed on production-code test evidence on 2026-12-03. This roadmap records an owner attestation, not an independent live re-verification.
+- **Only Phase 1 is admitted.** No new Level 3 collaboration or Level 4 autonomy feature work is admitted while Phase 1 is NOT PASSED. Phase 6 governance controls remain enforced continuously; fixes required to close a governance bypass are allowed.
+- **Feature freeze.** New collaboration, swarm or autonomy features must wait for the Phase 1 gate unless they are required to close Phase 1 or to fix a production safety defect.
+- **Gated sequence.** The admitted order is Phase 1 → Phase 3 → Phase 6 → controlled Level 4 pilot → Level 5. Phases 2, 4, 5, 7, 8 and 9 remain defined but are not admitted as parallel feature work until their dependencies and gates are satisfied and the owner opens them.
+- **Binary gates.** A phase passes only with an owner, an acceptance checklist, automated tests, staging/runtime evidence, a rollback path and reviewed sign-off. Code presence, a local test run or a successful build is not a pass. Owner attestation is recorded separately from independent verification.
+- **One canonical path.** Each capability must have one mission journal, one task lifecycle, one collaboration path, one health truth and one governed execution boundary. Legacy paths must be fenced and removed, not maintained in parallel.
+- **Autonomy ceiling.** Default autonomy remains Level 2 reversible operations. Level 4 requires a clean operational record, bounded cost, reliable receipts, effective revocation, no unresolved governance bypasses and explicit owner approval. Level 5 is not a delivery target until real-organisation adaptability is evidenced.
+- **Product wedge.** Keep the core sector-neutral, but prove one or two real organisational workflows before building universal adaptability or an ecosystem.
+- **Status truth.** Do not describe a capability as active, complete or production-ready when its gate is not passed.
+
 ## 1. Mission
 
 Evolve Kanyoza Digital Organism (KDO) incrementally into a governed, adaptive, resilient, traceable and budget-conscious AI operating system. This is an evolution of existing KDO infrastructure—not a rewrite or replacement.
@@ -185,20 +199,20 @@ Organisational Goals & Requests
 
 ## 4. Priority order
 
-| Priority | Focus | Dependency |
-|---|---|---|
-| P0 | Collaboration and consultation reliability | Phase 0 |
-| P1 | Durable Swarm Runtime | Phase 1 |
-| P2 | Adaptive swarm sizing | Phase 2 |
-| P3 | Engine/agent collaboration | Phase 3 |
-| P4 | Resilience and partial failure | Phase 4 |
-| P5 | Resource/cost intelligence | Phase 5 |
-| P6 | Governance and admission | Phase 6 |
-| P7 | Mission Control observability | Phase 7 |
-| P8 | OODA adaptation | Phase 8 |
-| P9 | Ecosystem scale | Phase 9 |
+| Priority | Focus | Dependency | Current admission |
+|---|---|---|---|
+| P0 | Collaboration and consultation reliability | Phase 0 | **OWNER-DECLARED PASSED — 2026-12-03** |
+| P1 | Durable Swarm Runtime | Phase 1 | **ADMITTED — current** |
+| P2 | Adaptive swarm sizing | Phase 2 | **DEFERRED — not admitted** |
+| P3 | Engine/agent collaboration | Phase 3 | **BLOCKED — Phase 1 gate** |
+| P4 | Resilience and partial failure | Phase 4 | **DEFERRED — not admitted** |
+| P5 | Resource/cost intelligence | Phase 5 | **DEFERRED — not admitted** |
+| P6 | Governance and admission | Phase 6 | **CROSS-CUTTING — enforce now; full acceptance after Phase 3** |
+| P7 | Mission Control observability | Phase 7 | **DEFERRED — not admitted** |
+| P8 | OODA adaptation | Phase 8 | **DEFERRED — not admitted** |
+| P9 | Ecosystem scale | Phase 9 | **DEFERRED — final vision** |
 
-Prioritize dependency gates over visually impressive features. A phase is not complete until its acceptance gate is evidenced.
+Prioritize dependency gates over visually impressive features. A phase is not complete until its acceptance gate is evidenced. Phase 1 is the only admitted implementation priority; no other priority may be opened in parallel without an explicit owner decision recorded in this document and in the active work register.
 
 ## 5. Permanent architecture rules
 
@@ -220,3 +234,45 @@ Prioritize dependency gates over visually impressive features. A phase is not co
 For each milestone: inspect existing implementation → identify gap → define narrow task → claim ownership → implement incrementally → run focused and regression tests → review diff/security/governance → merge through the agreed branch workflow → verify deployment and runtime evidence → update engineering state and checklist.
 
 If a gate fails, record the blocker and evidence, fix the dependency, and do not mark the phase complete. The roadmap defines the destination; the engineering state file defines current reality.
+
+
+## Phase 1 runtime evidence checkpoint — 2026-12-06
+
+**Gate result: NOT PASSED. Owner sign-off: PENDING.** This checkpoint records verified progress and does not convert source or CI evidence into runtime acceptance.
+
+### Verified source, CI, database and deployment evidence
+- Backend staging head and live Render deployment: `e4a144489ad2a5c0d75b4815c9c8669e680cb36c`; deployment `dep-dcale740916s73dpcblg`; service `srv-dc1vqrafngtc738qfh40`; started 2026-12-06 12:37:48 UTC and became live 12:38:20 UTC. Render reports one instance.
+- Startup logs at 12:38:53–12:38:55 UTC report boot complete (36 started, 0 degraded), Director routes mounted, 145 Director tasks restored and 32 legacy tasks held/flagged for reconciliation. This is startup evidence, **not** proof of canonical workspace mission-graph hydration.
+- PRs #483, #528, #530 and #554 are merged into `staging`; the current deployed SHA contains them.
+- PR #554 head `25a6308179aa539d1ec6591cb53aebf3dc3a453d`: Persistent Director Supervision CI run `47546351110` passed both `supervision-contracts` and `supervision-postgres`; Director Swarm Focused CI run `47545981809` passed `swarm-focused`, worker-wave PostgreSQL concurrency, engine-capacity PostgreSQL, task-dependency PostgreSQL, strategic-plan-revision PostgreSQL and production read-only contract jobs. Cross-Subsystem Event Lifecycle, Engineering Vertical, Director Admission PostgreSQL and Backend Connector Contract workflows on the PR head also completed successfully.
+- Active KDO Supabase migration history confirms worker-wave migrations 191–194 and Director migrations 203, 204 and 205 are applied. This confirms schema history on the active KDO project, not a separate disposable staging database.
+- Current source exposes read-only `GET /missions/{mission_id}/health`. Completion is an explicit operator-triggered `POST /missions/{mission_id}/orchestration/complete`; the state machine derives completion only after persisted task verification and lifecycle checks. This is the implemented operator-initiated completion model; owner acceptance is still required.
+- Worker-wave reconciliation is exposed behind `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. The inspected reconciliation runtime path writes an audited database reconciliation and does not invoke an adapter or retry provider work.
+
+### Runtime acceptance still outstanding
+- Render's service-level environment listing reveals the names of `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED`, `KDO_DIRECTOR_MISSION_RUNTIME_V2` and `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED`, but not their values. `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` is not in the service-level list; linked environment groups are omitted by that listing. All four effective values remain **UNKNOWN**; none were changed.
+- No authenticated, authorised staging workspace was established for this run. No mission was created or executed. Therefore there is no live mission ID, timeline, event-level correlation/sequence/actor-recipient validation, or live health response.
+- No post-restart `GET /missions/graph`, persisted workspace-task hydration, or expired-reserved-wave reconciliation was exercised. The deployment restart/startup logs above do not substitute for those checks.
+- No external action, publish, adapter execution, provider replay or worker-wave retry was performed in this checkpoint.
+- The reported local full-suite count of 989 passed / 19 skipped was not independently reproduced against this exact staging SHA.
+- A rollback candidate is the immediately preceding Render deployment `dep-dcalbld9el5s739rnsng` (commit `5ca3c3e7d574ec10894ee48097d7b20c39b2aa01`). It is currently deactivated; verify artifact retention and configuration compatibility before any rollback. No rollback was performed.
+
+### Required next actions
+1. Owner reads and records the four effective flag values in Render, including linked environment groups; do not change them as part of evidence collection.
+2. Owner identifies/confirms the authorised staging workspace and supplies an authenticated Command Center session for the bounded read-only mission.
+3. Run the mission with the local read-only Meta Engine snapshot adapter (`meta_engine`, authority `none`, side-effect class `read_only`), then capture mission ID, timeline, health and all event provenance fields. This adapter consumes an existing in-process snapshot and does not initiate probes or recovery.
+4. Prove graph hydration and task retrieval after a controlled restart or second instance; reconcile only an expired reserved-only wave and verify no adapter invocation or provider retry.
+5. Owner accepts operator-initiated completion semantics, reviews rollback readiness, and signs the gate. Until then the gate remains NOT PASSED.
+
+
+### Owner-supplied runtime flag values — 2026-12-06
+
+The project owner supplied these Render values for the backend service:
+- `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED=true`
+- `KDO_DIRECTOR_MISSION_RUNTIME_V2=true`
+- `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED=true`
+- `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED=false`
+
+These values are owner-reported; they were not independently read from Render by this evidence run. The first three satisfy the requested mission-runtime and observability flag checks as owner attestation. Persistent supervision is a separate opt-in, platform-scoped read-only loop hook in `Director._main_loop`; with this value false, that hook is disabled. It does not by itself establish that the mission runtime API is disabled.
+
+**Still unknown:** `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. Source treats this as a separate flag, default-off, independent of worker-wave observability. The owner has not supplied its value. Therefore the bounded reconciliation acceptance test must remain blocked until its effective value is established. No flags were changed.

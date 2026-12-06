@@ -679,13 +679,22 @@ def bind_director_capabilities(director, container=None) -> Dict[str, str]:
                 status[name] = "unknown_capability"
                 continue
             director.bind_capability(name, handler)
+            capability = getattr(director, "capabilities", {}).get(name)
             if name == "update_brand_posting_schedule":
-                capability = getattr(director, "capabilities", {}).get(name)
                 if capability is not None and schedule_handoff is not None:
                     capability.governed_handoff = schedule_handoff
                     status[name] = "bound_governed_handoff"
                 else:
                     status[name] = "bound_governed_handoff_missing"
+            elif (
+                capability is not None
+                and getattr(getattr(capability, "governance_mode", None), "value",
+                            getattr(capability, "governance_mode", None)) == "action_kernel"
+            ):
+                # ACTION_KERNEL has a distinct callable slot. The Director will
+                # never fall back to the ordinary handler for this boundary.
+                capability.action_kernel_handler = handler
+                status[name] = "bound"
             else:
                 status[name] = "bound"
         except Exception as exc:

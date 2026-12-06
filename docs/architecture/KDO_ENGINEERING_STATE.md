@@ -4,7 +4,7 @@
 
 **Repository:** Kanyoza2096/AI-Automation-Platform  
 **Operational branch reported by project owner:** `staging`  
-**Last initialized:** 2026-12-04  
+**Last updated:** 2026-12-06  
 **Update rule:** Every agent must update this file when it claims, completes, blocks or hands off work. Never turn an assumption into a verified fact.
 
 ## Permanent architecture and coordination mandate
@@ -21,7 +21,7 @@
 - **Current roadmap priority:** P1 — Durable Swarm Runtime.
 - **Current roadmap phase:** Phase 1 — Swarm Runtime foundation.
 - **Current milestone:** close the remaining Phase 1 lifecycle, persistence, dependency and restart gaps. The project owner states Phase 0 passed on production-code test evidence; this file records that as an owner attestation, not an independent live re-verification.
-- **State confidence:** Phase 1 work is proceeding on `staging`. On 2026-12-04, backend PRs #521, #522 and #524 merged; migrations 203 and 204 were applied to active KDO Supabase. These close the inline Action Kernel decision-reference bypass, add cross-process engine-capacity leases, and make task dependency updates atomic and ownership-scoped. CI passed, but the source/schema changes are not yet verified on the live Render backend. Live workspace mission verification/completion and worker-wave acceptance remain unproven.
+- **State confidence:** The source stack is merged and present on live staging commit `e4a144489ad2a5c0d75b4815c9c8669e680cb36c` (Render deploy `dep-dcale740916s73dpcblg`). CI and active KDO migration history provide strong implementation evidence. Effective runtime flags, an authenticated live mission, canonical workspace graph hydration and expired-wave reconciliation after restart remain unverified.
 
 ## 2. Current task checklist
 
@@ -40,6 +40,8 @@
 - [ ] Verify the new recovery assessment/finalization action against a real workspace collaboration run in the live UI.
 
 ### Cross-cutting current checks
+
+> Historical checkpoint items below are retained for audit and are not a current branch/agent status snapshot. The current staging head and Phase 1 acceptance status are recorded in §19.
 - [x] Reconcile Agent B's branch against current `staging`: staging `b4198546323a759b403e41529a0d3ba34f2dc4eb`; the branch was 16 ahead / 3 behind at checkpoint start and remains 3 commits behind after documentation-only checkpoint updates. PR #441 remains draft/open/unmerged and changes only the two coordination documents. No merge into staging was performed.
 - [x] Verify PR #419: open, non-draft, unmerged and non-mergeable; current comparison is 44 commits ahead / 45 behind. Ten audited worker-wave source, migration and test files have identical blob SHAs on PR #419 and staging; do not merge the diverged PR blindly.
 - [ ] Verify status of PR #421 (stale backlog diagnostics); do not assume it is merged or deployed.
@@ -52,7 +54,7 @@
 - [x] Keep all publishing brands and scheduled publishing PAUSED per the project owner's 2026-12-02 instruction; do not resume without explicit owner authorization.
 - [ ] Do not publish test content to real social accounts.
 
-## 2026-12-04 Director readiness checkpoint
+## 2026-12-04 Director readiness checkpoint (historical; superseded by §19 for current deployment state)
 
 - **Merged backend changes:** PR #521 (`6b39f39`) closes Action Kernel inline decision-reference authorization gaps; PR #522 (`94e1f996`) adds cross-process native-engine capacity leases; PR #524 (`04c38e4`) makes task dependency updates atomic and ownership-scoped.
 - **Applied KDO migrations:** 203 `director_engine_capacity_leases` and 204 `director_task_dependency_atomic`. The capacity lease tables are RLS-enabled with no direct table grants. The dependency RPC is executable only by `service_role`; browser roles are denied.
@@ -66,10 +68,10 @@
 
 | Phase | Gate status | Evidence / blocker |
 |---|---|---|
-| 0 — Intelligence foundation | IN PROGRESS / NOT PASSED | PR #471 (d1ce37e) added provider-attempt correlation; PR #472 (cfd439f) persists final synthesis and safely finalizes only fully persisted results; both merged and deployed. Backend focused cross-subsystem suite: 338 passed. Frontend PR #174 (c00479c) adds operator-gated recovery controls and is deployed; Phase 154 UI certification and production build passed. Live workspace assessment/finalization has not yet been exercised; ambiguous dispatches remain held and no provider replay is permitted. Issues #444/#450 remain open pending end-to-end evidence. |
-| 1 — Swarm Runtime | IN PROGRESS / NOT PASSED | Phase 0 is treated as owner-attested, not independently live-verified. PR #522 added cross-process engine-capacity leases (migration 203); PR #524 added atomic, ownership-scoped task dependency persistence/cycle checks (migration 204). Both migrations are applied to KDO; focused Swarm, Persistent Supervision, Engineering Vertical, event-lifecycle and multi-session PostgreSQL tests passed on PR #524. Remaining: live Render deployment/runtime confirmation, workspace task hydration acceptance after restart, a governed worker-wave reconciliation caller test, fresh supervisory cycle, and live mission verification/completion. AI Engineering Worker remains OFF. PR #419 remains diverged/non-mergeable and must not be merged blindly. |
+| 0 — Intelligence foundation | OWNER-DECLARED PASSED — 2026-12-03 | The roadmap records the project owner's Phase 0 declaration based on production-code test evidence. This is an owner attestation, not an independent live re-verification; outstanding P0 live evidence is not silently represented as independently verified. |
+| 1 — Swarm Runtime | IN PROGRESS / NOT PASSED | PRs #483, #528, #530 and #554 merged and are included in live staging deploy `dep-dcale740916s73dpcblg` at SHA `e4a144489ad2a5c0d75b4815c9c8669e680cb36c`. PR #554 CI passed the supervision PostgreSQL suite and the worker-wave, engine-capacity, task-dependency and strategic-plan PostgreSQL jobs. Active KDO migration history confirms 191–194 and 203–205. Remaining: read effective runtime flags; run one authorised read-only mission and capture timeline/health/provenance; prove graph/task hydration and expired reserved-wave reconciliation after restart; obtain owner acceptance and sign-off. |
 | 2 — Adaptive sizing | NOT ESTABLISHED | Verify complexity-based decomposition, conditional spawning and enforced bounds |
-| 3 — Collaboration | IN PROGRESS (assessment) / NOT ESTABLISHED (acceptance); implementation BLOCKED | Agent D refreshed the source-backed matrix against staging `9cdd5856`; legacy collaboration exists but only two-engine integration is tested in the inspected file. Durable question/answer replay, timeout, event provenance, evidence-backed disagreement and handoff lifecycle remain unverified. P0 is NOT PASSED and B/C own the shared replay/recovery seams. |
+| 3 — Collaboration | NOT ADMITTED / NOT ESTABLISHED | Phase 3 remains deferred until the Phase 1 gate passes. Historical Agent D assessment and A–E allocations are not active assignments; no current parallel implementation is authorised. |
 | 4 — Resilience | NOT ESTABLISHED | Verify partial failure, bounded retries, recovery and evidence-aware degradation |
 | 5 — Resource intelligence | NOT ESTABLISHED | Verify measurable/enforced budgets, quotas and safe exhaustion |
 | 6 — Governance/admission | NOT ESTABLISHED | Verify permissions, approvals, audit, revocation and separation of recommendation/admission |
@@ -85,7 +87,9 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
-| 2026-12-05 | Candidate Phase 3 operator-mediated task handoff | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | Baseline head recorded 204 focused Director tests and 13 CI check runs green; later review corrections add operator-attribution and acceptance-replay tests, whose current-head CI is pending | Open against `staging`; not merged or deployed. The authenticated workspace operator is the journal actor; source/recipient engine IDs are separate metadata. Remains deferred until Phase 1 passes; no adapter invocation or authority change. |
+| 2026-12-04 | Phase 1 task-execution idempotent replay (`KDO-P1-003`) | [PR #528](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/528), head `bf61395` | `tests/test_director_mission_runtime.py` 52 passed (3 new: completed-attempt replay, changed-engine replay conflict, unresolved-attempt retry not replayed); focused Director subset 111 passed; CI-shaped swarm groups 16/5/9/5/5/26 passed; all-Director run 772 passed, 18 skipped, 7 failed (the same 7 fail on clean `staging`); all nine GitHub checks passed on the PR head | Local code/test and CI evidence only. No migration, runtime flag, deployment, production data, provider call or external action. Not merged, not deployed, not live-verified. |
+| 2026-12-05 | Phase 1 task-verification truthfulness | [PR #554](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/554), head `19446b6`, branch `automation/roadmap-20261205-1701` | Local: lifecycle/advisory 14 passed; mission lifecycle/health/control cluster 144 passed; Phase 1 regression set 276 passed; uncovered mission cluster 88 passed; `pyflakes` clean. CI on head `19446b6`: all seven workflows green, including Director Swarm Focused Tests run `47545981809` with the newly added mission suites in `swarm-focused` step 6 and all four disposable-PostgreSQL jobs. | Ready for review; not merged or deployed. Repairs a staging defect where `POST /missions/{id}/orchestration/tasks/{task_id}/verify` committed `task.verified` and then returned `503`, and makes both verification routes report the persisted attester instead of the retrying caller. Adds the previously unexercised mission lifecycle/health/control API tests to the Director Swarm CI workflow. No migration, feature flag, secret, production data or external action change. |
+| 2026-12-04 | Director staging test-contract reconciliation | [PR #530](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/530), head `836020f`, rebased onto staging `8c24eff` | Local: `pytest tests/test_director_*.py tests/director -q -k "not postgres"` -> 781 passed, 3 skipped, 15 deselected. PR CI: all Director Swarm, cognition assessment, focused, PostgreSQL, connector and production-read-only checks passed. | Ready for review; not merged. Aligns seven stale test assertions with current workspace-scope, revision, forecast-authority and record-scope contracts. Pins `fastapi<0.116` and `httpx<0.28` because unconstrained installs selected FastAPI 0.165.1 and failed in `fastapi.telemetry` before Director assertions ran. No production behavior, migration, flag, secret or deployment change. |
 | 2026-12-03 | Director full-suite regression comparison | local branch head `5af249c` vs baseline `88609cd` | baseline `88609cd`: 4379 passed, 88 failed, 33 skipped; current: 4393 passed, 78 failed, 33 skipped; zero new failures and 10 prior failures fixed | Local implementation only; not merged or deployed. Full-suite comparison used the same interpreter and ignored the two pre-existing collection errors in `test_legacy_devotional_source.py` and `test_trend_smart_sensor.py`. Remaining failures are outside the Director paths changed here. |
 | 2026-12-03 | Director evidence probe partial-migration handling | local commit `618d3a1` on `director-advanced-cognition-v2` | 4 probe tests; all Director tests 717 passed, 13 skipped, 0 failed | Local implementation only; not merged or deployed. The probe reports absent attempt-receipt or worker-wave tables as unavailable evidence instead of aborting, so a partially migrated environment produces a usable report. No writes or authority changes. |
 | 2026-12-03 | Director collaboration read helper consolidation | local commit `3fcbebc` on `director-advanced-cognition-v2` | collaboration reconciliation/recovery and evidence probe suites 41 passed; all Director tests 716 passed, 13 skipped, 0 failed | Local implementation only; not merged or deployed. Assessment and reconciliation now share the same workspace-scoped run and attempt-receipt queries, preventing column or scope drift. No behavior or authority changed. |
@@ -406,34 +410,116 @@ The active work register is authoritative for ownership. If no owner is recorded
 - The canonical workspace mission graph was rebased onto current `staging` in PR #517 and merged as `fb4e07ca0fb85f0de77e99177ccc6b998289fa5c`; the original PR #515 was closed as superseded. All five required backend workflow groups passed on final PR head `428de502d2f1d8c04b8ad2ca6ccffb3913a442f3`. It remains a read-only projection, does not hydrate the legacy scheduler map, uses keyset pagination, and reports bounded graph truncation explicitly. No live workspace runtime evidence was created by this merge.
 - No adaptive/enforce mode, Engineering Worker, Swarm Runtime, brand schedule, or publishing flag was enabled or changed in this work.
 
-## 18. Roadmap automation — candidate Phase 3 operator-mediated handoff (2026-12-05)
+## 18. Roadmap automation — Phase 1 task-execution idempotent replay (2026-12-04)
 
-**Task:** `KDO-P3-002` candidate Phase 3 increment — operator-mediated task handoff.
-**Branch / PR:** `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538); open against `staging`, not merged.
-**Gate basis:** Phase 1 is the only admitted implementation phase until its acceptance gate passes. This collaboration lifecycle is Phase 3 and remains deferred. No live KDO query, deployment check or runtime-flag change was performed in this run.
+**Task:** `KDO-P1-003` — one bounded Phase 1 increment on idempotency for canonical task execution.
+**Branch / PR:** `automation/roadmap-20261204-1710`, [PR #528](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/528) against `staging`. Not merged.
 
-### Gap
+### Gap found before coding
 
-`MissionStateMachine` already enforced `task.handoff.requested` and `task.handoff.accepted` (owner/recipient identity, executing task, pending handoff, no self-handoff), but no runtime method or HTTP route could commit either event. Ownership transfer was therefore state-machine-only and had no runtime/API test coverage. The 2026-12-04 Phase 1 readiness audit recorded this as an assignment/ownership acceptance gap.
+- The direct agent path (`execute_agent`) and the worker-wave path already replay a persisted result for a repeated request identity.
+- `execute_approved_task` did not. A client that retried the same `POST /missions/{mission_id}/orchestration/tasks/{task_id}/execute` body after a lost response received `409 canonical_director_approval_not_persisted`, because the canonical task row was already `completed`. The caller could not retrieve the result that the platform had already produced, and the error text described the opposite of the true state.
 
 ### Change
 
-- `MissionOrchestrationRuntime.request_handoff()` validates a non-empty reason, a distinct recipient, the persisted task owner, the recipient's registration and capability, and a single pending handoff. Same-key retries replay; conflicting key reuse and a second pending recipient fail closed. It commits only `task.handoff.requested` and never invokes an adapter.
-- `MissionOrchestrationRuntime.accept_handoff()` requires a pending handoff, matches the recipient engine, re-checks registration/capability, and commits `task.handoff.accepted`. The canonical task row moves `executing -> approval_required`, so the transferred task needs a new governed operator approval before execution.
-- Both routes are operator-mediated. The journal records the signed human workspace operator as `actor_type=operator`; source engine and recipient engine are recorded separately. The route derives source identity from the persisted assignment and acceptance recipient from the pending handoff; caller-supplied engine identities are ignored. Both return `adapter_invoked=false` and `execution_authority_changed=false`. No independent engine authentication is implemented.
+- Added `MissionOrchestrationRuntime._replayed_task_execution`. It reads the durable `task.started` event for the exact `{idempotency_prefix}:started` key in the workspace/mission scope. If that event is absent it returns `None` and the existing flow is unchanged. If the recorded `attempt_id`, `engine_id` or `task_id` does not match the current request it raises `MissionRuntimeConflict("execution_attempt_identity_already_used")`.
+- A start with no `{prefix}:completed` event returns `None`, so an in-flight, failed or `outcome_unknown` attempt still falls through to the existing fail-closed path and is never reported as success.
+- A matching completed event rebuilds the `EngineContribution` from the persisted payload (reusing the existing `_replayed_agent_contribution` mapping), re-attaches any persisted `engine.evidence.submitted` refs, marks `source_metadata["replayed"] = True`, and returns it. No adapter is invoked and no event is appended.
+- `execute_approved_task` validates `idempotency_prefix` first and then consults the replay helper before the canonical-approval check. The later duplicate prefix validation was removed.
 
 ### Tests executed (local, Python 3.13)
 
-- 4 new runtime tests: ownership transfers only after acceptance and then requires re-approval; self-handoff, unknown engine and capability mismatch are rejected; a non-executing task and a missing pending handoff are rejected; request/accept replays are idempotent and conflicts are rejected.
-- 1 new state-machine test: a pending handoff blocks `mission.completed`.
-- 4 new API tests: operator gating, owner derivation from the assignment, recipient derivation from the pending handoff, and the missing-pending `409`.
-- `pytest tests/test_director_mission_runtime.py tests/test_director_mission_state_machine.py tests/test_director_auth_boundary.py tests/test_director_mission_graph.py tests/test_director_mission_lifecycle_api.py tests/test_director_governed_worker_loop.py tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py tests/test_director_worker_wave_reconciliation_store.py tests/test_director_worker_wave_reconciliation_api.py tests/test_director_worker_wave_batch_reconciliation.py tests/director/test_mission_task_restart_hydration_contract.py` -> 204 passed.
-- `python -m compileall` clean on the changed modules.
-- At the earlier PR #538 head, all 13 recorded check runs completed successfully. The branch has since received replay and audit-attribution corrections; current-head CI must be re-run before any readiness claim. Prior CI is repository evidence only, not live runtime evidence.
+- `pytest tests/test_director_mission_runtime.py` → 52 passed. New cases: completed-attempt replay returns the persisted summary/findings/confidence/evidence with one adapter call and no new events; the same identity with a different engine raises `execution_attempt_identity_already_used` and invokes nothing; a retry of an unresolved attempt with the same identity is not replayed and does not re-dispatch.
+- Focused regression: `test_director_mission_graph`, `test_director_mission_lifecycle_api`, `test_director_auth_boundary`, `test_director_mission_state_machine`, `test_director_execution_idempotency`, `test_director_recovery_assessment`, `test_director_native_engine_adapters` → 111 passed.
+- CI-shaped swarm groups: swarm planning/assessment 16 passed; mission state machine `agent or swarm or worker_wave` 5 passed; mission runtime `agent or swarm or worker_wave` 9 passed; engine capacity 5 passed; task dependency atomic 5 passed; worker-wave store/observability/reconciliation 26 passed.
+- Whole Director set (`tests/test_director_*.py` plus `tests/director`) → 772 passed, 18 skipped, 7 failed. The same 7 tests fail on an unmodified `staging` worktree (cognition control plane ×2, strategic plan store ×3, platform success-criteria API, website event adapter), so they are pre-existing and outside this change.
+- The test fake `MemoryMissionStore` now records `evidence_refs` on appended events, matching the production event row, so the replay test can assert evidence preservation.
+- GitHub CI on PR #528 head `bf61395` passed all nine checks: `swarm-focused`, `cross-subsystem-event-lifecycle`, `production-db-readonly-contract`, `director-strategic-plan-revision-postgres`, `director-task-dependency-postgres`, `director-engine-capacity-postgres`, `worker-wave-postgres-concurrency`, and both `github-connector-contract` runs. This is repository/CI verification, not live runtime evidence.
 
 ### Blockers and what remains unproven
 
-- No live workspace mission exercised handoff. No deployment, migration, feature flag, production data, provider call or external action was touched.
-- Handoff is operator-mediated; it is not independently authenticated engine-to-engine collaboration. No engine-side caller exists.
-- This is Phase 3 collaboration work and remains unadmitted until Phase 1 passes; the PR is intentionally deferred even if its CI is green.
-- Cross-process/restart PostgreSQL suites, live mission verification/completion, worker-wave live reconciliation and cross-process engine-capacity acceptance remain unproven. The Phase 1 gate stays **NOT PASSED**.
+- No live or Render verification: this run did not deploy, read production data, change a runtime flag, call a provider or touch an external account. The new behavior is proven only by local tests.
+- Still open for the Phase 1 gate: live workspace mission verification/completion, worker-wave acceptance, restart-hydration acceptance against the deployed backend, the cross-phase message replay contract, and cross-process capacity semantics under more than one instance.
+- `KDO-P1-003` does not change mission admission, approval, verification or execution authority. Replay returns a result that already exists; it never authorizes new work.
+
+
+## 18. Roadmap automation — Phase 1 task-verification truthfulness (historical 2026-12-05; superseded by §19 for current deployment status)
+
+> This section records the pre-merge/pre-deployment checkpoint. Its statements that PR #554 was not merged/deployed and that PostgreSQL runtime evidence was outstanding are historical; §19 records the current verified status.
+
+**Task:** KDO-P1-VERIFY-001 — one bounded Phase 1 increment.
+**Gate basis:** Phase 0 remains an owner attestation; Phase 1 remains the active gate. This run did not query live KDO, Render, or any provider.
+
+### Defect found on `staging`
+
+- Commit `b6f5a38f` ("complete phase 2 swarm planning and advisory verification", merged to `staging`) left `services/director/api.py` referencing an undefined local name `task_result` when building the `POST /missions/{mission_id}/orchestration/tasks/{task_id}/verify` response.
+- Effect: the route committed the `task.verified` journal event and then raised `NameError`, which the route's generic handler converted to `503 "Mission task verification could not be confirmed"`. The task became `verified` while the caller was told verification failed. A retry then hit the replay branch and returned `replayed=true`, so the persisted state and the operator-visible outcome disagreed on the first response.
+- `tests/test_director_mission_lifecycle_api.py::test_verify_mission_task_records_evidence_without_dispatching` reproduces it on `staging` (`503` instead of `200`). That file, `tests/test_director_mission_health.py`, `tests/test_director_mission_health_api.py`, `tests/test_director_mission_control_api.py`, `tests/test_director_mission_control_projection.py`, `tests/test_director_advisory_verification.py`, `tests/test_director_mission_approval_auth.py`, `tests/test_director_governed_worker_loop.py`, `tests/test_director_swarm_mission_integration.py`, `tests/test_director_swarm_plan_preview.py`, `tests/test_director_swarm_summary.py` and `tests/test_director_phase1_exit_proof.py` were in no CI workflow, which is why the regression merged green.
+
+### Change
+
+- `services/director/api.py`: added `_persisted_verification_attester(...)`, which reads `verification_attested_by` from the persisted task result and returns `""` when the snapshot carries no verification provenance. The canonical verify route now builds its response from a guarded state snapshot and reports the persisted attester, falling back to the trusted operator identity only because the state machine already rejects any verification whose committed `attested_by` differs from that actor. The replay branch now reports the persisted attester instead of omitting it.
+- `services/director/api.py`: the advisory promotion route now reports the persisted attester rather than the current caller. A retry by a different operator no longer takes credit for a verification another operator attested; `tests/test_director_advisory_verification.py::test_promote_advisory_task_endpoint` asserts that contract and was failing on `staging`.
+- `services/director/orchestration/state_machine.py`: operator `task.verified` now merges `verification_provenance`, `verification_ref`, `verification_attested_by` and `verified_at` into the persisted `task_results[task_id]`, mirroring the advisory branch. Existing execution fields (`summary`, `engine_id`, `capability`, `evidence_refs`) are preserved, so the read model records who verified the task and against which reference without changing task status or authority.
+- `.github/workflows/director-swarm-focused-tests.yml`: the `swarm-focused` job now runs the mission lifecycle, health, health-API, control, control-projection, advisory-verification, approval-auth, governed-worker-loop, swarm integration/plan-preview/summary and Phase 1 exit-proof test files, and both path triggers list them. The workflow already triggers on `services/director/api.py`, so an API change can no longer merge without these routes being executed.
+
+### Tests executed locally
+
+- `tests/test_director_mission_lifecycle_api.py`, `tests/test_director_advisory_verification.py`: 14 passed after the fix (the lifecycle verify test failed with `503` before it).
+- Mission lifecycle/health/control cluster (lifecycle API, mission health, mission health API, mission control API, mission control projection, advisory verification, mission state machine, mission runtime): 144 passed.
+- Phase 1 regression set (state machine, mission health, mission runtime, mission graph, lifecycle API, governed worker loop, worker-wave reconciliation store/API/batch, restart-hydration contract, worker-wave task binding, Director auth boundary, engine capacity, swarm planning/assessment, coordinated assignment admission, worker-wave observability store/API): 276 passed.
+- Full uncovered mission cluster including approval auth, swarm integration, plan preview, swarm summary and Phase 1 exit proof: 88 passed.
+- `pyflakes` on `services/director/api.py` and `services/director/orchestration/state_machine.py`: no undefined names (pre-existing unused-import warnings only).
+- Local interpreter is Python 3.13 with `pytest 9.2.0`, `fastapi 0.115.14`, `httpx 0.27.2`; heavyweight `requirements.txt` modules were not installed locally.
+
+### CI evidence (PR #554, head `19446b6`)
+
+- All seven workflows passed on the PR head: Director Swarm Focused Tests (run `47545981809`), Cross-Subsystem Event Lifecycle Tests, Engineering Vertical Focused Tests, Persistent Director Supervision Focused Tests, Director Admission PostgreSQL Integration, and both Backend GitHub Connector Contract runs.
+- Inside Director Swarm Focused Tests, `swarm-focused` step 6 "Run swarm planning and lifecycle tests" completed successfully with the newly added mission lifecycle/health/control/advisory/swarm suites on Python 3.11 and full `requirements.txt`. The disposable-PostgreSQL jobs (`worker-wave-postgres-concurrency`, `director-engine-capacity-postgres`, `director-task-dependency-postgres`, `director-strategic-plan-revision-postgres`) and `production-db-readonly-contract` also passed in the same run.
+- This is CI/repository evidence, not deployment or live runtime evidence.
+
+### Blockers and what remains unproven
+
+- No Render deployment, live route call, database write, migration, feature flag, secret or external action was performed. The repaired routes are not confirmed deployed.
+- Mission completion remains operator-initiated; this run did not change completion semantics.
+- Phase 1 remains **NOT PASSED**: the live end-to-end mission, deployed rollout, restart acceptance and disposable-PostgreSQL concurrency evidence listed in `KDO_PHASE1_READINESS_20261204.md` §4–§5 are still outstanding.
+
+
+## 19. Phase 1 runtime evidence checkpoint — 2026-12-06
+
+- **Live deployment:** Render service `srv-dc1vqrafngtc738qfh40`, deployment `dep-dcale740916s73dpcblg`, SHA `e4a144489ad2a5c0d75b4815c9c8669e680cb36c`, started 12:37:48 UTC and live 12:38:20 UTC. One instance. Startup completed 36 started / 0 degraded; Director routes mounted; startup restored 145 Director tasks and held 32 legacy tasks for reconciliation. This is not canonical workspace mission graph proof.
+- **Merged source:** PRs #483, #528, #530 and #554 are merged and present in the deployed SHA.
+- **CI:** PR #554 head `25a6308179aa539d1ec6591cb53aebf3dc3a453d` passed Persistent Director Supervision `supervision-contracts` and `supervision-postgres` (run `47546351110`). Director Swarm Focused run `47545981809` passed worker-wave PostgreSQL concurrency, engine capacity PostgreSQL, task dependency PostgreSQL, strategic-plan revision PostgreSQL, production read-only contract and swarm-focused jobs. Cross-Subsystem Event Lifecycle, Engineering Vertical, Director Admission PostgreSQL and Backend Connector Contract workflows on that PR head passed.
+- **Database:** active KDO Supabase migration history confirms `director_worker_wave_reconciliation_192`, `director_worker_wave_finish_state_guard_193`, `director_collaboration_attempt_receipts_194`, `203_director_engine_capacity_leases`, `204_director_task_dependency_atomic` and `205_director_durable_admission_authority`.
+- **Health/completion source:** `GET /missions/{mission_id}/health` exists and is read-only. Completion is an explicit operator-triggered `POST /missions/{mission_id}/orchestration/complete`, deriving completion from persisted verified task outcomes. Owner acceptance remains pending.
+- **Reconciliation source:** worker-wave reconciliation is behind `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`; the inspected runtime path calls the audited store operation and does not invoke an adapter or retry provider work.
+- **Unknowns:** Render's service-level environment listing reveals flag names but not values. The reconciliation flag is absent from that direct list; linked groups are not included. All four effective flag values remain unknown.
+- **Not yet done:** no authorised staging workspace or authenticated mission session was established; no live mission/timeline/health response; no event correlation/sequence/actor-recipient validation; no post-restart graph/task hydration; no expired reserved-wave reconciliation. No external action, publish, adapter execution or provider replay was performed.
+- **Test-count caveat:** the quoted local full-suite total of 989 passed / 19 skipped was not independently reproduced on the current staging SHA.
+- **Rollback:** prior deployment candidate `dep-dcalbld9el5s739rnsng` (commit `5ca3c3e7d574ec10894ee48097d7b20c39b2aa01`) is the immediately preceding Render deployment. It is deactivated; confirm artifact retention and configuration compatibility before rollback. No rollback was executed.
+- **Gate:** Phase 1 remains **NOT PASSED**. Runtime proof and owner sign-off are still required.
+
+
+## 20. Owner-supplied runtime flags — 2026-12-06
+
+
+### Owner-supplied runtime flag values — 2026-12-06
+
+The project owner supplied these Render values for the backend service:
+- `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED=true`
+- `KDO_DIRECTOR_MISSION_RUNTIME_V2=true`
+- `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED=true`
+- `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED=false`
+
+These values are owner-reported; they were not independently read from Render by this evidence run. The first three satisfy the requested mission-runtime and observability flag checks as owner attestation. Persistent supervision is a separate opt-in, platform-scoped read-only loop hook in `Director._main_loop`; with this value false, that hook is disabled. It does not by itself establish that the mission runtime API is disabled.
+
+**Still unknown:** `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. Source treats this as a separate flag, default-off, independent of worker-wave observability. The owner has not supplied its value. Therefore the bounded reconciliation acceptance test must remain blocked until its effective value is established. No flags were changed.
+
+
+## 21. Owner-directed Phase 3 handoff advancement — 2026-12-06
+
+- The project owner directed the roadmap automation to proceed with the remaining phases before live Phase 1 evidence is captured; testing is deferred to a later verification pass.
+- PR #538 (`automation/roadmap-20261205-0506`) adds operator-mediated `request_handoff()` / `accept_handoff()` runtime methods, the two mission-scoped handoff routes, state-machine coverage and focused runtime/auth-boundary tests. It is merged under that owner direction.
+- The handoff is operator-mediated: the signed workspace operator is the journal actor, the source engine comes from the persisted assignment, and the recipient comes from the pending handoff. Acceptance returns the task to `approval_required`. No adapter runs and no execution authority changes.
+- Focused local handoff tests passed. PR CI is the authoritative check for this merge.
+- Phase 1 remains **NOT PASSED**. The live mission, restart/cross-process and owner sign-off evidence in `KDO_PHASE1_READINESS_20261204.md` is still outstanding. Phase 3 runtime acceptance is also not established by this merge.

@@ -80,6 +80,30 @@ def test_all_verified_complete_evidence_is_healthy_and_advisory():
     assert result.evidence_event_ids == ("event-task-1",)
 
 
+def test_all_verified_running_mission_is_healthy_and_completion_ready():
+    result = assess(snapshot(status="running"))
+    assert result.classification == HEALTHY
+    assert "all_tasks_verified_with_complete_scoped_evidence" in result.reason_codes
+
+
+def test_health_assessment_serializes_read_only_contract():
+    result = assess(snapshot())
+    payload = result.to_dict()
+    assert payload == {
+        "classification": HEALTHY,
+        "mission_id": "mission-1",
+        "scope_type": "workspace",
+        "workspace_id": "workspace-1",
+        "mission_version": 7,
+        "reason_codes": ["all_tasks_verified_with_complete_scoped_evidence"],
+        "evidence_event_ids": ["event-task-1"],
+        "task_counts": {"verified": 1},
+        "read_only": True,
+        "automatic_retry_permitted": False,
+        "execution_authority_granted": False,
+    }
+
+
 def test_stale_expected_version_is_unestablished():
     result = assess_mission_health(
         snapshot(version=8), expected_version=7,

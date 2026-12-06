@@ -29,6 +29,7 @@ on:
       - "services/ai_provider.py"
       - "services/ai_policy.py"
       - "tests/test_ai_provider_fabric.py"
+      - "tests/test_adaptive_ai_routing.py"
       - "lifecycle.py"
       - "services/director/stores.py"
       - "services/director/api.py"
@@ -63,6 +64,13 @@ on:
       - "tests/test_director_native_engine_adapters.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
+      - "tests/test_director_failure_policy.py"
+      - "tests/test_director_partial_result.py"
+      - "tests/test_director_recovery_api.py"
+      - "tests/test_director_recovery_summary.py"
+      - "tests/test_director_collaboration_api.py"
+      - "tests/test_director_collaboration_ledger.py"
+      - "tests/test_director_collaboration_summary.py"
       - "tests/test_director_mission_graph.py"
       - "tests/test_director_swarm_planning.py"
       - "tests/test_ai_provider_fabric.py"
@@ -84,6 +92,13 @@ on:
       - "tests/test_director_native_engine_adapters.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
+      - "tests/test_director_failure_policy.py"
+      - "tests/test_director_partial_result.py"
+      - "tests/test_director_recovery_api.py"
+      - "tests/test_director_recovery_summary.py"
+      - "tests/test_director_collaboration_api.py"
+      - "tests/test_director_collaboration_ledger.py"
+      - "tests/test_director_collaboration_summary.py"
       - "tests/test_director_mission_graph.py"
       - "migrations/175_director_mission_admission_scope_contract.sql"
       - "migrations/176_director_mission_runtime_and_event_journal.sql"
@@ -132,6 +147,10 @@ on:
       - "tests/test_director_native_engine_adapters.py"
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_mission_runtime.py"
+      - "tests/test_director_failure_policy.py"
+      - "tests/test_director_partial_result.py"
+      - "tests/test_director_recovery_api.py"
+      - "tests/test_director_recovery_summary.py"
       - "tests/test_director_mission_graph.py"
       - ".github/workflows/director-event-lifecycle-tests.yml"
   workflow_dispatch:
@@ -193,6 +212,7 @@ jobs:
             tests/test_director_strategic_context.py \
             tests/test_director_strategic_planning.py \
             tests/test_ai_provider_fabric.py \
+            tests/test_adaptive_ai_routing.py \
             tests/test_ai_chat_action_proposals.py \
             tests/test_ai_engine_collaboration.py \
             tests/director/test_collaboration_attempt_receipts.py \
@@ -216,6 +236,13 @@ jobs:
             tests/test_director_native_engine_adapters.py \
             tests/test_director_mission_state_machine.py \
             tests/test_director_mission_runtime.py \
+            tests/test_director_failure_policy.py \
+            tests/test_director_partial_result.py \
+            tests/test_director_recovery_api.py \
+            tests/test_director_recovery_summary.py \
+            tests/test_director_collaboration_api.py \
+            tests/test_director_collaboration_ledger.py \
+            tests/test_director_collaboration_summary.py \
             tests/test_director_mission_graph.py \
             tests/test_director_swarm_planning.py \
             tests/test_event_consumer_platform_recovery.py \

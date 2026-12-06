@@ -100,6 +100,7 @@ from .models import (
     Sector,
     Status,
     CircuitState,
+    ExecutionGovernanceMode,
     # Dataclasses
     Capability,
     Decision,
@@ -132,6 +133,11 @@ from .analysis import (
     SystemTopology,
     ENGINE_REGISTRY,
 )
+
+# ─────────────────────────────────────────────────────────────────────
+# Execution governance
+# ─────────────────────────────────────────────────────────────────────
+from .governance import ExecutionDecision, GovernedExecutionRouter
 
 # ─────────────────────────────────────────────────────────────────────
 # Storage layer
@@ -227,6 +233,7 @@ __all__ = [
     "Sector",
     "Status",
     "CircuitState",
+    "ExecutionGovernanceMode",
     # Dataclasses
     "Capability",
     "Decision",
@@ -242,6 +249,9 @@ __all__ = [
     "AsyncCircuitBreaker",
     "CircuitBreakerOpenError",
     "SupabaseErrorClassifier",
+    # Execution governance
+    "ExecutionDecision",
+    "GovernedExecutionRouter",
     # Analysis
     "AdaptiveThresholds",
     "CascadingFailurePredictor",

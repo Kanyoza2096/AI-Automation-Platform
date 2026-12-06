@@ -3,6 +3,7 @@ import pytest
 from dataclasses import asdict
 
 from services.director import Director
+from services.director.admission import AdmissionDenied
 from services.director.models import Authority, Risk, Sector, Status, Task
 
 
@@ -56,6 +57,133 @@ async def test_mission_dependency_is_persisted_and_graph_exposes_edge():
 
 
 @pytest.mark.asyncio
+async def test_dependency_write_failure_fails_closed_and_restores_memory():
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+    dependent, prerequisite = _task("dependent"), _task("prerequisite")
+
+    class FailingStore:
+        def __init__(self, fail_on):
+            self.fail_on = fail_on
+            self.calls = 0
+            self.rows = {}
+
+        async def save_task(self, task):
+            self.calls += 1
+            if self.calls == self.fail_on:
+                return False
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    store = FailingStore(fail_on=1)
+    director.store = store
+    director.tasks = {dependent.id: dependent, prerequisite.id: prerequisite}
+
+    with pytest.raises(RuntimeError, match="persistence_failed"):
+        await director.add_task_dependency("dependent", "prerequisite")
+
+    assert dependent.depends_on == []
+    assert dependent.mission_id is None
+    assert prerequisite.mission_id is None
+    assert store.rows == {}
+
+
+@pytest.mark.asyncio
+async def test_second_dependency_write_failure_compensates_persisted_prerequisite():
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+    dependent, prerequisite = _task("dependent"), _task("prerequisite")
+
+    class FailingSecondWriteStore:
+        def __init__(self):
+            self.calls = 0
+            self.rows = {}
+
+        async def save_task(self, task):
+            self.calls += 1
+            if self.calls == 2:
+                return False
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    store = FailingSecondWriteStore()
+    director.store = store
+    director.tasks = {dependent.id: dependent, prerequisite.id: prerequisite}
+
+    with pytest.raises(RuntimeError, match="persistence_failed"):
+        await director.add_task_dependency("dependent", "prerequisite")
+
+    assert dependent.depends_on == []
+    assert dependent.mission_id is None
+    assert prerequisite.mission_id is None
+    assert "dependent" not in store.rows
+    assert store.rows["prerequisite"]["depends_on"] == []
+    assert store.rows["prerequisite"]["mission_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_dependency_write_exception_is_compensated_and_reported():
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+    dependent, prerequisite = _task("dependent"), _task("prerequisite")
+
+    class RaisingSecondWriteStore:
+        def __init__(self):
+            self.calls = 0
+            self.rows = {}
+
+        async def save_task(self, task):
+            self.calls += 1
+            if self.calls == 2:
+                raise TimeoutError("write acknowledgement lost")
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    store = RaisingSecondWriteStore()
+    director.store = store
+    director.tasks = {dependent.id: dependent, prerequisite.id: prerequisite}
+
+    with pytest.raises(RuntimeError, match="persistence_failed"):
+        await director.add_task_dependency("dependent", "prerequisite")
+
+    assert dependent.depends_on == []
+    assert dependent.mission_id is None
+    assert prerequisite.mission_id is None
+    assert store.rows["dependent"]["depends_on"] == []
+    assert store.rows["prerequisite"]["mission_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_scheduler_does_not_publish_blocked_when_persistence_is_unconfirmed(monkeypatch):
+    director = Director(supabase_client=None)
+    prerequisite = _task("failed-prerequisite", Status.FAILED)
+    dependent = _task("dependent")
+    dependent.depends_on = [prerequisite.id]
+    director.tasks = {prerequisite.id: prerequisite, dependent.id: dependent}
+    published = []
+
+    class RejectingStore:
+        async def save_task(self, task):
+            return False
+
+    director.store = RejectingStore()
+    monkeypatch.setattr("services.director.core._publish_event", lambda *args, **kwargs: published.append(args))
+
+    await director._execute_due_async()
+
+    assert dependent.status == Status.PLANNED
+    assert dependent.error is None
+    assert dependent.result is None
+    assert published == []
+
+
+@pytest.mark.asyncio
 async def test_workspace_ownership_survives_task_persistence_and_restore():
     director = Director(supabase_client=None)
     from dataclasses import asdict
@@ -106,6 +234,38 @@ async def test_mission_dependency_rejects_cycles_and_self_edges():
         await director.add_task_dependency("a", "c")
     with pytest.raises(ValueError, match="itself"):
         await director.add_task_dependency("a", "a")
+
+
+
+@pytest.mark.asyncio
+async def test_concurrent_opposite_dependency_edges_cannot_create_cycle():
+    import asyncio
+    from dataclasses import asdict
+    import copy
+
+    director = Director(supabase_client=None)
+
+    class YieldingStore:
+        def __init__(self):
+            self.rows = {}
+
+        async def save_task(self, task):
+            await asyncio.sleep(0)
+            self.rows[task.id] = copy.deepcopy(asdict(task))
+            return True
+
+    director.store = YieldingStore()
+    director.tasks = {"a": _task("a"), "b": _task("b")}
+    results = await asyncio.gather(
+        director.add_task_dependency("a", "b"),
+        director.add_task_dependency("b", "a"),
+        return_exceptions=True,
+    )
+
+    assert sum(isinstance(item, dict) and item.get("changed") for item in results) == 1
+    assert sum(isinstance(item, ValueError) and "cycle" in str(item) for item in results) == 1
+    graph = director.mission_graph()
+    assert len(graph["edges"]) == 1
 
 
 @pytest.mark.asyncio
@@ -343,6 +503,8 @@ async def test_restore_flags_in_flight_task_to_prevent_duplicate_side_effect():
 
 
 class _MissionAdmissionStore:
+    durable = False
+
     def __init__(self):
         self.receipts = {}
         self.brand_checks = []
@@ -416,6 +578,20 @@ def _stageable_health_plan():
     }
 
 
+async def _grant_stage_approvals(
+    director, *, workspace_id="workspace-a", plan_id="plan-health-1"
+):
+    for scope in ("strategic_plan_approval", "mission_admission"):
+        await director.grant_admission_approval(
+            scope=scope,
+            workspace_id=workspace_id,
+            subject_id=plan_id,
+            requested_by="director",
+            approved_by="operator-1",
+            reason="bounded governance review",
+        )
+
+
 @pytest.mark.asyncio
 async def test_strategic_mission_admission_stages_workspace_tasks_without_execution(monkeypatch):
     director = Director(supabase_client=None)
@@ -427,6 +603,7 @@ async def test_strategic_mission_admission_stages_workspace_tasks_without_execut
     async def verified(plan, max_age_seconds=300):
         return {"verdict": "verified_for_governance_review"}
     monkeypatch.setattr(director, "verify_strategic_plan", verified)
+    await _grant_stage_approvals(director)
 
     result = await director.stage_strategic_mission(
         plan_id="plan-health-1", workspace_id="workspace-a",
@@ -438,6 +615,9 @@ async def test_strategic_mission_admission_stages_workspace_tasks_without_execut
     assert result["authority"] == "none"
     assert result["execution_permitted"] is False
     assert result["approval_required"] is True
+    assert result["admission"]["strategic_plan_approval"]["allowed"] is True
+    assert result["admission"]["mission_admission"]["allowed"] is True
+    assert result["admission"]["mission_admission"]["execution_authority_granted"] is False
     assert task.workspace_id == "workspace-a"
     assert task.mission_id == result["mission_id"]
     assert task.status == Status.APPROVAL
@@ -466,6 +646,7 @@ async def test_strategic_mission_admission_rejects_unlisted_params_and_unowned_b
     async def verified(plan, max_age_seconds=300):
         return {"verdict": "verified_for_governance_review"}
     monkeypatch.setattr(director, "verify_strategic_plan", verified)
+    await _grant_stage_approvals(director)
 
     with pytest.raises(ValueError, match="invalid_step_parameters"):
         await director.stage_strategic_mission(
@@ -477,6 +658,94 @@ async def test_strategic_mission_admission_rejects_unlisted_params_and_unowned_b
             plan_id="plan-health-1", workspace_id="workspace-a",
             idempotency_key="operator-request-003", step_parameters={"health": {"brand_id": "other-brand"}}, actor="operator-1",
         )
+
+@pytest.mark.asyncio
+async def test_strategic_mission_admission_requires_active_scoped_approvals(monkeypatch):
+    director = Director(supabase_client=None)
+    _bind_stageable_health_capability(director, monkeypatch)
+    director.store = _MissionAdmissionStore()
+    async def load_plan(plan_id):
+        return _stageable_health_plan()
+    monkeypatch.setattr(director, "load_strategic_plan", load_plan)
+    async def verified(plan, max_age_seconds=300):
+        return {"verdict": "verified_for_governance_review"}
+    monkeypatch.setattr(director, "verify_strategic_plan", verified)
+
+    def stage(idempotency_key):
+        return director.stage_strategic_mission(
+            plan_id="plan-health-1",
+            workspace_id="workspace-a",
+            idempotency_key=idempotency_key,
+            step_parameters={"health": {"brand_id": "brand-owned"}},
+            actor="operator-1",
+        )
+
+    with pytest.raises(AdmissionDenied, match="strategic_plan_approval_required:approval_missing"):
+        await stage("operator-request-no-approval")
+
+    await director.grant_admission_approval(
+        scope="strategic_plan_approval",
+        workspace_id="workspace-a",
+        subject_id="plan-health-1",
+        requested_by="director",
+        approved_by="operator-1",
+        reason="plan reviewed",
+    )
+    with pytest.raises(AdmissionDenied, match="mission_admission_approval_required:approval_missing"):
+        await stage("operator-request-plan-approved")
+
+    mission_approval = await director.grant_admission_approval(
+        scope="mission_admission",
+        workspace_id="workspace-a",
+        subject_id="plan-health-1",
+        requested_by="director",
+        approved_by="operator-1",
+        reason="bounded mission admitted",
+    )
+    result = await stage("operator-request-admitted")
+    assert result["status"] == "staged_for_approval"
+
+    await director.revoke_admission_approval(
+        approval_id=mission_approval["approval_id"],
+        workspace_id="workspace-a",
+        revoked_by="operator-2",
+        reason="scope changed",
+    )
+    with pytest.raises(AdmissionDenied, match="mission_admission_approval_required:approval_revoked"):
+        await stage("operator-request-after-revocation")
+
+    events = await director.admission_audit_events(workspace_id="workspace-a")
+    assert any(
+        event["event"] == "admission.checked"
+        and event["scope"] == "mission_admission"
+        and event["allowed"] is False
+        and event["reason"] == "approval_revoked"
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_strategic_mission_admission_is_workspace_scoped(monkeypatch):
+    director = Director(supabase_client=None)
+    _bind_stageable_health_capability(director, monkeypatch)
+    director.store = _MissionAdmissionStore()
+    async def load_plan(plan_id):
+        return _stageable_health_plan()
+    monkeypatch.setattr(director, "load_strategic_plan", load_plan)
+    async def verified(plan, max_age_seconds=300):
+        return {"verdict": "verified_for_governance_review"}
+    monkeypatch.setattr(director, "verify_strategic_plan", verified)
+    await _grant_stage_approvals(director, workspace_id="workspace-a")
+
+    with pytest.raises(AdmissionDenied, match="strategic_plan_approval_required:approval_missing"):
+        await director.stage_strategic_mission(
+            plan_id="plan-health-1",
+            workspace_id="workspace-b",
+            idempotency_key="operator-request-other-workspace",
+            step_parameters={"health": {"brand_id": "brand-owned"}},
+            actor="operator-1",
+        )
+
 
 def test_global_diagnostic_capabilities_cannot_be_staged_as_workspace_missions():
     director = Director(supabase_client=None)
@@ -537,6 +806,7 @@ async def test_strategic_mission_admission_can_use_v2_runtime_atomically(monkeyp
         return {"verdict": "verified_for_governance_review"}
 
     monkeypatch.setattr(director, "verify_strategic_plan", verified)
+    await _grant_stage_approvals(director)
 
     result = await director.stage_strategic_mission(
         plan_id="plan-health-1",
