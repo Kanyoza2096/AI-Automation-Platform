@@ -199,7 +199,6 @@ concurrency:
 
 jobs:
   daytona-image-build:
-    if: contains(toJSON(github.event.pull_request.changed_files), 'docker/daytona-worker')
     runs-on: ubuntu-22.04
     steps:
       - name: Check out repository
