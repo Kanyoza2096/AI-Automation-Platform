@@ -271,9 +271,8 @@ remote test mode is explicitly selected:
   required SDK imports before the worker can poll or claim a job.
 - Optional `KDO_ENGINEERING_DAYTONA_CPU_CORES`,
   `KDO_ENGINEERING_DAYTONA_MEMORY_GIB`,
-  `KDO_ENGINEERING_DAYTONA_DISK_GIB`,
-  `KDO_ENGINEERING_DAYTONA_TARGET`, and
-  `KDO_ENGINEERING_DAYTONA_API_URL`.
+  `KDO_ENGINEERING_DAYTONA_DISK_GIB`, and
+  `KDO_ENGINEERING_DAYTONA_TARGET` (passed per v0 sandbox-create request).
 
 No defaults turn remote mode on. Docker remains the default unless a trusted
 deployment explicitly sets both remote execution gates and supplies a provider.
@@ -333,3 +332,16 @@ operation used by this provider. Before enabling remote tests, check those
 methods against the current Python SDK reference and run a disposable hosted
 Hello World plus lifecycle test. The worker remains disabled and no sandbox
 has been created by this change.
+
+### SDK v2 configuration correction (2026-12-06)
+
+The adapter now follows the current official SDK 2.x v0 reference more strictly:
+
+- `DaytonaConfig` receives only the API key. SDK 2.x rejects the legacy `api_url` constructor option; `KDO_ENGINEERING_DAYTONA_API_URL` is not a supported setting for this v0 integration and must not be configured.
+- v0 types, including `CreateSandboxFromImageParams` and `Resources`, are imported from `daytona.v0`, not the root `daytona` package.
+- An optional region `target` is attached to the v0 create parameters rather than the shared `DaytonaConfig`; the deprecated config-level target is not used.
+- The current Python SDK reference documents WebSocket state updates for the v0 namespace with polling fallback. This is an SDK lifecycle transport detail, not KDO's durable job state or restart-reconciliation mechanism.
+
+The regression test uses a synthetic SDK module to verify the import namespace, constructor arguments, and per-create target placement. It does not contact Daytona. A hosted sandbox acceptance test remains mandatory before activation.
+
+Official reference: https://www.daytona.io/docs/en/python-sdk/
