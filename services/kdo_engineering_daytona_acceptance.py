@@ -151,7 +151,7 @@ def _git_run(workspace: Path, args: list[str]) -> None:
 
 def _patch_acceptance(provider: Any, workspace: Path) -> dict[str, Any]:
     if not shutil.which("git"):
-        return {"status": "skipped", "reason": "host_git_unavailable"}
+        raise RuntimeError("acceptance_host_git_unavailable")
     workspace.mkdir(parents=True, exist_ok=True)
     baseline = 'SMOKE_VALUE = "before"\n'
     patched = 'SMOKE_VALUE = "after"\n'
