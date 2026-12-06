@@ -9,6 +9,10 @@ This image is intentionally separate from the KDO Render application image.
 
 ## Build and publish
 
+Pull requests that change this image, its workflow, or `requirements.txt` automatically build the image without publishing it. A successful PR image build is required before merge.
+
+After the PR is merged:
+
 1. Open the repository's **Actions** tab.
 2. Run **Publish Daytona Sandbox Runtime Image** manually.
 3. The workflow publishes a commit-tagged GHCR image and prints its immutable digest reference in the workflow summary.
