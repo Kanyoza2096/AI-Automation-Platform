@@ -498,3 +498,19 @@ The active work register is authoritative for ownership. If no owner is recorded
 - **Test-count caveat:** the quoted local full-suite total of 989 passed / 19 skipped was not independently reproduced on the current staging SHA.
 - **Rollback:** prior deployment candidate `dep-dcalbld9el5s739rnsng` (commit `5ca3c3e7d574ec10894ee48097d7b20c39b2aa01`) is the immediately preceding Render deployment. It is deactivated; confirm artifact retention and configuration compatibility before rollback. No rollback was executed.
 - **Gate:** Phase 1 remains **NOT PASSED**. Runtime proof and owner sign-off are still required.
+
+
+## 20. Owner-supplied runtime flags — 2026-12-06
+
+
+### Owner-supplied runtime flag values — 2026-12-06
+
+The project owner supplied these Render values for the backend service:
+- `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED=true`
+- `KDO_DIRECTOR_MISSION_RUNTIME_V2=true`
+- `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED=true`
+- `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED=false`
+
+These values are owner-reported; they were not independently read from Render by this evidence run. The first three satisfy the requested mission-runtime and observability flag checks as owner attestation. Persistent supervision is a separate opt-in, platform-scoped read-only loop hook in `Director._main_loop`; with this value false, that hook is disabled. It does not by itself establish that the mission runtime API is disabled.
+
+**Still unknown:** `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`. Source treats this as a separate flag, default-off, independent of worker-wave observability. The owner has not supplied its value. Therefore the bounded reconciliation acceptance test must remain blocked until its effective value is established. No flags were changed.
