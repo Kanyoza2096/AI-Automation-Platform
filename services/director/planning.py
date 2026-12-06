@@ -417,7 +417,7 @@ def make_llm_strategic_planner(gateway: Any) -> Callable[..., dict[str, Any]]:
         "properties": {
             "summary": {"type": "string"},
             "steps": {
-                "type": "array", "minItems": 1, "maxItems": 6,
+                "type": "array", "minItems": 2, "maxItems": 6,
                 "items": {
                     "type": "object", "additionalProperties": False,
                     "required": [
