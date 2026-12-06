@@ -1,0 +1,20 @@
+# Daytona sandbox runtime image
+
+This image is intentionally separate from the KDO Render application image.
+
+- Includes Git, Python 3.12, and the KDO backend dependency set used by the current Python test profiles.
+- Does not copy KDO source code, credentials, API keys, or tenant data.
+- Does not start the KDO web process or Engineering Worker. Its default command is an idle `sleep`; the trusted provider runs only bounded, host-selected commands.
+- Runtime network access is blocked by the Daytona sandbox policy. Build-time package downloads happen only in GitHub Actions.
+
+## Build and publish
+
+1. Open the repository's **Actions** tab.
+2. Run **Publish Daytona Sandbox Runtime Image** manually.
+3. The workflow publishes a commit-tagged GHCR image and prints its immutable digest reference in the workflow summary.
+4. The GHCR package is private by default. Configure a read-only GHCR registry credential for `ghcr.io` in the Daytona project before the first pull. Do not put that registry credential in KDO task environments or sandbox archives.
+5. Set the digest reference from the workflow summary as `KDO_ENGINEERING_DAYTONA_WORKER_IMAGE` in the trusted Render environment.
+
+Also set `KDO_ENGINEERING_DAYTONA_SDK_VERSION=2.8.0` to match the pinned backend dependency.
+
+Do not set `KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` or `KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true` yet. First perform the disposable hosted acceptance test for image pull, private network policy, patch application, test execution, cancellation, deletion verification, and restart reconciliation.
