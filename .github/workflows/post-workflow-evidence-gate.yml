@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "workflows/post_workflow.py"
+      - "ai/gateway.py"
+      - "tests/test_gateway_policy.py"
       - "workflows/article_workflow.py"
       - "services/scripture_passage_evidence.py"
       - "services/scripture_passage_dataset_adapter.py"
