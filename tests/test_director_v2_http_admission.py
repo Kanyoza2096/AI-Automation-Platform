@@ -33,6 +33,8 @@ def _stageable_plan():
 
 
 class _FakeDirectorStore:
+    durable = False
+
     async def brand_belongs_to_workspace(self, brand_id, workspace_id):
         return brand_id == "brand-route-harness" and workspace_id == "workspace-route-harness"
 
@@ -100,6 +102,11 @@ def _build_http_app(monkeypatch):
 
     monkeypatch.setattr(director, "load_strategic_plan", load_plan)
     monkeypatch.setattr(director, "verify_strategic_plan", verify_plan)
+
+    async def allow_admission(**kwargs):
+        return {"allowed": True, "reason": "approved_for_route_harness"}
+
+    monkeypatch.setattr(director, "check_admission_approval", allow_admission)
 
     outer = FastAPI()
     outer.mount("/director", create_app(director))
