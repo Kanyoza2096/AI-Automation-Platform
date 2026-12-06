@@ -312,3 +312,24 @@ worker flag, Render setting, database record, or deployment was changed for
 this implementation. The Engineering Worker remains disabled. Do not enable
 remote test mode until the hosted-service compatibility and isolation gates,
 including disposable synthetic task execution, have independent evidence.
+
+
+## Daytona SDK v2 migration — 2026-12-06
+
+The current Daytona documentation supplied for this integration identifies the
+Python SDK installation range as `daytona[v0-sdk]>=2,<3` and documents the
+versioned client namespace `daytona.v0.create()`. KDO now declares that SDK
+range and routes sandbox create/get/delete operations through the explicit
+`client.v0` namespace. The adapter retains an exact installed-version
+comparison against the trusted `KDO_ENGINEERING_DAYTONA_SDK_VERSION` setting;
+the range in requirements is not a substitute for recording the exact resolved
+version in the worker deployment.
+
+This update does not claim that the existing upload, process execution,
+cancellation, network policy, resource reporting, or cleanup calls have been
+validated against a live v2 sandbox. The supplied getting-started excerpt
+confirms client construction and `v0.create()`, but not every advanced
+operation used by this provider. Before enabling remote tests, check those
+methods against the current Python SDK reference and run a disposable hosted
+Hello World plus lifecycle test. The worker remains disabled and no sandbox
+has been created by this change.
