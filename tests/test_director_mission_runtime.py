@@ -27,6 +27,7 @@ from services.director.orchestration import (
 
 class MemoryMissionStore:
     MAX_EVENT_READ_LIMIT = 500
+    MAX_EVENT_SCAN_LIMIT = 5000
 
     def __init__(self):
         self.workspace_id = "workspace-runtime-test"
@@ -277,6 +278,20 @@ class MemoryMissionStore:
         if mission_id != self.mission_id or workspace_id != self.workspace_id:
             return []
         return copy.deepcopy(self.events[:limit])
+
+
+    async def list_events_page(
+        self, *, mission_id, scope_type, workspace_id=None, after_sequence=None, limit=500
+    ):
+        if mission_id != self.mission_id or workspace_id != self.workspace_id:
+            return []
+        rows = [
+            copy.deepcopy(event) for event in self.events
+            if after_sequence is None
+            or int(event.get("sequence_number", 0)) > int(after_sequence)
+        ]
+        rows.sort(key=lambda event: int(event.get("sequence_number", 0)))
+        return rows[:limit]
 
 
 class FakeNativeAdapter:
@@ -3458,3 +3473,260 @@ async def test_handoff_replays_are_idempotent_and_conflicts_are_rejected():
     )
     assert replayed_accept.version == accepted.version
     assert sum(event["event_type"] == "task.handoff.accepted" for event in store.events) == 1
+
+
+async def _verified_single_task_runtime(store):
+    registry = AdapterRegistry()
+    registry.register(FakeNativeAdapter("content_intelligence", "Research completed."))
+    runtime = MissionOrchestrationRuntime(
+        store=store, adapters=registry, task_state_callback=lambda *args: None
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="history-assign-1",
+        correlation_id="corr-history",
+    )
+    approved_at = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id="corr-history",
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "journal bounds"},
+        operator_id="operator-1",
+        idempotency_prefix="history-execute-1",
+        correlation_id="corr-history",
+    )
+    await runtime.verify_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        verification_ref="history-verification-1",
+        actor_id="operator-1",
+        idempotency_key="history-verify-1",
+        correlation_id="corr-history",
+    )
+    return runtime
+
+
+def _prepend_journal_pages(store, count):
+    """Put `count` earlier events in front of the recorded mission history."""
+    filler = [
+        {
+            "event_id": f"history-filler-{index}",
+            "mission_id": store.mission_id,
+            "scope_type": "workspace",
+            "workspace_id": store.workspace_id,
+            "task_id": store.task_id,
+            "event_type": "task.progress",
+            "idempotency_key": f"history-filler-{index}",
+            "correlation_id": "corr-history",
+            "sequence_number": index + 1,
+            "actor_type": "director",
+            "actor_id": "director",
+            "payload": {},
+            "evidence_refs": [],
+        }
+        for index in range(count)
+    ]
+    for offset, event in enumerate(store.events):
+        event["sequence_number"] = count + offset + 1
+    store.events = filler + store.events
+
+
+@pytest.mark.asyncio
+async def test_mission_health_reads_the_whole_journal_beyond_one_page():
+    store = MemoryMissionStore()
+    runtime = await _verified_single_task_runtime(store)
+    _prepend_journal_pages(store, store.MAX_EVENT_READ_LIMIT)
+    assert len(store.events) > store.MAX_EVENT_READ_LIMIT
+
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id, workspace_id=store.workspace_id
+    )
+    assert health.classification == "HEALTHY"
+    assert health.reason_codes == ("all_tasks_verified_with_complete_scoped_evidence",)
+    assert len(health.evidence_event_ids) == len(store.events)
+
+    completed = await runtime.complete_mission(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        idempotency_key="history-complete-1",
+        correlation_id="corr-history",
+    )
+    assert completed.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_mission_health_reports_truncation_when_the_scan_ceiling_is_reached():
+    class NarrowScanStore(MemoryMissionStore):
+        MAX_EVENT_READ_LIMIT = 2
+        MAX_EVENT_SCAN_LIMIT = 4
+
+    store = NarrowScanStore()
+    runtime = await _verified_single_task_runtime(store)
+    assert len(store.events) > NarrowScanStore.MAX_EVENT_SCAN_LIMIT
+
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id, workspace_id=store.workspace_id
+    )
+    assert health.classification == "UNESTABLISHED"
+    assert "mission_event_history_incomplete_or_truncated" in health.reason_codes
+    with pytest.raises(MissionTransitionRejected, match="mission_health_not_healthy:unestablished"):
+        await runtime.complete_mission(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            idempotency_key="history-complete-2",
+            correlation_id="corr-history",
+        )
+
+
+@pytest.mark.asyncio
+async def test_mission_health_fails_closed_without_a_paged_event_read():
+    class SinglePageStore(MemoryMissionStore):
+        MAX_EVENT_READ_LIMIT = 2
+        list_events_page = None
+
+    store = SinglePageStore()
+    runtime = await _verified_single_task_runtime(store)
+    assert len(store.events) > SinglePageStore.MAX_EVENT_READ_LIMIT
+
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id, workspace_id=store.workspace_id
+    )
+    assert health.classification == "UNESTABLISHED"
+    assert "mission_event_history_incomplete_or_truncated" in health.reason_codes
+
+
+@pytest.mark.asyncio
+async def test_mission_health_stops_when_the_journal_cursor_does_not_advance():
+    class StuckCursorStore(MemoryMissionStore):
+        MAX_EVENT_READ_LIMIT = 2
+
+        def __init__(self):
+            super().__init__()
+            self.page_calls = []
+
+        async def list_events_page(
+            self, *, mission_id, scope_type, workspace_id=None, after_sequence=None, limit=500
+        ):
+            self.page_calls.append(after_sequence)
+            return [
+                {"event_id": "stuck-1", "sequence_number": 1},
+                {"event_id": "stuck-2", "sequence_number": 2},
+            ]
+
+    store = StuckCursorStore()
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+
+    events, complete = await runtime._mission_event_history(
+        mission_id=store.mission_id, scope_type="workspace", workspace_id=store.workspace_id
+    )
+    assert complete is False
+    assert store.page_calls == [None, 2]
+    assert [event["event_id"] for event in events] == ["stuck-1", "stuck-2", "stuck-1", "stuck-2"]
+
+
+class _RecordingQuery:
+    def __init__(self, table_name, calls):
+        self.table_name = table_name
+        self.calls = calls
+
+    def select(self, columns):
+        self.calls.append(("select", columns))
+        return self
+
+    def eq(self, column, value):
+        self.calls.append(("eq", column, value))
+        return self
+
+    def is_(self, column, value):
+        self.calls.append(("is_", column, value))
+        return self
+
+    def gt(self, column, value):
+        self.calls.append(("gt", column, value))
+        return self
+
+    def order(self, column, desc=False):
+        self.calls.append(("order", column, desc))
+        return self
+
+    def limit(self, value):
+        self.calls.append(("limit", value))
+        return self
+
+    async def execute(self):
+        return SimpleNamespace(data=[])
+
+
+class _RecordingDirectorStore:
+    def __init__(self):
+        self.calls = []
+        self.supabase = SimpleNamespace(table=self._table)
+
+    def _table(self, name):
+        self.calls.append(("table", name))
+        return _RecordingQuery(name, self.calls)
+
+    async def _execute_with_retry(self, operation, fn):
+        return await fn()
+
+
+@pytest.mark.asyncio
+async def test_mission_event_page_read_is_workspace_scoped_and_sequence_cursored():
+    director_store = _RecordingDirectorStore()
+    store = MissionRuntimeStore(director_store)
+
+    assert await store.list_events_page(
+        mission_id="mission-1",
+        scope_type="workspace",
+        workspace_id="workspace-1",
+        after_sequence=500,
+        limit=250,
+    ) == []
+
+    assert director_store.calls == [
+        ("table", "director_mission_events"),
+        ("select", "*"),
+        ("eq", "mission_id", "mission-1"),
+        ("eq", "scope_type", "workspace"),
+        ("eq", "workspace_id", "workspace-1"),
+        ("gt", "sequence_number", 500),
+        ("order", "sequence_number", False),
+        ("limit", 250),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_mission_event_page_read_rejects_invalid_cursor_and_limit():
+    store = MissionRuntimeStore(_RecordingDirectorStore())
+
+    with pytest.raises(ValueError, match="mission_event_page_cursor_invalid"):
+        await store.list_events_page(
+            mission_id="mission-1",
+            scope_type="workspace",
+            workspace_id="workspace-1",
+            after_sequence=True,
+        )
+    with pytest.raises(ValueError, match="mission_event_page_limit_out_of_range"):
+        await store.list_events_page(
+            mission_id="mission-1",
+            scope_type="workspace",
+            workspace_id="workspace-1",
+            limit=store.MAX_EVENT_READ_LIMIT + 1,
+        )

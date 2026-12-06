@@ -2674,6 +2674,63 @@ class MissionOrchestrationRuntime:
             },
         )
 
+    async def _mission_event_history(
+        self,
+        *,
+        mission_id: str,
+        scope_type: str,
+        workspace_id: str | None,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Read the scoped mission journal and report whether it was read whole.
+
+        A single page limit is a read bound, not the length of the history. When
+        the store can page, walk it; when it cannot, keep the previous single-read
+        behaviour so an unknown-length history still fails closed.
+        """
+        page_size = min(500, int(getattr(self.store, "MAX_EVENT_READ_LIMIT", 500)))
+        scan_limit = max(page_size, int(getattr(self.store, "MAX_EVENT_SCAN_LIMIT", page_size)))
+        read_page = getattr(self.store, "list_events_page", None)
+        if not callable(read_page):
+            events = await self.store.list_events(
+                mission_id=mission_id,
+                scope_type=scope_type,
+                workspace_id=workspace_id,
+                limit=page_size,
+            )
+            return [dict(row) for row in (events or [])], len(events or []) < page_size
+
+        events: list[dict[str, Any]] = []
+        after_sequence: int | None = None
+        while True:
+            page = [
+                dict(row)
+                for row in (
+                    await read_page(
+                        mission_id=mission_id,
+                        scope_type=scope_type,
+                        workspace_id=workspace_id,
+                        after_sequence=after_sequence,
+                        limit=page_size,
+                    )
+                    or []
+                )
+            ]
+            if not page:
+                return events, True
+            events.extend(page)
+            last_sequence = page[-1].get("sequence_number")
+            if isinstance(last_sequence, bool) or not isinstance(last_sequence, int):
+                # Without a usable cursor the next page cannot be proven to be
+                # new, so the history must not be reported as complete.
+                return events, False
+            if len(page) < page_size:
+                return events, True
+            if after_sequence is not None and last_sequence <= after_sequence:
+                return events, False
+            if len(events) >= scan_limit:
+                return events, False
+            after_sequence = last_sequence
+
     async def assess_mission_health(
         self,
         *,
@@ -2700,14 +2757,11 @@ class MissionOrchestrationRuntime:
         snapshot = await self.load_snapshot(
             mission_id=mission_id, workspace_id=workspace_id
         )
-        event_limit = min(500, int(getattr(self.store, "MAX_EVENT_READ_LIMIT", 500)))
-        events = await self.store.list_events(
+        events, history_complete = await self._mission_event_history(
             mission_id=mission_id,
-            scope_type="workspace",
+            scope_type=snapshot.scope_type,
             workspace_id=workspace_id,
-            limit=event_limit,
         )
-        history_complete = len(events) < event_limit
 
         waves: tuple[Mapping[str, Any], ...] = ()
         wave_assessments: tuple[Mapping[str, Any], ...] = ()
