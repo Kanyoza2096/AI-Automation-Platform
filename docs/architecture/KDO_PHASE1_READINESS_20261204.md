@@ -243,3 +243,20 @@ This audit made no changes to runtime code, migrations, feature flags, deploymen
 secrets, or production data. The only repository change is this document. Tests were
 run locally against the checked-out source; generated caches were removed before
 commit.
+
+
+## 9. Runtime evidence refresh — 2026-12-06 (supersedes stale observations above)
+
+The 2026-12-04 audit is retained as a historical snapshot. The following updates are verified against the current staging source, GitHub CI, Render and active KDO migration history:
+
+- PRs #483, #528, #530 and #554 are merged. Current live staging deploy is `dep-dcale740916s73dpcblg` at `e4a144489ad2a5c0d75b4815c9c8669e680cb36c` (12:38:20 UTC, 2026-12-06).
+- PR #554 head CI run `47546351110` passed `supervision-contracts` and `supervision-postgres`; run `47545981809` passed the worker-wave concurrency, engine-capacity, task-dependency, strategic-plan-revision PostgreSQL jobs and `swarm-focused`. Cross-Subsystem Event Lifecycle, Engineering Vertical and Director Admission PostgreSQL workflows also passed on that PR head.
+- Active KDO migration history confirms worker-wave migrations 192/193, attempt receipts 194, and Director migrations 203/204/205 are applied.
+- The earlier R3 statement that mission health was unexposed is superseded: current source has read-only `GET /missions/{mission_id}/health`. Its live response has not yet been captured.
+- Completion remains operator-initiated: an operator explicitly calls `POST /missions/{mission_id}/orchestration/complete`; the route derives completion from persisted verified task outcomes. Owner acceptance is pending.
+- Reconciliation source is present and guarded by `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED`; the runtime reconciliation path uses the audited store operation without adapter invocation or provider retry.
+- Render does not expose effective environment-variable values through the safe listing. Three relevant variable names appear at service level; the reconciliation variable is not listed there and could be supplied by a linked environment group. All four effective values remain unknown.
+- The live deploy startup reports 145 Director tasks restored and 32 legacy tasks held for reconciliation. This does not prove workspace graph hydration or post-restart task retrieval.
+- No authorised staging mission was created or executed in this evidence refresh. Mission timeline, event provenance, live health classification, restart hydration and expired-wave reconciliation remain unproven. No external action or provider replay was performed.
+
+**Updated gate recommendation: Phase 1 remains NOT PASSED.** The roadmap records Phase 0 as owner-declared passed on 2026-12-03; that owner attestation is distinct from independent P0 live verification. Phase 1 now has stronger merged-source, CI, migration and deployment evidence, but still needs effective flag values, one authorised bounded read-only mission, live timeline/health evidence, restart graph/task hydration, safe expired-wave reconciliation, rollback review and owner sign-off. The reported 989 passed / 19 skipped full-suite count was not independently reproduced against the current staging SHA.
