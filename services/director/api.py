@@ -237,6 +237,13 @@ class MissionTaskVerificationBody(BaseModel):
     verification_ref: str = Field(..., min_length=1, max_length=500)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
+    auto_complete: bool = Field(
+        default=False,
+        description=(
+            "Derive mission completion from persisted outcomes when this "
+            "verification leaves the mission HEALTHY. Never executes work."
+        ),
+    )
 
 
 class MissionTaskHandoffBody(BaseModel):
@@ -256,6 +263,13 @@ class MissionAdvisoryPromotionBody(BaseModel):
     agent_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
+    auto_complete: bool = Field(
+        default=False,
+        description=(
+            "Derive mission completion from persisted outcomes when this "
+            "verification leaves the mission HEALTHY. Never executes work."
+        ),
+    )
 
 
 class MissionCompletionBody(BaseModel):
@@ -2171,6 +2185,7 @@ def create_app(director: Director):
                 actor_id=actor_id,
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
+                auto_complete=body.auto_complete,
             )
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
             task_status = (state.get("task_status") or {}).get(task_id)
@@ -2191,6 +2206,7 @@ def create_app(director: Director):
                 "verification_provenance": "operator_attested",
                 "verification_actor_id": verification_actor,
                 "verification_reference_independently_validated": False,
+                "completion_derived": bool(body.auto_complete and snapshot.status == "completed"),
                 "execution_authority_changed": False,
                 "adapter_invoked": False,
             }
@@ -2456,6 +2472,7 @@ def create_app(director: Director):
                 actor_id=actor_id,
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
+                auto_complete=body.auto_complete,
             )
             task_status = (snapshot.state_snapshot.get("task_status") or {}).get(task_id)
             task_result = (snapshot.state_snapshot.get("task_results") or {}).get(task_id) or {}
@@ -2473,6 +2490,7 @@ def create_app(director: Director):
                 ),
                 "advisory": True,
                 "authority": "none",
+                "completion_derived": bool(body.auto_complete and snapshot.status == "completed"),
                 "execution_authority_changed": False,
                 "adapter_invoked": False,
                 "task_result": task_result,

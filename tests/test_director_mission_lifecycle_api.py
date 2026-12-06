@@ -124,6 +124,7 @@ def test_verify_mission_task_records_evidence_without_dispatching(monkeypatch):
         "actor_id": "trusted-operator",
         "idempotency_key": "verify-task-api-001",
         "correlation_id": "correlation-api-001",
+        "auto_complete": False,
     }]
 
 
@@ -408,3 +409,38 @@ def test_verify_mission_task_requires_trusted_operator_identity(monkeypatch):
         },
     )
     assert response.status_code == 403
+
+
+def test_verify_mission_task_forwards_auto_complete_and_reports_derived_completion(monkeypatch):
+    app = _app(monkeypatch)
+    calls = []
+
+    class Runtime:
+        store = _store("present", task_status="completed")
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            assert (workspace_id, mission_id) == ("ws-a", "mission-a")
+            return _snapshot(task_status={"task-a": "completed"})
+
+        async def verify_task(self, **kwargs):
+            calls.append(kwargs)
+            return _snapshot(status="completed", version=6)
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/verify",
+        headers=HEADERS,
+        json={
+            "verification_ref": "receipt:verification-002",
+            "idempotency_key": "verify-task-api-002",
+            "correlation_id": "correlation-api-002",
+            "auto_complete": True,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["mission_status"] == "completed"
+    assert payload["completion_derived"] is True
+    assert payload["adapter_invoked"] is False
+    assert calls[0]["auto_complete"] is True

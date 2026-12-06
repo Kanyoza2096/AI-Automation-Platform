@@ -209,3 +209,21 @@ async def test_promote_advisory_task_endpoint(monkeypatch):
     assert retry_payload["verification_actor_id"] == "operator-1"
     assert retry_payload["task_result"]["verification_attested_by"] == "operator-1"
     assert retry_payload["task_result"]["verification_ref"] == "advisory-verification-1"
+
+
+@pytest.mark.asyncio
+async def test_promote_advisory_task_auto_complete_derives_mission_completion():
+    store = MemoryMissionStore()
+    runtime, adapter = _runtime(store, resolver=lambda name: "read_only")
+    await _assign_and_approve(runtime, store)
+    await _record_contribution(runtime, store)
+    calls_before = len(adapter.calls)
+
+    snapshot = await _promote(runtime, store, auto_complete=True)
+
+    assert snapshot.status == "completed"
+    assert store.task["status"] == "verified"
+    assert len(adapter.calls) == calls_before
+    event_types = [event["event_type"] for event in store.events]
+    assert event_types.count("mission.completed") == 1
+    assert event_types.index("task.advisory.verified") < event_types.index("mission.completed")

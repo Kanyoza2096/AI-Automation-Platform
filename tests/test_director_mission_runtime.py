@@ -3730,3 +3730,124 @@ async def test_mission_event_page_read_rejects_invalid_cursor_and_limit():
             workspace_id="workspace-1",
             limit=store.MAX_EVENT_READ_LIMIT + 1,
         )
+
+
+async def _run_task_to_verified(runtime, store, researcher, *, verify_key, auto_complete):
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="auto-assign-1",
+        correlation_id="corr-auto-complete",
+    )
+    approved_at = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-auto",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id="corr-auto-complete",
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "auto completion"},
+        operator_id="operator-auto",
+        idempotency_prefix="auto-execute-1",
+        correlation_id="corr-auto-complete",
+    )
+    return await runtime.verify_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        verification_ref="auto-verification-ref-1",
+        actor_id="operator-auto",
+        idempotency_key=verify_key,
+        correlation_id="corr-auto-complete",
+        auto_complete=auto_complete,
+    )
+
+
+@pytest.mark.asyncio
+async def test_verify_task_auto_complete_derives_mission_completion_from_outcomes():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter("content_intelligence", "Research completed with evidence.")
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(
+        store=store, adapters=registry, task_state_callback=lambda *args: None
+    )
+
+    snapshot = await _run_task_to_verified(
+        runtime, store, researcher, verify_key="auto-verify-1", auto_complete=True
+    )
+
+    assert snapshot.status == "completed"
+    assert store.task["status"] == "verified"
+    assert len(researcher.calls) == 1
+    event_types = [event["event_type"] for event in store.events]
+    assert event_types.count("mission.completed") == 1
+    assert event_types.index("task.verified") < event_types.index("mission.completed")
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id, workspace_id=store.workspace_id
+    )
+    assert health.classification == "HEALTHY"
+
+    # An already-completed mission returns its current snapshot without a
+    # second completion event, so the derived path is idempotent.
+    again = await runtime.complete_mission(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        idempotency_key="auto-complete-second-call",
+        correlation_id="corr-auto-complete",
+    )
+    assert again.status == "completed"
+    assert [event["event_type"] for event in store.events].count("mission.completed") == 1
+
+
+@pytest.mark.asyncio
+async def test_verify_task_auto_complete_skips_when_outcomes_not_healthy():
+    store = MemoryMissionStore()
+    second_task_id = "task-runtime-second"
+    store.row["task_ids"] = [store.task_id, second_task_id]
+    store.row["state_snapshot"] = MissionStateMachine.initial_state(
+        [store.task_id, second_task_id]
+    )
+    store.extra_tasks[second_task_id] = {
+        "id": second_task_id,
+        "scope_type": "workspace",
+        "workspace_id": store.workspace_id,
+        "status": "approval_required",
+        "payload": {
+            "id": second_task_id,
+            "scope_type": "workspace",
+            "workspace_id": store.workspace_id,
+            "mission_id": store.mission_id,
+            "status": "approval_required",
+        },
+    }
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter("content_intelligence", "Research completed with evidence.")
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(
+        store=store, adapters=registry, task_state_callback=lambda *args: None
+    )
+
+    snapshot = await _run_task_to_verified(
+        runtime, store, researcher, verify_key="auto-verify-2", auto_complete=True
+    )
+
+    assert store.task["status"] == "verified"
+    assert snapshot.status != "completed"
+    assert [event["event_type"] for event in store.events].count("mission.completed") == 0
+    health = await runtime.assess_mission_health(
+        mission_id=store.mission_id, workspace_id=store.workspace_id
+    )
+    assert health.classification != "HEALTHY"
