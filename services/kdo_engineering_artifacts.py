@@ -152,12 +152,14 @@ class SQLiteEngineeringArtifactRepository:
             row["kind"], row["filename"], row["sha256"], row["size_bytes"], row["created_at"],
             row["base_revision"], row["relative_path"], json.loads(row["metadata_json"]))
 
-    def get(self, artifact_id: str, *, tenant_id: str, workspace_id: str) -> tuple[EngineeringArtifact, bytes]:
+    def get(self, artifact_id: str, *, tenant_id: str, workspace_id: str, task_id: str | None = None) -> tuple[EngineeringArtifact, bytes]:
         if not tenant_id or not workspace_id:
             raise EngineeringArtifactError("tenant_and_workspace_scope_required")
         with self._lock:
-            row = self._db.execute("SELECT * FROM kdo_engineering_artifacts WHERE artifact_id=? AND tenant_id=? AND workspace_id=?",
-                                   (artifact_id, tenant_id, workspace_id)).fetchone()
+            row = self._db.execute(
+                "SELECT * FROM kdo_engineering_artifacts WHERE artifact_id=? AND tenant_id=? AND workspace_id=? AND (? IS NULL OR task_id=?)",
+                (artifact_id, tenant_id, workspace_id, task_id, task_id),
+            ).fetchone()
         if row is None:
             raise EngineeringArtifactNotFound("engineering_artifact_not_found")
         content = bytes(row["content"])
