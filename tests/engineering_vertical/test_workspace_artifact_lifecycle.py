@@ -162,3 +162,37 @@ def test_restore_chooses_latest_review_snapshot_not_base_snapshot(tmp_path):
     )
     assert restored["snapshot_role"] == "final"
     assert "review-ready" in (workspace / "app.py").read_text(encoding="utf-8")
+
+
+def test_persist_workspace_rejects_symlinked_task_workspace_path(tmp_path):
+    source_root = tmp_path / "sources"
+    managed_root = tmp_path / "workspaces"
+    artifacts = SQLiteEngineeringArtifactRepository()
+    lifecycle = EngineeringWorkspaceArtifactLifecycle(
+        artifact_repository=artifacts,
+        source_root=source_root,
+        managed_root=managed_root,
+    )
+    task = _task()
+    lifecycle.prepare_repository(task=task, repository_source=FakeRepositorySource())
+
+    real_workspace = managed_root / "real-task"
+    real_workspace.mkdir()
+    (real_workspace / "app.py").write_text("print('another task')\\n", encoding="utf-8")
+    linked_workspace = managed_root / "task-worktree"
+    linked_workspace.symlink_to(real_workspace, target_is_directory=True)
+
+    with pytest.raises(
+        EngineeringWorkspaceArtifactLifecycleError,
+        match="task_workspace_symlink_forbidden",
+    ):
+        lifecycle.persist_workspace(
+            task=task,
+            workspace_path=linked_workspace,
+            snapshot_role="final",
+            upstream_base_revision=task.base_revision,
+            synthetic_revision="b" * 40,
+            status="awaiting_review",
+        )
+
+    assert artifacts.list_task(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
