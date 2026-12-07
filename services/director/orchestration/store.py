@@ -79,6 +79,14 @@ class MissionRuntimeStore:
             raise TypeError("MissionRuntimeStore_requires_AsyncSupabaseStore")
         self._store = director_store
 
+    def authority_store(self):
+        """Return a durable execution-authority store, or None for test/local stores."""
+        if getattr(self._store, "supabase", None) is None:
+            return None
+        from ..execution_authority import SupabaseMissionAuthorityStore
+
+        return SupabaseMissionAuthorityStore(self._store)
+
     async def _execute(self, operation: str, fn):
         result = await self._store._execute_with_retry(operation, fn)
         if result is None:

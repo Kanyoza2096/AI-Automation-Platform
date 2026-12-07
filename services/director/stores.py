@@ -125,6 +125,7 @@ class AsyncSupabaseStore:
                 str(exc)[:200],
             )
         self.circuit_breaker = AsyncCircuitBreaker(name="supabase_store")
+        self.last_error: Optional[Exception] = None
 
     @staticmethod
     def _is_transport_failure(exc: Exception) -> bool:
@@ -185,6 +186,7 @@ class AsyncSupabaseStore:
         fn: Callable,
         max_retries: int = 2,
     ) -> Optional[Any]:
+        self.last_error = None
         if self.circuit_breaker.is_open:
             return None
 
@@ -195,9 +197,11 @@ class AsyncSupabaseStore:
                 loop = asyncio.get_running_loop()
                 result = await loop.run_in_executor(None, current_fn)
                 await self.circuit_breaker._record_success()
+                self.last_error = None
                 return result
             except Exception as exc:
                 last_error = exc
+                self.last_error = exc
                 status = SupabaseErrorClassifier._extract_status(exc)
 
                 if SupabaseErrorClassifier.is_permanent(exc):

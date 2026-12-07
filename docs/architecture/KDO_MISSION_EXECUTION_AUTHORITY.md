@@ -1,0 +1,132 @@
+# KDO Mission Execution Authority
+
+Status: WP3 implementation. No migration, feature flag, worker activation, or
+production configuration change is part of this document.
+
+## Problem
+
+Director had two execution paths for mission work:
+
+- Legacy `Director._execute_async()` in `services/director/core.py`.
+- Durable Mission Runtime v2 in `services/director/orchestration/runtime.py`.
+
+Mission admission was verified while staging work, but the legacy task path did
+not re-check it at execution time. A task restored from `director_tasks` could
+therefore run without proving that its mission had admitted that task. The v2
+runtime also relied on its snapshot load and task lookup, without a single
+explicit authority statement shared with the legacy path.
+
+DecisionGate remains the independent authorization authority. The Action Kernel
+remains the governed execution boundary. Director coordinates work; it must not
+grant authorization.
+
+## Canonical authority flow
+
+```text
+operator / KCPG / detector
+        |
+        v
+Director coordination and proposal
+        |
+        v
+mission admission
+  - legacy: director_mission_admissions (workspace + mission + task_ids)
+  - v2:     director_missions (scope, status, task_ids; workspace missions
+            also carry the legacy admission FK)
+        |
+        v
+MissionExecutionAuthority
+  - verifies admission, task membership, mission status, and execution owner
+  - fails closed on missing/blank decision context for governed modes
+  - never mints a decision or executes a handler
+        |
+        v
+DecisionGate (independent authorization)
+        |
+        v
+Action Kernel (governed execution / durable outbox)
+        |
+        v
+provider / connector / reconciliation
+```
+
+## One owner per mission
+
+`MissionExecutionAuthority` resolves the execution owner before dispatch:
+
+| Evidence | Execution owner | Legacy Director task path | v2 adapter path |
+| --- | --- | --- | --- |
+| `director_missions` row exists | Mission Runtime v2 | Denied: `canonical_mission_runtime_owns_execution` | Allowed only when status is active and task is in `task_ids` |
+| Only `director_mission_admissions` row exists | Legacy Director | Allowed only when task is in the admission `task_ids` | Denied: no v2 mission aggregate |
+| Approved proposal, no mission | Proposal compatibility path | Existing `GovernedExecutionRouter` + governed handoff | Not a mission execution |
+| No mission and no proposal | Non-mission compatibility path | Existing read-only/legacy governance | Not a mission execution |
+
+A v2-owned task is never mutated or persisted by the legacy path. The legacy
+Director records the task in a process-local deferred set and publishes
+`mission_execution_owner_v2`; the durable runtime remains the only writer.
+
+## Enforcement points
+
+1. `Director._execute_async()` calls `MissionExecutionAuthority.require_task()`
+   before the engine-signal, proposal, or handler branch.
+2. `MissionOrchestrationRuntime.execute_approved_task()` and
+   `execute_agent()` call `require_mission()` before dependency checks,
+   capacity reservation, event commits, or adapter lookup.
+3. `MissionOrchestrationRuntime.answer_engine_question()` calls
+   `require_mission()` before committing the answer-dispatch claim or invoking
+   the recipient adapter.
+4. `AdapterRegistry.invoke()` runs the authority guard before any native
+   adapter invocation. This is the final boundary and covers future callers.
+5. `Director.execute_capability()` refuses a mission-staged capability with
+   `mission_execution_requires_orchestration`, so the manual platform endpoint
+   cannot become an alternate admission path.
+6. `Director.execute_capability()` refuses an `action_kernel` capability with a
+   missing or blank `decision_id`.
+7. `ActionKernel` normalizes `decision_id` in `_build_intent()` and inline
+   `execute()`. Blank or whitespace-only values are treated as absent and
+   cannot authorize an inline execution, durable enqueue, approval, or worker
+   drain.
+
+## Fail-closed rules
+
+- Missing mission admission: denied.
+- Task not listed in the admission or mission `task_ids`: denied.
+- v2 mission status not in `admitted`, `queued`, `running`: denied.
+- Workspace/platform scope mismatch: denied.
+- Admission store read failure: denied as
+  `mission_authority_store_unavailable`.
+- Governed mode (`action_kernel`, `proposal_action_kernel`, or high/critical
+  `legacy_direct`) without a non-blank decision id: denied.
+- Blank or whitespace-only decision ids are never authorization.
+- A v2-owned mission is never executed by the legacy Director path.
+
+## Compatibility
+
+- Legacy mission admissions remain valid and are the owner when no v2 mission
+  aggregate exists. If the v2 relation is absent in an environment that has not
+  received the schema, the authority treats it as absent and falls back to the
+  legacy admission. Other read failures remain fail-closed.
+- Proposal-backed, read-only, and non-mission compatibility paths keep their
+  existing governance. They are not retroactively given a mission admission.
+- No Render service, Procfile, feature flag, migration, or worker lifecycle was
+  changed.
+
+## WP6 follow-up
+
+Readiness/projection changes are intentionally out of WP3 scope. A later
+readiness work package should expose the authority decision and ownership
+reason in mission/task projections so operators can distinguish:
+
+- v2-owned mission tasks deferred by the legacy path;
+- legacy admission denials;
+- decision-context denials;
+- store-unavailable fail-closed states.
+
+Until then, the denial reason is carried in the task error/result and the
+`mission_execution_denied` or `mission_execution_owner_v2` event.
+
+## Evidence
+
+Focused regression tests: `tests/test_wp3_mission_execution_authority.py`.
+Related suites: Director mission/runtime, worker-wave, Director governance, and
+reliability/outbox tests.

@@ -75,6 +75,7 @@ from typing import Any, Callable, Optional
 
 from services.execution_ledger import ExecutionLedger
 from services.external_action_executor import ExternalActionExecutor
+from services.decision_context import normalize_decision_id
 
 logger = logging.getLogger("kanyoza.action_kernel")
 
@@ -424,7 +425,7 @@ class ActionKernel:
             action_type=str(action_type or "").strip(),
             parameters=params,
             risk_level=str(risk_level or "low").lower(),
-            decision_id=decision_id,
+            decision_id=normalize_decision_id(decision_id),
             correlation_id=correlation_id or uuid.uuid4().hex,
             idempotency_key=key,
             source=source,
@@ -567,7 +568,7 @@ class ActionKernel:
                     existing_status = str(existing_row.get("status", "pending"))
                     if (
                         existing_status == "approval_required"
-                        and not existing_row.get("decision_id")
+                        and normalize_decision_id(existing_row.get("decision_id")) is None
                     ):
                         existing_status = "governance_required"
                     return {
@@ -619,7 +620,7 @@ class ActionKernel:
                 raise ValueError("action intent not found")
             if row.get("status") != "approval_required":
                 raise ValueError("action intent not found or not awaiting approval")
-            if not row.get("decision_id"):
+            if normalize_decision_id(row.get("decision_id")) is None:
                 raise ValueError("governance decision required before approval")
             row["approved"] = True
             row["approved_by"] = approver
@@ -860,7 +861,7 @@ class ActionKernel:
             action_type=str(action_type or "").strip(),
             parameters=params,
             risk_level=str(risk_level or "low").lower(),
-            decision_id=decision_id,
+            decision_id=normalize_decision_id(decision_id),
             correlation_id=correlation_id or uuid.uuid4().hex,
             idempotency_key=key,
             source=source,
