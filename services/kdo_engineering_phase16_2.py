@@ -23,6 +23,7 @@ from services.kdo_engineering_task_repository import (
 )
 from services.kdo_engineering_workspaces import (
     EngineeringWorkspaceError, create_task_worktree, inspect_task_worktree,
+    validate_task_repository,
 )
 
 
@@ -255,6 +256,17 @@ class KDOPhase162Workflow:
         if (approval_record["decision"] != "approved" or approval_record["plan_digest"] != review["digest"]
             or approval_record["reviewer_id"] != review.get("reviewed_by")):
             raise Phase162Error("durable_plan_approval_mismatch")
+        # Validate the actual Git checkout against the task's declared repository
+        # and base commit before changing durable task state or creating a worktree.
+        try:
+            validate_task_repository(
+                self.source_repository_path,
+                repository_ref=task.repository_ref,
+                base_ref=task.base_revision or "HEAD",
+            )
+        except EngineeringWorkspaceError as exc:
+            code = str(exc).split(":", 1)[0]
+            raise Phase162Error(code) from exc
         # Repeated invocation cannot create or execute a second workspace/task run.
         try:
             self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
