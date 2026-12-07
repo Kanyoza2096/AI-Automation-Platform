@@ -111,6 +111,8 @@ def test_console_reports_sandbox_execution_only_with_fresh_running_daytona_heart
     result = provider.capabilities(workspace_id="workspace-a")
 
     assert result["database_connected"] is True
+    assert result["runtime_connected"] is True
+    assert result["worker_process_connected"] is True
     assert result["dynamic_agent_planning"] is True
     assert result["sandbox_execution"] is True
     assert result["sandbox_worker_alive"] is True
@@ -141,4 +143,6 @@ def test_console_keeps_sandbox_execution_disabled_for_stale_or_unverified_runtim
     result = provider.capabilities(workspace_id="workspace-a")
 
     assert result["sandbox_execution"] is False
+    assert result["runtime_connected"] is False
+    assert result["worker_process_connected"] is False
     assert result["sandbox_worker_alive"] is False
