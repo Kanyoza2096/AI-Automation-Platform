@@ -367,3 +367,66 @@ def test_plan_submission_requires_repository_binding():
             user_id="owner@example.com",
             steps=["Inspect", "Implement", "Test"],
         )
+
+
+def test_workspace_recovery_provider_is_task_scoped_and_emits_durable_event():
+    class FakeRecovery:
+        def __init__(self):
+            self.calls = []
+
+        def reconcile(self, **kwargs):
+            self.calls.append(kwargs)
+            return {
+                "task_id": "task-1",
+                "status": "restored_for_review",
+                "artifact_id": "artifact-1",
+                "restored_revision": "b" * 40,
+                "restored_base_revision": "a" * 40,
+                "automatic_resume": False,
+                "release_authorized": False,
+            }
+
+    recovery = FakeRecovery()
+    service = PostgresEngineeringConsoleProvider(
+        lambda: None,
+        workspace_recovery=recovery,
+    )
+    events = []
+    service._append_event = lambda **kwargs: events.append(kwargs)
+
+    result = service.reconcile_workspace(
+        task_id="task-1",
+        workspace_id="workspace-1",
+        user_id="operator-1",
+    )
+
+    assert result["status"] == "restored_for_review"
+    assert recovery.calls == [{
+        "task_id": "task-1",
+        "tenant_id": "workspace-1",
+        "workspace_id": "workspace-1",
+        "actor_id": "operator-1",
+    }]
+    assert events[0]["event_type"] == "workspace_restored_for_review"
+    assert events[0]["payload"]["automatic_resume"] is False
+    assert "path" not in result
+
+
+def test_workspace_recovery_provider_fails_closed_when_not_configured():
+    service = provider()
+    with pytest.raises(EngineeringConsoleProviderError, match="workspace_recovery_not_configured"):
+        service.reconcile_workspace(
+            task_id="task-1",
+            workspace_id="workspace-1",
+            user_id="operator-1",
+        )
+
+
+def test_workspace_recovery_capability_is_truthful():
+    configured = PostgresEngineeringConsoleProvider(
+        lambda: None,
+        workspace_recovery=type("Recovery", (), {"reconcile": lambda self, **kwargs: {}})(),
+    )
+    unavailable = provider()
+    assert configured.capabilities(workspace_id="workspace-1")["workspace_recovery"] is True
+    assert unavailable.capabilities(workspace_id="workspace-1")["workspace_recovery"] is False
