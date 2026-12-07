@@ -212,7 +212,9 @@ class GitHubAdapter(EnterpriseProviderAdapter):
         repositories require an explicit organization owner. No repository is
         created as a side effect of reading or preparing an engineering task.
         """
-        self._require_mutation(confirm=confirm)
+        if confirm is not True:
+            raise PermissionError("repository creation requires explicit confirm=True")
+        self._require_mutation(confirm=True)
         if (
             not isinstance(name, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name)
