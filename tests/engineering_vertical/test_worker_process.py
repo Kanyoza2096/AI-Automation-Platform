@@ -127,7 +127,8 @@ def test_remote_runtime_mode_uses_daytona_for_patch_and_tests_without_docker_pre
     assert [item["worker_status"] for item in heartbeat_records] == [
         "starting", "running", "stopped",
     ]
-    assert all(item["runtime_status"] == "ready" for item in heartbeat_records)
+    assert heartbeat_records[0]["runtime_status"] == "unavailable"
+    assert all(item["runtime_status"] == "ready" for item in heartbeat_records[1:])
 
 
 def test_remote_runtime_mode_without_opt_in_fails_before_database_import(monkeypatch):
