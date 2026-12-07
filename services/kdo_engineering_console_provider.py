@@ -9,11 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 
-from services.kdo_engineering_phase16_5 import PostgresEngineeringTaskRepository, Phase165Error
+from services.kdo_engineering_postgres_repositories import PostgresEngineeringTaskRepository
 from services.kdo_engineering_task_repository import EngineeringTaskConflict, EngineeringTaskNotFound
 from services.kdo_engineering_vertical_contracts import EngineeringTaskContract, EngineeringTaskStatus
 
@@ -52,6 +53,39 @@ def _active_agents_for_job(job: dict[str, Any] | None, *, now: datetime | None =
     }]
 
 
+def _verified_task_repository_binding(task: EngineeringTaskContract) -> dict[str, Any]:
+    """Fail closed unless the task has a verified GitHub repo + exact base commit."""
+    import re
+
+    match = re.fullmatch(
+        r"https://github\.com/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\.git",
+        task.repository_ref or "",
+    )
+    raw_binding = (task.metadata or {}).get("repository_binding")
+    if not isinstance(raw_binding, dict):
+        raise EngineeringConsoleProviderError("verified_github_repository_binding_required")
+    binding = dict(raw_binding)
+    repository_id = binding.get("repository_id")
+    if (
+        match is None
+        or not isinstance(task.base_revision, str)
+        or not re.fullmatch(r"[0-9a-f]{40,64}", task.base_revision)
+        or binding.get("provider") != "github"
+        or not isinstance(binding.get("repository_full_name"), str)
+        or binding["repository_full_name"].lower() != f"{match.group(1)}/{match.group(2)}".lower()
+        or isinstance(repository_id, bool)
+        or not isinstance(repository_id, int)
+        or repository_id <= 0
+        or binding.get("commit_sha") != task.base_revision
+        or not isinstance(binding.get("requested_ref"), str)
+        or not binding["requested_ref"].strip()
+        or not isinstance(binding.get("bound_by"), str)
+        or not binding["bound_by"].strip()
+    ):
+        raise EngineeringConsoleProviderError("verified_github_repository_binding_required")
+    return binding
+
+
 def _task_payload(task: EngineeringTaskContract, *, build_job: dict[str, Any] | None = None) -> dict[str, Any]:
     evidence = dict(task.evidence or {})
     return {
@@ -85,6 +119,11 @@ class PostgresEngineeringConsoleProvider:
         plan_generator: Callable[..., dict[str, Any]] | None = None,
         build_admission: Any = None,
         build_admission_error: str | None = None,
+        github_adapter: Any = None,
+        github_workspace_id: str | None = None,
+        github_repository_creation_enabled: bool = False,
+        github_repository_creation_kernel: Any = None,
+        workspace_recovery: Any = None,
     ):
         if not callable(connection_factory):
             raise ValueError("postgres_connection_factory_required")
@@ -93,6 +132,328 @@ class PostgresEngineeringConsoleProvider:
         self._plan_generator = plan_generator if callable(plan_generator) else None
         self._build_admission = build_admission
         self._build_admission_error = build_admission_error
+        self._github = github_adapter
+        self._github_workspace_id = (
+            github_workspace_id.strip()
+            if isinstance(github_workspace_id, str) and github_workspace_id.strip()
+            else None
+        )
+        self._github_repository_creation_enabled = github_repository_creation_enabled is True
+        self._github_repository_creation_kernel = (
+            github_repository_creation_kernel
+            if callable(getattr(github_repository_creation_kernel, "execute", None))
+            else None
+        )
+        self._workspace_recovery = (
+            workspace_recovery
+            if callable(getattr(workspace_recovery, "reconcile", None))
+            else None
+        )
+
+    def _require_github_scope(self, workspace_id: str, *, require_creation: bool = False) -> Any:
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            raise EngineeringConsoleProviderError("github_workspace_scope_required")
+        if self._github is None or self._github_workspace_id is None:
+            raise EngineeringConsoleProviderError("github_repository_connection_unavailable")
+        if workspace_id != self._github_workspace_id:
+            raise EngineeringConsoleProviderError("github_repository_workspace_scope_rejected")
+        if require_creation and not self._github_repository_creation_enabled:
+            raise EngineeringConsoleProviderError("github_repository_creation_disabled")
+        return self._github
+
+    def list_repositories(
+        self, *, workspace_id: str, per_page: int = 50, page: int = 1,
+    ) -> dict[str, Any]:
+        github = self._require_github_scope(workspace_id)
+        if (
+            isinstance(per_page, bool) or not isinstance(per_page, int)
+            or not 1 <= per_page <= 100
+            or isinstance(page, bool) or not isinstance(page, int) or page < 1
+        ):
+            raise EngineeringConsoleProviderError("github_repository_pagination_invalid")
+        try:
+            rows = github.list_repos(
+                visibility="all",
+                affiliation="owner,collaborator,organization_member",
+                per_page=per_page,
+                page=page,
+                sort="updated",
+                direction="desc",
+            )
+        except Exception as exc:
+            raise EngineeringConsoleProviderError("github_repository_inventory_unavailable") from exc
+        if not isinstance(rows, list):
+            raise EngineeringConsoleProviderError("github_repository_inventory_response_invalid")
+        repositories = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            full_name = item.get("full_name")
+            repository_id = item.get("id")
+            default_branch = item.get("default_branch")
+            if (
+                not isinstance(full_name, str)
+                or "/" not in full_name
+                or isinstance(repository_id, bool)
+                or not isinstance(repository_id, int)
+                or repository_id <= 0
+                or not isinstance(default_branch, str)
+                or not default_branch.strip()
+            ):
+                continue
+            repositories.append({
+                "id": repository_id,
+                "full_name": full_name,
+                "name": item.get("name") if isinstance(item.get("name"), str) else full_name.split("/", 1)[1],
+                "private": item.get("private") is True,
+                "default_branch": default_branch,
+                "archived": item.get("archived") is True,
+                "disabled": item.get("disabled") is True,
+                "html_url": item.get("html_url") if isinstance(item.get("html_url"), str) else None,
+                "description": item.get("description") if isinstance(item.get("description"), str) else None,
+            })
+        return {"repositories": repositories, "page": page, "per_page": per_page}
+
+    def bind_repository(
+        self,
+        *,
+        task_id: str,
+        workspace_id: str,
+        user_id: str,
+        repository_full_name: str,
+        base_ref: str | None,
+        expected_revision: int,
+    ) -> dict[str, Any]:
+        github = self._require_github_scope(workspace_id)
+        if not isinstance(user_id, str) or not user_id.strip() or user_id == "authenticated_user":
+            raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        if (
+            not isinstance(repository_full_name, str)
+            or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}",
+                repository_full_name,
+            )
+        ):
+            raise EngineeringConsoleProviderError("github_repository_full_name_invalid")
+        if base_ref is not None and (
+            not isinstance(base_ref, str) or not base_ref.strip() or len(base_ref) > 255
+        ):
+            raise EngineeringConsoleProviderError("github_repository_base_ref_invalid")
+        if (
+            isinstance(expected_revision, bool)
+            or not isinstance(expected_revision, int)
+            or expected_revision < 1
+        ):
+            raise EngineeringConsoleProviderError("expected_revision_required")
+        try:
+            from services.kdo_engineering_workspaces import canonical_github_repository_ref
+            from services.kdo_engineering_phase16_2 import Phase162Error
+            try:
+                task = self.tasks.get(
+                    task_id, tenant_id=workspace_id, workspace_id=workspace_id,
+                )
+            except EngineeringTaskNotFound:
+                raise
+            if task.revision != expected_revision:
+                raise EngineeringTaskConflict("stale_revision")
+            if task.status != EngineeringTaskStatus.PROPOSED:
+                raise EngineeringConsoleProviderError("repository_binding_requires_proposed_task")
+            plan_review = dict((task.evidence or {}).get("plan_review", {}))
+            if plan_review.get("state") in {"submitted", "approved", "rejected"}:
+                raise EngineeringConsoleProviderError("repository_binding_must_precede_plan_submission")
+
+            existing_binding = dict((task.metadata or {}).get("repository_binding", {}))
+            if task.repository_ref is not None or task.base_revision is not None:
+                same_repo = (
+                    isinstance(existing_binding.get("repository_full_name"), str)
+                    and existing_binding["repository_full_name"].lower()
+                    == repository_full_name.lower()
+                )
+                same_ref = (
+                    base_ref is None
+                    or base_ref.strip() == existing_binding.get("requested_ref")
+                )
+                if same_repo and same_ref and task.repository_ref and task.base_revision:
+                    _verified_task_repository_binding(task)
+                    return _task_payload(task)
+                raise EngineeringConsoleProviderError("repository_binding_already_exists")
+
+            canonical = canonical_github_repository_ref(
+                f"https://github.com/{repository_full_name}.git"
+            )
+            _, owner, repo = canonical.split("/", 2)
+            metadata = github.get_repository(owner, repo)
+            if not isinstance(metadata, dict):
+                raise EngineeringConsoleProviderError("github_repository_metadata_invalid")
+            full_name = metadata.get("full_name")
+            repository_id = metadata.get("id")
+            if (
+                not isinstance(full_name, str)
+                or full_name.lower() != repository_full_name.lower()
+                or isinstance(repository_id, bool)
+                or not isinstance(repository_id, int)
+                or repository_id <= 0
+                or metadata.get("archived") is True
+                or metadata.get("disabled") is True
+            ):
+                raise EngineeringConsoleProviderError("github_repository_identity_or_state_invalid")
+            resolved_ref = (
+                base_ref.strip() if isinstance(base_ref, str) and base_ref.strip()
+                else metadata.get("default_branch")
+            )
+            if not isinstance(resolved_ref, str) or not resolved_ref.strip():
+                raise EngineeringConsoleProviderError("github_repository_default_branch_unavailable")
+            resolved = github.resolve_commit(owner, repo, resolved_ref)
+            if (
+                not isinstance(resolved, dict)
+                or resolved.get("repository", "").lower() != full_name.lower()
+            ):
+                raise EngineeringConsoleProviderError("github_repository_commit_resolution_mismatch")
+            commit_sha = resolved.get("commit_sha")
+            if not isinstance(commit_sha, str) or not __import__("re").fullmatch(r"[0-9a-f]{40,64}", commit_sha):
+                raise EngineeringConsoleProviderError("github_repository_commit_sha_invalid")
+            binding = {
+                "provider": "github",
+                "repository_id": repository_id,
+                "repository_full_name": full_name,
+                "private": metadata.get("private") is True,
+                "default_branch": metadata.get("default_branch"),
+                "requested_ref": resolved_ref,
+                "commit_sha": commit_sha,
+                "bound_by": user_id,
+                "bound_at": datetime.now(timezone.utc).isoformat(),
+            }
+            updated = self.tasks.bind_repository(
+                task_id,
+                tenant_id=workspace_id,
+                workspace_id=workspace_id,
+                expected_revision=expected_revision,
+                repository_ref=f"https://github.com/{full_name}.git",
+                base_revision=commit_sha,
+                binding_metadata=binding,
+            )
+            self._append_event(
+                task_id=task_id,
+                workspace_id=workspace_id,
+                event_type="repository_bound",
+                actor_id=user_id,
+                payload={
+                    "revision": updated.revision,
+                    "repository": full_name,
+                    "base_revision": commit_sha,
+                    "requested_ref": resolved_ref,
+                },
+            )
+            return _task_payload(updated)
+        except (EngineeringTaskNotFound, EngineeringTaskConflict, Phase162Error):
+            raise
+        except EngineeringConsoleProviderError:
+            raise
+        except Exception as exc:
+            raise EngineeringConsoleProviderError("github_repository_binding_unavailable") from exc
+
+    async def create_repository(
+        self,
+        *,
+        workspace_id: str,
+        user_id: str,
+        name: str,
+        owner_type: str = "user",
+        owner: str | None = None,
+        private: bool = True,
+        description: str = "",
+        confirm: bool = False,
+        decision_id: str | None = None,
+    ) -> dict[str, Any]:
+        github = self._require_github_scope(workspace_id, require_creation=True)
+        if not isinstance(user_id, str) or not user_id.strip() or user_id == "authenticated_user":
+            raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        if confirm is not True:
+            raise EngineeringConsoleProviderError("repository_creation_requires_explicit_confirmation")
+        if self._github_repository_creation_kernel is None:
+            raise EngineeringConsoleProviderError("repository_creation_action_kernel_unavailable")
+        if not isinstance(decision_id, str) or not decision_id.strip() or len(decision_id) > 256:
+            raise EngineeringConsoleProviderError("repository_creation_approved_decision_required")
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name)
+            or name in {".", ".."}
+        ):
+            raise EngineeringConsoleProviderError("repository_name_invalid")
+        if owner_type not in {"user", "organization"}:
+            raise EngineeringConsoleProviderError("repository_owner_type_invalid")
+        if owner_type == "organization" and (
+            not isinstance(owner, str) or not owner.strip()
+        ):
+            raise EngineeringConsoleProviderError("organization_owner_required")
+        if owner_type == "user" and owner is not None:
+            raise EngineeringConsoleProviderError("personal_repository_owner_is_authenticated_user")
+        if not isinstance(private, bool) or not isinstance(description, str) or len(description) > 350:
+            raise EngineeringConsoleProviderError("repository_creation_parameters_invalid")
+
+        from services.sector_github_repository_creation_execution import (
+            GITHUB_REPOSITORY_CREATE_ACTION,
+        )
+        try:
+            result = await self._github_repository_creation_kernel.execute(
+                workspace_id=workspace_id,
+                action_type=GITHUB_REPOSITORY_CREATE_ACTION,
+                parameters={
+                    "name": name,
+                    "owner_type": owner_type,
+                    "owner": owner,
+                    "private": private,
+                    "description": description,
+                    "confirm": True,
+                    "decision_id": decision_id.strip(),
+                },
+                risk_level="high",
+                decision_id=decision_id.strip(),
+                idempotency_key=f"github-repository-create:{workspace_id}:{decision_id.strip()}",
+                source="kdo_engineering_console",
+                metadata={"actor_id": user_id, "workspace_id": workspace_id},
+            )
+        except Exception as exc:
+            raise EngineeringConsoleProviderError("github_repository_creation_governed_action_failed") from exc
+        if not isinstance(result, dict):
+            raise EngineeringConsoleProviderError("github_repository_creation_action_result_invalid")
+        status = str(result.get("status") or "").strip().lower()
+        output = result.get("output") if isinstance(result.get("output"), dict) else {}
+        if status in {"governance_required", "approval_required"}:
+            return {
+                "status": status,
+                "error": "A valid approved KDO decision for github_repository_create is required",
+                "bound_to_task": False,
+                "reconciliation_required": False,
+            }
+        if status == "succeeded":
+            metadata = output.get("repository") if isinstance(output.get("repository"), dict) else {}
+            return {
+                "status": "succeeded",
+                "repository_id": output.get("provider_object_id"),
+                "metadata": metadata,
+                "request_id": output.get("request_id"),
+                "bound_to_task": False,
+                "action_execution_id": result.get("execution_id"),
+                "action_intent_id": result.get("intent_id"),
+            }
+        if status == "uncertain":
+            return {
+                "status": "uncertain",
+                "repository_id": None,
+                "metadata": output.get("repository", {}),
+                "request_id": output.get("request_id"),
+                "bound_to_task": False,
+                "reconciliation_required": True,
+                "action_execution_id": result.get("execution_id"),
+                "action_intent_id": result.get("intent_id"),
+            }
+        return {
+            "status": "failed",
+            "error": output.get("error") or "GitHub repository creation failed",
+            "bound_to_task": False,
+            "reconciliation_required": bool(result.get("reconciliation_required")),
+        }
 
     def _append_event(self, *, task_id: str, workspace_id: str, event_type: str,
                       actor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -138,6 +499,58 @@ class PostgresEngineeringConsoleProvider:
                 try: conn.close()
                 except Exception: pass
 
+    def reconcile_workspace(
+        self,
+        *,
+        task_id: str,
+        workspace_id: str,
+        user_id: str,
+    ) -> dict[str, Any]:
+        """Restore one task's missing workspace for review; never resume execution."""
+        if self._workspace_recovery is None:
+            raise EngineeringConsoleProviderError("workspace_recovery_not_configured")
+        if not isinstance(user_id, str) or not user_id.strip() or user_id == "authenticated_user":
+            raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+            raise EngineeringConsoleProviderError("invalid_engineering_task_id")
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            raise EngineeringConsoleProviderError("workspace_scope_required")
+        try:
+            result = self._workspace_recovery.reconcile(
+                task_id=task_id,
+                tenant_id=workspace_id,
+                workspace_id=workspace_id,
+                actor_id=user_id,
+            )
+        except EngineeringTaskNotFound:
+            raise
+        except Exception as exc:
+            if isinstance(exc, EngineeringConsoleProviderError):
+                raise
+            raise EngineeringConsoleProviderError("workspace_reconciliation_failed") from exc
+        if not isinstance(result, dict) or result.get("task_id") != task_id:
+            raise EngineeringConsoleProviderError("invalid_workspace_recovery_result")
+        if result.get("status") == "restored_for_review":
+            try:
+                self._append_event(
+                    task_id=task_id,
+                    workspace_id=workspace_id,
+                    event_type="workspace_restored_for_review",
+                    actor_id=user_id,
+                    payload={
+                        "artifact_id": result.get("artifact_id"),
+                        "restored_revision": result.get("restored_revision"),
+                        "restored_base_revision": result.get("restored_base_revision"),
+                        "automatic_resume": False,
+                        "release_authorized": False,
+                    },
+                )
+            except Exception:
+                # Recovery evidence is already durable; an event projection
+                # failure must not turn a successful restoration into a retry.
+                pass
+        return result
+
     def capabilities(self, *, workspace_id: str) -> dict[str, Any]:
         if not workspace_id:
             raise EngineeringConsoleProviderError("workspace_scope_required")
@@ -154,9 +567,95 @@ class PostgresEngineeringConsoleProvider:
             if conn is not None:
                 try: conn.close()
                 except Exception: pass
+        worker_heartbeat: dict[str, Any] | None = None
+        try:
+            from services.kdo_engineering_worker_heartbeat import (
+                PostgresEngineeringWorkerHeartbeatStore,
+            )
+            worker_heartbeat = PostgresEngineeringWorkerHeartbeatStore(
+                self._connect
+            ).latest_for_workspace(
+                tenant_id=workspace_id,
+                workspace_id=workspace_id,
+            )
+        except Exception:
+            # A missing/unreadable heartbeat never becomes a positive capability.
+            worker_heartbeat = None
+
+        now = datetime.now(timezone.utc)
+
+        def recent_timestamp(value: Any, *, max_age_seconds: int) -> bool:
+            if isinstance(value, str):
+                try:
+                    value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                except ValueError:
+                    return False
+            if not isinstance(value, datetime) or value.tzinfo is None:
+                return False
+            age = (now - value.astimezone(timezone.utc)).total_seconds()
+            return 0 <= age <= max_age_seconds
+
+        worker_status = (
+            str(worker_heartbeat.get("worker_status") or "unknown")
+            if worker_heartbeat else "unknown"
+        )
+        runtime_provider = (
+            str(worker_heartbeat.get("runtime_provider") or "unknown")
+            if worker_heartbeat else "unknown"
+        )
+        runtime_status = (
+            str(worker_heartbeat.get("runtime_status") or "unknown")
+            if worker_heartbeat else "unknown"
+        )
+        execution_mode = (
+            str(worker_heartbeat.get("execution_mode") or "unknown")
+            if worker_heartbeat else "unknown"
+        )
+        worker_live = bool(
+            worker_heartbeat
+            and worker_status == "running"
+            and recent_timestamp(
+                worker_heartbeat.get("last_heartbeat_at"),
+                max_age_seconds=45,
+            )
+        )
+        runtime_recent = bool(
+            worker_heartbeat
+            and runtime_status == "ready"
+            and recent_timestamp(
+                worker_heartbeat.get("runtime_checked_at"),
+                max_age_seconds=120,
+            )
+        )
+        sandbox_execution = bool(
+            worker_live
+            and runtime_recent
+            and runtime_provider == "daytona"
+            and execution_mode == "remote"
+        )
+        runtime_metadata = (
+            worker_heartbeat.get("runtime_metadata")
+            if worker_heartbeat and isinstance(worker_heartbeat.get("runtime_metadata"), dict)
+            else {}
+        )
+        sandbox_limitations = []
+        if not worker_live:
+            sandbox_limitations.append(
+                "No fresh running Engineering Worker heartbeat is available for this workspace."
+            )
+        elif not runtime_recent:
+            sandbox_limitations.append(
+                "The isolated runtime has no recent successful readiness probe."
+            )
+        elif runtime_provider != "daytona" or execution_mode != "remote":
+            sandbox_limitations.append(
+                "The configured worker is not using the Daytona remote sandbox runtime."
+            )
+
         return {
             "provider_configured": True,
-            "runtime_connected": False,
+            "runtime_connected": worker_live and runtime_recent,
+            "worker_process_connected": worker_live,
             "database_connected": db_ok,
             "task_persistence": True,
             "persisted_events": True,
@@ -169,11 +668,33 @@ class PostgresEngineeringConsoleProvider:
             "build_admission_requires_council": True,
             "build_admission_requires_receipt_verification": True,
             "dynamic_agent_planning": self._plan_generator is not None,
-            "sandbox_execution": False,
+            "sandbox_execution": sandbox_execution,
+            "sandbox_worker_alive": worker_live,
+            "sandbox_worker_status": worker_status,
+            "sandbox_worker_id": worker_heartbeat.get("worker_id") if worker_heartbeat else None,
+            "sandbox_worker_last_seen_at": worker_heartbeat.get("last_heartbeat_at") if worker_heartbeat else None,
+            "sandbox_runtime_provider": runtime_provider,
+            "sandbox_runtime_status": runtime_status,
+            "sandbox_runtime_checked_at": worker_heartbeat.get("runtime_checked_at") if worker_heartbeat else None,
+            "sandbox_image_ref": runtime_metadata.get("image_ref"),
+            "sandbox_sdk_version": runtime_metadata.get("sdk_version"),
             "automatic_repair": False,
             "deployment_authority": False,
             "agent_count": 0,
             "planner_configured": self._plan_generator is not None,
+            "github_repository_access": (
+                self._github is not None and self._github_workspace_id == workspace_id
+            ),
+            "github_repository_selection": (
+                self._github is not None and self._github_workspace_id == workspace_id
+            ),
+            "github_repository_creation": (
+                self._github is not None
+                and self._github_workspace_id == workspace_id
+                and self._github_repository_creation_enabled
+                and self._github_repository_creation_kernel is not None
+            ),
+            "workspace_recovery": self._workspace_recovery is not None,
             "workspace_id": workspace_id,
             "limitations": [
                 *([] if self._plan_generator is not None else ["Dynamic agent planning is not connected to this provider."]),
@@ -183,7 +704,14 @@ class PostgresEngineeringConsoleProvider:
                 *([] if self._build_admission_error is None else [
                     "Build admission was requested by configuration but its dependencies did not initialize; admission remains fail-closed."
                 ]),
-                "Build/test execution and automatic repair remain disabled until a governed isolated worker is configured.",
+                *sandbox_limitations,
+                "Build/test execution remains separate from Council admission and still requires an approved, receipt-verified job before a worker may claim it.",
+                *([] if self._github is not None and self._github_workspace_id == workspace_id else [
+                    "GitHub repository selection is unavailable for this workspace; a workspace-bound GitHub connection is required."
+                ]),
+                *([] if self._github_repository_creation_enabled else [
+                    "GitHub repository creation is disabled until its explicit feature flag is enabled."
+                ]),
             ],
         }
 
@@ -302,6 +830,8 @@ class PostgresEngineeringConsoleProvider:
             or user_id.strip() == "authenticated_user"
         ):
             raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        task = self.tasks.get(task_id, tenant_id=workspace_id, workspace_id=workspace_id)
+        _verified_task_repository_binding(task)
         try:
             return await self._build_admission.admit(
                 task_id=task_id,
@@ -334,9 +864,16 @@ class PostgresEngineeringConsoleProvider:
             raise EngineeringConsoleProviderError("planning_requires_proposed_task")
         if task.evidence.get("plan_review", {}).get("state") in {"submitted", "approved", "rejected"}:
             raise EngineeringConsoleProviderError("plan_already_submitted")
+        binding = _verified_task_repository_binding(task)
         try:
-            proposal = self._plan_generator(task={"task_id": task.task_id, "objective": task.objective,
-                "acceptance_criteria": list(task.acceptance_criteria)}, workspace_id=workspace_id)
+            proposal = self._plan_generator(task={
+                "task_id": task.task_id,
+                "objective": task.objective,
+                "acceptance_criteria": list(task.acceptance_criteria),
+                "repository_ref": task.repository_ref,
+                "base_revision": task.base_revision,
+                "repository_binding": binding,
+            }, workspace_id=workspace_id)
         except Exception as exc:
             raise EngineeringConsoleProviderError("dynamic_planning_failed") from exc
         if not isinstance(proposal, dict) or not isinstance(proposal.get("steps"), list):
@@ -351,6 +888,7 @@ class PostgresEngineeringConsoleProvider:
             raise EngineeringConsoleProviderError("plan_already_submitted")
         if task.status != EngineeringTaskStatus.PROPOSED:
             raise EngineeringConsoleProviderError("plan_submission_requires_proposed_task")
+        _verified_task_repository_binding(task)
         normalized = [step.strip() for step in steps]
         normalized_assignments = None
         if assignments is not None:
@@ -442,9 +980,76 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
             # Keep read-only task/plan visibility available, but fail closed for
             # admission. Do not silently substitute an in-memory Action Kernel.
             build_admission_error = type(exc).__name__
+    workspace_recovery = None
+    try:
+        from services.supabase import get_service_client_from_settings
+        from services.kdo_engineering_workspace_recovery import build_workspace_recovery_service
+
+        recovery_db = get_service_client_from_settings()
+        workspace_recovery = build_workspace_recovery_service(
+            connection_factory=connection_factory,
+            storage_client=recovery_db,
+        )
+    except Exception:
+        # Recovery remains unavailable until the private Storage migration
+        # and server-side service client are both ready.
+        workspace_recovery = None
+
+    github_adapter = None
+    github_workspace_id = (
+        os.getenv("KDO_ENGINEERING_GITHUB_WORKSPACE_ID", "").strip()
+        or os.getenv("DEFAULT_WORKSPACE_ID", "").strip()
+    )
+    github_token = os.getenv("GITHUB_ACCESS_TOKEN", "").strip()
+    repository_creation_enabled = (
+        os.getenv("KDO_ENGINEERING_GITHUB_REPOSITORY_CREATE_ENABLED", "").strip().lower()
+        == "true"
+    )
+    if github_token and github_workspace_id:
+        try:
+            from services.connectors.github_adapter import GitHubAdapter
+            github_adapter = GitHubAdapter(
+                token=github_token,
+                allow_mutations=repository_creation_enabled,
+                allow_high_risk=repository_creation_enabled,
+            )
+        except Exception:
+            # Keep repository access visibly unavailable; never substitute an
+            # unscoped or in-memory credential source.
+            github_adapter = None
+    github_repository_creation_kernel = None
+    if repository_creation_enabled and github_adapter is not None and github_workspace_id:
+        try:
+            from services.supabase import get_service_client_from_settings
+            from services.action_kernel import ActionKernel
+            from services.sector_github_repository_creation_execution import (
+                register_github_repository_creation_action,
+            )
+
+            governance_db = get_service_client_from_settings()
+            if governance_db is None or not callable(getattr(governance_db, "table", None)):
+                raise RuntimeError("durable_action_kernel_database_required")
+            github_repository_creation_kernel = ActionKernel(
+                governance_db,
+                allow_in_memory=False,
+            )
+            register_github_repository_creation_action(
+                github_repository_creation_kernel,
+                github_adapter,
+                workspace_id=github_workspace_id,
+            )
+        except Exception:
+            # Keep creation unavailable unless its durable Action Kernel and
+            # workspace-bound decision contract both initialize successfully.
+            github_repository_creation_kernel = None
     return PostgresEngineeringConsoleProvider(
         connection_factory,
         plan_generator=plan_generator,
         build_admission=build_admission,
         build_admission_error=build_admission_error,
+        github_adapter=github_adapter,
+        github_workspace_id=github_workspace_id,
+        github_repository_creation_enabled=repository_creation_enabled,
+        github_repository_creation_kernel=github_repository_creation_kernel,
+        workspace_recovery=workspace_recovery,
     )

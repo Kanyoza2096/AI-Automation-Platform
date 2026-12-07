@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 
 from api.dependencies import (
@@ -122,6 +122,7 @@ def _raise_provider_error(exc: Exception) -> None:
     """Translate expected persistence/workflow failures without leaking internals."""
     from services.kdo_engineering_task_repository import EngineeringTaskConflict, EngineeringTaskNotFound, EngineeringTaskScopeError
     from services.kdo_engineering_phase16_5 import Phase165Error
+    from services.kdo_engineering_postgres_repositories import PostgresEngineeringRepositoryError
     from services.kdo_engineering_phase16_2 import Phase162Error
     from services.kdo_engineering_phase16_3 import Phase163Error
     from services.kdo_engineering_governed_actions import GovernedEngineeringActionError
@@ -139,7 +140,7 @@ def _raise_provider_error(exc: Exception) -> None:
         raise HTTPException(status_code=404, detail="engineering_task_not_found") from exc
     if isinstance(exc, EngineeringTaskScopeError):
         raise HTTPException(status_code=403, detail="engineering_task_scope_rejected") from exc
-    if isinstance(exc, (Phase165Error, EngineeringConsoleProviderError)):
+    if isinstance(exc, (Phase165Error, PostgresEngineeringRepositoryError, EngineeringConsoleProviderError)):
         raise HTTPException(status_code=503, detail="engineering_persistence_or_provider_unavailable") from exc
     raise exc
 
@@ -173,7 +174,10 @@ async def engineering_console_tasks(
 ):
     workspace_id = _workspace_id(request)
     provider = _provider(request)
-    result = await _call(_require_method(provider, "list_tasks"), workspace_id=workspace_id, limit=limit)
+    try:
+        result = await _call(_require_method(provider, "list_tasks"), workspace_id=workspace_id, limit=limit)
+    except Exception as exc:
+        _raise_provider_error(exc)
     if not isinstance(result, dict) or not isinstance(result.get("tasks"), list):
         raise HTTPException(status_code=502, detail="invalid_engineering_provider_response")
     return result
@@ -207,13 +211,180 @@ async def engineering_console_submit_task(
     return result
 
 
+@router.get("/api/v1/engineering/console/repositories")
+async def engineering_console_repositories(
+    request: Request,
+    per_page: int = Query(50, ge=1, le=100),
+    page: int = Query(1, ge=1),
+    _auth: bool = Depends(require_workspace_operator),
+):
+    """List repositories visible to the workspace-bound GitHub connection."""
+    workspace_id = _workspace_id(request)
+    provider = _provider(request)
+    try:
+        result = await _call(
+            _require_method(provider, "list_repositories"),
+            workspace_id=workspace_id,
+            per_page=per_page,
+            page=page,
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
+    if not isinstance(result, dict) or not isinstance(result.get("repositories"), list):
+        raise HTTPException(status_code=502, detail="invalid_github_repository_inventory")
+    return result
+
+
+@router.post("/api/v1/engineering/console/repositories", status_code=201)
+async def engineering_console_create_repository(
+    request: Request,
+    response: Response,
+    body: dict = Body(...),
+    _auth: bool = Depends(require_workspace_operator),
+):
+    """Create a private-by-default repository through an explicitly enabled connector."""
+    workspace_id = _workspace_id(request)
+    actor_id = _actor_id(request)
+    name = body.get("name")
+    owner_type = body.get("owner_type", "user")
+    owner = body.get("owner")
+    private = body.get("private", True)
+    description = body.get("description", "")
+    confirm = body.get("confirm")
+    decision_id = body.get("decision_id")
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        raise HTTPException(status_code=422, detail="repository_name_required_max_100_characters")
+    if owner_type not in {"user", "organization"}:
+        raise HTTPException(status_code=422, detail="repository_owner_type_invalid")
+    if owner is not None and not isinstance(owner, str):
+        raise HTTPException(status_code=422, detail="repository_owner_invalid")
+    if owner_type == "organization" and (
+        not isinstance(owner, str) or not owner.strip() or len(owner) > 100
+    ):
+        raise HTTPException(status_code=422, detail="organization_owner_required")
+    if owner_type == "user" and owner is not None:
+        raise HTTPException(status_code=422, detail="personal_repository_owner_is_authenticated_user")
+    if not isinstance(private, bool):
+        raise HTTPException(status_code=422, detail="repository_private_must_be_boolean")
+    if not isinstance(description, str) or len(description) > 350:
+        raise HTTPException(status_code=422, detail="repository_description_invalid")
+    if confirm is not True:
+        raise HTTPException(status_code=422, detail="explicit_repository_creation_confirmation_required")
+    if not isinstance(decision_id, str) or not decision_id.strip() or len(decision_id) > 256:
+        raise HTTPException(status_code=422, detail="approved_github_repository_create_decision_required")
+    provider = _provider(request)
+    try:
+        result = await _call(
+            _require_method(provider, "create_repository"),
+            workspace_id=workspace_id,
+            user_id=actor_id,
+            name=name.strip(),
+            owner_type=owner_type,
+            owner=owner,
+            private=private,
+            description=description,
+            confirm=True,
+            decision_id=decision_id.strip(),
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
+    if isinstance(result, dict) and result.get("status") in {"governance_required", "approval_required"}:
+        raise HTTPException(status_code=403, detail="approved_github_repository_create_decision_required")
+    if not isinstance(result, dict) or result.get("status") not in {"succeeded", "uncertain"}:
+        raise HTTPException(status_code=502, detail="invalid_github_repository_creation_result")
+    if result.get("status") == "uncertain":
+        response.status_code = 202
+    return result
+
+
+@router.post("/api/v1/engineering/console/tasks/{task_id}/repository")
+async def engineering_console_bind_repository(
+    task_id: str,
+    request: Request,
+    body: dict = Body(...),
+    _auth: bool = Depends(require_workspace_operator),
+):
+    """Bind a verified repository + immutable base commit before plan submission."""
+    workspace_id = _workspace_id(request)
+    actor_id = _actor_id(request)
+    repository_full_name = body.get("repository_full_name")
+    base_ref = body.get("base_ref")
+    expected_revision = body.get("expected_revision")
+    if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+        raise HTTPException(status_code=422, detail="invalid_engineering_task_id")
+    if not isinstance(repository_full_name, str) or len(repository_full_name) > 201:
+        raise HTTPException(status_code=422, detail="repository_full_name_required")
+    if base_ref is not None and (
+        not isinstance(base_ref, str) or not base_ref.strip() or len(base_ref) > 255
+    ):
+        raise HTTPException(status_code=422, detail="repository_base_ref_invalid")
+    if (
+        isinstance(expected_revision, bool)
+        or not isinstance(expected_revision, int)
+        or expected_revision < 1
+    ):
+        raise HTTPException(status_code=422, detail="expected_revision_required")
+    provider = _provider(request)
+    try:
+        result = await _call(
+            _require_method(provider, "bind_repository"),
+            task_id=task_id,
+            workspace_id=workspace_id,
+            user_id=actor_id,
+            repository_full_name=repository_full_name,
+            base_ref=base_ref,
+            expected_revision=expected_revision,
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
+    if not isinstance(result, dict) or result.get("task_id") != task_id:
+        raise HTTPException(status_code=502, detail="invalid_repository_binding_result")
+    return result
+
+
+@router.post("/api/v1/engineering/console/tasks/{task_id}/workspace/reconcile")
+async def engineering_console_reconcile_workspace(
+    task_id: str,
+    request: Request,
+    _auth: bool = Depends(require_workspace_operator),
+):
+    """Restore a task's persisted workspace for review; never resumes a build."""
+    workspace_id = _workspace_id(request)
+    actor_id = _actor_id(request)
+    if not actor_id or actor_id == "authenticated_user":
+        raise HTTPException(status_code=403, detail="authenticated_operator_identity_required")
+    if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+        raise HTTPException(status_code=422, detail="invalid_engineering_task_id")
+    provider = _provider(request)
+    try:
+        result = await _call(
+            _require_method(provider, "reconcile_workspace"),
+            task_id=task_id,
+            workspace_id=workspace_id,
+            user_id=actor_id,
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
+    if (
+        not isinstance(result, dict)
+        or result.get("task_id") != task_id
+        or result.get("automatic_resume") is not False
+        or result.get("release_authorized") not in {False, None}
+    ):
+        raise HTTPException(status_code=502, detail="invalid_workspace_recovery_response")
+    return result
+
+
 @router.get("/api/v1/engineering/console/tasks/{task_id}")
 async def engineering_console_task_detail(
     task_id: str, request: Request, _auth: bool = Depends(require_auth),
 ):
     workspace_id = _workspace_id(request)
     provider = _provider(request)
-    result = await _call(_require_method(provider, "get_task"), task_id=task_id, workspace_id=workspace_id)
+    try:
+        result = await _call(_require_method(provider, "get_task"), task_id=task_id, workspace_id=workspace_id)
+    except Exception as exc:
+        _raise_provider_error(exc)
     if not isinstance(result, dict):
         raise HTTPException(status_code=404, detail="engineering_task_not_found")
     return result
@@ -227,10 +398,13 @@ async def engineering_console_task_events(
 ):
     workspace_id = _workspace_id(request)
     provider = _provider(request)
-    result = await _call(
-        _require_method(provider, "list_events"), task_id=task_id,
-        workspace_id=workspace_id, after_sequence=after_sequence, limit=limit,
-    )
+    try:
+        result = await _call(
+            _require_method(provider, "list_events"), task_id=task_id,
+            workspace_id=workspace_id, after_sequence=after_sequence, limit=limit,
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
     if not isinstance(result, dict) or not isinstance(result.get("events"), list):
         raise HTTPException(status_code=502, detail="invalid_engineering_provider_response")
     return result

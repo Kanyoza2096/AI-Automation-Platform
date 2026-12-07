@@ -23,6 +23,7 @@ from services.kdo_engineering_task_repository import (
 )
 from services.kdo_engineering_workspaces import (
     EngineeringWorkspaceError, create_task_worktree, inspect_task_worktree,
+    validate_task_repository,
 )
 
 
@@ -113,14 +114,21 @@ class SQLiteEngineeringWorkspaceRepository:
         return [WorkspaceRecord(**dict(row)) for row in rows]
 
     def mark_status(self, task_id: str, *, tenant_id: str, workspace_id: str, status: str,
-                    head_revision: str | None = None) -> WorkspaceRecord:
+                    head_revision: str | None = None,
+                    base_revision: str | None = None) -> WorkspaceRecord:
         with self._lock:
-            if head_revision is None:
+            if head_revision is None and base_revision is None:
                 result = self._db.execute("UPDATE kdo_engineering_workspaces SET status=?,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND tenant_id=? AND workspace_id=?",
                     (status, task_id, tenant_id, workspace_id))
-            else:
+            elif base_revision is None:
                 result = self._db.execute("UPDATE kdo_engineering_workspaces SET status=?,head_revision=?,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND tenant_id=? AND workspace_id=?",
                     (status, head_revision, task_id, tenant_id, workspace_id))
+            elif head_revision is None:
+                result = self._db.execute("UPDATE kdo_engineering_workspaces SET status=?,base_revision=?,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND tenant_id=? AND workspace_id=?",
+                    (status, base_revision, task_id, tenant_id, workspace_id))
+            else:
+                result = self._db.execute("UPDATE kdo_engineering_workspaces SET status=?,head_revision=?,base_revision=?,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND tenant_id=? AND workspace_id=?",
+                    (status, head_revision, base_revision, task_id, tenant_id, workspace_id))
             if result.rowcount != 1:
                 raise EngineeringTaskNotFound("engineering_workspace_not_found")
         return self.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
@@ -161,12 +169,21 @@ class KDOPhase162Workflow:
     def __init__(self, *, task_repository: SQLiteEngineeringTaskRepository,
                  workspace_repository: SQLiteEngineeringWorkspaceRepository,
                  source_repository_path: str | Path, managed_root: str | Path,
-                 authorize: Callable[[str, str, str, str], bool]) -> None:
+                 authorize: Callable[[str, str, str, str], bool],
+                 repository_source: Any = None,
+                 artifact_lifecycle: Any = None) -> None:
         self.tasks = task_repository
         self.workspaces = workspace_repository
+        # In repository-source mode this is a task-scoped source cache root,
+        # not a shared checkout. The root is ephemeral and is never used as
+        # durable state; task snapshots are written to the artifact repository.
         self.source_repository_path = Path(source_repository_path).resolve()
         self.managed_root = Path(managed_root).resolve()
         self.authorize = authorize
+        self.repository_source = repository_source
+        self.artifact_lifecycle = artifact_lifecycle
+        if self.repository_source is not None and self.artifact_lifecycle is None:
+            raise Phase162Error("repository_source_requires_durable_artifact_lifecycle")
 
     def _require(self, actor_id: str, action: str, tenant_id: str, workspace_id: str) -> None:
         if not all(isinstance(v, str) and v.strip() for v in (actor_id, tenant_id, workspace_id)):
@@ -255,6 +272,31 @@ class KDOPhase162Workflow:
         if (approval_record["decision"] != "approved" or approval_record["plan_digest"] != review["digest"]
             or approval_record["reviewer_id"] != review.get("reviewed_by")):
             raise Phase162Error("durable_plan_approval_mismatch")
+        # Resolve and hydrate the task's immutable repository binding before
+        # queueing. The downloaded source is task-scoped and disposable; its
+        # synthetic local Git commit is distinct from the authoritative GitHub SHA.
+        source_repository_path = self.source_repository_path
+        source_base_ref = task.base_revision or "HEAD"
+        source_workspace = None
+        if self.repository_source is not None:
+            try:
+                source_workspace = self.artifact_lifecycle.prepare_repository(
+                    task=task,
+                    repository_source=self.repository_source,
+                )
+                source_repository_path = Path(source_workspace.path).resolve()
+                source_base_ref = source_workspace.synthetic_revision
+            except Exception as exc:
+                raise Phase162Error("task_repository_source_unavailable") from exc
+        try:
+            validate_task_repository(
+                source_repository_path,
+                repository_ref=task.repository_ref,
+                base_ref=source_base_ref,
+            )
+        except EngineeringWorkspaceError as exc:
+            code = str(exc).split(":", 1)[0]
+            raise Phase162Error(code) from exc
         # Repeated invocation cannot create or execute a second workspace/task run.
         try:
             self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
@@ -262,18 +304,22 @@ class KDOPhase162Workflow:
             pass
         else:
             raise Phase162Error("task_workspace_already_registered")
-        queued = self.tasks.transition(task_id, EngineeringTaskStatus.QUEUED,
-            tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
-            evidence={"build_execution": {"state": "queued", "requested_by": actor_id}})
-        running = self.tasks.transition(task_id, EngineeringTaskStatus.RUNNING,
-            tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=queued.revision,
-            evidence={"build_execution": {"state": "running", "requested_by": actor_id}})
+        # Lease ownership is revalidated while serializing both durable task
+        # transitions, so a stale worker cannot publish QUEUED/RUNNING state.
+        with guard():
+            queued = self.tasks.transition(task_id, EngineeringTaskStatus.QUEUED,
+                tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
+                evidence={"build_execution": {"state": "queued", "requested_by": actor_id}})
+            running = self.tasks.transition(task_id, EngineeringTaskStatus.RUNNING,
+                tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=queued.revision,
+                evidence={"build_execution": {"state": "running", "requested_by": actor_id}})
+        record = None
         try:
             with guard():
                 pass
-            wt = create_task_worktree(self.source_repository_path, self.managed_root,
+            wt = create_task_worktree(source_repository_path, self.managed_root,
                 tenant_id=tenant_id, workspace_id=workspace_id, task_id=task_id,
-                base_ref=task.base_revision or "HEAD")
+                base_ref=source_base_ref)
             record = self.workspaces.put(tenant_id=tenant_id, workspace_id=workspace_id, task_id=task_id,
                 path=wt.path, branch=wt.branch, base_revision=wt.base_revision,
                 head_revision=wt.head_revision, status="active")
@@ -298,6 +344,16 @@ class KDOPhase162Workflow:
                 # A dynamic QA/repair loop that is blocked or inconclusive must not
                 # be presented as an ordinary review-ready build. Preserve workspace
                 # and evidence for diagnosis; never auto-resume or release.
+                artifact_evidence = {}
+                if self.artifact_lifecycle is not None:
+                    artifact_evidence = self.artifact_lifecycle.persist_workspace(
+                        task=task,
+                        workspace_path=record.path,
+                        snapshot_role="quality_blocked",
+                        upstream_base_revision=task.base_revision or record.base_revision,
+                        synthetic_revision=source_base_ref,
+                        status="quality_blocked",
+                    )
                 with guard():
                     self.workspaces.mark_status(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
                         status="quality_blocked", head_revision=snapshot["revision"])
@@ -305,67 +361,138 @@ class KDOPhase162Workflow:
                         tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=running.revision,
                         evidence={"build_execution": {"state": "quality_blocked",
                             "workspace_path": record.path, "branch": record.branch,
-                            "base_revision": record.base_revision, "head_revision": snapshot["revision"],
+                            "base_revision": task.base_revision or record.base_revision,
+                            "synthetic_base_revision": source_base_ref,
+                            "head_revision": snapshot["revision"],
+                            "artifacts": artifact_evidence,
                             "output": dict(output), "release_authorized": False,
                             "automatic_resume": False, "workspace_cleanup_required": True}})
                 return {"task": blocked, "workspace": self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id),
                         "inspection": snapshot, "quality_loop": dict(quality)}
+            artifact_evidence = {}
+            if self.artifact_lifecycle is not None:
+                artifact_evidence = self.artifact_lifecycle.persist_workspace(
+                    task=task,
+                    workspace_path=record.path,
+                    snapshot_role="final",
+                    upstream_base_revision=task.base_revision or record.base_revision,
+                    synthetic_revision=source_base_ref,
+                    status="awaiting_review",
+                )
             with guard():
                 self.workspaces.mark_status(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
                     status="awaiting_review", head_revision=snapshot["revision"])
                 final = self.tasks.transition(task_id, EngineeringTaskStatus.AWAITING_REVIEW,
                     tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=running.revision,
                     evidence={"build_execution": {"state": "awaiting_review", "workspace_path": record.path,
-                        "branch": record.branch, "base_revision": record.base_revision,
-                        "head_revision": snapshot["revision"], "output": dict(output),
+                        "branch": record.branch,
+                        "base_revision": task.base_revision or record.base_revision,
+                        "synthetic_base_revision": source_base_ref,
+                        "head_revision": snapshot["revision"],
+                        "artifacts": artifact_evidence, "output": dict(output),
                         "release_authorized": False}})
             return {"task": final, "workspace": self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id),
                     "inspection": snapshot}
         except Exception as exc:
-            # Never auto-resume or delete the worktree on interruption/failure; preserve evidence for review.
+            # Preserve an interrupted snapshot only while this worker still owns
+            # the lease. A stale worker must not publish newer evidence over the
+            # workspace produced by a replacement worker.
+            if self.artifact_lifecycle is not None and record is not None:
+                try:
+                    with guard():
+                        pass
+                    self.artifact_lifecycle.persist_workspace(
+                        task=task,
+                        workspace_path=record.path,
+                        snapshot_role="interrupted",
+                        upstream_base_revision=task.base_revision or record.base_revision,
+                        synthetic_revision=source_base_ref,
+                        status="interrupted_or_failed",
+                    )
+                except Exception:
+                    pass
+            # All task/workspace state changes remain behind the same durable
+            # lease fence as the success path. On lease loss, queue reconciliation
+            # owns the unresolved RUNNING state; this worker cannot block it.
             try:
-                current = self.tasks.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
-                if current.status == EngineeringTaskStatus.RUNNING:
-                    self.tasks.transition(task_id, EngineeringTaskStatus.BLOCKED,
-                        tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=current.revision,
-                        evidence={"build_execution": {"state": "interrupted_or_failed", "error_type": type(exc).__name__,
-                            "automatic_resume": False, "workspace_cleanup_required": True, "release_authorized": False}})
-                self.workspaces.mark_status(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
-                    status="interrupted_or_failed")
+                with guard():
+                    current = self.tasks.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
+                    if current.status == EngineeringTaskStatus.RUNNING:
+                        self.tasks.transition(task_id, EngineeringTaskStatus.BLOCKED,
+                            tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=current.revision,
+                            evidence={"build_execution": {"state": "interrupted_or_failed", "error_type": type(exc).__name__,
+                                "automatic_resume": False, "workspace_cleanup_required": True, "release_authorized": False}})
+                    self.workspaces.mark_status(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
+                        status="interrupted_or_failed")
             except (EngineeringTaskNotFound, EngineeringTaskConflict, EngineeringTaskScopeError):
+                pass
+            except Exception:
+                # A rejected lease fence is intentionally non-mutating here.
                 pass
             if isinstance(exc, (Phase162Error, EngineeringWorkspaceError)):
                 raise
             raise Phase162Error("build_execution_failed_workspace_preserved") from exc
 
     def reconcile_workspaces(self, *, tenant_id: str, workspace_id: str, actor_id: str,
-                             limit: int = 100,
+                             task_id: str | None = None, limit: int = 100,
                              worker_is_alive: Callable[[EngineeringTaskContract], bool] | None = None) -> list[dict[str, Any]]:
-        """Inspect scoped records and mark missing/mismatched worktrees; never auto-delete or resume."""
+        """Inspect or restore saved workspaces for review; never automatically resume."""
         self._require(actor_id, "reconcile_workspaces", tenant_id, workspace_id)
+        if task_id is not None:
+            if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+                raise Phase162Error("invalid_engineering_task_id")
+            records = [self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)]
+        else:
+            records = self.workspaces.list_scope(tenant_id=tenant_id, workspace_id=workspace_id, limit=limit)
         results = []
-        for record in self.workspaces.list_scope(tenant_id=tenant_id, workspace_id=workspace_id, limit=limit):
+        for record in records:
             task = self.tasks.get(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id)
-            if task.status == EngineeringTaskStatus.RUNNING and worker_is_alive is not None:
+            worker_absent = False
+            if task.status == EngineeringTaskStatus.RUNNING:
+                if worker_is_alive is None:
+                    results.append({
+                        "task_id": task.task_id,
+                        "status": "worker_liveness_unconfirmed",
+                        "task_status": task.status.value,
+                        "automatic_resume": False,
+                        "workspace_mutated": False,
+                        "review_snapshot_restored": False,
+                    })
+                    continue
                 try:
                     alive = worker_is_alive(task)
                 except Exception:
-                    alive = None  # An unknown liveness result is never treated as a dead worker.
-                if alive is False:
-                    try:
-                        task = self.tasks.transition(task.task_id, EngineeringTaskStatus.BLOCKED,
-                            tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
-                            evidence={"recovery": {"status": "interrupted_worker_confirmed_absent",
-                                "automatic_resume": False, "cleanup_required": True,
-                                "reason": "worker_absence_confirmed; inspect workspace before retry"}})
-                    except EngineeringTaskConflict:
-                        task = self.tasks.get(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id)
-                    self.workspaces.mark_status(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id,
-                        status="interrupted_worker_confirmed_absent")
-                    results.append({"task_id": record.task_id, "status": "interrupted_worker_confirmed_absent",
-                                    "task_status": task.status.value, "automatic_resume": False,
-                                    "automatic_cleanup": False})
+                    alive = None
+                if alive is not False:
+                    results.append({
+                        "task_id": task.task_id,
+                        "status": "worker_active" if alive is True else "worker_liveness_unconfirmed",
+                        "task_status": task.status.value,
+                        "automatic_resume": False,
+                        "workspace_mutated": False,
+                        "review_snapshot_restored": False,
+                    })
                     continue
+                try:
+                    task = self.tasks.transition(task.task_id, EngineeringTaskStatus.BLOCKED,
+                        tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
+                        evidence={"recovery": {"status": "interrupted_worker_confirmed_absent",
+                            "automatic_resume": False, "cleanup_required": True,
+                            "reason": "worker_absence_confirmed; saved artifacts may be restored for review"}})
+                    worker_absent = True
+                except EngineeringTaskConflict:
+                    task = self.tasks.get(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id)
+                    if task.status == EngineeringTaskStatus.RUNNING:
+                        results.append({
+                            "task_id": task.task_id,
+                            "status": "task_state_changed_during_reconciliation",
+                            "task_status": task.status.value,
+                            "automatic_resume": False,
+                            "workspace_mutated": False,
+                            "review_snapshot_restored": False,
+                        })
+                        continue
+
             try:
                 snapshot = inspect_task_worktree(record.path, managed_root=self.managed_root)
                 if (snapshot["branch"] != record.branch or snapshot["revision"] != record.head_revision
@@ -375,10 +502,56 @@ class KDOPhase162Workflow:
                     status = "reconciled"
                 self.workspaces.mark_status(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id,
                     status=status, head_revision=snapshot["revision"])
-                results.append({"task_id": record.task_id, "status": status, "inspection": snapshot})
+                results.append({"task_id": record.task_id, "status": status, "inspection": snapshot,
+                                "task_status": task.status.value, "automatic_resume": False})
             except (EngineeringWorkspaceError, OSError):
-                self.workspaces.mark_status(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id,
-                    status="workspace_missing_or_uninspectable")
-                results.append({"task_id": record.task_id, "status": "workspace_missing_or_uninspectable",
-                                "automatic_cleanup": False})
+                # Never restore over a workspace that may still have a live worker.
+                may_restore = task.status != EngineeringTaskStatus.RUNNING or worker_absent
+                restored = None
+                if may_restore and self.artifact_lifecycle is not None:
+                    try:
+                        restored = self.artifact_lifecycle.restore_workspace(
+                            task=task,
+                            workspace_path=record.path,
+                            branch=record.branch,
+                        )
+                    except Exception:
+                        restored = None
+                if restored is not None:
+                    self.workspaces.mark_status(
+                        record.task_id,
+                        tenant_id=tenant_id,
+                        workspace_id=workspace_id,
+                        status="restored_for_review",
+                        head_revision=restored["restored_revision"],
+                        base_revision=restored["restored_base_revision"],
+                    )
+                    results.append({
+                        "task_id": record.task_id,
+                        "status": "restored_for_review",
+                        "snapshot_role": restored["snapshot_role"],
+                        "artifact_id": restored["artifact_id"],
+                        "restored_revision": restored["restored_revision"],
+                        "restored_base_revision": restored["restored_base_revision"],
+                        "task_status": task.status.value,
+                        "automatic_resume": False,
+                        "automatic_cleanup": False,
+                        "release_authorized": False,
+                    })
+                    continue
+                missing_status = (
+                    "interrupted_worker_confirmed_absent"
+                    if worker_absent else "workspace_missing_or_uninspectable"
+                )
+                self.workspaces.mark_status(
+                    record.task_id, tenant_id=tenant_id, workspace_id=workspace_id,
+                    status=missing_status,
+                )
+                results.append({
+                    "task_id": record.task_id,
+                    "status": missing_status,
+                    "automatic_resume": False,
+                    "automatic_cleanup": False,
+                    "review_snapshot_restored": False,
+                })
         return results

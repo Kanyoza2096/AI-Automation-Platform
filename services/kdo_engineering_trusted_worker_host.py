@@ -51,6 +51,8 @@ def build_trusted_gateway_worker_host(
     cpu_limit: str = "1.0",
     pids_limit: int = 128,
     remote_test_provider: Any = None,
+    repository_source: Any = None,
+    artifact_lifecycle: Any = None,
 ) -> dict[str, Any]:
     """Build a worker host using the canonical durable Action Kernel database.
 
@@ -102,6 +104,8 @@ def build_trusted_gateway_worker_host(
             cpu_limit=cpu_limit,
             pids_limit=pids_limit,
             remote_test_provider=remote_test_provider,
+            repository_source=repository_source,
+            artifact_lifecycle=artifact_lifecycle,
         )
     except TrustedEngineeringWorkerHostError:
         raise

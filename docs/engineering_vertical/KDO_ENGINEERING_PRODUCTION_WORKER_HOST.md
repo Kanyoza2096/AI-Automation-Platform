@@ -84,23 +84,68 @@ No Render environment variables, database rows, migrations, deployment settings,
 or worker flags were changed as part of this implementation.
 
 
-## Current Render execution-host blocker — observed 2026-12-01
+## Runtime topology and historical local-Docker blocker — updated 2026-12-07
 
-The currently connected Render service `AI-Automation-Platform` is a Free
-single-instance web service on the `staging` branch. Its deployed Dockerfile
-uses `python:3.12-slim`, installs application/system libraries but does not
-install the Docker CLI or a Docker daemon, and switches to the unprivileged
-`botuser`. No Docker socket or remote Docker endpoint was present in the
-inspected service configuration. The worker's `validate_docker_runtime`
-preflight therefore has no proven executor endpoint and will fail closed.
+The original 2026-12-01 observation remains true for **local Docker mode**:
+the Render service does not install a Docker CLI/daemon or expose a Docker
+socket. The worker must not try to run untrusted task code inside the web
+container or mount a host Docker socket.
 
-Installing only the Docker CLI would not solve this: a reachable, separately
-managed daemon with authenticated transport and independently verified
-rootless/user-namespace, egress, disk, and hard-cancellation controls is also
-required. Do not mount an untrusted host socket into the web service or run a
-privileged Docker daemon beside the public web process.
+That local-Docker blocker is superseded for remote mode by the hosted Daytona
+acceptance run recorded in `DAYTONA_ADAPTER.md`. The deployed image includes
+the Daytona 2.8.0 v0 SDK dependency, a public digest-pinned worker image is
+configured, and the trusted provider now has live evidence for image pull,
+private/network-blocked sandbox creation, remote patch verification, local
+workspace mirroring, allowlisted pytest, cancellation, and deletion checks.
+In remote mode, `KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` together with
+`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true` bypasses the local Docker preflight
+and routes both patch verification and tests through Daytona.
 
-Consequently, the production host factory can be composed in code, but this
-Render service is not yet an acceptable execution host. A separately isolated
-sandbox/runner endpoint and a dedicated worker process topology must be
-provided and verified before the process-enable flag can be considered.
+The existing Render Dockerfile runs Honcho with separate `web` and
+`worker` Procfile processes. The worker process currently waits inertly and
+does not poll the queue. This is a sibling process in the same single-instance
+Render web service, not a separately provisioned Render background-worker
+service. No queue-polling flag has been enabled.
+
+The remaining activation blockers are the dedicated worker identity and scoped
+credential, exact production host configuration, tenant/workspace-bound task
+and admission receipts, plus end-to-end queue lease/fencing, failure/restart
+reconciliation, and review-ready lifecycle evidence. Daytona adapter success
+does not certify those KDO governance and worker-process gates. Keep
+`KDO_ENGINEERING_WORKER_ENABLED=false` until they have been proven.
+
+
+
+## Repository identity and persistent workspace gate — 2026-12-07
+
+The build workflow now performs a read-only Git preflight before moving a task
+from `PLANNED` to `QUEUED`:
+
+- A task with `repository_ref` must name a GitHub owner/repository using an
+  accepted HTTPS or SSH form.
+- The configured source checkout's literal `remote.origin.url` must resolve
+  to the same GitHub repository. Embedded credentials and non-GitHub hosts
+  are rejected.
+- The requested base revision must resolve to a commit in that checkout.
+- A missing Git checkout, missing origin, unsupported reference, mismatched
+  repository, or unavailable base commit fails before the task state changes
+  and before an executor is called.
+
+The trusted host now also requires the source checkout and managed worktree
+root to be separate directories beneath an actual mountpoint listed in
+`/proc/self/mounts`. It checks that the source is a real Git checkout before
+composing the worker. This prevents an ordinary ephemeral application directory
+from being mistaken for durable workspace storage.
+
+The active Render `AI-Automation-Platform` service was observed on the Free
+web-service plan with no persistent mount surfaced by the service detail or
+recent disk-event inventory. Render documents that Free web services cannot
+attach persistent disks, and their filesystem is ephemeral across restarts,
+redeploys, and spin-down. Therefore this service cannot currently satisfy this
+worker's required repository/worktree durability contract. Do not configure
+`/app` or `/tmp` as a substitute and do not enable queue polling.
+
+The remaining infrastructure decision is to provide a paid Render service with
+a persistent disk (for example, a dedicated worker service) or implement and
+verify a durable external repository/workspace artifact store. No paid service,
+disk, or worker activation was created as part of this work.

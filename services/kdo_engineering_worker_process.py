@@ -1,9 +1,8 @@
 """Honcho process entrypoint for the isolated KDO engineering worker.
 
 The web process never imports this module. The worker is inert by default.
-Enabling it requires a trusted host factory and the selected isolated execution
-runtime. Docker mode requires a reachable Docker daemon; Daytona mode handles both
-governed patch verification and allowlisted test execution.
+When enabled, it writes durable scoped heartbeats and verifies the isolated
+runtime's live API before it is allowed to claim governed jobs.
 """
 from __future__ import annotations
 
@@ -14,43 +13,21 @@ import shutil
 import signal
 import subprocess
 import threading
+import time
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from services.kdo_engineering_worker_bootstrap import ProductionWorkerConfig
 from services.kdo_engineering_phase16_12_container_worker import docker_cli_environment
 from services.kdo_engineering_trusted_worker_host import build_trusted_gateway_worker_host
-from services.worker_heartbeat import clear_heartbeat, write_heartbeat
+from services.kdo_engineering_worker_heartbeat import PostgresEngineeringWorkerHeartbeatStore
 
 logger = logging.getLogger("kdo.engineering.worker.process")
 
-ENGINEERING_HEARTBEAT_DEFAULT = "/tmp/kdo-runtime-heartbeat-engineering.json"
-ENGINEERING_HEARTBEAT_INTERVAL_SECONDS = 5.0
-
-
-def engineering_heartbeat_path(environ: Mapping[str, str] | None = None) -> str:
-    env = os.environ if environ is None else environ
-    return env.get("KDO_ENGINEERING_HEARTBEAT_FILE", ENGINEERING_HEARTBEAT_DEFAULT)
-
-
-def _start_heartbeat(path: str) -> tuple[threading.Event, threading.Thread]:
-    stopping = threading.Event()
-
-    def beat() -> None:
-        while not stopping.is_set():
-            try:
-                write_heartbeat(path, "engineering-worker")
-            except OSError as exc:
-                logger.warning("Engineering worker heartbeat write failed: %s", exc)
-            stopping.wait(ENGINEERING_HEARTBEAT_INTERVAL_SECONDS)
-
-    thread = threading.Thread(
-        target=beat,
-        name="engineering-worker-heartbeat",
-        daemon=True,
-    )
-    thread.start()
-    return stopping, thread
+HEARTBEAT_INTERVAL_SECONDS = 15
+RUNTIME_PROBE_INTERVAL_SECONDS = 60
+RUNTIME_RETRY_INTERVAL_SECONDS = 20
 
 
 def validate_docker_runtime(
@@ -91,6 +68,21 @@ def _load_factory(spec: str) -> Callable[..., Mapping[str, Any]]:
     return factory
 
 
+def _parse_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
 def run_worker(environ: Mapping[str, str] | None = None) -> int:
     env = os.environ if environ is None else environ
     config = ProductionWorkerConfig.from_env(env)
@@ -101,20 +93,11 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     factory_spec = env.get("KDO_ENGINEERING_WORKER_HOST_FACTORY", "").strip()
     if not factory_spec:
         raise RuntimeError("trusted_worker_host_factory_required_when_worker_enabled")
-
-    # Resolve trusted deployment code before probing infrastructure. Invalid
-    # factory paths fail deterministically without opening DB or Docker handles.
     host_factory = _load_factory(factory_spec)
 
-    # Remote mode now routes BOTH patch application and allowlisted tests
-    # through the trusted Daytona workspace provider. KDO mirrors only the
-    # already-authorized, remotely verified diff into its managed Git worktree.
     if config.test_execution_mode == "remote":
         if config.remote_tests_enabled is not True:
             raise RuntimeError("worker_test_execution_mode_not_authorized")
-        logger.info(
-            "Daytona remote workspace selected for governed patch verification and test execution."
-        )
     elif config.test_execution_mode == "docker":
         validate_docker_runtime(env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"), environ=env)
     else:
@@ -125,17 +108,42 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     def connection_factory():
         return psycopg.connect(config.database_url, connect_timeout=5)
 
-    # Trusted deployment code only; never task/model supplied input.
-    host_arguments = host_factory(config=config, connection_factory=connection_factory)
-    if not isinstance(host_arguments, Mapping):
-        raise RuntimeError("trusted_worker_host_factory_must_return_mapping")
-
-    host = build_trusted_gateway_worker_host(
-        config=config,
-        connection_factory=connection_factory,
-        **dict(host_arguments),
+    heartbeat_store = PostgresEngineeringWorkerHeartbeatStore(connection_factory)
+    started_at = datetime.now(timezone.utc)
+    runtime_provider = "daytona" if config.test_execution_mode == "remote" else "docker"
+    runtime_image = (
+        env.get("KDO_ENGINEERING_DAYTONA_WORKER_IMAGE", "").strip()
+        if runtime_provider == "daytona"
+        else env.get("KDO_ENGINEERING_WORKER_IMAGE", "").strip()
     )
+    runtime_sdk_version = (
+        env.get("KDO_ENGINEERING_DAYTONA_SDK_VERSION", "").strip()
+        if runtime_provider == "daytona"
+        else ""
+    )
+    runtime_metadata = {
+        "image_ref": runtime_image,
+        "sdk_version": runtime_sdk_version,
+    }
+
+    state_lock = threading.Lock()
+    state: dict[str, Any] = {
+        "status": "starting",
+        "worker_id": config.worker_id,
+        "started_at": started_at.isoformat(),
+        "last_job_result_at": None,
+        "last_job_id": None,
+        "last_error_code": None,
+        "stopped_at": None,
+    }
+    runtime_state: dict[str, Any] = {
+        "status": "unavailable",
+        "checked_at": None,
+        "last_probe_monotonic": 0.0,
+        "error_code": "runtime_probe_not_completed",
+    }
     stopping = threading.Event()
+    heartbeat_stop = threading.Event()
 
     def stop(_signum: int, _frame: Any) -> None:
         stopping.set()
@@ -143,19 +151,168 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
-    def health_sink(snapshot: Mapping[str, Any]) -> None:
-        logger.info("Engineering worker health: %s", dict(snapshot))
+    def persist_heartbeat() -> None:
+        with state_lock:
+            snapshot = dict(state)
+            runtime = dict(runtime_state)
+        heartbeat_store.record(
+            tenant_id=config.tenant_id,
+            workspace_id=config.workspace_id,
+            worker_id=config.worker_id,
+            worker_status=(
+                snapshot.get("status")
+                if snapshot.get("status") in {"starting", "running", "stopped", "failed"}
+                else "running"
+            ),
+            runtime_provider=runtime_provider,
+            runtime_status=runtime["status"],
+            execution_mode=config.test_execution_mode,
+            runtime_checked_at=_parse_timestamp(runtime.get("checked_at")),
+            started_at=_parse_timestamp(snapshot.get("started_at")),
+            stopped_at=_parse_timestamp(snapshot.get("stopped_at")),
+            last_job_id=snapshot.get("last_job_id"),
+            last_job_result_at=_parse_timestamp(snapshot.get("last_job_result_at")),
+            last_error_code=snapshot.get("last_error_code"),
+            runtime_metadata=runtime_metadata,
+        )
 
-    heartbeat_path = engineering_heartbeat_path(env)
-    heartbeat_stopping, heartbeat_thread = _start_heartbeat(heartbeat_path)
+    def probe_runtime(remote_provider: Any) -> bool:
+        checked_at = datetime.now(timezone.utc)
+        try:
+            if runtime_provider == "daytona":
+                probe = getattr(remote_provider, "probe_connection", None)
+                if not callable(probe):
+                    raise RuntimeError("daytona_readiness_probe_unavailable")
+                result = probe()
+                if not isinstance(result, Mapping) or result.get("status") != "ready":
+                    raise RuntimeError("daytona_readiness_probe_unverified")
+            else:
+                validate_docker_runtime(
+                    env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker"),
+                    environ=env,
+                )
+            with state_lock:
+                runtime_state.update({
+                    "status": "ready",
+                    "checked_at": checked_at.isoformat(),
+                    "last_probe_monotonic": time.monotonic(),
+                    "error_code": None,
+                })
+            logger.info(
+                "Engineering isolated runtime readiness verified: provider=%s mode=%s",
+                runtime_provider,
+                config.test_execution_mode,
+            )
+            return True
+        except Exception as exc:
+            with state_lock:
+                runtime_state.update({
+                    "status": "unavailable",
+                    "checked_at": checked_at.isoformat(),
+                    "last_probe_monotonic": time.monotonic(),
+                    "error_code": type(exc).__name__,
+                })
+            with state_lock:
+                state["last_error_code"] = type(exc).__name__
+            logger.warning(
+                "Engineering isolated runtime readiness probe failed: provider=%s error=%s",
+                runtime_provider,
+                type(exc).__name__,
+            )
+            # A previously ready worker must stop claiming/executing jobs if
+            # the isolated runtime later fails its live readiness check.
+            if state.get("status") == "running":
+                stopping.set()
+            return False
+
+    def publish_health(snapshot: Mapping[str, Any]) -> None:
+        with state_lock:
+            state.update(dict(snapshot))
+        logger.info("Engineering worker health: %s", dict(snapshot))
+        persist_heartbeat()
+
+    def heartbeat_loop(remote_provider: Any) -> None:
+        while not stopping.is_set() and not heartbeat_stop.wait(HEARTBEAT_INTERVAL_SECONDS):
+            with state_lock:
+                last_probe = float(runtime_state.get("last_probe_monotonic") or 0.0)
+            if time.monotonic() - last_probe >= RUNTIME_PROBE_INTERVAL_SECONDS:
+                probe_runtime(remote_provider)
+            try:
+                persist_heartbeat()
+            except Exception:
+                # Without durable liveness the Console must not report readiness,
+                # and the worker must not continue claiming jobs.
+                logger.exception("Engineering worker heartbeat persistence failed")
+                stopping.set()
+
     try:
-        result = host["run"](stopping=stopping, health_sink=health_sink)
+        # Startup liveness is persisted before optional host composition. Runtime
+        # readiness remains unavailable until the provider has answered a live
+        # read-only API probe.
+        persist_heartbeat()
+        host_arguments = host_factory(config=config, connection_factory=connection_factory)
+        if not isinstance(host_arguments, Mapping):
+            raise RuntimeError("trusted_worker_host_factory_must_return_mapping")
+
+        remote_provider = host_arguments.get("remote_test_provider")
+        host = build_trusted_gateway_worker_host(
+            config=config,
+            connection_factory=connection_factory,
+            **dict(host_arguments),
+        )
+        with state_lock:
+            state["status"] = "running"
+
+        probe_runtime(remote_provider)
+        persist_heartbeat()
+        heartbeat_thread = threading.Thread(
+            target=heartbeat_loop,
+            args=(remote_provider,),
+            name="kdo-engineering-heartbeat",
+            daemon=True,
+        )
+        heartbeat_thread.start()
+
+        # Do not claim any durable queue job until the selected isolated runtime
+        # has passed a fresh live readiness probe. While unavailable, this
+        # process reports its degraded state and retries without polling.
+        while not stopping.is_set():
+            with state_lock:
+                runtime_ready = runtime_state["status"] == "ready"
+            if runtime_ready:
+                break
+            stopping.wait(RUNTIME_RETRY_INTERVAL_SECONDS)
+            if not stopping.is_set():
+                probe_runtime(remote_provider)
+
+        if stopping.is_set():
+            result: Mapping[str, Any] = {"status": "stopped_before_runtime_ready"}
+        else:
+            result = host["run"](
+                stopping=stopping,
+                health_sink=publish_health,
+            )
+        with state_lock:
+            state["status"] = "stopped"
+            state["stopped_at"] = datetime.now(timezone.utc).isoformat()
+        persist_heartbeat()
+        logger.info("Engineering worker stopped: status=%s", result.get("status", "unknown"))
+        return 0
+    except Exception as exc:
+        with state_lock:
+            state["status"] = "failed"
+            state["last_error_code"] = type(exc).__name__
+            state["stopped_at"] = datetime.now(timezone.utc).isoformat()
+        try:
+            persist_heartbeat()
+        except Exception:
+            logger.exception("Unable to persist failed Engineering Worker heartbeat")
+        raise
     finally:
-        heartbeat_stopping.set()
-        heartbeat_thread.join(timeout=5.0)
-        clear_heartbeat(heartbeat_path)
-    logger.info("Engineering worker stopped: status=%s", result.get("status", "unknown"))
-    return 0
+        heartbeat_stop.set()
+        thread = locals().get("heartbeat_thread")
+        if thread is not None:
+            thread.join(timeout=5)
 
 
 def main() -> None:

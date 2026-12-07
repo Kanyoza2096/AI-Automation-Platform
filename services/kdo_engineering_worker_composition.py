@@ -47,6 +47,8 @@ def build_worker_dependencies(
     cpu_limit: str = "1.0",
     pids_limit: int = 128,
     remote_test_provider: Any = None,
+    repository_source: Any = None,
+    artifact_lifecycle: Any = None,
 ) -> dict[str, Any]:
     """Compose the real PostgreSQL queue and task workflow with isolated QA.
 
@@ -97,6 +99,8 @@ def build_worker_dependencies(
             source_repository_path=source_repository_path,
             managed_root=managed_workspace_root,
             authorize=workflow_authorize,
+            repository_source=repository_source,
+            artifact_lifecycle=artifact_lifecycle,
         )
         queue = PostgresEngineeringBuildQueue(connection_factory)
         executor = make_containerized_dynamic_quality_executor(
@@ -153,6 +157,8 @@ def build_gateway_worker_dependencies(
     cpu_limit: str = "1.0",
     pids_limit: int = 128,
     remote_test_provider: Any = None,
+    repository_source: Any = None,
+    artifact_lifecycle: Any = None,
 ) -> dict[str, Any]:
     """Compose the existing LLM gateway with governed builder and specialist roles.
 
@@ -235,6 +241,8 @@ def build_gateway_worker_dependencies(
         cpu_limit=cpu_limit,
         pids_limit=pids_limit,
         remote_test_provider=remote_test_provider,
+        repository_source=repository_source,
+        artifact_lifecycle=artifact_lifecycle,
     )
     if worker_authorizer is not None:
         # The queue supervisor binds the exact claimed job/plan/lease around this
