@@ -338,6 +338,39 @@ async def engineering_console_bind_repository(
     return result
 
 
+@router.post("/api/v1/engineering/console/tasks/{task_id}/workspace/reconcile")
+async def engineering_console_reconcile_workspace(
+    task_id: str,
+    request: Request,
+    _auth: bool = Depends(require_workspace_operator),
+):
+    """Restore a task's persisted workspace for review; never resumes a build."""
+    workspace_id = _workspace_id(request)
+    actor_id = _actor_id(request)
+    if not actor_id or actor_id == "authenticated_user":
+        raise HTTPException(status_code=403, detail="authenticated_operator_identity_required")
+    if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+        raise HTTPException(status_code=422, detail="invalid_engineering_task_id")
+    provider = _provider(request)
+    try:
+        result = await _call(
+            _require_method(provider, "reconcile_workspace"),
+            task_id=task_id,
+            workspace_id=workspace_id,
+            user_id=actor_id,
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
+    if (
+        not isinstance(result, dict)
+        or result.get("task_id") != task_id
+        or result.get("automatic_resume") is not False
+        or result.get("release_authorized") not in {False, None}
+    ):
+        raise HTTPException(status_code=502, detail="invalid_workspace_recovery_response")
+    return result
+
+
 @router.get("/api/v1/engineering/console/tasks/{task_id}")
 async def engineering_console_task_detail(
     task_id: str, request: Request, _auth: bool = Depends(require_auth),
