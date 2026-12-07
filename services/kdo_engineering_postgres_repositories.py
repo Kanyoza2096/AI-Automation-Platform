@@ -304,17 +304,34 @@ class PostgresEngineeringTaskRepository(_PostgresRepository):
 
         if not tenant_id or not workspace_id:
             raise EngineeringTaskScopeError("tenant_and_workspace_scope_required")
-        if (
-            not isinstance(repository_ref, str)
-            or not re.fullmatch(
-                r"https://github\.com/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.git",
+        repo_match = (
+            re.fullmatch(
+                r"https://github\.com/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\.git",
                 repository_ref,
             )
-        ):
+            if isinstance(repository_ref, str) else None
+        )
+        if repo_match is None:
             raise Phase162Error("task_repository_ref_must_be_canonical_github_https")
         if not isinstance(base_revision, str) or not re.fullmatch(r"[0-9a-f]{40,64}", base_revision):
             raise Phase162Error("task_repository_base_revision_must_be_full_commit_sha")
         if not isinstance(binding_metadata, dict):
+            raise Phase162Error("task_repository_binding_metadata_invalid")
+        expected_full_name = f"{repo_match.group(1)}/{repo_match.group(2)}"
+        repository_id = binding_metadata.get("repository_id")
+        if (
+            binding_metadata.get("provider") != "github"
+            or not isinstance(binding_metadata.get("repository_full_name"), str)
+            or binding_metadata["repository_full_name"].lower() != expected_full_name.lower()
+            or isinstance(repository_id, bool)
+            or not isinstance(repository_id, int)
+            or repository_id <= 0
+            or binding_metadata.get("commit_sha") != base_revision
+            or not isinstance(binding_metadata.get("requested_ref"), str)
+            or not binding_metadata["requested_ref"].strip()
+            or not isinstance(binding_metadata.get("bound_by"), str)
+            or not binding_metadata["bound_by"].strip()
+        ):
             raise Phase162Error("task_repository_binding_metadata_invalid")
         try:
             metadata_json = json.dumps(

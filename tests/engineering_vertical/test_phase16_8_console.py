@@ -224,7 +224,14 @@ def test_postgres_console_provider_persists_validated_specialist_plan_evidence()
         objective="Build a calculator", acceptance_criteria=("All operations work",),
         idempotency_key="structured-plan", status=EngineeringTaskStatus.PROPOSED,
         repository_ref="https://github.com/example/calculator.git", base_revision="a" * 40,
-        metadata={"repository_binding": {"repository_full_name": "example/calculator"}},
+        metadata={"repository_binding": {
+            "provider": "github",
+            "repository_full_name": "example/calculator",
+            "repository_id": 123,
+            "requested_ref": "main",
+            "bound_by": "operator@example.test",
+            "commit_sha": "a" * 40,
+        }},
         evidence={}, revision=1,
     )
 

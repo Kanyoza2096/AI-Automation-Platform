@@ -53,6 +53,39 @@ def _active_agents_for_job(job: dict[str, Any] | None, *, now: datetime | None =
     }]
 
 
+def _verified_task_repository_binding(task: EngineeringTaskContract) -> dict[str, Any]:
+    """Fail closed unless the task has a verified GitHub repo + exact base commit."""
+    import re
+
+    match = re.fullmatch(
+        r"https://github\.com/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\.git",
+        task.repository_ref or "",
+    )
+    raw_binding = (task.metadata or {}).get("repository_binding")
+    if not isinstance(raw_binding, dict):
+        raise EngineeringConsoleProviderError("verified_github_repository_binding_required")
+    binding = dict(raw_binding)
+    repository_id = binding.get("repository_id")
+    if (
+        match is None
+        or not isinstance(task.base_revision, str)
+        or not re.fullmatch(r"[0-9a-f]{40,64}", task.base_revision)
+        or binding.get("provider") != "github"
+        or not isinstance(binding.get("repository_full_name"), str)
+        or binding["repository_full_name"].lower() != f"{match.group(1)}/{match.group(2)}".lower()
+        or isinstance(repository_id, bool)
+        or not isinstance(repository_id, int)
+        or repository_id <= 0
+        or binding.get("commit_sha") != task.base_revision
+        or not isinstance(binding.get("requested_ref"), str)
+        or not binding["requested_ref"].strip()
+        or not isinstance(binding.get("bound_by"), str)
+        or not binding["bound_by"].strip()
+    ):
+        raise EngineeringConsoleProviderError("verified_github_repository_binding_required")
+    return binding
+
+
 def _task_payload(task: EngineeringTaskContract, *, build_job: dict[str, Any] | None = None) -> dict[str, Any]:
     evidence = dict(task.evidence or {})
     return {
@@ -229,6 +262,7 @@ class PostgresEngineeringConsoleProvider:
                     or base_ref.strip() == existing_binding.get("requested_ref")
                 )
                 if same_repo and same_ref and task.repository_ref and task.base_revision:
+                    _verified_task_repository_binding(task)
                     return _task_payload(task)
                 raise EngineeringConsoleProviderError("repository_binding_already_exists")
 
@@ -570,6 +604,8 @@ class PostgresEngineeringConsoleProvider:
             or user_id.strip() == "authenticated_user"
         ):
             raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        task = self.tasks.get(task_id, tenant_id=workspace_id, workspace_id=workspace_id)
+        _verified_task_repository_binding(task)
         try:
             return await self._build_admission.admit(
                 task_id=task_id,
@@ -602,8 +638,7 @@ class PostgresEngineeringConsoleProvider:
             raise EngineeringConsoleProviderError("planning_requires_proposed_task")
         if task.evidence.get("plan_review", {}).get("state") in {"submitted", "approved", "rejected"}:
             raise EngineeringConsoleProviderError("plan_already_submitted")
-        if not task.repository_ref or not task.base_revision:
-            raise EngineeringConsoleProviderError("repository_binding_required_before_plan_generation")
+        binding = _verified_task_repository_binding(task)
         try:
             proposal = self._plan_generator(task={
                 "task_id": task.task_id,
@@ -611,7 +646,7 @@ class PostgresEngineeringConsoleProvider:
                 "acceptance_criteria": list(task.acceptance_criteria),
                 "repository_ref": task.repository_ref,
                 "base_revision": task.base_revision,
-                "repository_binding": dict((task.metadata or {}).get("repository_binding", {})),
+                "repository_binding": binding,
             }, workspace_id=workspace_id)
         except Exception as exc:
             raise EngineeringConsoleProviderError("dynamic_planning_failed") from exc
@@ -627,8 +662,7 @@ class PostgresEngineeringConsoleProvider:
             raise EngineeringConsoleProviderError("plan_already_submitted")
         if task.status != EngineeringTaskStatus.PROPOSED:
             raise EngineeringConsoleProviderError("plan_submission_requires_proposed_task")
-        if not task.repository_ref or not task.base_revision:
-            raise EngineeringConsoleProviderError("repository_binding_required_before_plan_submission")
+        _verified_task_repository_binding(task)
         normalized = [step.strip() for step in steps]
         normalized_assignments = None
         if assignments is not None:

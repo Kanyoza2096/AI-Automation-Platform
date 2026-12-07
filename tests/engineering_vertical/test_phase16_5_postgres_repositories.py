@@ -276,10 +276,12 @@ def test_postgres_repository_binding_is_scope_bound_and_immutable(repositories):
     repository_ref = "https://github.com/Kanyoza2096/react-native_calculator.git"
     base_revision = "a" * 40
     binding = {
+        "provider": "github",
         "repository_id": 123,
         "repository_full_name": "Kanyoza2096/react-native_calculator",
         "bound_by": "user-1",
         "requested_ref": "main",
+        "commit_sha": base_revision,
     }
 
     bound = tasks.bind_repository(
