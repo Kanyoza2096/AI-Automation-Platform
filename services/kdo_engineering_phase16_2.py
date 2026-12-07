@@ -498,3 +498,4 @@ class KDOPhase162Workflow:
                     "review_snapshot_restored": False,
                 })
 
+        return results
