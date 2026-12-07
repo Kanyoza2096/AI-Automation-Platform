@@ -304,12 +304,15 @@ class KDOPhase162Workflow:
             pass
         else:
             raise Phase162Error("task_workspace_already_registered")
-        queued = self.tasks.transition(task_id, EngineeringTaskStatus.QUEUED,
-            tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
-            evidence={"build_execution": {"state": "queued", "requested_by": actor_id}})
-        running = self.tasks.transition(task_id, EngineeringTaskStatus.RUNNING,
-            tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=queued.revision,
-            evidence={"build_execution": {"state": "running", "requested_by": actor_id}})
+        # Lease ownership is revalidated while serializing both durable task
+        # transitions, so a stale worker cannot publish QUEUED/RUNNING state.
+        with guard():
+            queued = self.tasks.transition(task_id, EngineeringTaskStatus.QUEUED,
+                tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
+                evidence={"build_execution": {"state": "queued", "requested_by": actor_id}})
+            running = self.tasks.transition(task_id, EngineeringTaskStatus.RUNNING,
+                tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=queued.revision,
+                evidence={"build_execution": {"state": "running", "requested_by": actor_id}})
         record = None
         try:
             with guard():
