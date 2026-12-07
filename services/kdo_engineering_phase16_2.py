@@ -486,6 +486,7 @@ class KDOPhase162Workflow:
                         workspace_id=workspace_id,
                         status="restored_for_review",
                         head_revision=restored["restored_revision"],
+                        base_revision=restored["restored_base_revision"],
                     )
                     results.append({
                         "task_id": record.task_id,
