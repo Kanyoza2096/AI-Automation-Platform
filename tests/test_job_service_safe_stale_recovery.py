@@ -228,3 +228,33 @@ def test_unexpected_result_fields_fail_closed():
 
     assert _recover(client) is None
     assert client.tables["automation_jobs"][0]["status"] == "STALE"
+
+
+def test_idempotency_lookup_is_bound_to_both_tenant_dimensions():
+    client = FakeSupabase()
+    service = JobService(supabase_client=client)
+
+    result = asyncio.run(service.find_by_idempotency_key(
+        BASE_JOB["idempotency_key"],
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    ))
+    wrong_workspace = asyncio.run(service.find_by_idempotency_key(
+        BASE_JOB["idempotency_key"],
+        brand_id="brand-a",
+        workspace_id="workspace-b",
+    ))
+
+    assert result is not None
+    assert result.job_id == BASE_JOB["job_id"]
+    assert wrong_workspace is None
+
+
+def test_idempotency_lookup_rejects_partial_tenant_scope():
+    service = JobService(supabase_client=FakeSupabase())
+
+    with pytest.raises(ValueError, match="must be supplied together"):
+        asyncio.run(service.find_by_idempotency_key(
+            BASE_JOB["idempotency_key"],
+            workspace_id="workspace-a",
+        ))
