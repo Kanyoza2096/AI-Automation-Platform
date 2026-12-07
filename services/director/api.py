@@ -277,6 +277,17 @@ class MissionCompletionBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionPauseBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionResumeBody(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class PersistentSupervisorReconciliationBody(BaseModel):
     expected_version: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -2574,6 +2585,116 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission completion failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission completion could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/pause")
+    async def pause_workspace_mission(
+        mission_id: str,
+        body: MissionPauseBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Halt new mission work until an operator resumes the mission.
+
+        A paused mission rejects assignment, approval, execution, verification
+        and completion. Attempts already dispatched keep their own lifecycle:
+        this route never invokes an engine, adapter, or external action, and it
+        is not a cancellation.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted signed operator identity is required to pause a mission")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionRuntimeConflict, MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            paused = await runtime.pause_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                operator_id=actor_id,
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": paused.version,
+                "mission_status": paused.status,
+                "pause_reason": body.reason,
+                "replayed": paused.version == current.version,
+                "in_flight_attempts_terminated": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (MissionRuntimeConflict, MissionTransitionRejected) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission pause failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission pause could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/resume")
+    async def resume_workspace_mission(
+        mission_id: str,
+        body: MissionResumeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a paused mission to running so new work can be admitted.
+
+        Only a paused mission resumes; review, reconciliation and admission
+        states keep their own governed transitions. No engine, adapter, or
+        external action is invoked and no execution authority changes.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted signed operator identity is required to resume a mission")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionRuntimeConflict, MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            resumed = await runtime.resume_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                operator_id=actor_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": resumed.version,
+                "mission_status": resumed.status,
+                "replayed": resumed.version == current.version,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (MissionRuntimeConflict, MissionTransitionRejected) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission resume failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission resume could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/messages")
     async def ask_mission_engine(
