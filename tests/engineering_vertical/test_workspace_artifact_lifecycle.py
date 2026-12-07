@@ -18,6 +18,7 @@ def _task():
         task_id="task-a",
         repository_ref="https://github.com/acme/widget.git",
         base_revision="a" * 40,
+        status="awaiting_review",
     )
 
 
@@ -73,7 +74,22 @@ def test_source_and_final_workspace_snapshots_restore_clean_review_checkout(tmp_
         status="awaiting_review",
     )
     assert saved["snapshot_role"] == "final"
+
+    # A stale interrupted snapshot can be newer by timestamp, but an
+    # AWAITING_REVIEW task must restore only its final review artifact.
+    stale_workspace = managed_root / "late-stale-workspace"
+    stale_workspace.mkdir()
+    (stale_workspace / "app.py").write_text("print('stale-interrupted')\\n", encoding="utf-8")
+    lifecycle.persist_workspace(
+        task=task,
+        workspace_path=stale_workspace,
+        snapshot_role="interrupted",
+        upstream_base_revision=task.base_revision,
+        synthetic_revision=source.synthetic_revision,
+        status="interrupted_or_failed",
+    )
     shutil.rmtree(workspace)
+    shutil.rmtree(stale_workspace)
 
     restored = lifecycle.restore_workspace(
         task=task,
