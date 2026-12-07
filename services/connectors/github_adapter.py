@@ -15,8 +15,10 @@ v1.1 (2026-11-01):
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Optional
+from urllib.parse import quote, urlsplit
 import httpx
 from services.connectors.enterprise_provider_base import EnterpriseProviderAdapter, ProviderAdapterError
 
@@ -52,6 +54,212 @@ class GitHubAdapter(EnterpriseProviderAdapter):
     def get_repository(self, owner: str, repo: str) -> dict[str, Any]:
         _, data, _ = self._request("GET", self._repo(owner, repo))
         return data
+
+    @staticmethod
+    def _repository_segment(value: str, field: str) -> str:
+        if (
+            not isinstance(value, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", value)
+            or value in {".", ".."}
+        ):
+            raise ValueError(f"invalid_{field}")
+        return value
+
+    def resolve_commit(self, owner: str, repo: str, ref: str) -> dict[str, Any]:
+        """Resolve a branch/tag/ref to the exact immutable Git commit SHA."""
+        owner = self._repository_segment(owner, "repository_owner")
+        repo = self._repository_segment(repo, "repository_name")
+        if (
+            not isinstance(ref, str)
+            or not ref.strip()
+            or len(ref) > 255
+            or "\x00" in ref
+            or ref.startswith("-")
+        ):
+            raise ValueError("repository_ref_invalid")
+        _, data, _ = self._request(
+            "GET",
+            f"{self._repo(owner, repo)}/commits/{quote(ref.strip(), safe='')}",
+        )
+        if not isinstance(data, dict) or not isinstance(data.get("sha"), str):
+            raise ProviderAdapterError(self.provider, "GitHub commit response lacked a SHA")
+        sha = data["sha"].lower()
+        if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            raise ProviderAdapterError(self.provider, "GitHub commit SHA was invalid")
+        return {
+            "repository": f"{owner}/{repo}",
+            "requested_ref": ref.strip(),
+            "commit_sha": sha,
+        }
+
+    def download_repository_archive(
+        self,
+        owner: str,
+        repo: str,
+        commit_sha: str,
+        *,
+        max_bytes: int = 15_000_000,
+    ) -> bytes:
+        """Download a bounded source archive without forwarding auth to codeload.
+
+        GitHub API auth is used only for the initial tarball request. The redirect
+        must target the exact codeload.github.com host and the repository path;
+        the signed redirect URL is then fetched with no Authorization header.
+        """
+        owner = self._repository_segment(owner, "repository_owner")
+        repo = self._repository_segment(repo, "repository_name")
+        if not isinstance(commit_sha, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{40,64}", commit_sha
+        ):
+            raise ValueError("repository_commit_sha_invalid")
+        if (
+            isinstance(max_bytes, bool)
+            or not isinstance(max_bytes, int)
+            or not 1 <= max_bytes <= 50_000_000
+        ):
+            raise ValueError("repository_archive_size_limit_invalid")
+
+        endpoint = f"{self.base_url}/{self._repo(owner, repo)}/tarball/{commit_sha}"
+        api_headers = self._headers()
+        api_headers["Accept"] = "application/vnd.github+json"
+        try:
+            with self.client.stream(
+                "GET", endpoint, headers=api_headers, timeout=self.timeout,
+                follow_redirects=False,
+            ) as response:
+                if response.status_code not in {301, 302, 303, 307, 308}:
+                    raise ProviderAdapterError(
+                        self.provider,
+                        f"GitHub archive endpoint returned HTTP {response.status_code}",
+                        status_code=response.status_code,
+                    )
+                location = response.headers.get("location")
+        except ProviderAdapterError:
+            raise
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise ProviderAdapterError(
+                self.provider, "GitHub archive redirect request failed"
+            ) from exc
+        if not isinstance(location, str) or not location:
+            raise ProviderAdapterError(self.provider, "GitHub archive redirect missing")
+        try:
+            redirect = urlsplit(location)
+            port = redirect.port
+        except ValueError as exc:
+            raise ProviderAdapterError(self.provider, "GitHub archive redirect invalid") from exc
+        expected_prefix = f"/{owner}/{repo}/"
+        if (
+            redirect.scheme != "https"
+            or redirect.hostname != "codeload.github.com"
+            or redirect.username is not None
+            or redirect.password is not None
+            or port is not None
+            or not redirect.path.startswith(expected_prefix)
+            or redirect.fragment
+        ):
+            raise ProviderAdapterError(self.provider, "GitHub archive redirect host or path rejected")
+
+        # Deliberately omit GitHub's bearer token from the codeload request.
+        archive_headers = {"Accept": "application/octet-stream", "User-Agent": "KDO-Connector-Fabric/1.0"}
+        data = bytearray()
+        try:
+            with self.client.stream(
+                "GET", location, headers=archive_headers, timeout=self.timeout,
+                follow_redirects=False,
+            ) as response:
+                response.raise_for_status()
+                length = response.headers.get("content-length")
+                if length is not None:
+                    try:
+                        if int(length) > max_bytes or int(length) < 0:
+                            raise ProviderAdapterError(
+                                self.provider, "GitHub repository archive exceeded size limit"
+                            )
+                    except ValueError as exc:
+                        raise ProviderAdapterError(
+                            self.provider, "GitHub repository archive length invalid"
+                        ) from exc
+                for chunk in response.iter_bytes(chunk_size=64 * 1024):
+                    if len(data) + len(chunk) > max_bytes:
+                        raise ProviderAdapterError(
+                            self.provider, "GitHub repository archive exceeded size limit"
+                        )
+                    data.extend(chunk)
+        except ProviderAdapterError:
+            raise
+        except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as exc:
+            raise ProviderAdapterError(
+                self.provider, "GitHub repository archive download failed",
+                status_code=getattr(getattr(exc, "response", None), "status_code", None),
+            ) from exc
+        if not data:
+            raise ProviderAdapterError(self.provider, "GitHub repository archive was empty")
+        return bytes(data)
+
+    def create_repository(
+        self,
+        name: str,
+        *,
+        owner: str | None = None,
+        owner_type: str = "user",
+        private: bool = True,
+        description: str = "",
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        """Create a repository only after explicit caller confirmation.
+
+        Personal repositories are created for the authenticated user. Organization
+        repositories require an explicit organization owner. No repository is
+        created as a side effect of reading or preparing an engineering task.
+        """
+        self._require_mutation(confirm=confirm)
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name)
+            or name in {".", ".."}
+        ):
+            raise ValueError("repository_name_invalid")
+        if owner_type not in {"user", "organization"}:
+            raise ValueError("repository_owner_type_invalid")
+        if owner_type == "organization":
+            owner = self._repository_segment(owner or "", "organization_owner")
+            endpoint = f"orgs/{owner}/repos"
+        else:
+            if owner is not None:
+                raise ValueError("personal_repository_owner_must_be_authenticated_user")
+            endpoint = "user/repos"
+        if not isinstance(private, bool) or not isinstance(description, str) or len(description) > 350:
+            raise ValueError("repository_creation_parameters_invalid")
+        payload = {
+            "name": name,
+            "private": private,
+            "description": description.strip(),
+            "auto_init": True,
+        }
+        try:
+            _, data, headers = self._request(
+                "POST", endpoint, json=payload, mutation=True,
+            )
+        except ProviderAdapterError as exc:
+            return self._handle_mutation_error(exc)
+        if not isinstance(data, dict) or not data.get("id") or not data.get("full_name"):
+            return self._receipt(
+                status="uncertain",
+                request_id=headers.get("X-GitHub-Request-Id"),
+                error="Repository creation response lacked authoritative repository identity",
+                metadata={"name": name, "reconciliation_required": True},
+            )
+        return self._receipt(
+            status="succeeded",
+            object_id=data["id"],
+            request_id=headers.get("X-GitHub-Request-Id"),
+            metadata={
+                "repository": data["full_name"],
+                "html_url": data.get("html_url"),
+                "private": data.get("private"),
+                "default_branch": data.get("default_branch"),
+            },
+        )
 
     def list_repos(self, *, visibility: str = "all",
                    affiliation: str = "owner,collaborator,organization_member",
