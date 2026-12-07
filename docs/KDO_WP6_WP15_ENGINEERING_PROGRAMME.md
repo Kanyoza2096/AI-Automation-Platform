@@ -37,10 +37,11 @@ This document is the durable programme plan. The machine-readable companion is
 | WP6 Truthful readiness/observability | Local implementation and acceptance evidence at `29701b4`; independent review pending | `docs/WP6_TRUTHFUL_OPERATIONAL_READINESS.md`, `docs/WP6_ACCEPTANCE_REPORT.md` |
 | WP7 Governed end-to-end integration | Local implementation and acceptance evidence at `cf3a0e1`; independent review pending | `docs/WP7_END_TO_END_INTEGRATION.md` |
 | WP8 Operational resilience | Local implementation and acceptance evidence at `ae2d4b1`; independent review pending | `docs/WP8_OPERATIONAL_RESILIENCE.md` |
-| WP9–WP15 | Planned; WP9, WP11 and WP12 are next eligible | This plan |
+| WP9 Adaptive intelligence | Local implementation and acceptance evidence at `77099ce`; independent review pending | `docs/WP9_ADAPTIVE_INTELLIGENCE.md` |
+| WP10–WP15 | Planned; WP10, WP11 and WP12 are next eligible | This plan |
 
-WP4 is pushed. WP5, WP6, WP7 and WP8 are local only and must not be assumed to
-exist on the remote.
+WP4 is pushed. WP5, WP6, WP7, WP8 and WP9 are local only and must not be
+assumed to exist on the remote.
 
 ## Dependency graph
 
@@ -279,8 +280,8 @@ ALLOWED_ORIGINS='*' PYTHONDONTWRITEBYTECODE=1 ./scripts/run_wp7_integration.sh
 
 ## Next eligible work
 
-WP9 adaptive intelligence, WP11 OODA learning and WP12 controlled autonomy are
-eligible from the WP8 checkpoint `ae2d4b1`. Recommended order: WP9, then WP11,
-then WP12, so WP10 mission control can start after WP9 and WP13 can start after
-WP10 + WP11. No dependent WP starts until its prerequisites have committed
-checkpoints and regression evidence.
+WP10 mission control, WP11 OODA learning and WP12 controlled autonomy are
+eligible from the WP9 checkpoint `77099ce`. Recommended order: WP10, then WP11,
+then WP12, so WP13 can start after WP10 + WP11 and WP14 after WP12 + WP13. No
+dependent WP starts until its prerequisites have committed checkpoints and
+regression evidence.
