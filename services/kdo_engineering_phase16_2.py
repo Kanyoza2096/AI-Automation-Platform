@@ -114,14 +114,21 @@ class SQLiteEngineeringWorkspaceRepository:
         return [WorkspaceRecord(**dict(row)) for row in rows]
 
     def mark_status(self, task_id: str, *, tenant_id: str, workspace_id: str, status: str,
-                    head_revision: str | None = None) -> WorkspaceRecord:
+                    head_revision: str | None = None,
+                    base_revision: str | None = None) -> WorkspaceRecord:
         with self._lock:
-            if head_revision is None:
+            if head_revision is None and base_revision is None:
                 result = self._db.execute("UPDATE kdo_engineering_workspaces SET status=?,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND tenant_id=? AND workspace_id=?",
                     (status, task_id, tenant_id, workspace_id))
-            else:
+            elif base_revision is None:
                 result = self._db.execute("UPDATE kdo_engineering_workspaces SET status=?,head_revision=?,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND tenant_id=? AND workspace_id=?",
                     (status, head_revision, task_id, tenant_id, workspace_id))
+            elif head_revision is None:
+                result = self._db.execute("UPDATE kdo_engineering_workspaces SET status=?,base_revision=?,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND tenant_id=? AND workspace_id=?",
+                    (status, base_revision, task_id, tenant_id, workspace_id))
+            else:
+                result = self._db.execute("UPDATE kdo_engineering_workspaces SET status=?,head_revision=?,base_revision=?,updated_at=CURRENT_TIMESTAMP WHERE task_id=? AND tenant_id=? AND workspace_id=?",
+                    (status, head_revision, base_revision, task_id, tenant_id, workspace_id))
             if result.rowcount != 1:
                 raise EngineeringTaskNotFound("engineering_workspace_not_found")
         return self.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
