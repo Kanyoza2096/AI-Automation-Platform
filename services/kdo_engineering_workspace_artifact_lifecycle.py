@@ -11,7 +11,6 @@ from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import tarfile
-import io
 from typing import Any
 
 from services.kdo_engineering_workspace_packager import (
@@ -63,8 +62,12 @@ class EngineeringWorkspaceArtifactLifecycle:
         if artifact_repository is None or not callable(getattr(artifact_repository, "put", None)):
             raise EngineeringWorkspaceArtifactLifecycleError("durable_artifact_repository_required")
         self.artifacts = artifact_repository
-        self.source_root = Path(source_root).resolve()
-        self.managed_root = Path(managed_root).resolve()
+        raw_source_root = Path(source_root).expanduser()
+        raw_managed_root = Path(managed_root).expanduser()
+        if raw_source_root.is_symlink() or raw_managed_root.is_symlink():
+            raise EngineeringWorkspaceArtifactLifecycleError("workspace_artifact_root_symlink_forbidden")
+        self.source_root = raw_source_root.resolve()
+        self.managed_root = raw_managed_root.resolve()
         if (
             self.source_root == self.managed_root
             or self.source_root in self.managed_root.parents
@@ -91,6 +94,8 @@ class EngineeringWorkspaceArtifactLifecycle:
         destination = _safe_directory(self.source_root, _task_key(task))
         try:
             source = repository_source.prepare_workspace(repository_ref, base_revision, destination)
+            if Path(source.path).resolve() != destination.resolve():
+                raise EngineeringWorkspaceArtifactLifecycleError("repository_source_workspace_path_mismatch")
             bundle = TaskWorkspacePackager(managed_root=self.source_root).package(source.path)
             self.artifacts.put(
                 tenant_id=task.tenant_id,
@@ -173,6 +178,10 @@ class EngineeringWorkspaceArtifactLifecycle:
         if not candidates:
             raise EngineeringWorkspaceArtifactLifecycleError("review_workspace_snapshot_not_found")
         artifact = sorted(candidates, key=lambda item: (item.created_at, item.artifact_id), reverse=True)[0]
+        stored_repository_ref = artifact.metadata.get("repository_ref")
+        task_repository_ref = getattr(task, "repository_ref", None)
+        if task_repository_ref and stored_repository_ref != task_repository_ref:
+            raise EngineeringWorkspaceArtifactLifecycleError("review_snapshot_repository_binding_mismatch")
         try:
             manifest, archive_bytes = self.artifacts.get(
                 artifact.artifact_id,
@@ -180,6 +189,13 @@ class EngineeringWorkspaceArtifactLifecycle:
                 workspace_id=task.workspace_id,
                 task_id=task.task_id,
             )
+            if (
+                manifest.tenant_id != task.tenant_id
+                or manifest.workspace_id != task.workspace_id
+                or manifest.task_id != task.task_id
+                or manifest.kind != "repository_snapshot"
+            ):
+                raise EngineeringWorkspaceArtifactLifecycleError("review_snapshot_scope_mismatch")
             validated = WorkspaceResultValidator().validate(archive_bytes)
         except Exception as exc:
             raise EngineeringWorkspaceArtifactLifecycleError("review_workspace_snapshot_integrity_failed") from exc
@@ -241,9 +257,14 @@ class EngineeringWorkspaceArtifactLifecycle:
             revision = git(["rev-parse", "--verify", "HEAD"])
             if len(revision) != 40 or any(char not in "0123456789abcdef" for char in revision):
                 raise EngineeringWorkspaceArtifactLifecycleError("snapshot_restore_revision_invalid")
-        except EngineeringWorkspaceArtifactLifecycleError:
-            raise
-        except (OSError, subprocess.TimeoutExpired, tarfile.TarError, ValueError) as exc:
+        except Exception as exc:
+            try:
+                if destination_raw.exists() and not destination_raw.is_symlink():
+                    shutil.rmtree(destination_raw)
+            except OSError:
+                pass
+            if isinstance(exc, EngineeringWorkspaceArtifactLifecycleError):
+                raise
             raise EngineeringWorkspaceArtifactLifecycleError("review_workspace_restore_failed") from exc
 
         return {
