@@ -494,6 +494,7 @@ class KDOPhase162Workflow:
                         "snapshot_role": restored["snapshot_role"],
                         "artifact_id": restored["artifact_id"],
                         "restored_revision": restored["restored_revision"],
+                        "restored_base_revision": restored["restored_base_revision"],
                         "task_status": task.status.value,
                         "automatic_resume": False,
                         "automatic_cleanup": False,
