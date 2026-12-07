@@ -438,3 +438,34 @@ def test_lost_lease_fence_prevents_interruption_handler_from_mutating_task(env):
     assert current.status == EngineeringTaskStatus.RUNNING
     assert record.status == "active"
     assert Path(record.path, "partial.txt").read_text(encoding="utf-8") == "partial output"
+
+
+def test_lost_lease_before_queue_transition_keeps_task_planned(env):
+    _, _, tasks, workspaces, workflow, task = env
+    approved(env)
+    guard_entries = 0
+    executor_calls = []
+
+    @contextmanager
+    def execution_guard():
+        nonlocal guard_entries
+        guard_entries += 1
+        if guard_entries >= 2:
+            raise Phase162Error("worker_lease_fence_rejected")
+        yield
+
+    with pytest.raises(Phase162Error, match="worker_lease_fence_rejected"):
+        workflow.execute_approved_build(
+            task.task_id,
+            tenant_id=task.tenant_id,
+            workspace_id=task.workspace_id,
+            actor_id="builder",
+            executor=lambda *args: executor_calls.append(args) or {},
+            execution_guard=execution_guard,
+        )
+
+    current = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    with pytest.raises(EngineeringTaskNotFound):
+        workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert current.status == EngineeringTaskStatus.PLANNED
+    assert executor_calls == []
