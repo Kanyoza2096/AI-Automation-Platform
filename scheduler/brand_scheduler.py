@@ -1792,6 +1792,39 @@ class BrandScheduler:
                 )
                 return None, "SLOT_TERMINAL"
 
+            if existing.status == JobStatus.STALE and source == "dead_letter_retry":
+                recover_stale = getattr(
+                    self._job_service,
+                    "recover_safe_pre_publish_stale_job",
+                    None,
+                )
+                if callable(recover_stale):
+                    recovered_job = _job_call(
+                        self._job_service,
+                        "recover_safe_pre_publish_stale_job",
+                        job_id=str(getattr(existing, "job_id", "") or ""),
+                        brand_id=str(brand_id),
+                        workspace_id=str(workspace_id),
+                        idempotency_key=idempotency_key,
+                    )
+                    if (
+                        recovered_job
+                        and getattr(recovered_job, "status", None) == JobStatus.QUEUED
+                        and str(getattr(recovered_job, "brand_id", "")) == str(brand_id)
+                        and str(getattr(recovered_job, "workspace_id", "")) == str(workspace_id)
+                        and str(getattr(recovered_job, "idempotency_key", "")) == idempotency_key
+                    ):
+                        logger.warning(
+                            "[%s] job=%s — evidence-gated pre-publish recovery accepted for original job %s",
+                            self.brand.name, job_id, recovered_job.job_id,
+                        )
+                        return recovered_job, idempotency_key
+                logger.warning(
+                    "[%s] job=%s — STALE job held; insufficient durable pre-publish evidence or recovery race lost",
+                    self.brand.name, job_id,
+                )
+                return None, None
+
             logger.info(
                 "[%s] job=%s — slot already claimed (status=%s) by %s",
                 self.brand.name, job_id, existing.status.value, existing.id,
