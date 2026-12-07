@@ -1,8 +1,9 @@
-"""Synchronous fail-closed Council + Action Kernel authorization for worker actions.
+"""Synchronous fail-closed Director + Action Kernel authorization for worker actions.
 
 The quality pipeline has a synchronous policy callback. This adapter bridges that
-callback to the async Council/Action Kernel workflow without accepting caller-
-supplied decisions. It records a durable authorization action before the pipeline
+callback to the async Director-authorized Action Kernel workflow without
+accepting caller-supplied decisions. Council deliberation is not required and is
+not invoked here. It records a durable authorization action before the pipeline
 performs its separately bounded operation. The receipt proves authorization only;
 the operation's own result/evidence must still be collected independently.
 """
@@ -48,12 +49,12 @@ def _valid_text(value: Any) -> bool:
 
 
 class CouncilActionKernelWorkerAuthorizer:
-    """Authorize each worker operation through live Council and durable Action Kernel.
+    """Authorize each worker operation through the Director-authorized Action Kernel.
 
-    This adapter deliberately refuses an in-memory Action Kernel. The supplied
-    kernel must use the same authoritative database that stores action_outbox and
-    external_execution_ledger. The Council deliberation implementation is the
-    configured KDO integration used by execute_council_governed_engineering_action.
+    The class name is retained for compatibility. Council deliberation is not
+    part of this path. This adapter deliberately refuses an in-memory Action
+    Kernel. The supplied kernel must use the same authoritative database that
+    stores action_outbox and external_execution_ledger.
     """
 
     def __init__(self, action_kernel: Any, *, event_store: Any = None) -> None:
@@ -252,6 +253,10 @@ class CouncilActionKernelWorkerAuthorizer:
                     objective=objective,
                     action_kernel=self._kernel,
                     event_store=self._event_store,
+                    # The worker runs under the Director-approved plan and active
+                    # lease; the Director orchestration authority is the approver.
+                    director_approved=True,
+                    director_approved_by="kdo-engineering-director",
                     receipt_verifier=verify_bound_receipt,
                     idempotency_key=(
                         f"kdo-worker-auth:{safe_task['tenant_id']}:"

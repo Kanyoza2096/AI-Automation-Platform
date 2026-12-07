@@ -205,6 +205,9 @@ def test_authorizer_binds_job_plan_and_lease_digest_into_governed_request(monkey
     with authorizer.bind_execution_context(context, lambda: True):
         assert authorizer.authorize("run_tests", _task()) is True
 
+    assert captured["director_approved"] is True
+    assert captured["director_approved_by"] == "kdo-engineering-director"
+    assert "council_deliberate" not in captured
     params = captured["parameters"]
     assert verified_scopes[0]["job_id"] == "job-a"
     assert verified_scopes[0]["plan_digest"] == "a" * 64
@@ -219,7 +222,7 @@ def test_authorizer_binds_job_plan_and_lease_digest_into_governed_request(monkey
 
 
 
-def test_action_kernel_handler_rechecks_lease_after_council_approval():
+def test_action_kernel_handler_rechecks_lease_after_director_authorization():
     kernel = FakeKernel(FakeDatabase())
     authorizer = CouncilActionKernelWorkerAuthorizer(kernel)
     context = _context()

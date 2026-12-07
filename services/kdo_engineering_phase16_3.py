@@ -357,8 +357,8 @@ def register_engineering_build_enqueue_contract(action_kernel: Any, queue: SQLit
 
     action_kernel.register(ActionContract(action_type=action_type, risk_level="high",
         required_parameters=("tenant_id", "workspace_id", "task_id", "plan_digest", "job_idempotency_key"),
-        # Deliberately not inline: Council approval alone is advisory and
-        # must never create a durable Engineering Worker job.
+        # Deliberately not inline: deliberation alone is advisory and must
+        # never create a durable Engineering Worker job.
         requires_approval=True, inline_with_decision=False, handler=enqueue_handler))
 
 
@@ -369,7 +369,11 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
                                event_store: Any = None,
                                council_deliberate: Callable[..., Any] | None = None,
                                receipt_verifier: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None) -> dict[str, Any]:
-    """Authorize scope, validate the persisted approved plan, then enqueue via Council + Action Kernel."""
+    """Authorize scope, validate the persisted approved plan, then enqueue via Director authorization + Action Kernel.
+
+    Council deliberation is optional and advisory; it is never the authorization
+    authority for this admission.
+    """
     workflow._require(actor_id, "enqueue_build", tenant_id, workspace_id)
     task = workflow.tasks.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
     review = task.evidence.get("plan_review", {})
@@ -415,6 +419,8 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
         parameters={"plan_digest": digest, "job_idempotency_key": job_idempotency_key},
         agent_id=agent_id, tool_name=tool_name, objective=f"Queue approved engineering build for task {task_id}",
         action_kernel=action_kernel, event_store=event_store,
+        director_approved=True,
+        director_approved_by=str(approval.get("reviewer_id") or review.get("reviewed_by") or ""),
         council_deliberate=council_deliberate, receipt_verifier=verify_and_persist_receipt,
         idempotency_key=f"kdo-build-admission:{tenant_id}:{workspace_id}:{task_id}:{digest}")
     if result.get("status") != "succeeded" or result.get("ok") is not True:

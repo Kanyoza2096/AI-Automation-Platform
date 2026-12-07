@@ -1,13 +1,16 @@
 """Single authoritative binding from approved handoffs to DecisionGate decisions.
 
-A proposal id or Council decision id is a *reference*, not DecisionGate
-authority. Governed inline actions must be authorized by a decision that exists
-in the DecisionGate registry, is approved, and is bound to the action and
-workspace. This module is the one place that mints or resolves that decision and
-records an explicit, auditable mapping from the originating proposal/Council
-identity to the DecisionGate decision id.
+Director is the orchestration authority. A proposal id, Council decision id, or
+Director approval id is a *reference*, not DecisionGate authority. Governed
+inline actions must be authorized by a decision that exists in the DecisionGate
+registry, is approved, and is bound to the action and workspace. This module is
+the one place that mints or resolves that decision and records an explicit,
+auditable mapping from the originating identity to the DecisionGate decision id.
 
-Callers must never pass a proposal id straight through as a decision id.
+Council binding is retained only as a compatibility/audit adapter. Council is
+not an approval authority and must not be the sole source of a decision.
+
+Callers must never pass a reference id straight through as a decision id.
 """
 from __future__ import annotations
 
@@ -28,13 +31,19 @@ def _text(value: Any) -> str:
 
 
 def _correlation_id(
-    *, proposal_id: str = "", council_decision_id: str = "", action_name: str
+    *,
+    proposal_id: str = "",
+    council_decision_id: str = "",
+    director_approval_id: str = "",
+    action_name: str,
 ) -> str:
     if proposal_id:
         return f"proposal:{proposal_id}:{action_name}"
     if council_decision_id:
         return f"council:{council_decision_id}:{action_name}"
-    raise DecisionBindingError("proposal_or_council_identity_required")
+    if director_approval_id:
+        return f"director:{director_approval_id}:{action_name}"
+    raise DecisionBindingError("proposal_council_or_director_identity_required")
 
 
 def _validate_existing(
@@ -148,6 +157,74 @@ def resolve_or_mint_proposal_decision(
     return decision
 
 
+def resolve_or_mint_director_decision(
+    gate: DecisionGate,
+    *,
+    director_approval_id: str,
+    workspace_id: str,
+    action_name: str,
+    approved: bool,
+    approved_by: str,
+    source: DecisionSource = DecisionSource.DIRECTOR_AUTO,
+    risk_level: str = "high",
+    reason: str = "",
+    correlation_id: Optional[str] = None,
+    metadata: Optional[Mapping[str, Any]] = None,
+) -> Decision:
+    """Resolve the DecisionGate decision for a Director-approved action.
+
+    Director is the orchestration authority. The approval id is an auditable
+    reference, not DecisionGate authority; the returned decision is what the
+    Action Kernel validates. Idempotency is anchored on a deterministic
+    correlation id so replaying the same approval reuses one decision.
+    """
+    approval_key = _text(director_approval_id)
+    ws = _text(workspace_id)
+    action = _text(action_name)
+    approver = _text(approved_by)
+    if not approval_key or not ws or not action:
+        raise DecisionBindingError("director_approval_workspace_and_action_required")
+    if approved is not True:
+        raise DecisionBindingError("director_approval_not_confirmed")
+    if not approver:
+        raise DecisionBindingError("director_approver_required")
+
+    corr = _text(correlation_id) or _correlation_id(
+        director_approval_id=approval_key, action_name=action
+    )
+    existing = gate.find_by_correlation(corr, workspace_id=ws)
+    if existing is not None:
+        return _validate_existing(existing, workspace_id=ws, action_name=action)
+
+    binding = {
+        "kind": "director_handoff",
+        "director_approval_id": approval_key,
+        "action_name": action,
+        "workspace_id": ws,
+        "approved_by": approver,
+        "correlation_id": corr,
+    }
+    decision = _mint(
+        gate,
+        workspace_id=ws,
+        action_name=action,
+        source=source,
+        correlation_id=corr,
+        risk_level=_text(risk_level) or "high",
+        reason=_text(reason) or f"director_approved:{approver}",
+        metadata={**dict(metadata or {}), "decision_binding": binding},
+    )
+    logger.info(
+        "Minted DecisionGate decision from Director approval: approval_id=%s "
+        "decision_id=%s action=%s workspace=%s",
+        approval_key,
+        decision.decision_id,
+        action,
+        ws,
+    )
+    return decision
+
+
 def resolve_or_mint_council_decision(
     gate: DecisionGate,
     *,
@@ -161,11 +238,11 @@ def resolve_or_mint_council_decision(
     correlation_id: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> Decision:
-    """Resolve the DecisionGate decision for an approved Council decision.
+    """Compatibility/audit binding for a Council decision id.
 
-    If Council already registered its decision in DecisionGate, that decision is
-    reused after full validation. Otherwise one is minted exactly once, keyed on
-    the Council decision id, and the mapping is recorded in decision metadata.
+    Council is not an approval authority. This helper exists only to preserve
+    historical audit identity for callers that already hold a Council decision
+    id. New authorization paths must use Director approval instead.
     """
     council_key = _text(council_decision_id)
     ws = _text(workspace_id)
@@ -217,5 +294,6 @@ def resolve_or_mint_council_decision(
 __all__ = [
     "DecisionBindingError",
     "resolve_or_mint_proposal_decision",
+    "resolve_or_mint_director_decision",
     "resolve_or_mint_council_decision",
 ]

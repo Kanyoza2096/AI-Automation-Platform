@@ -96,7 +96,9 @@ async def test_full_governed_lifecycle_executes_once_and_verifies_receipt():
     result = await execute_council_governed_engineering_action(
         task=TASK, action_type="engineering_staging_probe", parameters={"probe": True},
         agent_id="staging-agent", tool_name="staging-probe", objective="Validate staging integration",
-        action_kernel=kernel, council_deliberate=approve, receipt_verifier=verify,
+        action_kernel=kernel,
+        director_approved=True, director_approved_by="staging-reviewer",
+        council_deliberate=approve, receipt_verifier=verify,
         idempotency_key="staging-probe-fixed-key",
     )
     assert result["status"] == "succeeded", result
@@ -106,7 +108,9 @@ async def test_full_governed_lifecycle_executes_once_and_verifies_receipt():
     replay = await execute_council_governed_engineering_action(
         task=TASK, action_type="engineering_staging_probe", parameters={"probe": True},
         agent_id="staging-agent", tool_name="staging-probe", objective="Retry the same staging request",
-        action_kernel=kernel, council_deliberate=approve, receipt_verifier=verify,
+        action_kernel=kernel,
+        director_approved=True, director_approved_by="staging-reviewer",
+        council_deliberate=approve, receipt_verifier=verify,
         idempotency_key="staging-probe-fixed-key",
     )
     assert replay["status"] == "succeeded"
@@ -123,7 +127,7 @@ async def test_denial_does_not_invoke_action_handler():
         calls.append(intent.intent_id if hasattr(intent, "intent_id") else "called")
         return {"status": "succeeded", "provider_object_id": "should-not-exist"}
     kernel.register(ActionContract(action_type="engineering_staging_probe", handler=handler))
-    with pytest.raises(GovernedEngineeringActionError, match="approval_not_confirmed"):
+    with pytest.raises(GovernedEngineeringActionError, match="director_authorization_required"):
         await execute_council_governed_engineering_action(
             task=TASK, action_type="engineering_staging_probe", parameters={},
             agent_id="staging-agent", tool_name="staging-probe", objective="Denial test",
@@ -143,7 +147,9 @@ async def test_uncertain_handler_outcome_never_becomes_verified_success():
     result = await execute_council_governed_engineering_action(
         task=TASK, action_type="engineering_staging_probe", parameters={},
         agent_id="staging-agent", tool_name="staging-probe", objective="Recovery test",
-        action_kernel=kernel, council_deliberate=lambda **kwargs: decision(),
+        action_kernel=kernel,
+        director_approved=True, director_approved_by="staging-reviewer",
+        council_deliberate=lambda **kwargs: decision(),
         receipt_verifier=lambda scope, receipt: True,
     )
     assert result["status"] == "uncertain"
