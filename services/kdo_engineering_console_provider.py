@@ -85,6 +85,9 @@ class PostgresEngineeringConsoleProvider:
         plan_generator: Callable[..., dict[str, Any]] | None = None,
         build_admission: Any = None,
         build_admission_error: str | None = None,
+        github_adapter: Any = None,
+        github_workspace_id: str | None = None,
+        github_repository_creation_enabled: bool = False,
     ):
         if not callable(connection_factory):
             raise ValueError("postgres_connection_factory_required")
@@ -93,6 +96,238 @@ class PostgresEngineeringConsoleProvider:
         self._plan_generator = plan_generator if callable(plan_generator) else None
         self._build_admission = build_admission
         self._build_admission_error = build_admission_error
+        self._github = github_adapter
+        self._github_workspace_id = (
+            github_workspace_id.strip()
+            if isinstance(github_workspace_id, str) and github_workspace_id.strip()
+            else None
+        )
+        self._github_repository_creation_enabled = github_repository_creation_enabled is True
+
+    def _require_github_scope(self, workspace_id: str, *, require_creation: bool = False) -> Any:
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            raise EngineeringConsoleProviderError("github_workspace_scope_required")
+        if self._github is None or self._github_workspace_id is None:
+            raise EngineeringConsoleProviderError("github_repository_connection_unavailable")
+        if workspace_id != self._github_workspace_id:
+            raise EngineeringConsoleProviderError("github_repository_workspace_scope_rejected")
+        if require_creation and not self._github_repository_creation_enabled:
+            raise EngineeringConsoleProviderError("github_repository_creation_disabled")
+        return self._github
+
+    def list_repositories(
+        self, *, workspace_id: str, per_page: int = 50, page: int = 1,
+    ) -> dict[str, Any]:
+        github = self._require_github_scope(workspace_id)
+        if (
+            isinstance(per_page, bool) or not isinstance(per_page, int)
+            or not 1 <= per_page <= 100
+            or isinstance(page, bool) or not isinstance(page, int) or page < 1
+        ):
+            raise EngineeringConsoleProviderError("github_repository_pagination_invalid")
+        try:
+            rows = github.list_repos(
+                visibility="all",
+                affiliation="owner,collaborator,organization_member",
+                per_page=per_page,
+                page=page,
+                sort="updated",
+                direction="desc",
+            )
+        except Exception as exc:
+            raise EngineeringConsoleProviderError("github_repository_inventory_unavailable") from exc
+        if not isinstance(rows, list):
+            raise EngineeringConsoleProviderError("github_repository_inventory_response_invalid")
+        repositories = []
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            full_name = item.get("full_name")
+            repository_id = item.get("id")
+            default_branch = item.get("default_branch")
+            if (
+                not isinstance(full_name, str)
+                or "/" not in full_name
+                or isinstance(repository_id, bool)
+                or not isinstance(repository_id, int)
+                or repository_id <= 0
+                or not isinstance(default_branch, str)
+                or not default_branch.strip()
+            ):
+                continue
+            repositories.append({
+                "id": repository_id,
+                "full_name": full_name,
+                "name": item.get("name") if isinstance(item.get("name"), str) else full_name.split("/", 1)[1],
+                "private": item.get("private") is True,
+                "default_branch": default_branch,
+                "archived": item.get("archived") is True,
+                "disabled": item.get("disabled") is True,
+                "html_url": item.get("html_url") if isinstance(item.get("html_url"), str) else None,
+                "description": item.get("description") if isinstance(item.get("description"), str) else None,
+            })
+        return {"repositories": repositories, "page": page, "per_page": per_page}
+
+    def bind_repository(
+        self,
+        *,
+        task_id: str,
+        workspace_id: str,
+        user_id: str,
+        repository_full_name: str,
+        base_ref: str | None,
+        expected_revision: int,
+    ) -> dict[str, Any]:
+        github = self._require_github_scope(workspace_id)
+        if not isinstance(user_id, str) or not user_id.strip() or user_id == "authenticated_user":
+            raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        if (
+            not isinstance(repository_full_name, str)
+            or not __import__("re").fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}",
+                repository_full_name,
+            )
+        ):
+            raise EngineeringConsoleProviderError("github_repository_full_name_invalid")
+        if base_ref is not None and (
+            not isinstance(base_ref, str) or not base_ref.strip() or len(base_ref) > 255
+        ):
+            raise EngineeringConsoleProviderError("github_repository_base_ref_invalid")
+        if (
+            isinstance(expected_revision, bool)
+            or not isinstance(expected_revision, int)
+            or expected_revision < 1
+        ):
+            raise EngineeringConsoleProviderError("expected_revision_required")
+        try:
+            from services.kdo_engineering_workspaces import canonical_github_repository_ref
+            from services.kdo_engineering_phase16_2 import Phase162Error
+            try:
+                task = self.tasks.get(
+                    task_id, tenant_id=workspace_id, workspace_id=workspace_id,
+                )
+            except EngineeringTaskNotFound:
+                raise
+            if task.revision != expected_revision:
+                raise EngineeringTaskConflict("stale_revision")
+            if task.status != EngineeringTaskStatus.PROPOSED:
+                raise EngineeringConsoleProviderError("repository_binding_requires_proposed_task")
+            plan_review = dict((task.evidence or {}).get("plan_review", {}))
+            if plan_review.get("state") in {"submitted", "approved", "rejected"}:
+                raise EngineeringConsoleProviderError("repository_binding_must_precede_plan_submission")
+
+            canonical = canonical_github_repository_ref(
+                f"https://github.com/{repository_full_name}.git"
+            )
+            _, owner, repo = canonical.split("/", 2)
+            metadata = github.get_repository(owner, repo)
+            if not isinstance(metadata, dict):
+                raise EngineeringConsoleProviderError("github_repository_metadata_invalid")
+            full_name = metadata.get("full_name")
+            repository_id = metadata.get("id")
+            if (
+                not isinstance(full_name, str)
+                or full_name.lower() != repository_full_name.lower()
+                or isinstance(repository_id, bool)
+                or not isinstance(repository_id, int)
+                or repository_id <= 0
+                or metadata.get("archived") is True
+                or metadata.get("disabled") is True
+            ):
+                raise EngineeringConsoleProviderError("github_repository_identity_or_state_invalid")
+            resolved_ref = (
+                base_ref.strip() if isinstance(base_ref, str) and base_ref.strip()
+                else metadata.get("default_branch")
+            )
+            if not isinstance(resolved_ref, str) or not resolved_ref.strip():
+                raise EngineeringConsoleProviderError("github_repository_default_branch_unavailable")
+            resolved = github.resolve_commit(owner, repo, resolved_ref)
+            if (
+                not isinstance(resolved, dict)
+                or resolved.get("repository", "").lower() != full_name.lower()
+            ):
+                raise EngineeringConsoleProviderError("github_repository_commit_resolution_mismatch")
+            commit_sha = resolved.get("commit_sha")
+            if not isinstance(commit_sha, str) or not __import__("re").fullmatch(r"[0-9a-f]{40,64}", commit_sha):
+                raise EngineeringConsoleProviderError("github_repository_commit_sha_invalid")
+            binding = {
+                "provider": "github",
+                "repository_id": repository_id,
+                "repository_full_name": full_name,
+                "private": metadata.get("private") is True,
+                "default_branch": metadata.get("default_branch"),
+                "requested_ref": resolved_ref,
+                "commit_sha": commit_sha,
+                "bound_by": user_id,
+                "bound_at": datetime.now(timezone.utc).isoformat(),
+            }
+            updated = self.tasks.bind_repository(
+                task_id,
+                tenant_id=workspace_id,
+                workspace_id=workspace_id,
+                expected_revision=expected_revision,
+                repository_ref=f"https://github.com/{full_name}.git",
+                base_revision=commit_sha,
+                binding_metadata=binding,
+            )
+            self._append_event(
+                task_id=task_id,
+                workspace_id=workspace_id,
+                event_type="repository_bound",
+                actor_id=user_id,
+                payload={
+                    "revision": updated.revision,
+                    "repository": full_name,
+                    "base_revision": commit_sha,
+                    "requested_ref": resolved_ref,
+                },
+            )
+            return _task_payload(updated)
+        except (EngineeringTaskNotFound, EngineeringTaskConflict, Phase162Error):
+            raise
+        except EngineeringConsoleProviderError:
+            raise
+        except Exception as exc:
+            raise EngineeringConsoleProviderError("github_repository_binding_unavailable") from exc
+
+    def create_repository(
+        self,
+        *,
+        workspace_id: str,
+        user_id: str,
+        name: str,
+        owner_type: str = "user",
+        owner: str | None = None,
+        private: bool = True,
+        description: str = "",
+        confirm: bool = False,
+    ) -> dict[str, Any]:
+        github = self._require_github_scope(workspace_id, require_creation=True)
+        if not isinstance(user_id, str) or not user_id.strip() or user_id == "authenticated_user":
+            raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        if confirm is not True:
+            raise EngineeringConsoleProviderError("repository_creation_requires_explicit_confirmation")
+        try:
+            result = github.create_repository(
+                name,
+                owner=owner,
+                owner_type=owner_type,
+                private=private,
+                description=description,
+                confirm=True,
+            )
+        except Exception as exc:
+            raise EngineeringConsoleProviderError("github_repository_creation_unavailable") from exc
+        if not isinstance(result, dict) or result.get("status") not in {"succeeded", "uncertain"}:
+            raise EngineeringConsoleProviderError("github_repository_creation_outcome_unconfirmed")
+        return {
+            "status": result.get("status"),
+            "repository_id": result.get("object_id"),
+            "metadata": result.get("metadata", {}),
+            "request_id": result.get("request_id"),
+            "reconciliation_required": result.get("status") == "uncertain",
+            "bound_to_task": False,
+        }
 
     def _append_event(self, *, task_id: str, workspace_id: str, event_type: str,
                       actor_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -174,6 +409,17 @@ class PostgresEngineeringConsoleProvider:
             "deployment_authority": False,
             "agent_count": 0,
             "planner_configured": self._plan_generator is not None,
+            "github_repository_access": (
+                self._github is not None and self._github_workspace_id == workspace_id
+            ),
+            "github_repository_selection": (
+                self._github is not None and self._github_workspace_id == workspace_id
+            ),
+            "github_repository_creation": (
+                self._github is not None
+                and self._github_workspace_id == workspace_id
+                and self._github_repository_creation_enabled
+            ),
             "workspace_id": workspace_id,
             "limitations": [
                 *([] if self._plan_generator is not None else ["Dynamic agent planning is not connected to this provider."]),
@@ -184,6 +430,12 @@ class PostgresEngineeringConsoleProvider:
                     "Build admission was requested by configuration but its dependencies did not initialize; admission remains fail-closed."
                 ]),
                 "Build/test execution and automatic repair remain disabled until a governed isolated worker is configured.",
+                *([] if self._github is not None and self._github_workspace_id == workspace_id else [
+                    "GitHub repository selection is unavailable for this workspace; a workspace-bound GitHub connection is required."
+                ]),
+                *([] if self._github_repository_creation_enabled else [
+                    "GitHub repository creation is disabled until its explicit feature flag is enabled."
+                ]),
             ],
         }
 
@@ -442,9 +694,34 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
             # Keep read-only task/plan visibility available, but fail closed for
             # admission. Do not silently substitute an in-memory Action Kernel.
             build_admission_error = type(exc).__name__
+    github_adapter = None
+    github_workspace_id = (
+        os.getenv("KDO_ENGINEERING_GITHUB_WORKSPACE_ID", "").strip()
+        or os.getenv("DEFAULT_WORKSPACE_ID", "").strip()
+    )
+    github_token = os.getenv("GITHUB_ACCESS_TOKEN", "").strip()
+    repository_creation_enabled = (
+        os.getenv("KDO_ENGINEERING_GITHUB_REPOSITORY_CREATE_ENABLED", "").strip().lower()
+        == "true"
+    )
+    if github_token and github_workspace_id:
+        try:
+            from services.connectors.github_adapter import GitHubAdapter
+            github_adapter = GitHubAdapter(
+                token=github_token,
+                allow_mutations=repository_creation_enabled,
+                allow_high_risk=False,
+            )
+        except Exception:
+            # Keep repository access visibly unavailable; never substitute an
+            # unscoped or in-memory credential source.
+            github_adapter = None
     return PostgresEngineeringConsoleProvider(
         connection_factory,
         plan_generator=plan_generator,
         build_admission=build_admission,
         build_admission_error=build_admission_error,
+        github_adapter=github_adapter,
+        github_workspace_id=github_workspace_id,
+        github_repository_creation_enabled=repository_creation_enabled,
     )
