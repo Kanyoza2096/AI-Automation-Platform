@@ -1,4 +1,5 @@
 from pathlib import Path
+from dataclasses import replace
 import os
 import subprocess
 
@@ -241,3 +242,89 @@ def test_dynamic_quality_loop_failure_blocks_task_instead_of_marking_review_read
     assert result["workspace"].status == "quality_blocked"
     assert result["task"].evidence["build_execution"]["automatic_resume"] is False
     assert result["task"].evidence["build_execution"]["release_authorized"] is False
+
+
+def _approve_bound_task(workflow, task):
+    workflow.create_task(task, actor_id="creator")
+    workflow.submit_plan(
+        task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
+        actor_id="creator", plan=["Inspect repository", "Implement approved change", "Run tests"],
+    )
+    return workflow.review_plan(
+        task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
+        reviewer_id="reviewer", approve=True,
+    )
+
+
+def test_build_rejects_repository_ref_mismatch_before_task_is_queued(env):
+    _, source, tasks, workspaces, workflow, original = env
+    git(source, "remote", "add", "origin", "https://github.com/kanyoza2096/backend-not-calculator.git")
+    task = replace(
+        original,
+        repository_ref="https://github.com/Kanyoza2096/react-native_calculator",
+    )
+    _approve_bound_task(workflow, task)
+    executor_calls = []
+
+    with pytest.raises(Phase162Error, match="task_repository_ref_mismatch"):
+        workflow.execute_approved_build(
+            task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
+            actor_id="builder", executor=lambda *args: executor_calls.append(args) or {},
+        )
+
+    stored = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert stored.status is EngineeringTaskStatus.PLANNED
+    assert executor_calls == []
+    with pytest.raises(EngineeringTaskNotFound):
+        workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+
+
+def test_build_accepts_equivalent_https_and_ssh_github_repository_refs(env):
+    _, source, tasks, _, workflow, original = env
+    git(source, "remote", "add", "origin", "https://github.com/Kanyoza2096/react-native_calculator.git")
+    task = replace(
+        original,
+        repository_ref="git@github.com:Kanyoza2096/react-native_calculator.git",
+    )
+    _approve_bound_task(workflow, task)
+
+    result = workflow.execute_approved_build(
+        task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
+        actor_id="builder", executor=lambda *_: {"quality_loop": {"status": "awaiting_authorization"}},
+    )
+
+    assert result["task"].status is EngineeringTaskStatus.AWAITING_REVIEW
+    assert result["task"].evidence["build_execution"]["release_authorized"] is False
+
+
+def test_build_rejects_non_github_repository_refs_before_queueing(env):
+    _, source, tasks, _, workflow, original = env
+    git(source, "remote", "add", "origin", "https://github.com/kanyoza2096/react-native_calculator.git")
+    task = replace(original, repository_ref="https://example.com/owner/repository.git")
+    _approve_bound_task(workflow, task)
+
+    with pytest.raises(Phase162Error, match="task_repository_ref_unsupported"):
+        workflow.execute_approved_build(
+            task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
+            actor_id="builder", executor=lambda *_: {},
+        )
+
+    assert tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id).status is EngineeringTaskStatus.PLANNED
+
+
+def test_build_rejects_non_git_source_checkout_before_queueing(env, tmp_path):
+    _, _, tasks, _, workflow, original = env
+    _approve_bound_task(workflow, original)
+    non_git = tmp_path / "application-copy-without-dot-git"
+    non_git.mkdir()
+    workflow.source_repository_path = non_git
+
+    with pytest.raises(Phase162Error, match="git_operation_failed"):
+        workflow.execute_approved_build(
+            original.task_id, tenant_id=original.tenant_id, workspace_id=original.workspace_id,
+            actor_id="builder", executor=lambda *_: {},
+        )
+
+    assert tasks.get(
+        original.task_id, tenant_id=original.tenant_id, workspace_id=original.workspace_id
+    ).status is EngineeringTaskStatus.PLANNED
