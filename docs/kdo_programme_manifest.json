@@ -69,6 +69,11 @@
       "branch": "feat/wp13-organisational-intelligence",
       "head": "f05e641",
       "remote": false
+    },
+    "wp14": {
+      "branch": "feat/wp14-multi-organisation-platform",
+      "head": "9699512",
+      "remote": false
     }
   },
   "gates": [
@@ -210,9 +215,12 @@
     {
       "id": "WP14",
       "title": "Multi-organisation platform",
-      "status": "todo",
+      "status": "done",
       "depends_on": ["WP12", "WP13"],
-      "acceptance": "Strict tenant isolation, explicit cross-organisation authorization, per-tenant budgets/policies/observability and isolation tests."
+      "branch": "feat/wp14-multi-organisation-platform",
+      "head": "9699512",
+      "acceptance": "Strict tenant isolation, explicit cross-organisation authorization, per-tenant budgets/policies/observability and isolation tests.",
+      "evidence": "docs/WP14_MULTI_ORGANISATION_PLATFORM.md"
     },
     {
       "id": "WP15",
