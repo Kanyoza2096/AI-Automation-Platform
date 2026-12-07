@@ -7,12 +7,13 @@ from services.connectors.github_adapter import GitHubAdapter
 from services.connectors.enterprise_provider_base import ProviderAdapterError
 
 
-def adapter(handler, *, allow_mutations=False):
+def adapter(handler, *, allow_mutations=False, allow_high_risk=False):
     client = httpx.Client(transport=httpx.MockTransport(handler))
     return GitHubAdapter(
         token="test-secret-token",
         client=client,
         allow_mutations=allow_mutations,
+        allow_high_risk=allow_high_risk,
     )
 
 
@@ -129,7 +130,7 @@ def test_create_repository_requires_both_mutation_capability_and_explicit_confir
             "default_branch": "main",
         })
 
-    github = adapter(handler, allow_mutations=True)
+    github = adapter(handler, allow_mutations=True, allow_high_risk=True)
     try:
         with pytest.raises(PermissionError, match="confirm=True"):
             github.create_repository(
@@ -168,9 +169,22 @@ def test_personal_repository_creation_uses_authenticated_user_endpoint():
 
 
 def test_personal_repository_creation_cannot_target_another_user():
-    github = adapter(lambda request: httpx.Response(500), allow_mutations=True)
+    github = adapter(lambda request: httpx.Response(500), allow_mutations=True, allow_high_risk=True)
     try:
         with pytest.raises(ValueError, match="authenticated_user"):
             github.create_repository("tool", owner="someone-else", confirm=True)
+    finally:
+        github.close()
+
+
+def test_repository_creation_requires_explicit_high_risk_adapter_capability():
+    github = adapter(
+        lambda request: httpx.Response(500),
+        allow_mutations=True,
+        allow_high_risk=False,
+    )
+    try:
+        with pytest.raises(PermissionError, match="high-risk operations are disabled"):
+            github.create_repository("tool", confirm=True)
     finally:
         github.close()
