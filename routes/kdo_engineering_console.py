@@ -122,6 +122,7 @@ def _raise_provider_error(exc: Exception) -> None:
     """Translate expected persistence/workflow failures without leaking internals."""
     from services.kdo_engineering_task_repository import EngineeringTaskConflict, EngineeringTaskNotFound, EngineeringTaskScopeError
     from services.kdo_engineering_phase16_5 import Phase165Error
+    from services.kdo_engineering_postgres_repositories import PostgresEngineeringRepositoryError
     from services.kdo_engineering_phase16_2 import Phase162Error
     from services.kdo_engineering_phase16_3 import Phase163Error
     from services.kdo_engineering_governed_actions import GovernedEngineeringActionError
@@ -139,7 +140,7 @@ def _raise_provider_error(exc: Exception) -> None:
         raise HTTPException(status_code=404, detail="engineering_task_not_found") from exc
     if isinstance(exc, EngineeringTaskScopeError):
         raise HTTPException(status_code=403, detail="engineering_task_scope_rejected") from exc
-    if isinstance(exc, (Phase165Error, EngineeringConsoleProviderError)):
+    if isinstance(exc, (Phase165Error, PostgresEngineeringRepositoryError, EngineeringConsoleProviderError)):
         raise HTTPException(status_code=503, detail="engineering_persistence_or_provider_unavailable") from exc
     raise exc
 
@@ -173,7 +174,10 @@ async def engineering_console_tasks(
 ):
     workspace_id = _workspace_id(request)
     provider = _provider(request)
-    result = await _call(_require_method(provider, "list_tasks"), workspace_id=workspace_id, limit=limit)
+    try:
+        result = await _call(_require_method(provider, "list_tasks"), workspace_id=workspace_id, limit=limit)
+    except Exception as exc:
+        _raise_provider_error(exc)
     if not isinstance(result, dict) or not isinstance(result.get("tasks"), list):
         raise HTTPException(status_code=502, detail="invalid_engineering_provider_response")
     return result
@@ -377,7 +381,10 @@ async def engineering_console_task_detail(
 ):
     workspace_id = _workspace_id(request)
     provider = _provider(request)
-    result = await _call(_require_method(provider, "get_task"), task_id=task_id, workspace_id=workspace_id)
+    try:
+        result = await _call(_require_method(provider, "get_task"), task_id=task_id, workspace_id=workspace_id)
+    except Exception as exc:
+        _raise_provider_error(exc)
     if not isinstance(result, dict):
         raise HTTPException(status_code=404, detail="engineering_task_not_found")
     return result
@@ -391,10 +398,13 @@ async def engineering_console_task_events(
 ):
     workspace_id = _workspace_id(request)
     provider = _provider(request)
-    result = await _call(
-        _require_method(provider, "list_events"), task_id=task_id,
-        workspace_id=workspace_id, after_sequence=after_sequence, limit=limit,
-    )
+    try:
+        result = await _call(
+            _require_method(provider, "list_events"), task_id=task_id,
+            workspace_id=workspace_id, after_sequence=after_sequence, limit=limit,
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
     if not isinstance(result, dict) or not isinstance(result.get("events"), list):
         raise HTTPException(status_code=502, detail="invalid_engineering_provider_response")
     return result
