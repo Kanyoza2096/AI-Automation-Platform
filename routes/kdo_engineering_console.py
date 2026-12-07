@@ -247,6 +247,7 @@ async def engineering_console_create_repository(
     private = body.get("private", True)
     description = body.get("description", "")
     confirm = body.get("confirm")
+    decision_id = body.get("decision_id")
     if not isinstance(name, str) or not name.strip() or len(name) > 100:
         raise HTTPException(status_code=422, detail="repository_name_required_max_100_characters")
     if owner_type not in {"user", "organization"}:
@@ -265,6 +266,8 @@ async def engineering_console_create_repository(
         raise HTTPException(status_code=422, detail="repository_description_invalid")
     if confirm is not True:
         raise HTTPException(status_code=422, detail="explicit_repository_creation_confirmation_required")
+    if not isinstance(decision_id, str) or not decision_id.strip() or len(decision_id) > 256:
+        raise HTTPException(status_code=422, detail="approved_github_repository_create_decision_required")
     provider = _provider(request)
     try:
         result = await _call(
@@ -277,9 +280,12 @@ async def engineering_console_create_repository(
             private=private,
             description=description,
             confirm=True,
+            decision_id=decision_id.strip(),
         )
     except Exception as exc:
         _raise_provider_error(exc)
+    if isinstance(result, dict) and result.get("status") in {"governance_required", "approval_required"}:
+        raise HTTPException(status_code=403, detail="approved_github_repository_create_decision_required")
     if not isinstance(result, dict) or result.get("status") not in {"succeeded", "uncertain"}:
         raise HTTPException(status_code=502, detail="invalid_github_repository_creation_result")
     if result.get("status") == "uncertain":

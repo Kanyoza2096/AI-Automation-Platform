@@ -122,6 +122,7 @@ class PostgresEngineeringConsoleProvider:
         github_adapter: Any = None,
         github_workspace_id: str | None = None,
         github_repository_creation_enabled: bool = False,
+        github_repository_creation_kernel: Any = None,
     ):
         if not callable(connection_factory):
             raise ValueError("postgres_connection_factory_required")
@@ -137,6 +138,11 @@ class PostgresEngineeringConsoleProvider:
             else None
         )
         self._github_repository_creation_enabled = github_repository_creation_enabled is True
+        self._github_repository_creation_kernel = (
+            github_repository_creation_kernel
+            if callable(getattr(github_repository_creation_kernel, "execute", None))
+            else None
+        )
 
     def _require_github_scope(self, workspace_id: str, *, require_creation: bool = False) -> Any:
         if not isinstance(workspace_id, str) or not workspace_id.strip():
@@ -340,7 +346,7 @@ class PostgresEngineeringConsoleProvider:
         except Exception as exc:
             raise EngineeringConsoleProviderError("github_repository_binding_unavailable") from exc
 
-    def create_repository(
+    async def create_repository(
         self,
         *,
         workspace_id: str,
@@ -351,32 +357,96 @@ class PostgresEngineeringConsoleProvider:
         private: bool = True,
         description: str = "",
         confirm: bool = False,
+        decision_id: str | None = None,
     ) -> dict[str, Any]:
         github = self._require_github_scope(workspace_id, require_creation=True)
         if not isinstance(user_id, str) or not user_id.strip() or user_id == "authenticated_user":
             raise EngineeringConsoleProviderError("trusted_operator_identity_required")
         if confirm is not True:
             raise EngineeringConsoleProviderError("repository_creation_requires_explicit_confirmation")
+        if self._github_repository_creation_kernel is None:
+            raise EngineeringConsoleProviderError("repository_creation_action_kernel_unavailable")
+        if not isinstance(decision_id, str) or not decision_id.strip() or len(decision_id) > 256:
+            raise EngineeringConsoleProviderError("repository_creation_approved_decision_required")
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name)
+            or name in {".", ".."}
+        ):
+            raise EngineeringConsoleProviderError("repository_name_invalid")
+        if owner_type not in {"user", "organization"}:
+            raise EngineeringConsoleProviderError("repository_owner_type_invalid")
+        if owner_type == "organization" and (
+            not isinstance(owner, str) or not owner.strip()
+        ):
+            raise EngineeringConsoleProviderError("organization_owner_required")
+        if owner_type == "user" and owner is not None:
+            raise EngineeringConsoleProviderError("personal_repository_owner_is_authenticated_user")
+        if not isinstance(private, bool) or not isinstance(description, str) or len(description) > 350:
+            raise EngineeringConsoleProviderError("repository_creation_parameters_invalid")
+
+        from services.sector_github_repository_creation_execution import (
+            GITHUB_REPOSITORY_CREATE_ACTION,
+        )
         try:
-            result = github.create_repository(
-                name,
-                owner=owner,
-                owner_type=owner_type,
-                private=private,
-                description=description,
-                confirm=True,
+            result = await self._github_repository_creation_kernel.execute(
+                workspace_id=workspace_id,
+                action_type=GITHUB_REPOSITORY_CREATE_ACTION,
+                parameters={
+                    "name": name,
+                    "owner_type": owner_type,
+                    "owner": owner,
+                    "private": private,
+                    "description": description,
+                    "confirm": True,
+                    "decision_id": decision_id.strip(),
+                },
+                risk_level="high",
+                decision_id=decision_id.strip(),
+                idempotency_key=f"github-repository-create:{workspace_id}:{decision_id.strip()}",
+                source="kdo_engineering_console",
+                metadata={"actor_id": user_id, "workspace_id": workspace_id},
             )
         except Exception as exc:
-            raise EngineeringConsoleProviderError("github_repository_creation_unavailable") from exc
-        if not isinstance(result, dict) or result.get("status") not in {"succeeded", "uncertain"}:
-            raise EngineeringConsoleProviderError("github_repository_creation_outcome_unconfirmed")
+            raise EngineeringConsoleProviderError("github_repository_creation_governed_action_failed") from exc
+        if not isinstance(result, dict):
+            raise EngineeringConsoleProviderError("github_repository_creation_action_result_invalid")
+        status = str(result.get("status") or "").strip().lower()
+        output = result.get("output") if isinstance(result.get("output"), dict) else {}
+        if status in {"governance_required", "approval_required"}:
+            return {
+                "status": status,
+                "error": "A valid approved KDO decision for github_repository_create is required",
+                "bound_to_task": False,
+                "reconciliation_required": False,
+            }
+        if status == "succeeded":
+            metadata = output.get("repository") if isinstance(output.get("repository"), dict) else {}
+            return {
+                "status": "succeeded",
+                "repository_id": output.get("provider_object_id"),
+                "metadata": metadata,
+                "request_id": output.get("request_id"),
+                "bound_to_task": False,
+                "action_execution_id": result.get("execution_id"),
+                "action_intent_id": result.get("intent_id"),
+            }
+        if status == "uncertain":
+            return {
+                "status": "uncertain",
+                "repository_id": None,
+                "metadata": output.get("repository", {}),
+                "request_id": output.get("request_id"),
+                "bound_to_task": False,
+                "reconciliation_required": True,
+                "action_execution_id": result.get("execution_id"),
+                "action_intent_id": result.get("intent_id"),
+            }
         return {
-            "status": result.get("status"),
-            "repository_id": result.get("object_id"),
-            "metadata": result.get("metadata", {}),
-            "request_id": result.get("request_id"),
-            "reconciliation_required": result.get("status") == "uncertain",
+            "status": "failed",
+            "error": output.get("error") or "GitHub repository creation failed",
             "bound_to_task": False,
+            "reconciliation_required": bool(result.get("reconciliation_required")),
         }
 
     def _append_event(self, *, task_id: str, workspace_id: str, event_type: str,
@@ -469,6 +539,7 @@ class PostgresEngineeringConsoleProvider:
                 self._github is not None
                 and self._github_workspace_id == workspace_id
                 and self._github_repository_creation_enabled
+                and self._github_repository_creation_kernel is not None
             ),
             "workspace_id": workspace_id,
             "limitations": [
@@ -776,6 +847,31 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
             # Keep repository access visibly unavailable; never substitute an
             # unscoped or in-memory credential source.
             github_adapter = None
+    github_repository_creation_kernel = None
+    if repository_creation_enabled and github_adapter is not None and github_workspace_id:
+        try:
+            from services.supabase import get_service_client_from_settings
+            from services.action_kernel import ActionKernel
+            from services.sector_github_repository_creation_execution import (
+                register_github_repository_creation_action,
+            )
+
+            governance_db = get_service_client_from_settings()
+            if governance_db is None or not callable(getattr(governance_db, "table", None)):
+                raise RuntimeError("durable_action_kernel_database_required")
+            github_repository_creation_kernel = ActionKernel(
+                governance_db,
+                allow_in_memory=False,
+            )
+            register_github_repository_creation_action(
+                github_repository_creation_kernel,
+                github_adapter,
+                workspace_id=github_workspace_id,
+            )
+        except Exception:
+            # Keep creation unavailable unless its durable Action Kernel and
+            # workspace-bound decision contract both initialize successfully.
+            github_repository_creation_kernel = None
     return PostgresEngineeringConsoleProvider(
         connection_factory,
         plan_generator=plan_generator,
@@ -784,4 +880,5 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
         github_adapter=github_adapter,
         github_workspace_id=github_workspace_id,
         github_repository_creation_enabled=repository_creation_enabled,
+        github_repository_creation_kernel=github_repository_creation_kernel,
     )

@@ -611,6 +611,7 @@ jobs:
             tests/engineering_vertical/test_github_repository_source.py \
             tests/engineering_vertical/test_github_repository_workspace.py \
             tests/engineering_vertical/test_github_repository_console.py \
+            tests/engineering_vertical/test_github_repository_creation_action.py \
             tests/engineering_vertical/test_daytona_adapter_lifecycle.py \
             tests/engineering_vertical/test_workspace_packager.py \
             tests/engineering_vertical/test_test_execution_provider.py \

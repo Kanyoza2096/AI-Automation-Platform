@@ -47,3 +47,15 @@ This environment token is a deployment-scoped integration, not a user OAuth gran
 A multi-tenant rollout must replace this single-workspace binding with a durable,
 workspace-owned GitHub App/OAuth connection before exposing repository inventory to
 multiple tenants.
+
+
+### Governed repository creation
+
+Repository creation is registered as the high-risk, irreversible
+`github_repository_create` Action Kernel contract. The console requires a
+decision ID; Action Kernel validates that it is approved, workspace-bound, and
+specifically authorizes `github_repository_create`. The provider does not call
+GitHub's creation endpoint directly. If the durable Action Kernel cannot be
+initialized or the decision is missing, rejected, or bound to another action
+or workspace, creation fails closed. The creation feature flag alone is not
+authorization.
