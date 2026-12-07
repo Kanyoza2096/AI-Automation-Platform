@@ -159,7 +159,7 @@ def test_personal_repository_creation_uses_authenticated_user_endpoint():
             "default_branch": "main",
         })
 
-    github = adapter(handler, allow_mutations=True)
+    github = adapter(handler, allow_mutations=True, allow_high_risk=True)
     try:
         result = github.create_repository("tool", confirm=True)
     finally:
