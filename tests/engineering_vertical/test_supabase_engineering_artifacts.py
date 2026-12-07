@@ -215,7 +215,7 @@ def test_artifact_inputs_are_bounded_and_scope_path_segments_reject_traversal():
     with pytest.raises(EngineeringArtifactError, match="unsafe_artifact_path"):
         service.put(
             tenant_id="t", workspace_id="w", task_id="x", kind="patch",
-            filename="change.patch", relative_path="../secret", content=b"diff",
+            filename="change.patch", relative_path="../secret", content=b"ok",
         )
 
 

@@ -75,6 +75,7 @@ class GitHubAdapter(EnterpriseProviderAdapter):
             or len(ref) > 255
             or "\x00" in ref
             or ref.startswith("-")
+            or any(part in {"", ".", ".."} for part in ref.strip().split("/"))
         ):
             raise ValueError("repository_ref_invalid")
         _, data, _ = self._request(

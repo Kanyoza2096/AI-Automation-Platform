@@ -36,7 +36,7 @@ def test_resolve_commit_returns_exact_sha_and_quotes_ref():
         "requested_ref": "feature/one",
         "commit_sha": sha,
     }
-    assert requests[0].url.path.endswith("/commits/feature%2Fone")
+    assert requests[0].url.raw_path.endswith(b"/commits/feature%2Fone")
 
 
 def test_resolve_commit_rejects_untrusted_or_non_sha_response():
