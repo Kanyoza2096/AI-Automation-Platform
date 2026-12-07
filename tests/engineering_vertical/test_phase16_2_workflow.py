@@ -371,6 +371,7 @@ def test_reconcile_restores_persisted_review_workspace_without_resuming_task(env
     assert reconciled[0]["release_authorized"] is False
     restored_record = workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
     assert restored_record.status == "restored_for_review"
+    assert restored_record.base_revision == reconciled[0]["restored_base_revision"]
     stored_task = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
     assert stored_task.status == EngineeringTaskStatus.AWAITING_REVIEW
     assert "review-ready" in (Path(record.path) / "app.py").read_text(encoding="utf-8")
