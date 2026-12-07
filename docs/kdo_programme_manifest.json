@@ -74,6 +74,11 @@
       "branch": "feat/wp14-multi-organisation-platform",
       "head": "9699512",
       "remote": false
+    },
+    "wp15": {
+      "branch": "feat/wp15-ecosystem-expansion",
+      "head": "2c8264f",
+      "remote": false
     }
   },
   "gates": [
@@ -225,9 +230,12 @@
     {
       "id": "WP15",
       "title": "Ecosystem expansion",
-      "status": "todo",
+      "status": "done",
       "depends_on": ["WP12", "WP14"],
-      "acceptance": "Safe extension points, agent/engine/tool integrations, capability contracts, versioning, governance and compatibility."
+      "branch": "feat/wp15-ecosystem-expansion",
+      "head": "2c8264f",
+      "acceptance": "Safe extension points, agent/engine/tool integrations, capability contracts, versioning, governance and compatibility.",
+      "evidence": "docs/WP15_ECOSYSTEM_EXPANSION.md"
     }
   ],
   "deferred_defects": [

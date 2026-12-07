@@ -43,10 +43,10 @@ This document is the durable programme plan. The machine-readable companion is
 | WP12 Controlled autonomy | Local implementation and acceptance evidence at `d3afa5e`; independent review pending | `docs/WP12_CONTROLLED_AUTONOMY.md` |
 | WP13 Organisational intelligence | Local implementation and acceptance evidence at `f05e641`; independent review pending | `docs/WP13_ORGANISATIONAL_INTELLIGENCE.md` |
 | WP14 Multi-organisation platform | Local implementation and acceptance evidence at `9699512`; independent review pending | `docs/WP14_MULTI_ORGANISATION_PLATFORM.md` |
-| WP15 Ecosystem expansion | Planned; final eligible work package | This plan |
+| WP15 Ecosystem expansion | Local implementation and acceptance evidence at `2c8264f`; independent review pending | `docs/WP15_ECOSYSTEM_EXPANSION.md` |
 
-WP4 is pushed. WP5, WP6, WP7, WP8, WP9, WP10, WP11, WP12, WP13 and WP14 are
-local only and must not be assumed to exist on the remote.
+WP4 is pushed. WP5–WP15 are local only and must not be assumed to exist on the
+remote.
 
 ## Dependency graph
 
@@ -285,6 +285,5 @@ ALLOWED_ORIGINS='*' PYTHONDONTWRITEBYTECODE=1 ./scripts/run_wp7_integration.sh
 
 ## Next eligible work
 
-WP15 ecosystem expansion is eligible from the WP14 checkpoint `9699512` because
-WP12 and WP14 are done. It is the final work package. No dependent WP starts
-until its prerequisites have committed checkpoints and regression evidence.
+All WP6–WP15 work packages now have local implementation checkpoints. No further
+work package is eligible. Independent review remains pending for WP6–WP15.
