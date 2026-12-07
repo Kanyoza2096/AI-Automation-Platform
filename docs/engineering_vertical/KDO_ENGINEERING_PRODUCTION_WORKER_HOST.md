@@ -114,3 +114,38 @@ reconciliation, and review-ready lifecycle evidence. Daytona adapter success
 does not certify those KDO governance and worker-process gates. Keep
 `KDO_ENGINEERING_WORKER_ENABLED=false` until they have been proven.
 
+
+
+## Repository identity and persistent workspace gate — 2026-12-07
+
+The build workflow now performs a read-only Git preflight before moving a task
+from `PLANNED` to `QUEUED`:
+
+- A task with `repository_ref` must name a GitHub owner/repository using an
+  accepted HTTPS or SSH form.
+- The configured source checkout's literal `remote.origin.url` must resolve
+  to the same GitHub repository. Embedded credentials and non-GitHub hosts
+  are rejected.
+- The requested base revision must resolve to a commit in that checkout.
+- A missing Git checkout, missing origin, unsupported reference, mismatched
+  repository, or unavailable base commit fails before the task state changes
+  and before an executor is called.
+
+The trusted host now also requires the source checkout and managed worktree
+root to be separate directories beneath an actual mountpoint listed in
+`/proc/self/mounts`. It checks that the source is a real Git checkout before
+composing the worker. This prevents an ordinary ephemeral application directory
+from being mistaken for durable workspace storage.
+
+The active Render `AI-Automation-Platform` service was observed on the Free
+web-service plan with no persistent mount surfaced by the service detail or
+recent disk-event inventory. Render documents that Free web services cannot
+attach persistent disks, and their filesystem is ephemeral across restarts,
+redeploys, and spin-down. Therefore this service cannot currently satisfy this
+worker's required repository/worktree durability contract. Do not configure
+`/app` or `/tmp` as a substitute and do not enable queue polling.
+
+The remaining infrastructure decision is to provide a paid Render service with
+a persistent disk (for example, a dedicated worker service) or implement and
+verify a durable external repository/workspace artifact store. No paid service,
+disk, or worker activation was created as part of this work.

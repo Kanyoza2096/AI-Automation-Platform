@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 from typing import Sequence
+from urllib.parse import urlsplit
 
 
 class EngineeringWorkspaceError(ValueError):
@@ -77,6 +78,109 @@ def _repository_root(path: str | os.PathLike[str]) -> Path:
     root = Path(root_text).resolve()
     if not (root / ".git").exists() and not (root / ".git").is_file():
         raise EngineeringWorkspaceError("repository_root_not_git_worktree")
+    return root
+
+
+def canonical_github_repository_ref(reference: str) -> str:
+    """Normalize a credential-free GitHub HTTPS/SSH repository reference.
+
+    Only the GitHub host and exactly one owner/repository pair are accepted.
+    Credentials, query strings, fragments, alternate hosts, and local paths are
+    rejected so a task cannot redirect the worker to an arbitrary Git remote.
+    """
+    if not isinstance(reference, str) or not reference.strip() or "\x00" in reference:
+        raise EngineeringWorkspaceError("task_repository_ref_required")
+    value = reference.strip()
+    if value.startswith("git@github.com:"):
+        path = value[len("git@github.com:"):]
+    else:
+        try:
+            parsed = urlsplit(value)
+            hostname = parsed.hostname
+            port = parsed.port
+        except ValueError as exc:
+            raise EngineeringWorkspaceError("task_repository_ref_unsupported") from exc
+        if (
+            parsed.scheme == "https"
+            and hostname == "github.com"
+            and parsed.username is None
+            and parsed.password is None
+            and port is None
+        ):
+            pass
+        elif (
+            parsed.scheme == "ssh"
+            and hostname == "github.com"
+            and parsed.username == "git"
+            and parsed.password is None
+            and port is None
+        ):
+            pass
+        else:
+            raise EngineeringWorkspaceError("task_repository_ref_unsupported")
+        if parsed.query or parsed.fragment:
+            raise EngineeringWorkspaceError("task_repository_ref_unsupported")
+        path = parsed.path.lstrip("/")
+    if path.endswith("/"):
+        path = path[:-1]
+    if path.endswith(".git"):
+        path = path[:-4]
+    parts = path.split("/")
+    if len(parts) != 2:
+        raise EngineeringWorkspaceError("task_repository_ref_unsupported")
+    owner, repository = parts
+    safe_part = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+    if (
+        not safe_part.fullmatch(owner)
+        or not safe_part.fullmatch(repository)
+        or owner in {".", ".."}
+        or repository in {".", ".."}
+    ):
+        raise EngineeringWorkspaceError("task_repository_ref_unsupported")
+    return f"github.com/{owner.lower()}/{repository.lower()}"
+
+
+def validate_task_repository(
+    repository_path: str | os.PathLike[str],
+    *,
+    repository_ref: str | None,
+    base_ref: str = "HEAD",
+    timeout_seconds: int = 20,
+) -> Path:
+    """Validate the configured checkout identity and requested base before queueing.
+
+    This is a read-only Git preflight. It does not fetch, checkout, execute hooks,
+    or mutate a repository. A task bound to a remote repository cannot be run
+    against a different configured checkout.
+    """
+    root = _repository_root(repository_path)
+    if repository_ref:
+        expected = canonical_github_repository_ref(repository_ref)
+        try:
+            actual_raw = _git(
+                root,
+                ["config", "--local", "--get", "remote.origin.url"],
+                timeout_seconds=timeout_seconds,
+            )
+        except EngineeringWorkspaceError as exc:
+            raise EngineeringWorkspaceError("task_repository_origin_missing") from exc
+        actual = canonical_github_repository_ref(actual_raw)
+        if actual != expected:
+            raise EngineeringWorkspaceError("task_repository_ref_mismatch")
+    if (
+        not isinstance(base_ref, str)
+        or not base_ref.strip()
+        or "\x00" in base_ref
+        or base_ref.startswith("-")
+    ):
+        raise EngineeringWorkspaceError("base_ref_invalid")
+    commit = _git(
+        root,
+        ["rev-parse", "--verify", f"{base_ref.strip()}^{{commit}}"],
+        timeout_seconds=timeout_seconds,
+    )
+    if not re.fullmatch(r"[0-9a-fA-F]{40,64}", commit):
+        raise EngineeringWorkspaceError("base_ref_did_not_resolve_to_commit")
     return root
 
 
