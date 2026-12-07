@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+import shutil
+import subprocess
+
+from services.kdo_engineering_artifacts import SQLiteEngineeringArtifactRepository
+from services.kdo_engineering_workspace_artifact_lifecycle import (
+    EngineeringWorkspaceArtifactLifecycle,
+)
+
+
+def _task():
+    return SimpleNamespace(
+        tenant_id="tenant-a",
+        workspace_id="workspace-a",
+        task_id="task-a",
+        repository_ref="https://github.com/acme/widget.git",
+        base_revision="a" * 40,
+    )
+
+
+class FakeRepositorySource:
+    def prepare_workspace(self, repository_ref, base_ref, destination):
+        root = Path(destination)
+        root.mkdir(parents=True)
+        (root / "app.py").write_text("print('original')\n", encoding="utf-8")
+        return SimpleNamespace(
+            repository_full_name="acme/widget",
+            repository_id=42,
+            synthetic_revision="b" * 40,
+            path=str(root),
+            file_count=1,
+            total_bytes=20,
+        )
+
+
+def test_source_and_final_workspace_snapshots_restore_clean_review_checkout(tmp_path):
+    source_root = tmp_path / "sources"
+    managed_root = tmp_path / "workspaces"
+    artifacts = SQLiteEngineeringArtifactRepository()
+    lifecycle = EngineeringWorkspaceArtifactLifecycle(
+        artifact_repository=artifacts,
+        source_root=source_root,
+        managed_root=managed_root,
+    )
+    task = _task()
+
+    source = lifecycle.prepare_repository(
+        task=task,
+        repository_source=FakeRepositorySource(),
+    )
+    base_artifacts = artifacts.list_task(
+        task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id,
+    )
+    assert any(item.metadata["snapshot_role"] == "base" for item in base_artifacts)
+    assert source.base_revision == task.base_revision
+
+    workspace = managed_root / "task-worktree"
+    workspace.mkdir()
+    (workspace / "app.py").write_text("print('changed')\n", encoding="utf-8")
+    (workspace / "README.md").write_text("# Review snapshot\n", encoding="utf-8")
+
+    saved = lifecycle.persist_workspace(
+        task=task,
+        workspace_path=workspace,
+        snapshot_role="final",
+        upstream_base_revision=task.base_revision,
+        synthetic_revision=source.synthetic_revision,
+        status="awaiting_review",
+    )
+    assert saved["snapshot_role"] == "final"
+    shutil.rmtree(workspace)
+
+    restored = lifecycle.restore_workspace(
+        task=task,
+        workspace_path=workspace,
+        branch="kdo/task-a",
+    )
+
+    assert restored["automatic_resume"] is False
+    assert restored["release_authorized"] is False
+    assert restored["artifact_id"] == saved["artifact_id"]
+    assert (workspace / "app.py").read_text(encoding="utf-8") == "print('changed')\n"
+    assert (workspace / "README.md").exists()
+    status = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=workspace,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert status.stdout == ""
+
+
+def test_restore_chooses_latest_review_snapshot_not_base_snapshot(tmp_path):
+    source_root = tmp_path / "sources"
+    managed_root = tmp_path / "workspaces"
+    artifacts = SQLiteEngineeringArtifactRepository()
+    lifecycle = EngineeringWorkspaceArtifactLifecycle(
+        artifact_repository=artifacts,
+        source_root=source_root,
+        managed_root=managed_root,
+    )
+    task = _task()
+    lifecycle.prepare_repository(task=task, repository_source=FakeRepositorySource())
+
+    workspace = managed_root / "task-worktree"
+    workspace.mkdir()
+    (workspace / "app.py").write_text("print('review-ready')\n", encoding="utf-8")
+    lifecycle.persist_workspace(
+        task=task,
+        workspace_path=workspace,
+        snapshot_role="final",
+        upstream_base_revision=task.base_revision,
+        synthetic_revision="b" * 40,
+        status="awaiting_review",
+    )
+    shutil.rmtree(workspace)
+
+    restored = lifecycle.restore_workspace(
+        task=task,
+        workspace_path=workspace,
+        branch="kdo/task-a",
+    )
+    assert restored["snapshot_role"] == "final"
+    assert "review-ready" in (workspace / "app.py").read_text(encoding="utf-8")
