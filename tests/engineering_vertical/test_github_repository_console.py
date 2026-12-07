@@ -100,12 +100,43 @@ def task(*, status=EngineeringTaskStatus.PROPOSED, evidence=None):
     )
 
 
+class FakeRepositoryCreationKernel:
+    def __init__(self, github):
+        self.github = github
+        self.calls = []
+
+    async def execute(self, **kwargs):
+        self.calls.append(kwargs)
+        params = kwargs["parameters"]
+        receipt = self.github.create_repository(
+            params["name"],
+            owner=params.get("owner"),
+            owner_type=params.get("owner_type", "user"),
+            private=params.get("private", True),
+            description=params.get("description", ""),
+            confirm=params.get("confirm") is True,
+        )
+        return {
+            "status": "succeeded" if receipt.get("status") == "succeeded" else "uncertain",
+            "output": {
+                "provider_object_id": str(receipt.get("object_id") or ""),
+                "request_id": receipt.get("request_id"),
+                "repository": receipt.get("metadata", {}),
+            },
+            "execution_id": "execution-1",
+            "intent_id": "intent-1",
+        }
+
+
 def provider(*, github=None, workspace="workspace-1", creation=False, task_status=None):
     result = PostgresEngineeringConsoleProvider(
         lambda: None,
         github_adapter=github,
         github_workspace_id=workspace,
         github_repository_creation_enabled=creation,
+        github_repository_creation_kernel=(
+            FakeRepositoryCreationKernel(github) if creation else None
+        ),
     )
     result.tasks = FakeTasks(task(status=task_status or EngineeringTaskStatus.PROPOSED))
     events = []
@@ -201,38 +232,44 @@ def test_bind_repository_rejects_submitted_plan_and_stale_revision():
         )
 
 
-def test_repository_creation_is_separately_gated_and_does_not_bind_task():
+@pytest.mark.asyncio
+async def test_repository_creation_is_separately_gated_and_does_not_bind_task():
     github = FakeGitHub()
     service = provider(github=github, creation=False)
     with pytest.raises(EngineeringConsoleProviderError, match="creation_disabled"):
-        service.create_repository(
+        await service.create_repository(
             workspace_id="workspace-1",
             user_id="owner@example.com",
             name="new-project",
             confirm=True,
+            decision_id="decision-1",
         )
     assert github.created == []
 
     service = provider(github=github, creation=True)
-    with pytest.raises(EngineeringConsoleProviderError, match="explicit_confirmation"):
-        service.create_repository(
+    with pytest.raises(EngineeringConsoleProviderError, match="approved_decision_required"):
+        await service.create_repository(
             workspace_id="workspace-1",
             user_id="owner@example.com",
             name="new-project",
-            confirm=False,
+            owner_type="user",
+            private=True,
+            confirm=True,
         )
-    result = service.create_repository(
+    result = await service.create_repository(
         workspace_id="workspace-1",
         user_id="owner@example.com",
         name="new-project",
         owner_type="user",
         private=True,
         confirm=True,
+        decision_id="approved-decision-1",
     )
     assert result["status"] == "succeeded"
     assert result["bound_to_task"] is False
     assert github.created[-1][1]["private"] is True
-    assert github.created[-1][1]["confirm"] is True
+    assert service._github_repository_creation_kernel.calls[0]["decision_id"] == "approved-decision-1"
+    assert service._github_repository_creation_kernel.calls[0]["action_type"] == "github_repository_create"
 
 
 def test_repository_capabilities_are_only_reported_for_bound_workspace():
