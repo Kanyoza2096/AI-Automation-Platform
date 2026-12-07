@@ -10,6 +10,7 @@ from services.kdo_engineering_staging_host import (
     StagingWorkerHostConfigurationError,
     _build_authenticated_workflow_authorizer,
     _project_ref_from_settings,
+    _require_persistent_workspace_paths,
 )
 
 
@@ -275,3 +276,80 @@ def test_postgres_event_store_verifies_chains_longer_than_one_page():
     assert store.verify_chain(
         task_id="long-task", tenant_id="tenant-1", workspace_id="workspace-1"
     ) is False
+
+
+
+def test_worker_host_requires_git_checkout_and_managed_root_on_real_mount(tmp_path):
+    mount_root = tmp_path / "persistent"
+    source = mount_root / "repositories" / "calculator"
+    managed = mount_root / "workspaces"
+    source.mkdir(parents=True)
+    managed.mkdir(parents=True)
+    subprocess = __import__("subprocess")
+    subprocess.run(["git", "init", "-q", str(source)], check=True)
+    (source / "app.py").write_text("print('base')\\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(source), "add", "app.py"], check=True)
+    subprocess.run(
+        ["git", "-C", str(source), "-c", "user.name=KDO Test",
+         "-c", "user.email=kdo-test@example.invalid", "commit", "-qm", "base"],
+        check=True,
+    )
+    mounts = tmp_path / "mounts"
+    mounts.write_text(f"/dev/test {mount_root} ext4 rw,relatime 0 0\\n", encoding="utf-8")
+    env = {
+        "KDO_ENGINEERING_PERSISTENT_WORKSPACE_ROOT": str(mount_root),
+        "KDO_ENGINEERING_SOURCE_REPOSITORY_PATH": str(source),
+        "KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT": str(managed),
+    }
+
+    actual_mount, actual_source, actual_managed = _require_persistent_workspace_paths(
+        env, mounts_file=mounts
+    )
+
+    assert actual_mount == mount_root.resolve()
+    assert actual_source == source.resolve()
+    assert actual_managed == managed.resolve()
+
+
+def test_worker_host_rejects_unmounted_ephemeral_workspace_paths(tmp_path):
+    mount_root = tmp_path / "ephemeral"
+    source = mount_root / "repo"
+    managed = mount_root / "workspaces"
+    source.mkdir(parents=True)
+    managed.mkdir()
+    mounts = tmp_path / "mounts"
+    mounts.write_text("/dev/root / ext4 rw 0 0\\n", encoding="utf-8")
+
+    with pytest.raises(StagingWorkerHostConfigurationError, match="persistent_workspace_mount_required"):
+        _require_persistent_workspace_paths(
+            {
+                "KDO_ENGINEERING_PERSISTENT_WORKSPACE_ROOT": str(mount_root),
+                "KDO_ENGINEERING_SOURCE_REPOSITORY_PATH": str(source),
+                "KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT": str(managed),
+            },
+            mounts_file=mounts,
+        )
+
+
+def test_worker_host_rejects_repository_or_workspace_outside_persistent_mount(tmp_path):
+    mount_root = tmp_path / "persistent"
+    source = mount_root / "repo"
+    managed = tmp_path / "ephemeral-workspaces"
+    mount_root.mkdir()
+    source.mkdir()
+    managed.mkdir()
+    mounts = tmp_path / "mounts"
+    mounts.write_text(f"/dev/test {mount_root} ext4 rw 0 0\\n", encoding="utf-8")
+
+    with pytest.raises(
+        StagingWorkerHostConfigurationError,
+        match="managed_workspace_must_be_inside_persistent_mount",
+    ):
+        _require_persistent_workspace_paths(
+            {
+                "KDO_ENGINEERING_PERSISTENT_WORKSPACE_ROOT": str(mount_root),
+                "KDO_ENGINEERING_SOURCE_REPOSITORY_PATH": str(source),
+                "KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT": str(managed),
+            },
+            mounts_file=mounts,
+        )
