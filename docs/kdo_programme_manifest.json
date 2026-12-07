@@ -1,0 +1,178 @@
+{
+  "schema_version": "kdo.engineering.programme.v1",
+  "updated_at": "2026-12-07T00:00:00+00:00",
+  "authority": {
+    "owner": "Founder/Owner",
+    "reviewer": "ChatGPT — Chief Principal Software Engineer & Chief Architect",
+    "implementer": "OpenHands implementation agent",
+    "execution_rule": "Intelligence is advisory. Execution requires canonical mission admission, independent DecisionGate authorization and Action Kernel enforcement.",
+    "autonomy_activation": "forbidden"
+  },
+  "safety": {
+    "local_only": true,
+    "push": false,
+    "pr": false,
+    "merge": false,
+    "deploy": false,
+    "migrations": false,
+    "worker_activation": false,
+    "production_data": false,
+    "provider_side_effects": false
+  },
+  "baselines": {
+    "wp4": {
+      "branch": "feat/wp4-regression-reconciliation",
+      "head": "8063577f3162dbff51f2efd5d86b29b2a899b89e",
+      "remote": true
+    },
+    "wp5": {
+      "branch": "feat/wp5-end-to-end-mission-proof",
+      "head": "bcd89f66b7fab3ac0e2376d8183701680a7bf04c",
+      "remote": false
+    },
+    "wp6": {
+      "branch": "feat/wp6-truthful-operational-readiness",
+      "head": "29701b4385ceb66c8ad4abc0f84feb5a49a30ab2",
+      "remote": false
+    }
+  },
+  "gates": [
+    "G0 clean tree, correct branch, verified base SHA and ancestry",
+    "G1 bounded implementation preserving working components",
+    "G2 deterministic focused proof including denial and replay",
+    "G3 unchanged WP4 and WP5 regression scripts plus relevant suites",
+    "G4 broad-suite failure-set parity against the prior baseline",
+    "G5 security and architecture self-review",
+    "G6 evidence report with exact commands and counts",
+    "G7 local commit only; independent review pending"
+  ],
+  "tasks": [
+    {
+      "id": "WP1",
+      "title": "Authorization baseline",
+      "status": "done",
+      "depends_on": [],
+      "evidence": "WP4 regression suite"
+    },
+    {
+      "id": "WP2",
+      "title": "Durable Action Outbox baseline",
+      "status": "done",
+      "depends_on": ["WP1"],
+      "evidence": "WP4 regression suite"
+    },
+    {
+      "id": "WP3",
+      "title": "Unified mission execution authority baseline",
+      "status": "done",
+      "depends_on": ["WP2"],
+      "evidence": "WP4 regression suite"
+    },
+    {
+      "id": "WP4",
+      "title": "Regression and reconciliation",
+      "status": "done",
+      "depends_on": ["WP1", "WP2", "WP3"],
+      "branch": "feat/wp4-regression-reconciliation",
+      "head": "8063577f3162dbff51f2efd5d86b29b2a899b89e",
+      "evidence": "docs/WP4_REGRESSION_RECONCILIATION.md"
+    },
+    {
+      "id": "WP5",
+      "title": "Local end-to-end mission proof",
+      "status": "done",
+      "depends_on": ["WP4"],
+      "branch": "feat/wp5-end-to-end-mission-proof",
+      "head": "bcd89f66b7fab3ac0e2376d8183701680a7bf04c",
+      "evidence": "docs/WP5_END_TO_END_MISSION_PROOF.md"
+    },
+    {
+      "id": "WP6",
+      "title": "Truthful operational readiness and observability",
+      "status": "done",
+      "depends_on": ["WP5"],
+      "branch": "feat/wp6-truthful-operational-readiness",
+      "head": "29701b4385ceb66c8ad4abc0f84feb5a49a30ab2",
+      "acceptance": "Focused 76, WP4 156, WP5 199, health/worker 49, Director/reliability 352 passed; broad suite 102 inherited failures and 0 new.",
+      "evidence": "docs/WP6_ACCEPTANCE_REPORT.md"
+    },
+    {
+      "id": "WP7",
+      "title": "End-to-end integration of AI Brain, Director, Swarm Runtime, Engineering Worker, DecisionGate, Action Kernel and Action Outbox",
+      "status": "todo",
+      "depends_on": ["WP6"],
+      "branch": "feat/wp7-end-to-end-integration",
+      "acceptance": "Governed request-to-outcome proof with exactly one side effect, denial before handler, replay without duplicate side effect, receipt linking mission/task/intent/workspace/decision, and verified-only OODA outcome.",
+      "sub_tasks": [
+        {"id": "WP7.1", "title": "AI Brain to admitted ActionIntent", "status": "todo"},
+        {"id": "WP7.2", "title": "Director admission, swarm runtime and engineering-worker handoff", "status": "todo"},
+        {"id": "WP7.3", "title": "Canonical handoff to Action Kernel outbox and bounded execution", "status": "todo"},
+        {"id": "WP7.4", "title": "OODA and integration regression", "status": "todo"}
+      ]
+    },
+    {
+      "id": "WP8",
+      "title": "Operational resilience",
+      "status": "todo",
+      "depends_on": ["WP7"],
+      "acceptance": "Bounded retries/timeouts/cancellation/recovery, partial failure, restart persistence, duplicate prevention and reconciliation."
+    },
+    {
+      "id": "WP9",
+      "title": "Adaptive intelligence",
+      "status": "todo",
+      "depends_on": ["WP7"],
+      "acceptance": "Complexity assessment, decomposition, specialist selection, conditional spawning, budgets, stop conditions and evidence-based adaptation."
+    },
+    {
+      "id": "WP10",
+      "title": "Mission Control",
+      "status": "todo",
+      "depends_on": ["WP7", "WP9"],
+      "acceptance": "Conversational entry, Director interpretation, progress, specialist activity, evidence, disagreements, approvals and outcomes without bypassing governance."
+    },
+    {
+      "id": "WP11",
+      "title": "OODA learning",
+      "status": "todo",
+      "depends_on": ["WP7", "WP8"],
+      "acceptance": "Only verified outcomes with provenance update organisational knowledge; unverified claims do not."
+    },
+    {
+      "id": "WP12",
+      "title": "Controlled autonomy",
+      "status": "todo",
+      "depends_on": ["WP7", "WP8"],
+      "acceptance": "Policy-bounded autonomy with independent DecisionGate authorization, risk tiers, approval, audit, expiry and revocation."
+    },
+    {
+      "id": "WP13",
+      "title": "Organisational intelligence",
+      "status": "todo",
+      "depends_on": ["WP10", "WP11"],
+      "acceptance": "Persistent workspace-scoped context, goals, knowledge, operational state, memory provenance and measurable outcomes."
+    },
+    {
+      "id": "WP14",
+      "title": "Multi-organisation platform",
+      "status": "todo",
+      "depends_on": ["WP12", "WP13"],
+      "acceptance": "Strict tenant isolation, explicit cross-organisation authorization, per-tenant budgets/policies/observability and isolation tests."
+    },
+    {
+      "id": "WP15",
+      "title": "Ecosystem expansion",
+      "status": "todo",
+      "depends_on": ["WP12", "WP14"],
+      "acceptance": "Safe extension points, agent/engine/tool integrations, capability contracts, versioning, governance and compatibility."
+    }
+  ],
+  "deferred_defects": [
+    "DecisionGate cache-first revocation freshness",
+    "Post-side-effect revocation/replay tradeoff",
+    "Gmail raw provider HTTP boundary",
+    "Approval metadata documentation mismatch",
+    "Reliability hardening where evidence exists but no bounded probe adapter exists",
+    "HealthMonitorService._snapshot_age_seconds() event-loop assumption"
+  ]
+}
