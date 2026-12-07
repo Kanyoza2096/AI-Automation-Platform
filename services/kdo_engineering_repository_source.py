@@ -322,7 +322,32 @@ class GitHubRepositorySource:
                 owner, repository, commit_sha, max_bytes=self.max_archive_bytes,
             )
             extracted = self.extract_archive(archive_bytes, destination)
-            local_revision = self._initialize_local_baseline(Path(extracted["path"]))
+            local_root = Path(extracted["path"])
+            local_revision = self._initialize_local_baseline(local_root)
+            remote_url = f"https://github.com/{owner}/{repository}.git"
+            remote = subprocess.run(
+                ["git", "remote", "add", "origin", remote_url],
+                cwd=str(local_root),
+                env={
+                    "PATH": os.environ.get("PATH", ""),
+                    "HOME": str(local_root),
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_PAGER": "cat",
+                    "LC_ALL": "C",
+                },
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                timeout=15,
+                shell=False,
+                check=False,
+            )
+            if remote.returncode != 0:
+                raise GitHubRepositorySourceError("local_git_origin_binding_failed")
         except GitHubRepositorySourceError:
             raise
         except Exception as exc:
