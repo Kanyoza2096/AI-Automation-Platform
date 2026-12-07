@@ -49,6 +49,11 @@
       "branch": "feat/wp9-adaptive-intelligence",
       "head": "77099ce",
       "remote": false
+    },
+    "wp10": {
+      "branch": "feat/wp10-mission-control",
+      "head": "6e846db",
+      "remote": false
     }
   },
   "gates": [
@@ -150,9 +155,12 @@
     {
       "id": "WP10",
       "title": "Mission Control",
-      "status": "todo",
+      "status": "done",
       "depends_on": ["WP7", "WP9"],
-      "acceptance": "Conversational entry, Director interpretation, progress, specialist activity, evidence, disagreements, approvals and outcomes without bypassing governance."
+      "branch": "feat/wp10-mission-control",
+      "head": "6e846db",
+      "acceptance": "Conversational entry, Director interpretation, progress, specialist activity, evidence, disagreements, approvals and outcomes without bypassing governance.",
+      "evidence": "docs/WP10_MISSION_CONTROL.md"
     },
     {
       "id": "WP11",
