@@ -187,3 +187,44 @@ def test_regular_scheduled_slot_does_not_recover_stale_job():
 
     assert job is None
     assert signal is None
+
+
+def test_ineligible_stale_dead_letter_slot_returns_held_signal():
+    from types import SimpleNamespace
+
+    from models.automation_job import JobStatus
+    from scheduler.brand_scheduler import BrandScheduler
+
+    stale = SimpleNamespace(
+        id="row-1",
+        job_id="pub_ambiguous",
+        idempotency_key="brand-a-2026-12-07-11-content",
+        status=JobStatus.STALE,
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    )
+
+    class JobServiceStub:
+        async def find_by_idempotency_key(self, _key, *, brand_id, workspace_id):
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
+            return stale
+
+        async def recover_safe_pre_publish_stale_job(self, **_kwargs):
+            return None
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
+    scheduler._job_service = JobServiceStub()
+
+    job, signal = scheduler._get_or_create_automation_job(
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        slot_date="2026-12-07",
+        slot_hour=11,
+        job_id="retry-request",
+        source="dead_letter_retry",
+    )
+
+    assert job is None
+    assert signal == "STALE_HELD"
