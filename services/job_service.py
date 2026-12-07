@@ -377,18 +377,35 @@ class JobService:
                 cause=exc,
             )
 
-    async def find_by_idempotency_key(self, idempotency_key: str) -> Optional[AutomationJob]:
+    async def find_by_idempotency_key(
+        self,
+        idempotency_key: str,
+        *,
+        brand_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> Optional[AutomationJob]:
+        """Find one job by its idempotency key, optionally bound to its tenant.
+
+        Tenant filters must be supplied together. Scheduler slot lookups should
+        always supply both so a colliding key cannot return another workspace's
+        automation job.
+        """
+        if (brand_id is None) != (workspace_id is None):
+            raise ValueError("brand_id and workspace_id must be supplied together")
         client = self._require_client()
         try:
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                None,
-                lambda: client.table(self._table)
-                .select("*")
-                .eq("idempotency_key", idempotency_key)
-                .limit(1)
-                .execute(),
-            )
+            def _query():
+                query = (
+                    client.table(self._table)
+                    .select("*")
+                    .eq("idempotency_key", idempotency_key)
+                )
+                if brand_id is not None and workspace_id is not None:
+                    query = query.eq("brand_id", brand_id).eq("workspace_id", workspace_id)
+                return query.limit(1).execute()
+
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(None, _query)
             return AutomationJob(**result.data[0]) if result.data else None
         except Exception as e:
             logger.error("Failed to find job by idempotency key: %s", e)
