@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -183,7 +184,7 @@ class PostgresEngineeringConsoleProvider:
             raise EngineeringConsoleProviderError("trusted_operator_identity_required")
         if (
             not isinstance(repository_full_name, str)
-            or not __import__("re").fullmatch(
+            or not re.fullmatch(
                 r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}",
                 repository_full_name,
             )
@@ -215,6 +216,21 @@ class PostgresEngineeringConsoleProvider:
             plan_review = dict((task.evidence or {}).get("plan_review", {}))
             if plan_review.get("state") in {"submitted", "approved", "rejected"}:
                 raise EngineeringConsoleProviderError("repository_binding_must_precede_plan_submission")
+
+            existing_binding = dict((task.metadata or {}).get("repository_binding", {}))
+            if task.repository_ref is not None or task.base_revision is not None:
+                same_repo = (
+                    isinstance(existing_binding.get("repository_full_name"), str)
+                    and existing_binding["repository_full_name"].lower()
+                    == repository_full_name.lower()
+                )
+                same_ref = (
+                    base_ref is None
+                    or base_ref.strip() == existing_binding.get("requested_ref")
+                )
+                if same_repo and same_ref and task.repository_ref and task.base_revision:
+                    return _task_payload(task)
+                raise EngineeringConsoleProviderError("repository_binding_already_exists")
 
             canonical = canonical_github_repository_ref(
                 f"https://github.com/{repository_full_name}.git"

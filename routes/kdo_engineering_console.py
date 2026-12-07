@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
 
 from api.dependencies import (
@@ -234,6 +234,7 @@ async def engineering_console_repositories(
 @router.post("/api/v1/engineering/console/repositories", status_code=201)
 async def engineering_console_create_repository(
     request: Request,
+    response: Response,
     body: dict = Body(...),
     _auth: bool = Depends(require_workspace_operator),
 ):
@@ -252,6 +253,12 @@ async def engineering_console_create_repository(
         raise HTTPException(status_code=422, detail="repository_owner_type_invalid")
     if owner is not None and not isinstance(owner, str):
         raise HTTPException(status_code=422, detail="repository_owner_invalid")
+    if owner_type == "organization" and (
+        not isinstance(owner, str) or not owner.strip() or len(owner) > 100
+    ):
+        raise HTTPException(status_code=422, detail="organization_owner_required")
+    if owner_type == "user" and owner is not None:
+        raise HTTPException(status_code=422, detail="personal_repository_owner_is_authenticated_user")
     if not isinstance(private, bool):
         raise HTTPException(status_code=422, detail="repository_private_must_be_boolean")
     if not isinstance(description, str) or len(description) > 350:
@@ -275,6 +282,8 @@ async def engineering_console_create_repository(
         _raise_provider_error(exc)
     if not isinstance(result, dict) or result.get("status") not in {"succeeded", "uncertain"}:
         raise HTTPException(status_code=502, detail="invalid_github_repository_creation_result")
+    if result.get("status") == "uncertain":
+        response.status_code = 202
     return result
 
 

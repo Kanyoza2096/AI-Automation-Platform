@@ -244,3 +244,35 @@ def test_repository_capabilities_are_only_reported_for_bound_workspace():
     other = service.capabilities(workspace_id="workspace-other")
     assert other["github_repository_selection"] is False
     assert other["github_repository_creation"] is False
+
+
+def test_same_repository_binding_retry_returns_original_binding_without_rewriting_it():
+    github = FakeGitHub()
+    service = provider(github=github)
+    first = service.bind_repository(
+        task_id="task-1",
+        workspace_id="workspace-1",
+        user_id="owner@example.com",
+        repository_full_name="Kanyoza2096/react-native_calculator",
+        base_ref=None,
+        expected_revision=1,
+    )
+    original_binding = dict(first["metadata"]["repository_binding"])
+    # Even if the default branch advances after the first binding, the retry
+    # returns the originally pinned commit rather than silently moving the base.
+    github.resolve_commit = lambda owner, repo, ref: {
+        "repository": f"{owner}/{repo}",
+        "requested_ref": ref,
+        "commit_sha": "b" * 40,
+    }
+    second = service.bind_repository(
+        task_id="task-1",
+        workspace_id="workspace-1",
+        user_id="owner@example.com",
+        repository_full_name="Kanyoza2096/react-native_calculator",
+        base_ref=None,
+        expected_revision=2,
+    )
+    assert second["base_revision"] == "a" * 40
+    assert second["metadata"]["repository_binding"] == original_binding
+    assert len(service.tasks.bind_calls) == 1
