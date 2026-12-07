@@ -337,6 +337,15 @@ class PostgresEngineeringTaskRepository(_PostgresRepository):
                 raise EngineeringTaskConflict("stale_revision")
             if current.status != EngineeringTaskStatus.PROPOSED:
                 raise Phase162Error("repository_binding_requires_proposed_task")
+            existing_binding = dict((current.metadata or {}).get("repository_binding", {}))
+            if current.repository_ref is not None or current.base_revision is not None:
+                if (
+                    current.repository_ref == repository_ref
+                    and current.base_revision == base_revision
+                    and existing_binding == normalized_binding
+                ):
+                    return current
+                raise Phase162Error("repository_binding_already_exists")
             plan_review = dict(current.evidence.get("plan_review", {}))
             if plan_review.get("state") in {"submitted", "approved", "rejected"}:
                 raise Phase162Error("repository_binding_must_precede_plan_submission")

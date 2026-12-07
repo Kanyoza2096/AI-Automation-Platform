@@ -268,3 +268,120 @@ def test_phase162_workflow_uses_atomic_postgres_plan_approval(repositories, tmp_
     assert ledger["decision"] == "approved"
     assert ledger["reviewer_id"] == "reviewer-2"
     assert workspaces.list_scope(tenant_id=tenant, workspace_id=workspace) == []
+
+
+def test_postgres_repository_binding_is_scope_bound_and_immutable(repositories):
+    tasks, _workspaces, tenant, workspace = repositories
+    task = tasks.create(make_task(tenant, workspace))
+    repository_ref = "https://github.com/Kanyoza2096/react-native_calculator.git"
+    base_revision = "a" * 40
+    binding = {
+        "repository_id": 123,
+        "repository_full_name": "Kanyoza2096/react-native_calculator",
+        "bound_by": "user-1",
+        "requested_ref": "main",
+    }
+
+    bound = tasks.bind_repository(
+        task.task_id,
+        tenant_id=tenant,
+        workspace_id=workspace,
+        expected_revision=task.revision,
+        repository_ref=repository_ref,
+        base_revision=base_revision,
+        binding_metadata=binding,
+    )
+
+    assert bound.revision == task.revision + 1
+    assert bound.repository_ref == repository_ref
+    assert bound.base_revision == base_revision
+    assert bound.metadata["repository_binding"] == binding
+    assert tasks.get(
+        task.task_id, tenant_id=tenant, workspace_id=workspace
+    ) == bound
+
+    # Exact retries are idempotent and do not advance the revision.
+    retried = tasks.bind_repository(
+        task.task_id,
+        tenant_id=tenant,
+        workspace_id=workspace,
+        expected_revision=bound.revision,
+        repository_ref=repository_ref,
+        base_revision=base_revision,
+        binding_metadata=binding,
+    )
+    assert retried == bound
+
+    with pytest.raises(Exception, match="repository_binding_already_exists"):
+        tasks.bind_repository(
+            task.task_id,
+            tenant_id=tenant,
+            workspace_id=workspace,
+            expected_revision=bound.revision,
+            repository_ref="https://github.com/Kanyoza2096/another_repo.git",
+            base_revision="b" * 40,
+            binding_metadata={**binding, "repository_full_name": "Kanyoza2096/another_repo"},
+        )
+
+    with pytest.raises(EngineeringTaskNotFound):
+        tasks.bind_repository(
+            task.task_id,
+            tenant_id=tenant + "-other",
+            workspace_id=workspace,
+            expected_revision=bound.revision,
+            repository_ref=repository_ref,
+            base_revision=base_revision,
+            binding_metadata=binding,
+        )
+
+
+@pytest.mark.parametrize(
+    ("repository_ref", "base_revision", "expected_error"),
+    [
+        ("https://github.com.example/owner/repo.git", "a" * 40, "canonical_github_https"),
+        ("https://github.com/owner/repo", "a" * 40, "canonical_github_https"),
+        ("https://github.com/owner/repo.git", "main", "full_commit_sha"),
+        ("https://github.com/owner/repo.git", "A" * 40, "full_commit_sha"),
+    ],
+)
+def test_postgres_repository_binding_rejects_noncanonical_inputs(
+    repositories, repository_ref, base_revision, expected_error
+):
+    tasks, _workspaces, tenant, workspace = repositories
+    task = tasks.create(make_task(tenant, workspace))
+    with pytest.raises(Exception, match=expected_error):
+        tasks.bind_repository(
+            task.task_id,
+            tenant_id=tenant,
+            workspace_id=workspace,
+            expected_revision=task.revision,
+            repository_ref=repository_ref,
+            base_revision=base_revision,
+            binding_metadata={},
+        )
+
+
+def test_postgres_repository_binding_must_precede_plan_submission(repositories):
+    tasks, _workspaces, tenant, workspace = repositories
+    task = tasks.create(make_task(tenant, workspace))
+    steps = ["inspect repository", "implement", "test"]
+    digest = hashlib.sha256(
+        json.dumps(steps, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    submitted = tasks.update_evidence(
+        task.task_id,
+        tenant_id=tenant,
+        workspace_id=workspace,
+        expected_revision=task.revision,
+        evidence={"plan_review": {"state": "submitted", "steps": steps, "digest": digest}},
+    )
+    with pytest.raises(Exception, match="repository_binding_must_precede_plan_submission"):
+        tasks.bind_repository(
+            task.task_id,
+            tenant_id=tenant,
+            workspace_id=workspace,
+            expected_revision=submitted.revision,
+            repository_ref="https://github.com/Kanyoza2096/react-native_calculator.git",
+            base_revision="a" * 40,
+            binding_metadata={"repository_id": 123},
+        )
