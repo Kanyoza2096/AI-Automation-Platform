@@ -895,6 +895,33 @@ def create_app(director: Director):
             log.warning("Director mission timeline read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission timeline is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/orchestration/tasks")
+    async def list_mission_tasks(
+        mission_id: str,
+        request: Request,
+        limit: int = 2000,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List canonical mission tasks so task tracking survives a process restart.
+
+        ``GET /tasks`` projects only the process-local scheduling map, which
+        startup restore leaves empty for workspace tasks. This read is scoped,
+        bounded and never hydrates the legacy scheduling map.
+        """
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 2000:
+            raise HTTPException(422, "limit must be between 1 and 2000")
+        try:
+            return await director.canonical_mission_tasks(
+                workspace_id=workspace_id, mission_id=mission_id, limit=limit
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except RuntimeError as exc:
+            log.warning("Director mission task listing failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission tasks are temporarily unavailable") from exc
+
     @app.get("/missions/{mission_id}/health")
     async def get_mission_health(
         mission_id: str,
