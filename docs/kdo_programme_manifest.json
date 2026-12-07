@@ -64,6 +64,11 @@
       "branch": "feat/wp12-controlled-autonomy",
       "head": "d3afa5e",
       "remote": false
+    },
+    "wp13": {
+      "branch": "feat/wp13-organisational-intelligence",
+      "head": "f05e641",
+      "remote": false
     }
   },
   "gates": [
@@ -195,9 +200,12 @@
     {
       "id": "WP13",
       "title": "Organisational intelligence",
-      "status": "todo",
+      "status": "done",
       "depends_on": ["WP10", "WP11"],
-      "acceptance": "Persistent workspace-scoped context, goals, knowledge, operational state, memory provenance and measurable outcomes."
+      "branch": "feat/wp13-organisational-intelligence",
+      "head": "f05e641",
+      "acceptance": "Persistent workspace-scoped context, goals, knowledge, operational state, memory provenance and measurable outcomes.",
+      "evidence": "docs/WP13_ORGANISATIONAL_INTELLIGENCE.md"
     },
     {
       "id": "WP14",
