@@ -372,7 +372,7 @@ def test_ephemeral_task_workspace_roots_are_separate_private_tmp_directories(tmp
 def test_ephemeral_task_workspace_root_rejects_paths_outside_tmp(tmp_path):
     with pytest.raises(StagingWorkerHostConfigurationError, match="must_be_under_tmp"):
         _require_ephemeral_task_workspace_roots({
-            "KDO_ENGINEERING_EPHEMERAL_WORKSPACE_ROOT": str(tmp_path / "nested" / ".." / "escape"),
+            "KDO_ENGINEERING_EPHEMERAL_WORKSPACE_ROOT": "/var/tmp/kdo-engineering-test-escape",
         })
 
 
