@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, Request, HTTPException
+from pydantic import BaseModel, Field
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 import logging
@@ -16,6 +17,12 @@ from core.security.deps import require_human_workspace_admin
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+class EngineeringWorkerTokenGenerateRequest(BaseModel):
+    tenant_id: str = Field(..., min_length=1, max_length=128)
+    expires_in_days: int = Field(default=90, ge=1, le=365)
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # API KEYS — A02/A07
@@ -64,6 +71,53 @@ async def generate_api_key(
         return _err(str(exc), 503)
     except Exception as exc:
         return _safe_err(exc, "POST /api/v1/keys/generate")
+
+
+@router.post("/keys/engineering-worker")
+async def generate_engineering_worker_token(
+    body: EngineeringWorkerTokenGenerateRequest,
+    audit_log: AsyncAuditLog = Depends(get_audit_log),
+    ctx=Depends(require_human_workspace_admin),
+    _rate=create_rate_limit_dependency("key_generation", max_per_minute=settings.api_rate_limit_key_generation_per_user),
+):
+    """Issue a one-time, write-only credential restricted to execute_build."""
+    workspace_id = str(getattr(ctx, "workspace_id", "") or "").strip()
+    tenant_id = body.tenant_id.strip()
+    if not workspace_id or not tenant_id:
+        return _err("A human workspace administrator and explicit tenant scope are required", 400)
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=body.expires_in_days)).isoformat()
+    try:
+        from core.api_tokens import api_token_manager
+        result = await _async_wrap(
+            api_token_manager.create_engineering_worker_token,
+            workspace_id,
+            tenant_id,
+            expires_at=expires_at,
+        )
+        await append_audit(
+            audit_log,
+            "engineering_worker_credential_issued",
+            f"key:{result['id']}",
+            status_str="success",
+        )
+        return _ok({
+            "key_id": result["id"],
+            "token": result["token"],
+            "workspace_id": workspace_id,
+            "tenant_id": tenant_id,
+            "credential_purpose": result["credential_purpose"],
+            "permissions": result["permissions"],
+            "resource_constraints": result["resource_constraints"],
+            "expires_at": expires_at,
+            "note": "Store this credential in the worker secret manager. It is shown only once.",
+        }, 201)
+    except ValueError as exc:
+        return _err(str(exc), 400)
+    except RuntimeError as exc:
+        logger.error("Engineering worker credential persistence failed: %s", type(exc).__name__)
+        return _err("Engineering worker credential could not be durably stored", 503)
+    except Exception as exc:
+        return _safe_err(exc, "POST /api/v1/keys/engineering-worker")
 
 
 @router.get("/keys")
