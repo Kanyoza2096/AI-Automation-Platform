@@ -163,14 +163,17 @@ def _require_ephemeral_task_workspace_roots(
     if not candidate.is_absolute() or any(part in {"", ".", ".."} for part in candidate.parts[1:]):
         raise StagingWorkerHostConfigurationError("ephemeral_workspace_root_must_be_absolute_and_normalized")
     tmp_root = Path("/tmp").resolve()
-    resolved = candidate.resolve(strict=False)
-    if resolved == tmp_root or not resolved.is_relative_to(tmp_root):
+    raw_absolute = Path(os.path.abspath(candidate))
+    if raw_absolute == tmp_root or not raw_absolute.is_relative_to(tmp_root):
         raise StagingWorkerHostConfigurationError("ephemeral_workspace_root_must_be_under_tmp")
     cursor = tmp_root
-    for part in resolved.relative_to(tmp_root).parts:
+    for part in raw_absolute.relative_to(tmp_root).parts:
         cursor = cursor / part
         if cursor.is_symlink():
             raise StagingWorkerHostConfigurationError("ephemeral_workspace_symlink_forbidden")
+    resolved = raw_absolute.resolve(strict=False)
+    if resolved == tmp_root or not resolved.is_relative_to(tmp_root):
+        raise StagingWorkerHostConfigurationError("ephemeral_workspace_root_must_be_under_tmp")
     try:
         resolved.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(resolved, 0o700)
