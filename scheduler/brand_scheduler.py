@@ -1417,6 +1417,17 @@ class BrandScheduler:
                             self.brand.name, entry.get("id"),
                         )
                         continue
+                    if slot_signal == "STALE_HELD":
+                        self._dead_letter_queue.defer(
+                            entry,
+                            "stale job evidence incomplete; manual reconciliation required",
+                            delay_seconds=6 * 60 * 60,
+                        )
+                        logger.warning(
+                            "[%s] Dead letter entry %s deferred: stale job remains quarantined",
+                            self.brand.name, entry.get("id"),
+                        )
+                        continue
 
                 accepted = self._trigger_workflow(
                     source="dead_letter_retry",
@@ -1750,7 +1761,11 @@ class BrandScheduler:
                 return None, "SLOT_TERMINAL"
 
         existing = _job_call(
-            self._job_service, "find_by_idempotency_key", idempotency_key,
+            self._job_service,
+            "find_by_idempotency_key",
+            idempotency_key,
+            brand_id=str(brand_id),
+            workspace_id=str(workspace_id),
         )
         if existing:
             if existing.status == JobStatus.RETRY_PENDING:
@@ -1791,6 +1806,39 @@ class BrandScheduler:
                     self.brand.name, job_id, existing.id,
                 )
                 return None, "SLOT_TERMINAL"
+
+            if existing.status == JobStatus.STALE and source == "dead_letter_retry":
+                recover_stale = getattr(
+                    self._job_service,
+                    "recover_safe_pre_publish_stale_job",
+                    None,
+                )
+                if callable(recover_stale):
+                    recovered_job = _job_call(
+                        self._job_service,
+                        "recover_safe_pre_publish_stale_job",
+                        job_id=str(getattr(existing, "job_id", "") or ""),
+                        brand_id=str(brand_id),
+                        workspace_id=str(workspace_id),
+                        idempotency_key=idempotency_key,
+                    )
+                    if (
+                        recovered_job
+                        and getattr(recovered_job, "status", None) == JobStatus.QUEUED
+                        and str(getattr(recovered_job, "brand_id", "")) == str(brand_id)
+                        and str(getattr(recovered_job, "workspace_id", "")) == str(workspace_id)
+                        and str(getattr(recovered_job, "idempotency_key", "")) == idempotency_key
+                    ):
+                        logger.warning(
+                            "[%s] job=%s — evidence-gated pre-publish recovery accepted for original job %s",
+                            self.brand.name, job_id, recovered_job.job_id,
+                        )
+                        return recovered_job, idempotency_key
+                logger.warning(
+                    "[%s] job=%s — STALE job held; insufficient durable pre-publish evidence or recovery race lost",
+                    self.brand.name, job_id,
+                )
+                return None, "STALE_HELD"
 
             logger.info(
                 "[%s] job=%s — slot already claimed (status=%s) by %s",
@@ -2045,7 +2093,7 @@ class BrandScheduler:
                     )
                     if automation_job is None and idempotency_key is None:
                         return False
-                    if automation_job is None and idempotency_key == "SLOT_TERMINAL":
+                    if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD"}:
                         return False
                     if automation_job:
                         try:

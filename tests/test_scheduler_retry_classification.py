@@ -70,7 +70,7 @@ def test_archived_scheduled_slot_is_terminal_before_job_recreation():
             assert workspace_id == "workspace-a"
             return {"job_id": "pub_20261205_archived"}
 
-        async def find_by_idempotency_key(self, _idempotency_key):
+        async def find_by_idempotency_key(self, _idempotency_key, **_scope):
             raise AssertionError("archived slot must not be queried as a live job")
 
     scheduler = BrandScheduler.__new__(BrandScheduler)
@@ -88,3 +88,143 @@ def test_archived_scheduled_slot_is_terminal_before_job_recreation():
 
     assert job is None
     assert signal == "SLOT_TERMINAL"
+
+
+def test_stale_dead_letter_slot_uses_only_evidence_gated_same_job_recovery():
+    from types import SimpleNamespace
+
+    from scheduler.brand_scheduler import BrandScheduler
+
+    original = SimpleNamespace(
+        id="row-1",
+        job_id="pub_safe",
+        idempotency_key="brand-a-2026-12-07-11-content",
+        status=__import__("models.automation_job", fromlist=["JobStatus"]).JobStatus.STALE,
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    )
+    recovered = SimpleNamespace(
+        id="row-1",
+        job_id="pub_safe",
+        idempotency_key="brand-a-2026-12-07-11-content",
+        status=__import__("models.automation_job", fromlist=["JobStatus"]).JobStatus.QUEUED,
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    )
+
+    class JobServiceStub:
+        called = None
+
+        async def find_by_idempotency_key(self, key, *, brand_id, workspace_id):
+            assert key == original.idempotency_key
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
+            return original
+
+        async def recover_safe_pre_publish_stale_job(self, **kwargs):
+            self.called = kwargs
+            return recovered
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
+    scheduler._job_service = JobServiceStub()
+
+    job, signal = scheduler._get_or_create_automation_job(
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        slot_date="2026-12-07",
+        slot_hour=11,
+        job_id="retry-request",
+        source="dead_letter_retry",
+    )
+
+    assert job is recovered
+    assert signal == original.idempotency_key
+    assert scheduler._job_service.called == {
+        "job_id": "pub_safe",
+        "brand_id": "brand-a",
+        "workspace_id": "workspace-a",
+        "idempotency_key": original.idempotency_key,
+    }
+
+
+def test_regular_scheduled_slot_does_not_recover_stale_job():
+    from types import SimpleNamespace
+
+    from models.automation_job import JobStatus
+    from scheduler.brand_scheduler import BrandScheduler
+
+    stale = SimpleNamespace(
+        id="row-1",
+        job_id="pub_stale",
+        idempotency_key="brand-a-2026-12-07-11-content",
+        status=JobStatus.STALE,
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    )
+
+    class JobServiceStub:
+        async def find_by_idempotency_key(self, _key, *, brand_id, workspace_id):
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
+            return stale
+
+        async def recover_safe_pre_publish_stale_job(self, **_kwargs):
+            raise AssertionError("only DLQ reconciliation may request stale recovery")
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
+    scheduler._job_service = JobServiceStub()
+
+    job, signal = scheduler._get_or_create_automation_job(
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        slot_date="2026-12-07",
+        slot_hour=11,
+        job_id="ordinary-scheduled-run",
+        source="scheduled",
+    )
+
+    assert job is None
+    assert signal is None
+
+
+def test_ineligible_stale_dead_letter_slot_returns_held_signal():
+    from types import SimpleNamespace
+
+    from models.automation_job import JobStatus
+    from scheduler.brand_scheduler import BrandScheduler
+
+    stale = SimpleNamespace(
+        id="row-1",
+        job_id="pub_ambiguous",
+        idempotency_key="brand-a-2026-12-07-11-content",
+        status=JobStatus.STALE,
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    )
+
+    class JobServiceStub:
+        async def find_by_idempotency_key(self, _key, *, brand_id, workspace_id):
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
+            return stale
+
+        async def recover_safe_pre_publish_stale_job(self, **_kwargs):
+            return None
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
+    scheduler._job_service = JobServiceStub()
+
+    job, signal = scheduler._get_or_create_automation_job(
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        slot_date="2026-12-07",
+        slot_hour=11,
+        job_id="retry-request",
+        source="dead_letter_retry",
+    )
+
+    assert job is None
+    assert signal == "STALE_HELD"
