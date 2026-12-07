@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.decision_gate import DecisionSource
 from services.action_kernel import ActionContract, ActionKernel
 from services.kdo_engineering_governed_actions import (
     GovernedEngineeringActionError,
@@ -138,25 +139,110 @@ async def test_event_store_records_proposal_approval_and_receipt():
     assert result["status"] == "succeeded"
 
 
-@pytest.mark.asyncio
-async def test_actual_action_kernel_contract_is_invoked_after_council_approval():
-    called = []
-    kernel = ActionKernel(allow_in_memory=True)
+def _governed_kernel(called):
+    from core.decision_gate import DecisionGate
+
+    gate = DecisionGate()
+    kernel = ActionKernel(allow_in_memory=True, decision_gate=gate)
+
     async def handler(parameters, intent):
         called.append((parameters["task_id"], intent.decision_id))
-        return {"status": "succeeded", "provider_object_id": "test-run-receipt-1", "output": {"test_exit_code": 0}}
-    kernel.register(ActionContract(action_type="run_tests", risk_level="low", handler=handler))
+        return {
+            "status": "succeeded",
+            "provider_object_id": "test-run-receipt-1",
+            "output": {"test_exit_code": 0},
+        }
+
+    kernel.register(
+        ActionContract(
+            action_type="run_tests",
+            risk_level="high",
+            required_parameters=("task_id",),
+            requires_approval=True,
+            inline_with_decision=True,
+            decision_action="run_tests",
+            handler=handler,
+        )
+    )
+    return kernel, gate
+
+
+@pytest.mark.asyncio
+async def test_real_kernel_authorizes_council_decision_bound_to_gate():
+    called = []
+    kernel, gate = _governed_kernel(called)
+
     result = await execute_council_governed_engineering_action(
         task=TASK, action_type="run_tests", parameters={"command": ["pytest"]},
         agent_id="test-agent", tool_name="pytest", objective="Run bounded tests",
         action_kernel=kernel, council_deliberate=lambda **kwargs: council_decision(),
         receipt_verifier=lambda scope, receipt: True,
     )
-    assert called == [("task-a", "council-decision-1")]
+
     assert result["status"] == "succeeded"
     assert result["receipt"]["execution_id"]
     assert result["receipt"]["intent_id"]
     assert result["receipt_verified"] is True
+    assert len(called) == 1
+    task_id, kernel_decision_id = called[0]
+    assert task_id == "task-a"
+    # The kernel receives a real DecisionGate decision, not the Council id.
+    assert kernel_decision_id != "council-decision-1"
+    bound = gate.get(kernel_decision_id)
+    assert bound is not None
+    assert bound.action_name == "run_tests"
+    assert bound.workspace_id == "workspace-a"
+    assert bound.metadata["decision_binding"]["council_decision_id"] == "council-decision-1"
+    assert result["decision_id"] == kernel_decision_id
+    assert result["council_decision_id"] == "council-decision-1"
+
+
+@pytest.mark.asyncio
+async def test_real_kernel_refuses_council_decision_bound_to_another_workspace():
+    called = []
+    kernel, gate = _governed_kernel(called)
+    # Simulate Council's id already existing as a decision for another workspace.
+    gate.issue(
+        source=DecisionSource.COUNCIL,
+        workspace_id="other-workspace",
+        action_name="run_tests",
+        approved=True,
+        reason="wrong workspace",
+    )
+    # Point the injected Council result at that existing decision id.
+    existing = next(iter(gate._decisions))
+    with pytest.raises(GovernedEngineeringActionError, match="decision_binding_failed_closed"):
+        await execute_council_governed_engineering_action(
+            task=TASK, action_type="run_tests", parameters={"command": ["pytest"]},
+            agent_id="test-agent", tool_name="pytest", objective="Run bounded tests",
+            action_kernel=kernel,
+            council_deliberate=lambda **kwargs: council_decision(decision_id=existing),
+            receipt_verifier=lambda scope, receipt: True,
+        )
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_real_kernel_refuses_revoked_existing_council_decision():
+    called = []
+    kernel, gate = _governed_kernel(called)
+    existing = gate.issue(
+        source=DecisionSource.COUNCIL,
+        workspace_id="workspace-a",
+        action_name="run_tests",
+        approved=True,
+        reason="revoked later",
+        metadata={"revoked": True},
+    )
+    with pytest.raises(GovernedEngineeringActionError, match="decision_binding_failed_closed"):
+        await execute_council_governed_engineering_action(
+            task=TASK, action_type="run_tests", parameters={"command": ["pytest"]},
+            agent_id="test-agent", tool_name="pytest", objective="Run bounded tests",
+            action_kernel=kernel,
+            council_deliberate=lambda **kwargs: council_decision(decision_id=existing.decision_id),
+            receipt_verifier=lambda scope, receipt: True,
+        )
+    assert called == []
 
 
 @pytest.mark.asyncio

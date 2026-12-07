@@ -25,7 +25,7 @@ SPECS = {
 }
 
 ACTION_CONTRACT_SPECS = {
-    action_type: {"action_type": action_type, **spec, "requires_approval": False, "irreversible": False, "inline_with_decision": True, "autonomous_retryable": False}
+    action_type: {"action_type": action_type, "decision_action": action_type, **spec, "requires_approval": False, "irreversible": False, "inline_with_decision": True, "autonomous_retryable": False}
     for action_type, spec in SPECS.items()
 }
 

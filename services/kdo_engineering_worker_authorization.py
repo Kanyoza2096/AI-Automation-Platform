@@ -132,6 +132,7 @@ class CouncilActionKernelWorkerAuthorizer:
                 irreversible=False,
                 requires_approval=True,
                 inline_with_decision=True,
+                decision_action=ACTION_TYPE,
                 handler=authorize_handler,
             ))
             metadata = self._kernel.get_contract_metadata(ACTION_TYPE)
@@ -142,6 +143,7 @@ class CouncilActionKernelWorkerAuthorizer:
             and tuple(metadata.get("required_parameters") or ()) == REQUIRED_PARAMETERS
             and metadata.get("requires_approval") is True
             and metadata.get("inline_with_decision") is True
+            and metadata.get("decision_action") == ACTION_TYPE
         ):
             raise GovernedWorkerAuthorizationError("worker_authorization_contract_mismatch")
 

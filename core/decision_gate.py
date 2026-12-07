@@ -243,6 +243,39 @@ class DecisionGate:
                     return None
         return None
 
+    @staticmethod
+    def _assert_active(decision: Decision) -> None:
+        """Refuse decisions that have been revoked, consumed, or have expired.
+
+        Revocation/consumption/expiry are carried in decision metadata so the
+        contract works without a schema change. Malformed expiry metadata is
+        treated as inactive rather than silently ignored.
+        """
+        meta = decision.metadata or {}
+        if meta.get("revoked") is True or meta.get("revoked_at"):
+            raise DecisionGateError("Decision has been revoked")
+        if meta.get("consumed") is True or meta.get("consumed_at"):
+            raise DecisionGateError("Decision has already been consumed")
+        expires_raw = meta.get("expires_at")
+        if expires_raw:
+            try:
+                if isinstance(expires_raw, datetime):
+                    expires_at = expires_raw
+                else:
+                    expires_at = datetime.fromisoformat(
+                        str(expires_raw).replace("Z", "+00:00")
+                    )
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) >= expires_at:
+                    raise DecisionGateError("Decision has expired")
+            except DecisionGateError:
+                raise
+            except Exception as exc:
+                raise DecisionGateError(
+                    "Decision expiry metadata is invalid"
+                ) from exc
+
     def require_for_action(
         self,
         decision_id: Optional[str],
@@ -266,6 +299,7 @@ class DecisionGate:
             raise DecisionGateError("Unknown or unavailable decision")
         if not decision.approved:
             raise DecisionGateError("Decision is not approved")
+        self._assert_active(decision)
 
         # get() verifies a species override against the configured secret.
         if decision.source != DecisionSource.SPECIES_OVERRIDE:
@@ -328,6 +362,7 @@ class DecisionGate:
                 f"Publish blocked: decision {decision_id} was not approved "
                 f"({decision.reason})"
             )
+        self._assert_active(decision)
 
         # A valid decision is action-scoped.  Possessing an approved decision
         # for another operation must never authorize publishing.

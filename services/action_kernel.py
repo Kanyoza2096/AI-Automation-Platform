@@ -275,6 +275,10 @@ class ActionKernel:
             raise ValueError("invalid contract risk")
         if not callable(contract.handler):
             raise ValueError("action contract requires a callable handler")
+        if contract.inline_with_decision and not str(contract.decision_action or "").strip():
+            raise ValueError(
+                f"inline action contract requires decision_action: {contract.action_type}"
+            )
         self._contracts[contract.action_type] = contract
 
     # ── Parameter hygiene ─────────────────────────────────────────────
@@ -884,15 +888,17 @@ class ActionKernel:
                 ).to_dict()
             # A decision ID is a reference, not authority. Resolve it through
             # the shared strict DecisionGate before writing an intent or
-            # invoking any handler. Keep the action and workspace bindings
-            # consistent between the API argument and handler parameters.
+            # invoking any handler. The typed decision_id argument is the
+            # authoritative binding. Handler parameters may carry the same
+            # decision for auditability, but when they do they must match
+            # exactly; a differing value is a forged/mismatched binding.
             expected_action = str(contract.decision_action or "").strip()
             supplied_decision = str(intent.decision_id or "").strip()
             parameter_decision = str(intent.parameters.get("decision_id") or "").strip()
             if (
                 not expected_action
                 or not supplied_decision
-                or parameter_decision != supplied_decision
+                or (parameter_decision and parameter_decision != supplied_decision)
             ):
                 return ActionResult(
                     status="approval_required",

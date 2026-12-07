@@ -10,6 +10,7 @@ from services.action_kernel import ActionContract, ActionIntent
 
 SECURITY_RECORD_RESPONSE_OUTCOME_ACTION_CONTRACT_SPEC = {
     "action_type": "security_record_response_outcome",
+    "decision_action": "security_record_response_outcome",
     "risk_level": "medium",
     "required_parameters": ("action_type", "target_id", "status", "evidence"),
     "requires_approval": False,
@@ -20,6 +21,7 @@ SECURITY_RECORD_RESPONSE_OUTCOME_ACTION_CONTRACT_SPEC = {
 
 SECURITY_RECORD_OUTCOME_ACTION_CONTRACT_SPEC = {
     "action_type": "security_record_outcome",
+    "decision_action": "security_record_outcome",
     "risk_level": "low",
     "required_parameters": ("resource_type", "metric", "value", "source", "evidence"),
     "requires_approval": False,

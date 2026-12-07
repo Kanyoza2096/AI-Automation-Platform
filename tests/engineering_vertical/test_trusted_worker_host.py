@@ -33,6 +33,7 @@ class FakeActionKernel:
             "required_parameters": contract.required_parameters,
             "requires_approval": contract.requires_approval,
             "inline_with_decision": contract.inline_with_decision,
+            "decision_action": contract.decision_action,
         }
 
 

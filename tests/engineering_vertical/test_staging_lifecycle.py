@@ -89,7 +89,8 @@ async def test_full_governed_lifecycle_executes_once_and_verifies_receipt():
     def verify(scope, receipt):
         return (scope["tenant_id"] == TASK["tenant_id"]
                 and scope["workspace_id"] == TASK["workspace_id"]
-                and scope["decision_id"] == "stage-decision-1"
+                and scope["decision_id"] != "stage-decision-1"
+                and scope["decision_id"].startswith("dec_")
                 and bool(receipt["execution_id"]) and bool(receipt["intent_id"]))
 
     result = await execute_council_governed_engineering_action(
@@ -100,6 +101,8 @@ async def test_full_governed_lifecycle_executes_once_and_verifies_receipt():
     )
     assert result["status"] == "succeeded", result
     assert result["receipt_verified"] is True
+    assert result["council_decision_id"] == "stage-decision-1"
+    assert result["decision_id"] != "stage-decision-1"
     replay = await execute_council_governed_engineering_action(
         task=TASK, action_type="engineering_staging_probe", parameters={"probe": True},
         agent_id="staging-agent", tool_name="staging-probe", objective="Retry the same staging request",
@@ -107,6 +110,7 @@ async def test_full_governed_lifecycle_executes_once_and_verifies_receipt():
         idempotency_key="staging-probe-fixed-key",
     )
     assert replay["status"] == "succeeded"
+    assert replay["decision_id"] == result["decision_id"]
     assert replay["receipt"]["execution_id"] == result["receipt"]["execution_id"]
     assert len(calls) == 1  # Same idempotency key does not repeat the side effect.
 

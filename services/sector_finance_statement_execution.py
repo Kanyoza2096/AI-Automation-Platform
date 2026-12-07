@@ -5,6 +5,7 @@ from services.action_kernel import ActionContract
 
 FINANCE_STATEMENT_ACTION_CONTRACT_SPEC = {
     "action_type": "finance_send_statement",
+    "decision_action": "finance_send_statement",
     "risk_level": "high",
     "required_parameters": ("account_id", "to_number", "message", "from_", "reference"),
     "requires_approval": True,

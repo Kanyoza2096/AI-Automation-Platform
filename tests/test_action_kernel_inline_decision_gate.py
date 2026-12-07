@@ -151,16 +151,9 @@ async def test_decision_argument_must_match_handler_parameter():
     assert handler_calls == []
 
 
-@pytest.mark.asyncio
-async def test_inline_governed_contract_without_action_binding_fails_closed():
-    kernel, gate, executor, handler_calls = build_kernel(decision_action=None)
-    decision = issue(gate)
-
-    result = await execute(kernel, decision.decision_id)
-
-    assert result["status"] == "approval_required"
-    assert executor.calls == 0
-    assert handler_calls == []
+def test_inline_governed_contract_without_action_binding_is_rejected_at_registration():
+    with pytest.raises(ValueError, match="requires decision_action"):
+        build_kernel(decision_action=None)
 
 
 @pytest.mark.asyncio

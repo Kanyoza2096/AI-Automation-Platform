@@ -74,6 +74,7 @@ def register_brand_schedule_action(kernel, *, brand_repository=None) -> None:
         requires_approval=True,
         irreversible=False,
         inline_with_decision=True,
+        decision_action=BRAND_UPDATE_POSTING_SCHEDULE,
         autonomous_retryable=False,
         handler=handler,
     ))

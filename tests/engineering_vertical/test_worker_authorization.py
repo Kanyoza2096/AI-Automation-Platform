@@ -37,6 +37,7 @@ class FakeKernel:
             "required_parameters": list(contract.required_parameters),
             "requires_approval": contract.requires_approval,
             "inline_with_decision": contract.inline_with_decision,
+            "decision_action": contract.decision_action,
         }
 
     def register(self, contract):

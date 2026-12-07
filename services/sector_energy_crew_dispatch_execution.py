@@ -11,6 +11,7 @@ from services.action_kernel import ActionContract
 
 ENERGY_CREW_DISPATCH_ACTION_CONTRACT_SPEC = {
     "action_type": "energy_dispatch_crew",
+    "decision_action": "energy_dispatch_crew",
     "risk_level": "high",
     "required_parameters": ("work_order_id", "crew_id"),
     "requires_approval": True,

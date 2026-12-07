@@ -5,6 +5,7 @@ from services.action_kernel import ActionContract
 
 COMMERCE_CAPTURE_PAYMENT_ACTION_CONTRACT_SPEC = {
     "action_type": "commerce_capture_payment",
+    "decision_action": "commerce_capture_payment",
     "risk_level": "critical",
     "required_parameters": ("order_id", "amount", "currency"),
     "requires_approval": True,

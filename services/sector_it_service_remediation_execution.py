@@ -6,6 +6,7 @@ from services.action_kernel import ActionContract
 
 IT_SERVICE_REMEDIATION_ACTION_CONTRACT_SPEC = {
     "action_type": "it_remediate_service",
+    "decision_action": "it_remediate_service",
     "risk_level": "critical",
     "required_parameters": ("service_id", "reason"),
     "requires_approval": True,

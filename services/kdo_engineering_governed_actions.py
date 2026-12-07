@@ -115,8 +115,8 @@ async def execute_council_governed_engineering_action(
                 actor_id=agent_id, payload={"reason": "council_unavailable", "error_type": type(exc).__name__})
         raise GovernedEngineeringActionError("council_deliberation_failed_closed") from exc
 
-    decision_id = _decision_value(decision, "decision_id")
-    if not _approved(decision) or not _nonempty(decision_id):
+    council_decision_id = _decision_value(decision, "decision_id")
+    if not _approved(decision) or not _nonempty(council_decision_id):
         reason = "council_approval_not_confirmed" if not _approved(decision) else "council_decision_id_missing"
         if event_store is not None:
             event_store.append(task_id=task["task_id"], tenant_id=task["tenant_id"],
@@ -124,10 +124,49 @@ async def execute_council_governed_engineering_action(
                 actor_id=agent_id, payload={"reason": reason, "action_type": action_type})
         raise GovernedEngineeringActionError(reason)
 
+    # Council's id is a reference, not DecisionGate authority. Bind it to a real
+    # decision (reusing Council's own decision when it is already registered)
+    # before the Action Kernel sees it. The kernel only receives the
+    # authoritative decision id, and the Council id stays in the audit trail.
+    decision_id = council_decision_id
+    gate = getattr(action_kernel, "decision_gate", None)
+    if gate is not None and callable(getattr(gate, "issue", None)):
+        from core.decision_gate import DecisionSource
+        from services.governed_decision_binding import resolve_or_mint_council_decision
+        try:
+            bound = resolve_or_mint_council_decision(
+                gate,
+                council_decision_id=str(council_decision_id),
+                workspace_id=task["workspace_id"],
+                action_name=action_type,
+                approved=True,
+                source=DecisionSource.COUNCIL,
+                risk_level=str(contract.get("risk_level") or "high"),
+                reason=f"council_approved:{council_decision_id}",
+                correlation_id=f"council:{council_decision_id}:{action_type}",
+                metadata={
+                    "tenant_id": task["tenant_id"],
+                    "task_id": task["task_id"],
+                    "agent_id": agent_id,
+                    "tool_name": tool_name,
+                },
+            )
+        except Exception as exc:
+            if event_store is not None:
+                event_store.append(task_id=task["task_id"], tenant_id=task["tenant_id"],
+                    workspace_id=task["workspace_id"], event_type="governed_action_denied",
+                    actor_id=agent_id, payload={"reason": "decision_binding_failed",
+                        "council_decision_id": council_decision_id,
+                        "action_type": action_type})
+            raise GovernedEngineeringActionError("decision_binding_failed_closed") from exc
+        decision_id = bound.decision_id
+
     if event_store is not None:
         event_store.append(task_id=task["task_id"], tenant_id=task["tenant_id"],
             workspace_id=task["workspace_id"], event_type="governed_action_approved",
-            actor_id="council", payload={"decision_id": decision_id, "action_type": action_type,
+            actor_id="council", payload={"decision_id": decision_id,
+                                          "council_decision_id": council_decision_id,
+                                          "action_type": action_type,
                                           "scope": {key: task[key] for key in required_scope}})
 
     try:
@@ -139,7 +178,9 @@ async def execute_council_governed_engineering_action(
             idempotency_key=idempotency_key or f"engineering:{task['tenant_id']}:{task['workspace_id']}:{task['task_id']}:{action_type}",
             source="kdo_engineering_vertical",
             metadata={"tenant_id": task["tenant_id"], "task_id": task["task_id"],
-                      "agent_id": agent_id, "tool_name": tool_name, "decision_id": decision_id},
+                      "agent_id": agent_id, "tool_name": tool_name,
+                      "decision_id": decision_id,
+                      "council_decision_id": council_decision_id},
         )
     except Exception as exc:
         if event_store is not None:
@@ -164,6 +205,7 @@ async def execute_council_governed_engineering_action(
                     "kernel_status": result.get("status") if isinstance(result, Mapping) else "invalid_result",
                     "reconciliation_required": True})
         return {"status": "uncertain", "ok": False, "decision_id": decision_id,
+                "council_decision_id": council_decision_id,
                 "reconciliation_required": True, "reason": "authoritative_execution_receipt_required",
                 "kernel_result": dict(result) if isinstance(result, Mapping) else {}}
 
@@ -201,6 +243,7 @@ async def execute_council_governed_engineering_action(
                                             "reason": verification_reason,
                                             "reconciliation_required": True})
         return {"status": "uncertain", "ok": False, "decision_id": decision_id,
+                "council_decision_id": council_decision_id,
                 "receipt": receipt, "reconciliation_required": True,
                 "reason": verification_reason, "kernel_result": dict(result)}
     if event_store is not None:
@@ -209,4 +252,5 @@ async def execute_council_governed_engineering_action(
             actor_id="authoritative_receipt_verifier", payload={"decision_id": decision_id,
                 "receipt": receipt, "receipt_authority": "verified_by_configured_canonical_adapter"})
     return {"status": "succeeded", "ok": True, "decision_id": decision_id,
+            "council_decision_id": council_decision_id,
             "receipt": receipt, "receipt_verified": True, "kernel_result": dict(result)}

@@ -11,6 +11,7 @@ from services.action_kernel import ActionContract
 
 COMMERCE_ORDER_NOTIFICATION_ACTION_CONTRACT_SPEC = {
     "action_type": "commerce_send_order_notification",
+    "decision_action": "commerce_send_order_notification",
     "risk_level": "high",
     "required_parameters": ("order_id", "message", "from_", "reference"),
     "requires_approval": True,
