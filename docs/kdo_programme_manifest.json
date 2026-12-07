@@ -39,6 +39,11 @@
       "branch": "feat/wp7-end-to-end-integration",
       "head": "cf3a0e1976cddf22afd9d589108ae03825275e84",
       "remote": false
+    },
+    "wp8": {
+      "branch": "feat/wp8-operational-resilience",
+      "head": "ae2d4b1",
+      "remote": false
     }
   },
   "gates": [
@@ -120,9 +125,12 @@
     {
       "id": "WP8",
       "title": "Operational resilience",
-      "status": "todo",
+      "status": "done",
       "depends_on": ["WP7"],
-      "acceptance": "Bounded retries/timeouts/cancellation/recovery, partial failure, restart persistence, duplicate prevention and reconciliation."
+      "branch": "feat/wp8-operational-resilience",
+      "head": "ae2d4b1",
+      "acceptance": "Bounded retries/timeouts/cancellation/recovery, partial failure, restart persistence, duplicate prevention and reconciliation.",
+      "evidence": "docs/WP8_OPERATIONAL_RESILIENCE.md"
     },
     {
       "id": "WP9",
