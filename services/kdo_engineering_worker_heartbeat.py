@@ -61,7 +61,7 @@ class PostgresEngineeringWorkerHeartbeatStore:
             connection = self._connect()
             cursor = connection.cursor()
             cursor.execute(
-                f"""INSERT INTO {self.TABLE} (
+                f"""INSERT INTO {self.TABLE} AS existing (
                     tenant_id, workspace_id, worker_id, worker_status,
                     runtime_provider, runtime_status, execution_mode,
                     runtime_checked_at, last_heartbeat_at, started_at, stopped_at,
@@ -76,10 +76,10 @@ class PostgresEngineeringWorkerHeartbeatStore:
                     execution_mode=EXCLUDED.execution_mode,
                     runtime_checked_at=EXCLUDED.runtime_checked_at,
                     last_heartbeat_at=NOW(),
-                    started_at=COALESCE(EXCLUDED.started_at, {self.TABLE}.started_at),
+                    started_at=COALESCE(EXCLUDED.started_at, existing.started_at),
                     stopped_at=EXCLUDED.stopped_at,
-                    last_job_id=COALESCE(EXCLUDED.last_job_id, {self.TABLE}.last_job_id),
-                    last_job_result_at=COALESCE(EXCLUDED.last_job_result_at, {self.TABLE}.last_job_result_at),
+                    last_job_id=COALESCE(EXCLUDED.last_job_id, existing.last_job_id),
+                    last_job_result_at=COALESCE(EXCLUDED.last_job_result_at, existing.last_job_result_at),
                     last_error_code=EXCLUDED.last_error_code,
                     runtime_metadata=EXCLUDED.runtime_metadata""",
                 (
