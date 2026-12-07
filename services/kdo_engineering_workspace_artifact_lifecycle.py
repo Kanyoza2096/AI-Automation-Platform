@@ -168,11 +168,18 @@ class EngineeringWorkspaceArtifactLifecycle:
             )
         except Exception as exc:
             raise EngineeringWorkspaceArtifactLifecycleError("task_artifact_inventory_unavailable") from exc
+        task_status = getattr(getattr(task, "status", None), "value", getattr(task, "status", None))
+        if task_status == "awaiting_review":
+            allowed_roles = {"final"}
+        elif task_status == "blocked":
+            allowed_roles = {"quality_blocked", "interrupted"}
+        else:
+            allowed_roles = set()
         candidates = [
             item for item in artifacts
             if item.kind == "repository_snapshot"
             and isinstance(item.metadata, dict)
-            and item.metadata.get("snapshot_role") in {"final", "quality_blocked", "interrupted"}
+            and item.metadata.get("snapshot_role") in allowed_roles
         ]
         if not candidates:
             raise EngineeringWorkspaceArtifactLifecycleError("review_workspace_snapshot_not_found")
