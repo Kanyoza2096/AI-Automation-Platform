@@ -585,6 +585,198 @@ class JobService:
     # Recovery (ASYNC — uses asyncio.Lock)
     # ═══════════════════════════════════════════════════════════════════
 
+    async def recover_safe_pre_publish_stale_job(
+        self,
+        *,
+        job_id: str,
+        brand_id: str,
+        workspace_id: str,
+        idempotency_key: str,
+    ) -> Optional[AutomationJob]:
+        """CAS-requeue one scheduled job only with complete single-attempt pre-publish proof.
+
+        Generic STALE jobs are never replayed. This narrow path requires a
+        single recorded attempt that completed topic selection and failed only
+        during transient Scripture context retrieval, before generation or
+        publication. Ambiguous history, provider receipts, outbox rows, scope
+        mismatches, exhausted budgets, or CAS races are held for reconciliation.
+        """
+        job_id = str(job_id or "").strip()
+        brand_id = str(brand_id or "").strip()
+        workspace_id = str(workspace_id or "").strip()
+        idempotency_key = str(idempotency_key or "").strip()
+        if not all((job_id, brand_id, workspace_id, idempotency_key)):
+            raise ValueError("job_id, brand_id, workspace_id and idempotency_key are required")
+
+        client = self._require_client()
+        loop = asyncio.get_running_loop()
+        try:
+            result = await loop.run_in_executor(
+                None,
+                lambda: (
+                    client.table(self._table)
+                    .select("*")
+                    .eq("job_id", job_id)
+                    .eq("brand_id", brand_id)
+                    .eq("workspace_id", workspace_id)
+                    .eq("idempotency_key", idempotency_key)
+                    .limit(1)
+                    .execute()
+                ),
+            )
+            rows = getattr(result, "data", None) or []
+            if len(rows) != 1:
+                return None
+            row = dict(rows[0])
+
+            # Do not infer safety from a stale timeout or a partial latest result.
+            # This specific proof is valid only when there has been exactly one
+            # attempt and that complete attempt failed before content generation.
+            if (
+                str(row.get("status") or "").upper() != JobStatus.STALE.value
+                or str(row.get("source") or "").lower() != "scheduled"
+                or str(row.get("last_error_code") or "") != "WORKFLOW_FAILED"
+                or int(row.get("attempt_count") or 0) != 1
+                or int(row.get("max_attempts") or 0) <= 1
+                or int(row.get("attempt_count") or 0) >= int(row.get("max_attempts") or 0)
+                or str(row.get("platform_post_id") or "").strip()
+            ):
+                return None
+
+            evidence = row.get("result")
+            if not isinstance(evidence, dict):
+                return None
+            completed = evidence.get("completed_steps")
+            failed = evidence.get("failed_steps")
+            if completed != ["select_topic"] or not isinstance(failed, list) or len(failed) != 1:
+                return None
+            failure = failed[0]
+            if not isinstance(failure, dict):
+                return None
+            if (
+                str(failure.get("step") or "") != "knowledge_context"
+                or str(failure.get("error_code") or "") != "knowledge_context_transient_failure"
+            ):
+                return None
+
+            # Refuse any positive publication evidence anywhere in the result,
+            # even if a malformed producer also supplied apparently safe steps.
+            forbidden_keys = {
+                "platform_post_id", "provider_object_id", "post_id",
+                "provider_receipt", "publish_receipt", "outbox_id",
+            }
+
+            def contains_receipt(value: Any) -> bool:
+                if isinstance(value, dict):
+                    return any(
+                        str(key).lower() in forbidden_keys or contains_receipt(item)
+                        for key, item in value.items()
+                    )
+                if isinstance(value, list):
+                    return any(contains_receipt(item) for item in value)
+                return False
+
+            if contains_receipt(evidence):
+                return None
+
+            # Check both durable outbox identities. Any row or query error
+            # blocks recovery; a missing outbox record alone is not proof, but
+            # a present one is evidence that publication may have been handed off.
+            async def outbox_exists(column: str, value: str) -> bool:
+                query_result = await loop.run_in_executor(
+                    None,
+                    lambda: (
+                        client.table("publish_outbox")
+                        .select("id")
+                        .eq("workspace_id", workspace_id)
+                        .eq("brand_id", brand_id)
+                        .eq(column, value)
+                        .limit(1)
+                        .execute()
+                    ),
+                )
+                return bool(getattr(query_result, "data", None))
+
+            if await outbox_exists("automation_job_id", job_id):
+                return None
+            if await outbox_exists("idempotency_key", idempotency_key):
+                return None
+
+            row_id = str(row.get("id") or "").strip()
+            updated_at = row.get("updated_at")
+            if not row_id or not updated_at:
+                return None
+
+            # First CAS: STALE -> RETRY_PENDING. Tenant, job identity, slot,
+            # attempt count, update timestamp, last error, and receipt absence
+            # must all still match the row we inspected.
+            retry_result = await loop.run_in_executor(
+                None,
+                lambda: (
+                    client.table(self._table)
+                    .update({"status": JobStatus.RETRY_PENDING.value})
+                    .eq("id", row_id)
+                    .eq("job_id", job_id)
+                    .eq("brand_id", brand_id)
+                    .eq("workspace_id", workspace_id)
+                    .eq("idempotency_key", idempotency_key)
+                    .eq("status", JobStatus.STALE.value)
+                    .eq("attempt_count", 1)
+                    .eq("updated_at", updated_at)
+                    .eq("last_error_code", "WORKFLOW_FAILED")
+                    .is_("platform_post_id", "null")
+                    .select("*")
+                    .execute()
+                ),
+            )
+            retry_rows = getattr(retry_result, "data", None) or []
+            if len(retry_rows) != 1:
+                return None
+
+            retry_row = dict(retry_rows[0])
+            retry_updated_at = retry_row.get("updated_at")
+            if not retry_updated_at:
+                return None
+
+            # Second CAS: RETRY_PENDING -> QUEUED. Keep the original job and
+            # idempotency key; a lost race remains visible for reconciliation.
+            queued_result = await loop.run_in_executor(
+                None,
+                lambda: (
+                    client.table(self._table)
+                    .update({"status": JobStatus.QUEUED.value})
+                    .eq("id", row_id)
+                    .eq("job_id", job_id)
+                    .eq("brand_id", brand_id)
+                    .eq("workspace_id", workspace_id)
+                    .eq("idempotency_key", idempotency_key)
+                    .eq("status", JobStatus.RETRY_PENDING.value)
+                    .eq("attempt_count", 1)
+                    .eq("updated_at", retry_updated_at)
+                    .is_("platform_post_id", "null")
+                    .select("*")
+                    .execute()
+                ),
+            )
+            queued_rows = getattr(queued_result, "data", None) or []
+            if len(queued_rows) != 1:
+                return None
+            queued = AutomationJob(**dict(queued_rows[0]))
+            await self._emit("job.recovered_pre_publish", {
+                "job_id": queued.job_id,
+                "brand_id": queued.brand_id,
+                "workspace_id": queued.workspace_id,
+                "idempotency_key": queued.idempotency_key,
+                "recovery_basis": "single_attempt_knowledge_context_transient_failure",
+            })
+            return queued
+        except Exception as exc:
+            logger.warning(
+                "Evidence-gated stale job recovery held for reconciliation: job=%s brand=%s workspace=%s error=%s",
+                job_id, brand_id, workspace_id, exc,
+            )
+            return None
+
     async def recover_stale_jobs(self, stale_minutes: int = 15) -> int:
         """Recover stale jobs with async lock."""
         async with self._recovery_lock:
