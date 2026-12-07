@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from services.kdo_engineering_phase16_2 import (
@@ -151,21 +150,18 @@ def build_workspace_recovery_service(
     env = os.environ if environ is None else environ
     if storage_client is None:
         return None
+    connection = cursor = None
     try:
         connection = connection_factory()
         cursor = connection.cursor()
-        try:
-            cursor.execute(
-                "SELECT to_regclass('public.kdo_engineering_artifacts'), "
-                "EXISTS (SELECT 1 FROM storage.buckets WHERE id=%s)",
-                ("kdo-engineering-artifacts",),
-            )
-            row = cursor.fetchone()
-            if not row or row[0] is None or row[1] is not True:
-                return None
-        finally:
-            cursor.close()
-            connection.close()
+        cursor.execute(
+            "SELECT to_regclass('public.kdo_engineering_artifacts'), "
+            "EXISTS (SELECT 1 FROM storage.buckets WHERE id=%s)",
+            ("kdo-engineering-artifacts",),
+        )
+        row = cursor.fetchone()
+        if not row or row[0] is None or row[1] is not True:
+            return None
 
         from services.kdo_engineering_supabase_artifacts import (
             SupabaseEngineeringArtifactRepository,
@@ -196,3 +192,14 @@ def build_workspace_recovery_service(
         # Recovery is optional at web boot and fails closed until migrations,
         # Storage, database connectivity and private service credentials exist.
         return None
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
