@@ -654,7 +654,8 @@ class PostgresEngineeringConsoleProvider:
 
         return {
             "provider_configured": True,
-            "runtime_connected": worker_live,
+            "runtime_connected": worker_live and runtime_recent,
+            "worker_process_connected": worker_live,
             "database_connected": db_ok,
             "task_persistence": True,
             "persisted_events": True,
