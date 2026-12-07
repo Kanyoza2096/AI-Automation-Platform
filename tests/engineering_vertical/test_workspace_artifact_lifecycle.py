@@ -27,8 +27,10 @@ class FakeRepositorySource:
         root.mkdir(parents=True)
         (root / "app.py").write_text("print('original')\n", encoding="utf-8")
         return SimpleNamespace(
+            repository_ref=repository_ref,
             repository_full_name="acme/widget",
             repository_id=42,
+            base_revision=base_ref,
             synthetic_revision="b" * 40,
             path=str(root),
             file_count=1,
