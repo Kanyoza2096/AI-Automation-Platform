@@ -232,7 +232,7 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
         persist_heartbeat()
 
     def heartbeat_loop(remote_provider: Any) -> None:
-        while not heartbeat_stop.wait(HEARTBEAT_INTERVAL_SECONDS):
+        while not stopping.is_set() and not heartbeat_stop.wait(HEARTBEAT_INTERVAL_SECONDS):
             with state_lock:
                 last_probe = float(runtime_state.get("last_probe_monotonic") or 0.0)
             if time.monotonic() - last_probe >= RUNTIME_PROBE_INTERVAL_SECONDS:
