@@ -47,6 +47,20 @@ execution restart: KDO does not resume a task, create a new queue lease, approve
 patch, merge a branch, or release code. A RUNNING task with unknown worker liveness
 is not overwritten by restoration.
 
+## Operator recovery from the Engineering Console
+
+When migration 209 and the private Storage bucket are present, the Console provider
+constructs a recovery capability using the server-side Supabase service client and
+the same PostgreSQL task/workspace repositories. The operator-only endpoint
+POST /api/v1/engineering/console/tasks/{task_id}/workspace/reconcile restores one
+task at a time. The UI exposes it only for AWAITING_REVIEW and BLOCKED tasks.
+
+A RUNNING task is never inspected or restored by this operator action because the
+Console does not own the worker's liveness signal. If called directly, it returns
+worker_liveness_unconfirmed without touching the task or workspace. Queue/worker
+reconciliation must first establish that the prior worker is absent and move the
+task into a recoverable state. The recovery endpoint is not a retry or dispatch API.
+
 ## Security properties
 
 - The bucket is private; no anon or authenticated Storage policy exposes objects.
