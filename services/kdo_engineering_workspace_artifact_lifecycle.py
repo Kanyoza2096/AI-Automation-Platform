@@ -172,7 +172,7 @@ class EngineeringWorkspaceArtifactLifecycle:
         ]
         if not candidates:
             raise EngineeringWorkspaceArtifactLifecycleError("review_workspace_snapshot_not_found")
-        artifact = candidates[0]
+        artifact = sorted(candidates, key=lambda item: (item.created_at, item.artifact_id), reverse=True)[0]
         try:
             manifest, archive_bytes = self.artifacts.get(
                 artifact.artifact_id,
