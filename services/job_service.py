@@ -635,6 +635,8 @@ class JobService:
             if (
                 str(row.get("status") or "").upper() != JobStatus.STALE.value
                 or str(row.get("source") or "").lower() != "scheduled"
+                or str(row.get("workflow_type") or "") != WorkflowType.CONTENT_PUBLISH.value
+                or row.get("completed_at") is not None
                 or str(row.get("last_error_code") or "") != "WORKFLOW_FAILED"
                 or int(row.get("attempt_count") or 0) != 1
                 or int(row.get("max_attempts") or 0) <= 1
@@ -662,8 +664,12 @@ class JobService:
             if not isinstance(failure, dict):
                 return None
             if (
-                str(failure.get("step") or "") != "knowledge_context"
+                set(failure) - {"step", "error", "detail", "error_code", "latency_ms"}
+                or str(failure.get("step") or "") != "knowledge_context"
                 or str(failure.get("error_code") or "") != "knowledge_context_transient_failure"
+                or not isinstance(failure.get("detail"), dict)
+                or set(failure["detail"]) != {"brand_id"}
+                or str(failure["detail"].get("brand_id") or "") != brand_id
             ):
                 return None
 
