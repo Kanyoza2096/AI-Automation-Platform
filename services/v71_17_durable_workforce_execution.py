@@ -54,13 +54,16 @@ class WorkforceExecutionResult:
 
     @staticmethod
     def _verification_is_authoritative(evidence: Any) -> bool:
+        from services.outcome_verification import TrustedOutcomeVerification
+
         return bool(
-            isinstance(evidence, Mapping)
-            and evidence.get("authoritative") is True
-            and evidence.get("decision_id")
-            and (evidence.get("execution_id") or evidence.get("intent_id"))
-            and isinstance(evidence.get("evidence_refs"), (list, tuple))
-            and any(str(ref).strip() for ref in evidence.get("evidence_refs") or ())
+            isinstance(evidence, TrustedOutcomeVerification)
+            and evidence.decision_id
+            and evidence.correlation_id
+            and evidence.intent_id
+            and evidence.execution_id
+            and evidence.provider_object_id
+            and any(str(ref).strip() for ref in evidence.evidence_refs)
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -71,17 +74,7 @@ class WorkforceExecutionResult:
         # promote this result into OODA learning.
         if self._verification_is_authoritative(evidence):
             payload["verified_outcome"] = True
-            payload["outcome_evidence"] = {
-                "outcome": evidence.get("outcome"),
-                "score": evidence.get("score"),
-                "decision_id": evidence.get("decision_id"),
-                "execution_id": evidence.get("execution_id"),
-                "intent_id": evidence.get("intent_id"),
-                "mission_id": evidence.get("mission_id"),
-                "task_id": evidence.get("task_id"),
-                "evidence_refs": list(evidence.get("evidence_refs") or ()),
-                "reason": evidence.get("reason") or "authoritative_verification_record",
-            }
+            payload["outcome_evidence"] = evidence.as_dict()
         return payload
 
 

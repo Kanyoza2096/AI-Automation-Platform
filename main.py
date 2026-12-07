@@ -450,6 +450,7 @@ def _build_readiness(app: FastAPI, snapshot: dict[str, Any] | None = None) -> di
         build_operational_readiness,
         default_worker_specs,
     )
+    from services.kdo_engineering_worker_heartbeat import engineering_readiness_kwargs
 
     reports = snapshot if snapshot is not None else health_registry.read_snapshot()
     monitor = _health_monitor_instance(app)
@@ -466,6 +467,7 @@ def _build_readiness(app: FastAPI, snapshot: dict[str, Any] | None = None) -> di
             "api_process": "alive" if getattr(app.state, "boot_completed", False) else "starting",
             "boot_completed": bool(getattr(app.state, "boot_completed", False)),
         },
+        **engineering_readiness_kwargs(),
     )
 
 

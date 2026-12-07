@@ -5,6 +5,11 @@ workers, mutate a database, or grant autonomy.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import time
+from types import SimpleNamespace
+
 import pytest
 
 from core.decision_gate import (
@@ -20,6 +25,51 @@ from services.v71_1_agent_identity import AgentIdentityRegistry, AgentStatus
 from services.v71_17_durable_workforce_execution import WorkforceExecutionResult
 from services.v71_9_bounded_autonomous_operations import _normalize_automation_result
 from services.v82_tenant_workspace_isolation import IsolationViolation, TenantWorkspaceIsolation
+
+
+def _verified_platform_human(monkeypatch, *, workspace_id="ws-a"):
+    """Build the real gateway-bound platform context, not a synthesized one."""
+    from core.request_context import clear_request_context
+    from core.security.deps import _bind_verified_gateway_human_context
+
+    secret = "k" * 32
+    monkeypatch.setenv("KCPG_CONTEXT_SIGNING_SECRET", secret)
+    timestamp = str(int(time.time() * 1000))
+    request_id = "req-verified-1"
+    actor_id = "human-platform-1"
+    actor_role = "owner"
+    platform_role = "super_admin"
+    canonical = "|".join(
+        (timestamp, request_id, workspace_id, actor_id, actor_role, platform_role)
+    )
+    signature = hmac.new(
+        secret.encode(), canonical.encode(), hashlib.sha256
+    ).hexdigest()
+    request = SimpleNamespace(
+        headers={
+            "x-kcpg-context-timestamp": timestamp,
+            "x-kcpg-context-request-id": request_id,
+            "x-kcpg-context-workspace-id": workspace_id,
+            "x-kcpg-context-actor-id": actor_id,
+            "x-kcpg-context-actor-role": actor_role,
+            "x-kcpg-context-platform-role": platform_role,
+            "x-kcpg-context-signature": signature,
+            "X-Workspace-ID": workspace_id,
+        },
+        state=SimpleNamespace(),
+    )
+    machine = RequestContext(
+        principal_id="gateway",
+        workspace_id=workspace_id,
+        role="admin",
+        principal_type="machine",
+        auth_method="service_key",
+        species_privileges=True,
+    )
+    context = _bind_verified_gateway_human_context(request, machine, request_id)
+    assert context is not None
+    clear_request_context()
+    return context
 
 
 def _human(*, platform=False, role="operator", workspace_id="ws-a"):
@@ -45,7 +95,7 @@ def test_council_cannot_issue_an_approved_decision():
         )
 
 
-def test_platform_scope_requires_authenticated_platform_principal():
+def test_platform_scope_requires_authenticated_platform_principal(monkeypatch):
     gate = DecisionGate()
     with pytest.raises(DecisionGateError, match="Platform-scope decision requires"):
         gate.issue(
@@ -73,7 +123,7 @@ def test_platform_scope_requires_authenticated_platform_principal():
         workspace_id="platform",
         action_name="publish",
         approved=True,
-        platform_principal=_human(platform=True),
+        platform_principal=_verified_platform_human(monkeypatch),
         target_workspace_ids=["ws-any"],
     )
     assert issued.metadata["platform_authorized"] is True
@@ -85,6 +135,48 @@ def test_platform_scope_requires_authenticated_platform_principal():
     with pytest.raises(DecisionGateError, match="does not authorize this workspace"):
         gate.require_for_action(
             issued.decision_id, action_name="publish", workspace_id="ws-other"
+        )
+
+
+def test_synthesized_platform_context_is_rejected(monkeypatch):
+    gate = DecisionGate()
+    synthesized = RequestContext(
+        principal_id="human-1",
+        workspace_id="ws-a",
+        role="owner",
+        principal_type="human",
+        auth_method="supabase_jwt",
+        platform_role="super_admin",
+        platform_permissions=("platform:authorize",),
+        metadata={"authority_source": "self_asserted"},
+    )
+    with pytest.raises(DecisionGateError, match="Platform-scope decision requires"):
+        gate.issue(
+            source=DecisionSource.DIRECTOR_AUTO,
+            workspace_id="platform",
+            action_name="publish",
+            approved=True,
+            platform_principal=synthesized,
+            target_workspace_ids=["ws-any"],
+        )
+    unverified = RequestContext(
+        principal_id="human-1",
+        workspace_id="ws-a",
+        role="owner",
+        principal_type="human",
+        auth_method="supabase_jwt",
+        platform_role="super_admin",
+        platform_permissions=("platform:authorize",),
+        metadata={},
+    )
+    with pytest.raises(DecisionGateError, match="Platform-scope decision requires"):
+        gate.issue(
+            source=DecisionSource.DIRECTOR_AUTO,
+            workspace_id="platform",
+            action_name="publish",
+            approved=True,
+            platform_principal=unverified,
+            target_workspace_ids=["ws-any"],
         )
 
 
@@ -221,7 +313,7 @@ def test_workforce_status_alone_is_not_verification():
     )
     assert "verified_outcome" not in unverified.to_dict()
 
-    verified = WorkforceExecutionResult(
+    adversarial = WorkforceExecutionResult(
         "run-1", "ws-a", "completed", "execution_candidate", True, True,
         verification={
             "authoritative": True,
@@ -229,8 +321,26 @@ def test_workforce_status_alone_is_not_verification():
             "score": 1.0,
             "decision_id": "dec-1",
             "execution_id": "exe-1",
+            "intent_id": "intent-1",
             "evidence_refs": ["outbox:act-1"],
         },
+    )
+    assert "verified_outcome" not in adversarial.to_dict()
+
+    from services.outcome_verification import TrustedOutcomeVerification
+
+    verified = WorkforceExecutionResult(
+        "run-1", "ws-a", "completed", "execution_candidate", True, True,
+        verification=TrustedOutcomeVerification(
+            outcome="success",
+            decision_id="dec-1",
+            correlation_id="corr-1",
+            intent_id="intent-1",
+            execution_id="exe-1",
+            evidence_refs=("action_outbox:intent-1", "execution_ledger:exe-1"),
+            provider_object_id="provider-obj-1",
+            score=1.0,
+        ),
     )
     payload = verified.to_dict()
     assert payload["verified_outcome"] is True

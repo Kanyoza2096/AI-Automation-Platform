@@ -52,6 +52,7 @@ def _operational_readiness(request: Request) -> dict:
         build_operational_readiness,
         default_worker_specs,
     )
+    from services.kdo_engineering_worker_heartbeat import engineering_readiness_kwargs
     from lifecycle import health_registry
 
     monitor = _health_monitor(request)
@@ -68,6 +69,7 @@ def _operational_readiness(request: Request) -> dict:
             ),
             "boot_completed": bool(getattr(request.app.state, "boot_completed", False)),
         },
+        **engineering_readiness_kwargs(),
     )
 
 

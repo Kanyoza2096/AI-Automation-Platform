@@ -80,10 +80,12 @@ def build_platform_control_plane_read_model(workspace_id: str, *, db: Any = None
             build_operational_readiness,
             default_worker_specs,
         )
+        from services.kdo_engineering_worker_heartbeat import engineering_readiness_kwargs
 
         readiness = build_operational_readiness(
             health_reports=health_registry.read_snapshot(),
             worker_specs=default_worker_specs(),
+            **engineering_readiness_kwargs(),
         )
     except Exception:
         readiness = None

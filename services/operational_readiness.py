@@ -71,6 +71,7 @@ class WorkerSpec:
     default_enabled: bool | None = False
     required: bool = False
     required_when_enabled: bool = True
+    require_durable_heartbeat: bool = False
     remediation: str = ""
 
     def enabled_from_env(self, environ: Mapping[str, str]) -> bool | None:
@@ -174,6 +175,7 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
         WorkerSpec(
             worker_id=engineering_worker_id,
             display_name="KDO Engineering Worker",
+            require_durable_heartbeat=True,
             heartbeat_path=engineering_path,
             expected_modes=("engineering-worker",),
             health_evidence_path=engineering_health_path,
@@ -675,6 +677,15 @@ def build_operational_readiness(
     workers: list[WorkerReadiness] = []
     for spec in specs:
         evidence = heartbeat_reader(spec) if heartbeat_reader is not None else None
+        if evidence is None and spec.require_durable_heartbeat:
+            from services.worker_heartbeat import HeartbeatEvidence, HeartbeatStatus
+
+            evidence = HeartbeatEvidence(
+                status=HeartbeatStatus.MISSING,
+                path="postgres:kdo_engineering_worker_heartbeats",
+                max_age_seconds=spec.freshness_threshold_seconds,
+                reason="durable_heartbeat_reader_not_configured",
+            )
         health_value = (worker_health_evidence or {}).get(spec.worker_id)
         if health_value is None and worker_health_reader is not None:
             health_value = worker_health_reader(spec)

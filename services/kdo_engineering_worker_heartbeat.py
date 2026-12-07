@@ -311,3 +311,88 @@ def health_evidence_from_row(
         "observed_at": current.isoformat(),
         "reason": f"durable_runtime_{runtime_status or 'unknown'}",
     }
+
+
+def durable_engineering_heartbeat_source(
+    environ: Mapping[str, str] | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Build a read-only, scope-bound heartbeat source from worker env.
+
+    Returns ``None`` when the worker scope or PostgreSQL URL is absent, so
+    readiness reports the Engineering Worker as not running instead of
+    trusting a stale local file. This performs no writes.
+    """
+    import os
+
+    env = os.environ if environ is None else environ
+    database_url = (
+        env.get("KDO_ENGINEERING_DATABASE_URL")
+        or env.get("DATABASE_URL")
+        or ""
+    ).strip()
+    tenant_id = (env.get("KDO_ENGINEERING_TENANT_ID") or "").strip()
+    workspace_id = (env.get("KDO_ENGINEERING_WORKSPACE_ID") or "").strip()
+    worker_id = (env.get("KDO_ENGINEERING_WORKER_ID") or "").strip()
+    if not all((database_url, tenant_id, workspace_id, worker_id)):
+        return None
+    try:
+        import psycopg
+    except ImportError:
+        return None
+
+    store = PostgresEngineeringWorkerHeartbeatStore(
+        lambda: psycopg.connect(database_url, connect_timeout=5)
+    )
+
+    def _row() -> Mapping[str, Any] | None:
+        try:
+            row = store.latest_for_workspace(
+                tenant_id=tenant_id, workspace_id=workspace_id
+            )
+        except EngineeringWorkerHeartbeatError:
+            return None
+        if row is None:
+            return None
+        return {**row, "tenant_id": tenant_id, "workspace_id": workspace_id}
+
+    def reader(spec: Any) -> Any:
+        return heartbeat_evidence_from_row(
+            _row(),
+            expected_tenant_id=tenant_id,
+            expected_workspace_id=workspace_id,
+            expected_worker_id=spec.worker_id,
+            max_age_seconds=spec.freshness_threshold_seconds,
+            now=now,
+        )
+
+    def health(spec: Any) -> dict[str, Any] | None:
+        return health_evidence_from_row(
+            _row(),
+            expected_tenant_id=tenant_id,
+            expected_workspace_id=workspace_id,
+            expected_worker_id=spec.worker_id,
+            now=now,
+        )
+
+    return {
+        "worker_id": worker_id,
+        "heartbeat_reader": reader,
+        "worker_health_reader": health,
+    }
+
+
+def engineering_readiness_kwargs(
+    environ: Mapping[str, str] | None = None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Readiness kwargs for API diagnostics. Missing scope yields no reader."""
+    source = durable_engineering_heartbeat_source(environ, now=now)
+    if source is None:
+        return {}
+    return {
+        "heartbeat_reader": source["heartbeat_reader"],
+        "worker_health_reader": source["worker_health_reader"],
+    }

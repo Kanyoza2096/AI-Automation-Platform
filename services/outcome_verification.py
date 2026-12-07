@@ -6,6 +6,8 @@ workspace/action/decision lineage, and only then records a verified outcome.
 """
 from __future__ import annotations
 
+import json
+from dataclasses import asdict, dataclass
 from typing import Any, Mapping
 
 from core.outcome_feedback import record_action_outcome
@@ -15,11 +17,46 @@ class OutcomeVerificationError(PermissionError):
     pass
 
 
+@dataclass(frozen=True)
+class TrustedOutcomeVerification:
+    """Server-issued verification record, never accepted from a mapping."""
+
+    outcome: str
+    decision_id: str
+    correlation_id: str
+    intent_id: str
+    execution_id: str
+    evidence_refs: tuple[str, ...]
+    provider_object_id: str
+    score: float | None = None
+    reason: str = "server_outcome_verifier"
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 def _first(result: Any) -> Mapping[str, Any] | None:
     data = getattr(result, "data", None)
     if isinstance(data, list):
         return data[0] if data else None
     return data if isinstance(data, Mapping) else None
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, Mapping):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, Mapping) else {}
+    return {}
+
+
+def _require(condition: bool, reason: str) -> None:
+    if not condition:
+        raise OutcomeVerificationError(reason)
 
 
 async def verify_and_record_outcome(
@@ -34,7 +71,7 @@ async def verify_and_record_outcome(
 ) -> dict[str, Any]:
     if db is None:
         raise OutcomeVerificationError("durable_outbox_unavailable")
-    if not workspace_id.strip() or not intent_id.strip():
+    if not str(workspace_id or "").strip() or not str(intent_id or "").strip():
         raise OutcomeVerificationError("workspace_and_intent_required")
 
     outbox = _first(
@@ -45,18 +82,26 @@ async def verify_and_record_outcome(
         .limit(1)
         .execute()
     )
-    if outbox is None:
-        raise OutcomeVerificationError("outbox_receipt_not_found")
-    if str(outbox.get("status") or "") not in {"succeeded", "completed"}:
-        raise OutcomeVerificationError("outbox_not_terminal_success")
-    if decision_id and str(outbox.get("decision_id") or "") != decision_id:
-        raise OutcomeVerificationError("decision_lineage_mismatch")
-    if correlation_id and str(outbox.get("correlation_id") or "") != correlation_id:
-        raise OutcomeVerificationError("correlation_lineage_mismatch")
+    _require(outbox is not None, "outbox_receipt_not_found")
+    _require(
+        str(outbox.get("status") or "") in {"succeeded", "completed"},
+        "outbox_not_terminal_success",
+    )
+    outbox_decision = str(outbox.get("decision_id") or "").strip()
+    outbox_correlation = str(outbox.get("correlation_id") or "").strip()
+    _require(bool(outbox_decision), "outbox_decision_lineage_missing")
+    _require(bool(outbox_correlation), "outbox_correlation_lineage_missing")
+    if decision_id is not None:
+        _require(str(decision_id) == outbox_decision, "decision_lineage_mismatch")
+    if correlation_id is not None:
+        _require(str(correlation_id) == outbox_correlation, "correlation_lineage_mismatch")
 
     execution_id = str(outbox.get("execution_id") or "").strip()
-    if not execution_id:
-        raise OutcomeVerificationError("execution_receipt_not_found")
+    action_type = str(outbox.get("action_type") or "").strip()
+    idempotency_key = str(outbox.get("idempotency_key") or "").strip()
+    _require(bool(execution_id), "execution_receipt_not_found")
+    _require(bool(action_type), "outbox_action_type_missing")
+
     ledger = _first(
         db.table("external_execution_ledger")
         .select("*")
@@ -64,16 +109,80 @@ async def verify_and_record_outcome(
         .limit(1)
         .execute()
     )
-    if ledger is None:
-        raise OutcomeVerificationError("execution_ledger_receipt_not_found")
-    if str(ledger.get("status") or "") not in {"succeeded", "completed"}:
-        raise OutcomeVerificationError("execution_ledger_not_terminal_success")
+    _require(ledger is not None, "execution_ledger_receipt_not_found")
+    _require(
+        str(ledger.get("status") or "") in {"succeeded", "completed"},
+        "execution_ledger_not_terminal_success",
+    )
+    _require(
+        str(ledger.get("workspace_id") or "") == str(workspace_id),
+        "ledger_workspace_mismatch",
+    )
+    _require(
+        str(ledger.get("execution_id") or "") == execution_id,
+        "ledger_execution_mismatch",
+    )
+    _require(
+        str(ledger.get("action") or "") == action_type,
+        "ledger_action_mismatch",
+    )
+    if idempotency_key:
+        _require(
+            str(ledger.get("idempotency_key") or idempotency_key) == idempotency_key,
+            "ledger_idempotency_mismatch",
+        )
+
+    provider_object_id = str(ledger.get("provider_object_id") or "").strip()
+    _require(bool(provider_object_id), "provider_object_id_missing")
+
+    evidence = _mapping(ledger.get("evidence"))
+    _require(bool(evidence), "ledger_evidence_missing")
+    _require(
+        str(evidence.get("intent_id") or "") == intent_id,
+        "ledger_intent_lineage_mismatch",
+    )
+    _require(
+        str(evidence.get("decision_id") or "") == outbox_decision,
+        "ledger_decision_lineage_mismatch",
+    )
+    _require(
+        str(evidence.get("correlation_id") or "") == outbox_correlation,
+        "ledger_correlation_lineage_mismatch",
+    )
+    if evidence.get("action_type") is not None:
+        _require(
+            str(evidence.get("action_type") or "") == action_type,
+            "ledger_action_type_lineage_mismatch",
+        )
+    if evidence.get("execution_id") is not None:
+        _require(
+            str(evidence.get("execution_id") or "") == execution_id,
+            "ledger_execution_id_lineage_mismatch",
+        )
+    evidence_object_id = str(evidence.get("provider_object_id") or "").strip()
+    if evidence_object_id:
+        _require(
+            evidence_object_id == provider_object_id,
+            "provider_object_id_mismatch",
+        )
+    if "status" in evidence:
+        _require(
+            str(evidence.get("status") or "") in {"succeeded", "completed", "ok", "success"},
+            "provider_receipt_not_successful",
+        )
+    receipt_verified = (
+        evidence.get("receipt_verified")
+        if "receipt_verified" in evidence
+        else evidence.get("provider_receipt_verified")
+    )
+    if receipt_verified is not None:
+        _require(receipt_verified is True, "provider_receipt_not_verified")
 
     refs = (f"action_outbox:{intent_id}", f"execution_ledger:{execution_id}")
-    return await record_action_outcome(
+    recorded = await record_action_outcome(
         outcome=outcome,
-        decision_id=decision_id or outbox.get("decision_id"),
-        correlation_id=correlation_id or outbox.get("correlation_id"),
+        decision_id=outbox_decision,
+        correlation_id=outbox_correlation,
         workspace_id=workspace_id,
         score=score,
         source="server_outcome_verifier",
@@ -82,7 +191,21 @@ async def verify_and_record_outcome(
         provenance={
             "intent_id": intent_id,
             "execution_id": execution_id,
-            "action_type": outbox.get("action_type"),
+            "action_type": action_type,
+            "decision_id": outbox_decision,
+            "correlation_id": outbox_correlation,
+            "provider_object_id": provider_object_id,
             "verified_by": "server_outcome_verifier",
         },
     )
+    recorded["trusted_record"] = TrustedOutcomeVerification(
+        outcome=outcome,
+        decision_id=outbox_decision,
+        correlation_id=outbox_correlation,
+        intent_id=intent_id,
+        execution_id=execution_id,
+        evidence_refs=refs,
+        provider_object_id=provider_object_id,
+        score=score,
+    )
+    return recorded

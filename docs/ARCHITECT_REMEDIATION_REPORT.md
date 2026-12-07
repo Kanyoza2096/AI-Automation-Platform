@@ -57,15 +57,16 @@ Status: draft remediation tranche. Local deterministic fakes only. Not productio
 ### F-06 — HIGH — Public outcome route accepted client `verified=true`
 - Path: `api/timeline_routes.py::post_outcome()`
 - Evidence: `verified=bool(body.verified)` and client `evidence_refs` reached `record_action_outcome`.
-- Fix: public route always writes an unverified observation (`verified=False`, no client refs/provenance). A separate server-only `services/outcome_verification.py::verify_and_record_outcome()` loads the Action Outbox row and `external_execution_ledger` receipt, validates workspace/decision/correlation lineage, and only then records a verified outcome.
-- Test: `test_public_outcome_route_cannot_self_certify`, `test_server_verifier_rejects_missing_receipt_and_accepts_durable_receipt`. The route test sends `verified=true` plus fake evidence refs and asserts `verified=False`, empty evidence, no provenance, and `not_performed_client_report`.
-- Residual: verifier is not wired to any public route; it is a server-side function only.
+- Fix: public route always writes an unverified observation (`verified=False`, no client refs/provenance). A separate server-only `services/outcome_verification.py::verify_and_record_outcome()` loads the Action Outbox row and `external_execution_ledger` receipt, validates workspace, execution id, action, idempotency, requested decision/correlation, ledger evidence intent/decision/correlation lineage, provider object id, and receipt verification. Missing lineage fails closed before `verified=True`.
+- Test: `test_public_outcome_route_cannot_self_certify`, `test_server_verifier_rejects_missing_receipt_and_accepts_durable_receipt`, `test_server_verifier_rejects_incomplete_ledger_lineage`. The route test sends `verified=true` plus fake evidence refs and asserts `verified=False`, empty evidence, no provenance, and `not_performed_client_report`.
+- Residual: verifier is not wired to any public route; it is a server-side function only. The durable ledger must actually persist the required lineage evidence, otherwise verification fails closed.
 
 ### F-07 — HIGH — Verified outcomes could mutate learning without durable evidence
 - Path: `core/outcome_feedback.py`
 - Evidence: unverified reports could be recorded as outcomes.
 - Fix: only `verified=True` with nonempty evidence refs mutates the decision and publishes `outcome.recorded`; unverified reports are observations only. Tests were updated to supply real kernel receipt refs.
 - Residual: evidence refs are strings; their authenticity depends on the producer.
+- Follow-up: `WorkforceExecutionResult` no longer accepts any mapping with `authoritative=True`. Only a server-issued `TrustedOutcomeVerification` instance from `services/outcome_verification.py` may set `verified_outcome`; engine result and `result_summary` mappings stay unverified and withhold OODA. Adversarial mapping test: `test_workforce_status_alone_is_not_verification`.
 
 ### F-08 — HIGH — Tenantless heal signal defaulted to platform restart
 - Path: `core/autonomous_loop.py`, `services/workforce/consumers/heal_command_consumer.py`
@@ -84,8 +85,9 @@ Status: draft remediation tranche. Local deterministic fakes only. Not productio
 - Path: `services/kdo_engineering_worker_heartbeat.py`, `services/operational_readiness.py`
 - Evidence: staging writes a typed Postgres heartbeat; readiness read generic file evidence only.
 - Fix: added `heartbeat_evidence_from_row()` and `health_evidence_from_row()` validating tenant/workspace/configured worker id/freshness; a fresh heartbeat with `runtime_status != ready` projects `degraded`, never healthy. `default_worker_specs()` now reads `KDO_ENGINEERING_WORKER_ID`.
-- Test: `test_durable_engineering_heartbeat_store_projects_to_readiness`, `test_configured_worker_id_and_durable_health_degradation`.
-- Residual: production readiness call sites are not wired to a Postgres connection factory in this tranche. File heartbeat + health evidence remains the deployed path; this is a blocked follow-on.
+- Test: `test_durable_engineering_heartbeat_store_projects_to_readiness`, `test_configured_worker_id_and_durable_health_degradation`, `test_durable_source_requires_full_scope_and_projects_scoped_evidence`, `test_system_readiness_uses_durable_worker_reader`.
+- Fix (follow-up): `/api/v1/system/readiness`, `main._build_readiness`, command-center readiness, vNext read model, and unified health now pass `engineering_readiness_kwargs()` from `KDO_ENGINEERING_DATABASE_URL` + tenant/workspace/worker env. The Engineering Worker spec requires durable heartbeat; without a configured reader it reports `durable_heartbeat_reader_not_configured` and is never marked running from a file.
+- Residual: deployments must provide the worker DB URL and exact worker scope. No deployment configuration was changed here, and the durable path is not live-verified.
 
 ### F-11 — MEDIUM — Timeout/cancellation claims overstated
 - Path: `services/operational_resilience.py`, WP8 tests
@@ -135,7 +137,8 @@ All commands used deterministic local fakes. No deployment, Render/Supabase conf
 | `bash scripts/run_wp13_*.sh` | 51 passed |
 | `bash scripts/run_wp14_*.sh` | 54 passed |
 | `bash scripts/run_wp15_*.sh` | 36 passed |
-| focused authority suite | 30 passed |
+| focused remediation suite (`architect-remediation.yml` list, including governance) | 118 passed |
+| focused authority suite | 38 passed |
 | focused persistence suite | 3 passed |
 | Engineering Vertical repository creation | 5 passed |
 | broad suite on `staging` baseline | 108 failed, 5259 passed, 46 skipped, 2 collection errors |
@@ -143,19 +146,18 @@ All commands used deterministic local fakes. No deployment, Render/Supabase conf
 
 Pre-existing collection errors on both branches: `tests/test_legacy_devotional_source.py` (syntax error) and `tests/test_trend_smart_sensor.py` (`plugins.trend_intelligence` missing).
 
-CI: `.github/workflows/architect-remediation.yml` runs WP4–WP15 acceptance scripts and focused governance/tenant/worker/outbox/Director suites on pull requests, offline with deterministic fakes.
+CI: `.github/workflows/architect-remediation.yml` runs WP4–WP15 acceptance scripts and focused governance/tenant/worker/outbox/Director suites on pull requests, offline with deterministic fakes. The earlier CI failure in `test_canonical_heal_consumer_enqueues_one_governed_command` was corrected: the consumer intentionally has no governed self-heal contract, so the test now asserts zero dispatch/enqueue, advisory unavailable status, and a missing-workspace zero-dispatch case.
 
 ## Blocked follow-ons
 
 1. WP7 real Director → Mission Runtime v2 → Engineering Worker → Action Kernel handoff with durable intent/ledger/receipt and idempotency. Current WP7 proof is local composition, not the deployed worker topology.
-2. Wire `PostgresEngineeringWorkerHeartbeatStore` into every production readiness call site with a bounded connection factory and tenant scope.
-3. Enforce parameter digests for every high-risk contract; backfill existing decision issuance callers.
-4. DB-atomic one-use decision consumption and usage binding.
-5. Authenticated human takeover bound to server-side principal; default deny until proved.
-6. Live per-tenant budget/capability/approval/expiry enforcement.
-7. KDO-Control-plane conversational Mission Control UI. This repository has backend projections only; it must not claim UX.
-8. Real governed self-heal Action Kernel contract, or keep self-heal unavailable.
-9. Durable Action Outbox deployment-neutral service contract/runbook.
+2. Enforce parameter digests for every high-risk contract; backfill existing decision issuance callers.
+3. DB-atomic one-use decision consumption and usage binding.
+4. Authenticated human takeover bound to server-side principal; default deny until proved.
+5. Live per-tenant budget/capability/approval/expiry enforcement.
+6. KDO-Control-plane conversational Mission Control UI. This repository has backend projections only; it must not claim UX.
+7. Real governed self-heal Action Kernel contract, or keep self-heal unavailable.
+8. Durable Action Outbox deployment-neutral service contract/runbook.
 
 ## Merge recommendation
 

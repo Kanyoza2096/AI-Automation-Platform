@@ -4,6 +4,8 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import os
 
+import pytest
+
 from services.worker_heartbeat import (
     HeartbeatStatus,
     clear_heartbeat,
@@ -313,3 +315,97 @@ def test_configured_worker_id_and_durable_health_degradation():
         expected_worker_id="worker-custom", max_age_seconds=30.0, now=now,
     )
     assert mismatched.status is HeartbeatStatus.MODE_MISMATCH
+
+
+def test_durable_source_requires_full_scope_and_projects_scoped_evidence(monkeypatch):
+    from datetime import datetime, timezone
+
+    from services import kdo_engineering_worker_heartbeat as heartbeat_module
+    from services.kdo_engineering_worker_heartbeat import (
+        PostgresEngineeringWorkerHeartbeatStore,
+        durable_engineering_heartbeat_source,
+    )
+    from services.operational_readiness import default_worker_specs
+
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    env = {
+        "KDO_ENGINEERING_DATABASE_URL": "postgresql://example/db",
+        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKSPACE_ID": "ws-a",
+        "KDO_ENGINEERING_WORKER_ID": "engineering-worker",
+    }
+    assert durable_engineering_heartbeat_source({}) is None
+    partial = {key: value for key, value in env.items() if key != "KDO_ENGINEERING_WORKER_ID"}
+    assert durable_engineering_heartbeat_source(partial) is None
+
+    monkeypatch.setattr(
+        PostgresEngineeringWorkerHeartbeatStore,
+        "latest_for_workspace",
+        lambda self, **_kwargs: {
+            "worker_id": "engineering-worker",
+            "worker_status": "running",
+            "runtime_status": "ready",
+            "last_heartbeat_at": now.isoformat(),
+            "runtime_checked_at": now.isoformat(),
+            "runtime_metadata": {"pid": 42},
+        },
+    )
+    source = durable_engineering_heartbeat_source(env, now=now)
+    assert source is not None
+    spec = default_worker_specs(env)[0]
+    heartbeat = source["heartbeat_reader"](spec)
+    assert heartbeat.status.value == "ok"
+    health = source["worker_health_reader"](spec)
+    assert health["status"] == "ready"
+    assert health["pid"] == 42
+    assert heartbeat_module.engineering_readiness_kwargs(env, now=now)
+
+
+@pytest.mark.asyncio
+async def test_system_readiness_uses_durable_worker_reader(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    import api.routers.system as system_routes
+    from services import kdo_engineering_worker_heartbeat as heartbeat_module
+    from services.worker_heartbeat import HeartbeatEvidence, HeartbeatStatus
+
+    now = datetime.now(timezone.utc)
+    monkeypatch.setenv("KDO_ENGINEERING_WORKER_ENABLED", "true")
+    monkeypatch.setenv("KDO_ENGINEERING_WORKER_ID", "engineering-worker")
+    monkeypatch.setattr(
+        heartbeat_module,
+        "engineering_readiness_kwargs",
+        lambda: {
+            "heartbeat_reader": lambda spec: HeartbeatEvidence(
+                status=HeartbeatStatus.OK,
+                path="postgres:kdo_engineering_worker_heartbeats",
+                mode="engineering-worker",
+                timestamp=now.timestamp(),
+                observed_at=now,
+                age_seconds=0.0,
+                max_age_seconds=spec.freshness_threshold_seconds,
+                reason="durable_heartbeat_fresh_runtime_ready",
+            ),
+            "worker_health_reader": lambda spec: {
+                "schema_version": "kdo.worker_health.v1",
+                "worker_id": spec.worker_id,
+                "mode": "engineering-worker",
+                "status": "ready",
+                "pid": 0,
+                "timestamp": now.timestamp(),
+                "observed_at": now.isoformat(),
+            },
+        },
+    )
+    monkeypatch.setattr(system_routes, "_health_monitor", lambda _request: None)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(boot_completed=True))
+    )
+    projection = system_routes._operational_readiness(request)
+    worker = next(
+        item for item in projection["workers"]
+        if item["worker_id"] == "engineering-worker"
+    )
+    assert worker["state"] == "healthy"
+    assert worker["heartbeat"]["path"] == "postgres:kdo_engineering_worker_heartbeats"

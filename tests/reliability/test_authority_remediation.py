@@ -203,7 +203,37 @@ def test_legacy_event_consumer_never_runs_direct_recovery(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_canonical_heal_consumer_enqueues_one_governed_command():
+async def test_canonical_heal_consumer_is_advisory_when_governed_contract_absent():
+    from services.workforce.consumers.heal_command_consumer import HealCommandConsumer
+
+    class Bus:
+        async def subscribe(self, *args, **kwargs):
+            return None
+
+    consumer = HealCommandConsumer(bus=Bus())
+
+    async def forbidden_dispatch(*args, **kwargs):
+        raise AssertionError("self-heal must not attempt a nonexistent governed dispatch")
+
+    consumer._dispatch = forbidden_dispatch
+    event = {
+        "engine": "scheduler",
+        "reason": "degraded",
+        "workspace_id": "ws-a",
+        "correlation_id": "corr-heal",
+    }
+    await consumer._on_heal_command(event)
+    await consumer._on_heal_command(event)
+
+    status = consumer.get_status()
+    assert status["events_handled"] == 0
+    assert status["events_failed"] == 1
+    assert status["self_heal_available"] is False
+    assert status["self_heal_unavailable_reason"] == "governed_self_heal_contract_not_registered"
+
+
+@pytest.mark.asyncio
+async def test_canonical_heal_consumer_missing_workspace_never_dispatches():
     from services.workforce.consumers.heal_command_consumer import HealCommandConsumer
 
     class Bus:
@@ -213,22 +243,14 @@ async def test_canonical_heal_consumer_enqueues_one_governed_command():
     consumer = HealCommandConsumer(bus=Bus())
     dispatched = []
 
-    async def dispatch(command_id, body):
-        dispatched.append((command_id, body))
+    async def dispatch(*args, **kwargs):
+        dispatched.append((args, kwargs))
         return {"ok": True, "transaction_id": "tx-1"}
 
     consumer._dispatch = dispatch
-    event = {
-        "engine": "scheduler",
-        "reason": "degraded",
-        "workspace_id": "ws-a",
-        "correlation_id": "corr-heal",
-    }
-    await consumer._on_heal_command(event)
-    await consumer._on_heal_command(event)
-    assert len(dispatched) == 1
-    assert dispatched[0][0] == "scheduler.restart"
-    assert dispatched[0][1]["workspace_id"] == "ws-a"
+    await consumer._on_heal_command({"engine": "scheduler", "reason": "degraded"})
+    assert dispatched == []
+    assert consumer.get_status()["events_ignored"] == 1
 
 
 @pytest.mark.asyncio
@@ -497,9 +519,26 @@ async def test_server_verifier_rejects_missing_receipt_and_accepts_durable_recei
         )
     assert calls == []
 
+    ledger = {
+        "workspace_id": "ws-a",
+        "execution_id": "exec-1",
+        "action": "send_email",
+        "status": "succeeded",
+        "provider_object_id": "provider-obj-1",
+        "evidence": {
+            "intent_id": "intent-1",
+            "decision_id": "dec-1",
+            "correlation_id": "corr-1",
+            "action_type": "send_email",
+            "execution_id": "exec-1",
+            "provider_object_id": "provider-obj-1",
+            "status": "succeeded",
+            "receipt_verified": True,
+        },
+    }
     db = _Db({
         "action_outbox": outbox,
-        "external_execution_ledger": [{"execution_id": "exec-1", "status": "succeeded"}],
+        "external_execution_ledger": [ledger],
     })
     result = await verification.verify_and_record_outcome(
         db=db,
@@ -513,6 +552,68 @@ async def test_server_verifier_rejects_missing_receipt_and_accepts_durable_recei
         "action_outbox:intent-1",
         "execution_ledger:exec-1",
     )
+    assert result["trusted_record"].provider_object_id == "provider-obj-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mutation,reason",
+    [
+        ({"workspace_id": "ws-b"}, "ledger_workspace_mismatch"),
+        ({"action": "other_action"}, "ledger_action_mismatch"),
+        ({"provider_object_id": ""}, "provider_object_id_missing"),
+        ({"evidence": {"intent_id": "intent-other", "decision_id": "dec-1",
+                       "correlation_id": "corr-1"}}, "ledger_intent_lineage_mismatch"),
+        ({"evidence": {"intent_id": "intent-1", "decision_id": "dec-other",
+                       "correlation_id": "corr-1"}}, "ledger_decision_lineage_mismatch"),
+        ({"evidence": {"intent_id": "intent-1", "decision_id": "dec-1",
+                       "correlation_id": "corr-other"}}, "ledger_correlation_lineage_mismatch"),
+        ({"evidence": {"intent_id": "intent-1", "decision_id": "dec-1",
+                       "correlation_id": "corr-1", "receipt_verified": False}},
+         "provider_receipt_not_verified"),
+    ],
+)
+async def test_server_verifier_rejects_incomplete_ledger_lineage(monkeypatch, mutation, reason):
+    import services.outcome_verification as verification
+
+    calls = []
+
+    async def fake_record(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "verified": True}
+
+    monkeypatch.setattr(verification, "record_action_outcome", fake_record)
+    outbox = [{
+        "intent_id": "intent-1",
+        "workspace_id": "ws-a",
+        "decision_id": "dec-1",
+        "correlation_id": "corr-1",
+        "action_type": "send_email",
+        "status": "succeeded",
+        "execution_id": "exec-1",
+    }]
+    ledger = {
+        "workspace_id": "ws-a",
+        "execution_id": "exec-1",
+        "action": "send_email",
+        "status": "succeeded",
+        "provider_object_id": "provider-obj-1",
+        "evidence": {
+            "intent_id": "intent-1",
+            "decision_id": "dec-1",
+            "correlation_id": "corr-1",
+            "receipt_verified": True,
+        },
+    }
+    ledger.update(mutation)
+    with pytest.raises(verification.OutcomeVerificationError, match=reason):
+        await verification.verify_and_record_outcome(
+            db=_Db({"action_outbox": outbox, "external_execution_ledger": [ledger]}),
+            workspace_id="ws-a",
+            intent_id="intent-1",
+            outcome="success",
+        )
+    assert calls == []
 
 
 def test_platform_publish_scope_matrix():
@@ -552,7 +653,10 @@ def test_platform_publish_scope_matrix():
         trusted_system_issuer=PlatformSystemIssuer("publish_authorization.issue_internal_publish_decision"),
         platform_global_action=True,
     )
-    assert gate.require_for_publish(global_decision.decision_id, workspace_id="ws-b").decision_id == global_decision.decision_id
+    published = gate.require_for_publish(
+        global_decision.decision_id, workspace_id="ws-b"
+    )
+    assert published.decision_id == global_decision.decision_id
 
 
 def test_platform_principal_requires_verified_kcpg_metadata():

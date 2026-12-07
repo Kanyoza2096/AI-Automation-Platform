@@ -135,10 +135,12 @@ async def collect_unified_health(container=None) -> Dict[str, Any]:
             build_operational_readiness,
             default_worker_specs,
         )
+        from services.kdo_engineering_worker_heartbeat import engineering_readiness_kwargs
 
         projection = build_operational_readiness(
             health_reports=health_registry.read_snapshot(),
             worker_specs=default_worker_specs(),
+            **engineering_readiness_kwargs(),
         )
         readiness = {
             key: projection[key]
