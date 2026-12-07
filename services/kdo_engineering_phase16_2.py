@@ -416,31 +416,28 @@ class KDOPhase162Workflow:
     def reconcile_workspaces(self, *, tenant_id: str, workspace_id: str, actor_id: str,
                              limit: int = 100,
                              worker_is_alive: Callable[[EngineeringTaskContract], bool] | None = None) -> list[dict[str, Any]]:
-        """Inspect scoped records and mark missing/mismatched worktrees; never auto-delete or resume."""
+        """Inspect or restore saved workspaces for review; never automatically resume."""
         self._require(actor_id, "reconcile_workspaces", tenant_id, workspace_id)
         results = []
         for record in self.workspaces.list_scope(tenant_id=tenant_id, workspace_id=workspace_id, limit=limit):
             task = self.tasks.get(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id)
+            worker_absent = False
             if task.status == EngineeringTaskStatus.RUNNING and worker_is_alive is not None:
                 try:
                     alive = worker_is_alive(task)
                 except Exception:
-                    alive = None  # An unknown liveness result is never treated as a dead worker.
-                if alive is False:
+                    alive = None  # Unknown liveness is never treated as worker absence.
+                worker_absent = alive is False
+                if worker_absent:
                     try:
                         task = self.tasks.transition(task.task_id, EngineeringTaskStatus.BLOCKED,
                             tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
                             evidence={"recovery": {"status": "interrupted_worker_confirmed_absent",
                                 "automatic_resume": False, "cleanup_required": True,
-                                "reason": "worker_absence_confirmed; inspect workspace before retry"}})
+                                "reason": "worker_absence_confirmed; saved artifacts may be restored for review"}})
                     except EngineeringTaskConflict:
                         task = self.tasks.get(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id)
-                    self.workspaces.mark_status(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id,
-                        status="interrupted_worker_confirmed_absent")
-                    results.append({"task_id": record.task_id, "status": "interrupted_worker_confirmed_absent",
-                                    "task_status": task.status.value, "automatic_resume": False,
-                                    "automatic_cleanup": False})
-                    continue
+
             try:
                 snapshot = inspect_task_worktree(record.path, managed_root=self.managed_root)
                 if (snapshot["branch"] != record.branch or snapshot["revision"] != record.head_revision
@@ -450,10 +447,54 @@ class KDOPhase162Workflow:
                     status = "reconciled"
                 self.workspaces.mark_status(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id,
                     status=status, head_revision=snapshot["revision"])
-                results.append({"task_id": record.task_id, "status": status, "inspection": snapshot})
+                results.append({"task_id": record.task_id, "status": status, "inspection": snapshot,
+                                "task_status": task.status.value, "automatic_resume": False})
             except (EngineeringWorkspaceError, OSError):
-                self.workspaces.mark_status(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id,
-                    status="workspace_missing_or_uninspectable")
-                results.append({"task_id": record.task_id, "status": "workspace_missing_or_uninspectable",
-                                "automatic_cleanup": False})
-        return results
+                # Do not restore over a workspace that may still have a live worker.
+                may_restore = task.status != EngineeringTaskStatus.RUNNING or worker_absent
+                restored = None
+                if may_restore and self.artifact_lifecycle is not None:
+                    try:
+                        restored = self.artifact_lifecycle.restore_workspace(
+                            task=task,
+                            workspace_path=record.path,
+                            branch=record.branch,
+                        )
+                    except Exception:
+                        restored = None
+                if restored is not None:
+                    self.workspaces.mark_status(
+                        record.task_id,
+                        tenant_id=tenant_id,
+                        workspace_id=workspace_id,
+                        status="restored_for_review",
+                        head_revision=restored["restored_revision"],
+                    )
+                    results.append({
+                        "task_id": record.task_id,
+                        "status": "restored_for_review",
+                        "snapshot_role": restored["snapshot_role"],
+                        "artifact_id": restored["artifact_id"],
+                        "restored_revision": restored["restored_revision"],
+                        "task_status": task.status.value,
+                        "automatic_resume": False,
+                        "automatic_cleanup": False,
+                        "release_authorized": False,
+                    })
+                    continue
+                missing_status = (
+                    "interrupted_worker_confirmed_absent"
+                    if worker_absent else "workspace_missing_or_uninspectable"
+                )
+                self.workspaces.mark_status(
+                    record.task_id, tenant_id=tenant_id, workspace_id=workspace_id,
+                    status=missing_status,
+                )
+                results.append({
+                    "task_id": record.task_id,
+                    "status": missing_status,
+                    "automatic_resume": False,
+                    "automatic_cleanup": False,
+                    "review_snapshot_restored": False,
+                })
+
