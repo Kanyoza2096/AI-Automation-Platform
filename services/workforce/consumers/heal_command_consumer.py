@@ -96,8 +96,11 @@ class HealCommandConsumer:
             # Collapse repeated health alerts while an operator reviews the
             # existing governed transaction. This is a per-engine cooldown.
             now = time.monotonic()
-            last_dispatch = self._last_dispatch_at.get(engine, 0.0)
-            if now - last_dispatch < self.HEAL_COMMAND_COOLDOWN_SECONDS:
+            last_dispatch = self._last_dispatch_at.get(engine)
+            if (
+                last_dispatch is not None
+                and now - last_dispatch < self.HEAL_COMMAND_COOLDOWN_SECONDS
+            ):
                 self._events_ignored += 1
                 logger.info(
                     "heal_command suppressed by cooldown: engine=%s remaining_seconds=%.0f",
