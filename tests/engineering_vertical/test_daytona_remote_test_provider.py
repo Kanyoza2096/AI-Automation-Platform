@@ -133,6 +133,11 @@ class _FakeDaytonaV0:
             return None
         return self.owner.sandbox
 
+    def list(self, request_timeout=None):
+        self.owner.list_calls += 1
+        self.owner.list_timeout = request_timeout
+        return []
+
 
 class _FakeDaytona:
     def __init__(self, sandbox, *, get_after_delete="not_found"):
@@ -143,6 +148,8 @@ class _FakeDaytona:
         self.stop_calls = 0
         self.delete_calls = 0
         self.get_calls = 0
+        self.list_calls = 0
+        self.list_timeout = None
         self.v0 = _FakeDaytonaV0(self)
 
 
@@ -569,3 +576,22 @@ def test_remote_test_wrapper_kills_timed_out_process_group(monkeypatch):
     payload = json.loads(result.stdout)
     assert payload["status"] == "timed_out"
     assert payload["exit_code"] is None
+
+def test_daytona_readiness_probe_calls_inventory_api_without_creating_a_sandbox():
+    client = _FakeDaytona(_FakeSandbox())
+    provider = _provider(client)
+
+    result = provider.probe_connection()
+
+    assert result == {
+        "provider": "daytona",
+        "status": "ready",
+        "sdk_version": "2.8.0",
+        "inventory_api": "responding",
+        "sandbox_created": False,
+    }
+    assert client.list_calls == 1
+    assert client.list_timeout == 8.0
+    assert client.created_with is None
+    assert client.delete_calls == 0
+
