@@ -55,6 +55,8 @@ async def test_verified_outcome_with_provenance_updates_decision_and_ooda():
         score=1.0,
         source="action_kernel_receipt",
         metadata=_provenance(decision.decision_id),
+        verified=True,
+        evidence_refs=["outbox:act_wp11", "ledger:act_wp11"],
     )
 
     assert feedback["ok"] is True
@@ -167,3 +169,46 @@ async def test_verified_outcome_without_decision_identity_is_withheld():
 
     assert learned is False
     assert loop._metrics.verified_outcomes_learned == 0
+
+
+@pytest.mark.asyncio
+async def test_unverified_api_claim_never_mutates_decision_or_ooda():
+    gate, decision = _decision()
+    loop = AutonomousLoop()
+    seed_ooda_decision(loop, decision.decision_id)
+
+    feedback = await record_action_outcome(
+        outcome="success",
+        decision_id=decision.decision_id,
+        workspace_id="ws-wp11",
+        score=1.0,
+        source="human_api",
+        verified=False,
+    )
+    assert feedback["recorded"] is False
+    assert feedback["verified"] is False
+    assert feedback["reason"] == "unverified_outcome_observation_only"
+    assert gate.get(decision.decision_id).outcome is None
+
+    # Even a forged event claiming success is withheld without the verifier flag.
+    await loop._handle_outcome_recorded({
+        "outcome": "success",
+        "score": 1.0,
+        "decision_id": decision.decision_id,
+    })
+    assert loop._metrics.verified_outcomes_learned == 0
+    assert "outcome" not in loop.intelligence._decision_history[0]
+
+    # Verified evidence path is accepted and linked to the decision.
+    accepted = await record_action_outcome(
+        outcome="success",
+        decision_id=decision.decision_id,
+        workspace_id="ws-wp11",
+        score=1.0,
+        source="action_kernel_receipt",
+        verified=True,
+        evidence_refs=["outbox:act_wp11"],
+        provenance={"mission_id": "mission-wp11", "task_id": "task-wp11"},
+    )
+    assert accepted["recorded"] is True
+    assert gate.get(decision.decision_id).outcome == "success"

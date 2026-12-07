@@ -13,7 +13,7 @@ Call record_action_outcome(...) from:
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 logger = logging.getLogger("kanyoza.core.outcome_feedback")
 
@@ -28,9 +28,15 @@ async def record_action_outcome(
     score: Optional[float] = None,
     source: str = "system",
     metadata: Optional[Dict[str, Any]] = None,
+    verified: bool = False,
+    evidence_refs: Sequence[str] = (),
+    provenance: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """
-    Record outcome, update decision, notify bus, nudge council/dreams.
+    """Record an outcome.
+
+    Only a verified outcome may mutate a decision or feed verified OODA
+    learning. Unverified human/client reports are stored separately as
+    observations and never publish ``outcome.recorded``.
     """
     from core.decision_gate import decision_gate
 
@@ -45,6 +51,45 @@ async def record_action_outcome(
     if candidate is not None and workspace_id and candidate.workspace_id not in (workspace_id, "platform"):
         raise PermissionError("Outcome workspace mismatch")
 
+    clean_refs = tuple(str(ref).strip() for ref in evidence_refs if str(ref).strip())
+    ws = workspace_id or (candidate.workspace_id if candidate else None) or "default"
+    corr = correlation_id or (candidate.correlation_id if candidate else None)
+    dec_id = candidate.decision_id if candidate else decision_id
+    db = getattr(decision_gate, "_get_db", lambda: None)()
+
+    if not verified:
+        # Observation only. Never mutate the decision, never publish
+        # ``outcome.recorded``, never nudge learning.
+        try:
+            if db is not None:
+                db.table("decision_outcome_observations").insert({
+                    "decision_id": dec_id,
+                    "workspace_id": ws,
+                    "correlation_id": corr,
+                    "outcome": outcome,
+                    "score": score,
+                    "source": source,
+                    "verified": False,
+                    "metadata": metadata or {},
+                }).execute()
+        except Exception as exc:
+            logger.debug("Unverified outcome observation soft-fail: %s", exc)
+        return {
+            "ok": False,
+            "recorded": False,
+            "verified": False,
+            "decision_id": dec_id,
+            "correlation_id": corr,
+            "outcome": outcome,
+            "score": score,
+            "reason": "unverified_outcome_observation_only",
+        }
+
+    if not clean_refs:
+        raise ValueError("Verified outcomes require evidence_refs")
+    if not dec_id and not corr:
+        raise ValueError("Verified outcomes require a decision or correlation identity")
+
     decision = decision_gate.record_outcome(
         decision_id,
         correlation_id=correlation_id,
@@ -52,17 +97,16 @@ async def record_action_outcome(
         score=score,
         source=source,
         platform_post_id=platform_post_id,
-        metadata=metadata,
+        metadata={
+            **(metadata or {}),
+            "verified": True,
+            "evidence_refs": list(clean_refs),
+            "provenance": dict(provenance or {}),
+        },
     )
 
-    ws = workspace_id or (decision.workspace_id if decision else None) or "default"
-    corr = correlation_id or (decision.correlation_id if decision else None)
-    dec_id = decision.decision_id if decision else decision_id
-
-    # Durable append-only outcome record. This is deliberately separate from
-    # the mutable decision row so multiple later quality signals remain auditable.
+    # Durable append-only outcome record linked to mission/task/decision/evidence.
     try:
-        db = getattr(decision_gate, "_get_db", lambda: None)()
         if db is not None and dec_id:
             db.table("decision_outcomes").insert({
                 "decision_id": dec_id,
@@ -72,6 +116,9 @@ async def record_action_outcome(
                 "score": score,
                 "source": source,
                 "platform_post_id": platform_post_id,
+                "verified": True,
+                "evidence_refs": list(clean_refs),
+                "provenance": dict(provenance or {}),
                 "metadata": metadata or {},
             }).execute()
     except Exception as exc:
@@ -121,10 +168,13 @@ async def record_action_outcome(
 
     return {
         "ok": decision is not None,
+        "recorded": True,
+        "verified": True,
         "decision_id": dec_id,
         "correlation_id": corr,
         "outcome": outcome,
         "score": score,
+        "evidence_refs": list(clean_refs),
     }
 
 

@@ -5,7 +5,7 @@ Sprint 2 — Correlation / decision timeline + outcome APIs.
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -27,6 +27,15 @@ class OutcomeBody(BaseModel):
     workspace_id: str = "default"
     score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     source: str = "human"
+    # Human/API reports are observations unless a trusted verifier supplies
+    # durable receipt/evidence references. ``verified=True`` without evidence
+    # is rejected by ``record_action_outcome``.
+    verified: bool = False
+    evidence_refs: List[str] = Field(default_factory=list)
+    mission_id: Optional[str] = None
+    task_id: Optional[str] = None
+    intent_id: Optional[str] = None
+    execution_id: Optional[str] = None
 
 
 @router.get("/timeline/correlation/{correlation_id}")
@@ -127,6 +136,17 @@ async def post_outcome(
         platform_post_id=body.platform_post_id,
         workspace_id=workspace_id,
         score=body.score,
-        source=body.source,
+        # Never trust a client-supplied source string as verifier identity.
+        source="human_api",
+        verified=bool(body.verified),
+        evidence_refs=tuple(body.evidence_refs),
+        provenance={
+            "mission_id": body.mission_id,
+            "task_id": body.task_id,
+            "intent_id": body.intent_id,
+            "execution_id": body.execution_id,
+            "reported_source": body.source,
+            "principal_id": getattr(identity, "user_id", None),
+        },
     )
     return result

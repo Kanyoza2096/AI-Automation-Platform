@@ -238,11 +238,11 @@ def resolve_or_mint_council_decision(
     correlation_id: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
 ) -> Decision:
-    """Compatibility/audit binding for a Council decision id.
+    """Reject Council-only authorization.
 
-    Council is not an approval authority. This helper exists only to preserve
-    historical audit identity for callers that already hold a Council decision
-    id. New authorization paths must use Director approval instead.
+    Council is advisory. A Council decision id is evidence, never authority.
+    Callers must present an existing Director-bound decision for the same
+    workspace and action.
     """
     council_key = _text(council_decision_id)
     ws = _text(workspace_id)
@@ -254,41 +254,22 @@ def resolve_or_mint_council_decision(
 
     existing = gate.get(council_key)
     if existing is not None:
-        return _validate_existing(existing, workspace_id=ws, action_name=action)
+        validated = _validate_existing(existing, workspace_id=ws, action_name=action)
+        if validated.source is DecisionSource.COUNCIL:
+            raise DecisionBindingError("council_is_advisory_not_authority")
+        return validated
 
     corr = _text(correlation_id) or _correlation_id(
         council_decision_id=council_key, action_name=action
     )
     existing = gate.find_by_correlation(corr, workspace_id=ws)
     if existing is not None:
-        return _validate_existing(existing, workspace_id=ws, action_name=action)
+        validated = _validate_existing(existing, workspace_id=ws, action_name=action)
+        if validated.source is DecisionSource.COUNCIL:
+            raise DecisionBindingError("council_is_advisory_not_authority")
+        return validated
 
-    binding = {
-        "kind": "council_handoff",
-        "council_decision_id": council_key,
-        "action_name": action,
-        "workspace_id": ws,
-        "correlation_id": corr,
-    }
-    decision = _mint(
-        gate,
-        workspace_id=ws,
-        action_name=action,
-        source=source,
-        correlation_id=corr,
-        risk_level=_text(risk_level) or "high",
-        reason=_text(reason) or f"council_approved:{council_key}",
-        metadata={**dict(metadata or {}), "decision_binding": binding},
-    )
-    logger.info(
-        "Minted DecisionGate decision from Council: council_decision_id=%s "
-        "decision_id=%s action=%s workspace=%s",
-        council_key,
-        decision.decision_id,
-        action,
-        ws,
-    )
-    return decision
+    raise DecisionBindingError("council_is_advisory_use_director_binding")
 
 
 __all__ = [

@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -776,13 +777,16 @@ class HealthMonitorService:
     # ═══════════════════════════════════════════════════════════════
 
     def _snapshot_age_seconds(self) -> Optional[float]:
+        """Age of the last probe cycle using the monotonic clock.
+
+        ``_last_health_check_time`` is recorded from the running loop's
+        monotonic clock. Reading it must not require a running event loop:
+        stats and dependency freshness are also read from synchronous
+        contexts and after shutdown.
+        """
         if self._last_health_check_time <= 0:
             return None
-        try:
-            now = asyncio.get_event_loop().time()
-            return now - self._last_health_check_time
-        except Exception:
-            return None
+        return max(0.0, time.monotonic() - self._last_health_check_time)
 
     def get_stats(self) -> dict:
         services = self._collect_service_health_sync()

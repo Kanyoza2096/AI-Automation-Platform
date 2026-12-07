@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
-from core.decision_gate import DecisionGate, DecisionSource
+from core.decision_gate import DecisionGate, DecisionSource, PlatformSystemIssuer
 from core.plan_authority import AuthorityLevel, authority_from_workspace
 
 logger = logging.getLogger("kanyoza.recovery_guardian")
@@ -114,13 +114,18 @@ class GuardianRecovery:
             return {"status": "cooldown", "retry_after_seconds": round(policy.cooldown_seconds - (now - previous), 1), "idempotency_key": k}
 
         decision = self.gate.issue(
-            source=DecisionSource.SPECIES_OVERRIDE if authority == "SPECIES" else DecisionSource.DIRECTOR_AUTO,
+            source=DecisionSource.DIRECTOR_AUTO,
             workspace_id=workspace_id,
             action_name=action,
             approved=True,
             correlation_id=correlation_id,
             risk_level=risk,
             reason=f"governed recovery: {reason}"[:500],
+            trusted_system_issuer=(
+                PlatformSystemIssuer("recovery_guardian.governed_recovery")
+                if workspace_id == "platform"
+                else None
+            ),
             metadata={"target": target, "authority": authority, "blast_radius": blast_radius},
         )
 

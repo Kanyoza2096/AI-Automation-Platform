@@ -226,7 +226,14 @@ def test_fresh_heartbeat_with_health_evidence_is_healthy():
         environ={"W_ENABLED": "true"},
         now=NOW,
         heartbeat=fresh,
-        health_evidence={"status": "healthy"},
+        health_evidence={
+            "schema_version": "kdo.worker_health.v1",
+            "worker_id": "worker-1",
+            "mode": "worker-1",
+            "pid": 123,
+            "timestamp": NOW.timestamp(),
+            "status": "healthy",
+        },
     )
     assert result.state is WorkerState.HEALTHY
     assert result.healthy is True
@@ -422,7 +429,14 @@ def test_required_worker_with_health_evidence_allows_platform_ready():
         worker_specs=(spec,),
         environ={"W_ENABLED": "true"},
         heartbeat_reader=lambda _spec: fresh,
-        worker_health_evidence={"worker-1": {"status": "healthy"}},
+        worker_health_evidence={"worker-1": {
+            "schema_version": "kdo.worker_health.v1",
+            "worker_id": "worker-1",
+            "mode": "worker-1",
+            "pid": 123,
+            "timestamp": NOW.timestamp(),
+            "status": "healthy",
+        }},
     )
     assert result["api_ready"] is True
     assert result["platform_ready"] is True
@@ -705,3 +719,218 @@ async def test_read_model_observability_uses_readiness_not_runtime_install(tmp_p
     assert observability["data"]["readiness"]["api_state"] == "ready"
     assert observability["data"]["readiness"]["platform_ready"] is False
     assert observability["data"]["readiness"]["workers"]
+
+
+# ── WP6 remediation: bounded private health evidence ───────────────────────
+
+
+def _fresh_heartbeat(mode: str = "worker-1"):
+    from services.worker_heartbeat import HeartbeatEvidence
+
+    return HeartbeatEvidence(
+        status=HeartbeatStatus.OK,
+        path="/tmp/wp6-test-heartbeat.json",
+        mode=mode,
+        pid=os.getpid(),
+        timestamp=NOW.timestamp(),
+        observed_at=NOW,
+        age_seconds=0.0,
+    )
+
+
+def test_health_evidence_roundtrip_is_atomic_and_private(tmp_path):
+    from services.worker_health_evidence import (
+        HealthEvidenceStatus,
+        read_health_evidence,
+        write_health_evidence,
+    )
+
+    path = tmp_path / "health.json"
+    write_health_evidence(
+        path,
+        worker_id="worker-1",
+        mode="worker-1",
+        status="healthy",
+        pid=os.getpid(),
+        timestamp=NOW.timestamp(),
+    )
+
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+    evidence = read_health_evidence(
+        path,
+        expected_worker_id="worker-1",
+        expected_modes=("worker-1",),
+        now=NOW,
+    )
+    assert evidence.status is HealthEvidenceStatus.OK
+    assert evidence.reported_status == "healthy"
+    assert evidence.age_seconds == 0.0
+
+
+def test_health_evidence_missing_stale_invalid_and_mismatched_are_not_healthy(tmp_path):
+    from services.worker_health_evidence import (
+        HealthEvidenceStatus,
+        read_health_evidence,
+        write_health_evidence,
+    )
+
+    path = tmp_path / "health.json"
+    missing = read_health_evidence(
+        path, expected_worker_id="worker-1", expected_modes=("worker-1",), now=NOW
+    )
+    assert missing.status is HealthEvidenceStatus.MISSING
+
+    write_health_evidence(
+        path, worker_id="worker-1", mode="worker-1", status="healthy",
+        pid=os.getpid(), timestamp=(NOW - timedelta(seconds=120)).timestamp(),
+    )
+    stale = read_health_evidence(
+        path, expected_worker_id="worker-1", expected_modes=("worker-1",),
+        max_age_seconds=30, now=NOW,
+    )
+    assert stale.status is HealthEvidenceStatus.STALE
+
+    write_health_evidence(
+        path, worker_id="worker-2", mode="worker-1", status="healthy",
+        pid=os.getpid(), timestamp=NOW.timestamp(),
+    )
+    mismatch = read_health_evidence(
+        path, expected_worker_id="worker-1", expected_modes=("worker-1",), now=NOW
+    )
+    assert mismatch.status is HealthEvidenceStatus.WORKER_MISMATCH
+
+    write_health_evidence(
+        path, worker_id="worker-1", mode="action-outbox", status="healthy",
+        pid=os.getpid(), timestamp=NOW.timestamp(),
+    )
+    mode_mismatch = read_health_evidence(
+        path, expected_worker_id="worker-1", expected_modes=("worker-1",), now=NOW
+    )
+    assert mode_mismatch.status is HealthEvidenceStatus.MODE_MISMATCH
+
+    path.write_text(json.dumps({"schema_version": "wrong"}), encoding="utf-8")
+    os.chmod(path, 0o600)
+    invalid = read_health_evidence(
+        path, expected_worker_id="worker-1", expected_modes=("worker-1",), now=NOW
+    )
+    assert invalid.status is HealthEvidenceStatus.INVALID
+
+
+def test_readiness_consumes_producer_health_evidence_end_to_end(tmp_path):
+    from services.worker_health_evidence import publish_engineering_health
+
+    health_path = tmp_path / "engineering-health.json"
+    spec = WorkerSpec(
+        worker_id="engineering-worker",
+        display_name="Engineering",
+        heartbeat_path=str(tmp_path / "heartbeat.json"),
+        expected_modes=("engineering-worker",),
+        health_evidence_path=str(health_path),
+        enable_flag="KDO_ENGINEERING_WORKER_ENABLED",
+        default_enabled=True,
+        required=True,
+    )
+    publish_engineering_health(
+        {
+            "status": "healthy",
+            "worker_id": "engineering-worker",
+            "started_at": NOW.isoformat(),
+            "last_job_id": None,
+            "last_error_code": None,
+        },
+        path=health_path,
+        timestamp=NOW.timestamp(),
+    )
+
+    result = _readiness(
+        {"api": Report("api", "healthy")},
+        worker_specs=(spec,),
+        environ={"KDO_ENGINEERING_WORKER_ENABLED": "true"},
+        heartbeat_reader=lambda _spec: _fresh_heartbeat("engineering-worker"),
+    )
+
+    worker = result["workers"][0]
+    assert worker["state"] == "healthy"
+    assert worker["healthy"] is True
+    assert worker["health_evidence_status"] == "ok"
+    assert result["platform_ready"] is True
+
+
+def test_running_self_report_is_degraded_not_healthy(tmp_path):
+    from services.worker_health_evidence import publish_engineering_health
+
+    health_path = tmp_path / "engineering-health.json"
+    spec = WorkerSpec(
+        worker_id="engineering-worker",
+        display_name="Engineering",
+        heartbeat_path=str(tmp_path / "heartbeat.json"),
+        expected_modes=("engineering-worker",),
+        health_evidence_path=str(health_path),
+        enable_flag="KDO_ENGINEERING_WORKER_ENABLED",
+        default_enabled=True,
+        required=True,
+    )
+    publish_engineering_health(
+        {"status": "running", "worker_id": "engineering-worker"},
+        path=health_path,
+        timestamp=NOW.timestamp(),
+    )
+
+    result = _readiness(
+        {"api": Report("api", "healthy")},
+        worker_specs=(spec,),
+        environ={"KDO_ENGINEERING_WORKER_ENABLED": "true"},
+        heartbeat_reader=lambda _spec: _fresh_heartbeat("engineering-worker"),
+    )
+
+    assert result["workers"][0]["state"] == "degraded"
+    assert result["workers"][0]["healthy"] is False
+    assert result["platform_ready"] is False
+
+
+def test_missing_or_stale_health_evidence_degrades_readiness(tmp_path):
+    spec = WorkerSpec(
+        worker_id="engineering-worker",
+        display_name="Engineering",
+        heartbeat_path=str(tmp_path / "heartbeat.json"),
+        expected_modes=("engineering-worker",),
+        health_evidence_path=str(tmp_path / "absent.json"),
+        enable_flag="KDO_ENGINEERING_WORKER_ENABLED",
+        default_enabled=True,
+        required=True,
+    )
+    result = _readiness(
+        {"api": Report("api", "healthy")},
+        worker_specs=(spec,),
+        environ={"KDO_ENGINEERING_WORKER_ENABLED": "true"},
+        heartbeat_reader=lambda _spec: _fresh_heartbeat("engineering-worker"),
+    )
+    assert result["workers"][0]["state"] == "degraded"
+    assert result["workers"][0]["health_evidence_status"] == "missing"
+    assert result["platform_ready"] is False
+
+
+def test_heartbeat_paths_do_not_collide_between_outbox_and_service_workers():
+    from services.operational_readiness import default_worker_specs
+
+    specs = {spec.worker_id: spec for spec in default_worker_specs({})}
+    assert specs["action-outbox"].heartbeat_path != specs["service-workers"].heartbeat_path
+    assert specs["engineering-worker"].heartbeat_path not in {
+        specs["action-outbox"].heartbeat_path,
+        specs["service-workers"].heartbeat_path,
+    }
+
+
+def test_snapshot_age_works_without_a_running_event_loop():
+    from services.health_monitor_service import HealthMonitorService
+
+    monitor = HealthMonitorService(container=None)
+    monitor._last_health_check_time = time.monotonic() - 5.0
+
+    age = monitor._snapshot_age_seconds()
+
+    assert age is not None
+    assert 4.0 <= age <= 10.0
+    assert monitor.get_stats()["snapshot_age_seconds"] is not None

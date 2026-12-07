@@ -5,7 +5,7 @@ import inspect
 
 import pytest
 
-from core.decision_gate import DecisionGate, DecisionSource
+from core.decision_gate import DecisionGate, DecisionSource, PlatformSystemIssuer
 from services.action_kernel import ActionContract, ActionKernel
 
 
@@ -75,12 +75,19 @@ def issue(
     action_name: str = "publish",
     approved: bool = True,
 ):
+    kwargs = {}
+    if workspace_id == "platform":
+        kwargs = {
+            "trusted_system_issuer": PlatformSystemIssuer("recovery_guardian.governed_recovery"),
+            "target_workspace_ids": ("workspace-a",),
+        }
     return gate.issue(
-        source=DecisionSource.COUNCIL,
+        source=DecisionSource.DIRECTOR_AUTO,
         workspace_id=workspace_id,
         action_name=action_name,
         approved=approved,
         reason="test authorization",
+        **kwargs,
     )
 
 

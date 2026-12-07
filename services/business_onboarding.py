@@ -369,19 +369,33 @@ class BusinessOnboardingKernel:
         provisioned["brand"] = brand_id
 
         # Workers
+        from services.v71_1_agent_identity import AgentIdentity, AgentStatus
         for worker in plan.get("workers", []):
             aid = f"{worker['role']}:{ws}"
+            identity = AgentIdentity(
+                agent_id=aid,
+                workspace_id=ws,
+                name=worker["role"].replace("_", " ").title(),
+                purpose=str(worker["purpose"]),
+                agent_class="business_worker",
+                version="1",
+                status=AgentStatus.PROPOSED,
+                declared_capabilities=tuple(sorted({
+                    str(cap) for cap in worker.get("capabilities", []) if str(cap).strip()
+                })),
+                metadata={"onboarding_plan_id": plan_id, "role": worker["role"]},
+            )
             row = {
                 "workspace_id": ws,
                 "agent_id": aid,
-                "name": worker["role"].replace("_", " ").title(),
-                "purpose": worker["purpose"],
-                "agent_class": "business_worker",
-                "version": "1",
-                "status": "proposed",
-                "declared_capabilities": worker.get("capabilities", []),
-                "metadata": {"onboarding_plan_id": plan_id, "role": worker["role"]},
-                "identity_fingerprint": "onboarding-provisioned",
+                "name": identity.name,
+                "purpose": identity.purpose,
+                "agent_class": identity.agent_class,
+                "version": identity.version,
+                "status": identity.status.value,
+                "declared_capabilities": list(identity.declared_capabilities),
+                "metadata": dict(identity.metadata),
+                "identity_fingerprint": identity.fingerprint(),
             }
             self.db.table("agent_identities").upsert(
                 row, on_conflict="workspace_id,agent_id"

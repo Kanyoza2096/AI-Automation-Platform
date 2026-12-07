@@ -262,3 +262,96 @@ async def test_lifecycle_wired_synapse_is_advisory_only(monkeypatch):
     assert payload["approved"] is False
     assert payload["advisory_only"] is True
     assert payload["authority_owner"] == "director"
+
+
+def test_direct_species_override_issuance_is_rejected():
+    gate = DecisionGate()
+    with pytest.raises(DecisionGateError, match="authenticated override token"):
+        gate.issue(
+            source=DecisionSource.SPECIES_OVERRIDE,
+            workspace_id="ws-a",
+            action_name="publish",
+            approved=True,
+        )
+    with pytest.raises(DecisionGateError, match="authenticated override token"):
+        gate.issue(
+            source=DecisionSource.SPECIES_OVERRIDE,
+            workspace_id="ws-a",
+            action_name="publish",
+            approved=False,
+        )
+
+
+def test_forged_species_override_prefix_is_rejected(monkeypatch):
+    gate = DecisionGate()
+    monkeypatch.delenv("SPECIES_OVERRIDE_SECRET", raising=False)
+    assert gate.get("species_override:any:reason") is None
+    monkeypatch.setenv("SPECIES_OVERRIDE_SECRET", "real-secret")
+    assert gate.get("species_override:wrong:reason") is None
+    assert gate.get("species_override:real-secret:reason") is not None
+
+
+def test_valid_species_override_token_is_the_only_override_path(monkeypatch):
+    gate = DecisionGate()
+    monkeypatch.setenv("SPECIES_OVERRIDE_SECRET", "real-secret")
+    decision = gate.get("species_override:real-secret:approved")
+    assert decision is not None
+    assert decision.source is DecisionSource.SPECIES_OVERRIDE
+    assert decision.metadata["override_authenticated"] is True
+    assert gate.require_for_action(
+        "species_override:real-secret:approved",
+        action_name="publish",
+        workspace_id="ws-a",
+    ).decision_id == decision.decision_id
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        DecisionSource.LEGACY,
+        DecisionSource.COUNCIL,
+        DecisionSource.REFLEX_ALLOW,
+        DecisionSource.ADVISORY,
+    ],
+)
+def test_non_authoritative_approved_source_cannot_execute(source):
+    from core.decision_gate import Decision
+
+    gate = DecisionGate()
+    decision = Decision(
+        decision_id=f"dec-{source.value}",
+        source=source,
+        workspace_id="ws-a",
+        action_name="publish",
+        approved=True,
+        correlation_id="corr-1",
+    )
+    gate._decisions[decision.decision_id] = decision
+    with pytest.raises(DecisionGateError, match="cannot authorize execution"):
+        gate.require_for_action(
+            decision.decision_id, action_name="publish", workspace_id="ws-a"
+        )
+
+
+def test_legacy_publish_compatibility_is_disabled_by_default(monkeypatch):
+    gate = DecisionGate()
+    monkeypatch.delenv("KDO_ENABLE_LEGACY_PUBLISH_DECISIONS", raising=False)
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
+    with pytest.raises(DecisionGateError, match="Legacy publish compatibility is disabled"):
+        gate.require_for_publish(None, workspace_id="ws-a", strict=False)
+    with pytest.raises(DecisionGateError, match="Legacy publish compatibility is disabled"):
+        gate.require_for_publish("missing", workspace_id="ws-a", strict=False)
+
+
+def test_production_issue_fails_closed_without_durable_store(monkeypatch):
+    gate = DecisionGate()
+    gate._get_db = lambda: None
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    with pytest.raises(RuntimeError, match="Durable decision store unavailable"):
+        gate.issue(
+            source=DecisionSource.DIRECTOR_AUTO,
+            workspace_id="ws-a",
+            action_name="publish",
+            approved=True,
+        )
+    assert gate._decisions == {}

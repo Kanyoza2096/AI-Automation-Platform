@@ -146,12 +146,35 @@ def test_service_registry_accepts_instances_and_rejects_classes_or_routines():
         registry.register("extension-routine", lambda: None)
 
 
-def test_provider_certification_contract_passes_only_for_safe_adapters():
-    passed = certify_adapter(_CertifiedAdapter())
+def test_provider_certification_contract_requires_independent_verification():
+    declared = certify_adapter(_CertifiedAdapter())
+    assert declared.status == "declared_only"
+    assert declared.independent is False
+    assert declared.checks["independent_verification"] is False
 
+    passed = certify_adapter(
+        _CertifiedAdapter(),
+        verifier_evidence={
+            "verifier_id": "independent-security-reviewer",
+            "attested": True,
+            "evidence_refs": ["audit://provider/synthetic-extension-provider/2026-12"],
+        },
+    )
     assert passed.status == "passed"
+    assert passed.independent is True
     assert all(passed.checks.values())
     assert passed.errors == ()
+
+    self_attested = certify_adapter(
+        _CertifiedAdapter(),
+        verifier_evidence={
+            "verifier_id": "synthetic-extension-provider",
+            "attested": True,
+            "evidence_refs": ["self://claim"],
+        },
+    )
+    assert self_attested.status == "declared_only"
+    assert self_attested.independent is False
 
 
 def test_provider_certification_contract_blocks_unsafe_or_incompatible_adapters():

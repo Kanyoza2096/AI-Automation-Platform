@@ -380,25 +380,48 @@ class ActionKernel:
             raise RuntimeError("durable action intent persistence failed")
 
     def _update_intent(
-        self, intent_id: str, workspace_id: str, **fields: Any
-    ) -> None:
+        self,
+        intent_id: str,
+        workspace_id: str,
+        *,
+        expected_status: Optional[str] = None,
+        lease_token: Optional[str] = None,
+        **fields: Any,
+    ) -> bool:
+        """Update an intent, optionally fenced by status and lease token.
+
+        A stale worker must never overwrite a terminal row. Callers that
+        finalize work pass the status/lease they believe they own; a mismatch
+        is a no-op, not a blind write.
+        """
         if self.db is None:
             row = self._memory_intents.get(intent_id)
-            if row:
-                row.update(fields)
-            return
+            if not row:
+                return False
+            if expected_status is not None and str(row.get("status") or "") != _db_status(expected_status):
+                return False
+            if lease_token is not None and row.get("lease_token") not in (None, lease_token):
+                return False
+            row.update(fields)
+            return True
         db_fields = dict(fields)
         if "status" in db_fields:
             db_fields["status"] = _db_status(str(db_fields["status"]))
+        query = self.db.table("action_outbox").update(db_fields).eq(
+            "intent_id", intent_id
+        ).eq("workspace_id", workspace_id)
+        if expected_status is not None:
+            query = query.eq("status", _db_status(expected_status))
+        if lease_token is not None:
+            query = query.eq("lease_token", lease_token)
         try:
-            self.db.table("action_outbox").update(db_fields).eq(
-                "intent_id", intent_id
-            ).eq("workspace_id", workspace_id).execute()
+            result = query.execute()
         except Exception:
             logger.exception(
                 "action outbox finalization failed intent=%s", intent_id
             )
             raise RuntimeError("durable action intent finalization failed")
+        return bool(getattr(result, "data", None))
 
     @staticmethod
     def _is_governed(contract: ActionContract, risk_level: str) -> bool:
@@ -451,6 +474,7 @@ class ActionKernel:
                 decision_id,
                 action_name=action_name,
                 workspace_id=workspace_id,
+                fresh=bool(self.db is not None),
             )
         except DecisionGateError:
             raise
@@ -468,14 +492,15 @@ class ActionKernel:
     ) -> bool:
         """Persist a non-executable decision hold under the current lease."""
         if self.db is None:
-            self._update_intent(
+            return self._update_intent(
                 intent_id,
                 workspace_id,
+                expected_status="processing",
+                lease_token=lease_token,
                 status=status,
                 error=reason,
                 approved=False,
             )
-            return True
         if not lease_token:
             raise RuntimeError(
                 "decision hold requires a lease_token for durable execution"
@@ -843,6 +868,14 @@ class ActionKernel:
         approval_role = str(row.get("approved_role") or "").strip().lower()
         approval_at = str(row.get("approved_at") or "").strip()
         governed = self._is_governed(contract, intent.risk_level)
+        if self.db is None:
+            # The in-memory outbox worker may receive a row without a prior
+            # persist in this process. Materialize or claim it before any
+            # fenced hold so the status/lease fence is meaningful.
+            if intent_id not in self._memory_intents:
+                self._persist_intent(intent_id, intent, status="processing")
+            else:
+                self._update_intent(intent_id, intent.workspace_id, status="processing")
 
         # Fail-closed: a durable row must carry a lease token. Without one,
         # there is no fencing guarantee and we must not execute or hold.

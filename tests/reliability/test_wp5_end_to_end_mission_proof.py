@@ -299,6 +299,8 @@ async def test_full_canonical_lifecycle_yields_verified_receipt_and_ooda_success
         workspace_id=workspace_id,
         score=1.0,
         source="action_kernel_receipt",
+        verified=True,
+        evidence_refs=(f"action_kernel:{kernel_result['execution_id']}",),
         metadata={
             "mission_id": mission_id,
             "task_id": task_id,
@@ -581,6 +583,8 @@ async def test_terminal_failure_is_truthfully_reported_and_learned_as_failure():
         workspace_id=workspace_id,
         score=0.0,
         source="action_kernel_receipt",
+        verified=True,
+        evidence_refs=(f"action_kernel:{kernel_result['execution_id']}",),
     )
     assert feedback["ok"] is True
     assert decision_gate.get(decision.decision_id).outcome == "failure"

@@ -1889,8 +1889,15 @@ class AutonomousLoop:
         )
 
         if action == "heal_service":
+            workspace_id = str(payload.get("workspace_id") or "").strip()
+            if not workspace_id:
+                logger.warning(
+                    "heal_service withheld: engine_alert has no trusted workspace binding"
+                )
+                return
             await self._publish_event("heal_command", {
                 "engine": engine, "reason": status, "correlation_id": correlation_id,
+                "workspace_id": workspace_id,
             })
         elif action == "escalate":
             await self._publish_event("escalation_request", {
@@ -2031,6 +2038,9 @@ class AutonomousLoop:
         await self._record_learning(payload, success=False)
 
     async def _handle_outcome_recorded(self, payload: Dict[str, Any]) -> None:
+        if payload.get("verified_outcome") is not True:
+            logger.debug("Outcome withheld from learning: not verified")
+            return
         outcome = str(payload.get("outcome", "")).lower()
         if outcome not in {"success", "failure", "partial"}:
             return
@@ -2076,6 +2086,8 @@ class AutonomousLoop:
             "decision_id": decision_id,
             "correlation_id": payload.get("correlation_id"),
             "source": "verified_workforce_outcome",
+            "verified_outcome": True,
+            "outcome_evidence": evidence,
         })
 
     async def _handle_intelligent_decision(self, payload: Dict[str, Any]) -> None:

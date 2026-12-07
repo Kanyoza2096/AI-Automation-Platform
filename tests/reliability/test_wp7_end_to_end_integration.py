@@ -22,6 +22,7 @@ from services.director.execution_authority import (
 from services.director.models import Status
 from services.director.orchestration.worker_loop import run_spawned_wave
 from services.intelligence_action_kernel_handoff import IntelligenceActionKernelHandoff
+from services.intelligence_governed_capability import build_intelligence_action_capability
 from services.intelligence_policy_governance import GovernanceDisposition
 from tests.reliability.wp5_mission_proof_harness import (
     deliver_verified_outcome,
@@ -79,14 +80,19 @@ async def test_ai_brain_to_director_to_action_kernel_outbox_and_ooda(tmp_path):
         mission_id=mission_id,
         task_id=task_id,
     )
-    capability = build_intelligence_capability(
+    capability = build_intelligence_action_capability(
         kernel=kernel,
-        outbox=outbox,
-        ai=ai,
+        graph=ai.graph,
+        admission=ai.admission,
+        action_intent_node_id=ai.action_intent.node_id,
+        policy=ai.policy,
+        evaluation=ai.evaluation,
         request_context=context,
         mission_id=mission_id,
         task_id=task_id,
         workspace_id=workspace_id,
+        outbox_reader=outbox.get_outbox,
+        process_outbox=kernel.process_outbox_row,
     )
     task = build_director_task(
         director=director,
@@ -137,8 +143,7 @@ async def test_ai_brain_to_director_to_action_kernel_outbox_and_ooda(tmp_path):
         executed.error,
         executed.result,
     )
-    assert calls == [1], "the governed handler must run exactly once"
-
+    assert calls == [1], "the governed outbox worker must run exactly once"
     kernel_result = executed.result
     assert kernel_result["status"] == "succeeded"
     assert kernel_result["intent_id"].startswith("act_")
@@ -210,8 +215,11 @@ async def test_ai_brain_to_director_to_action_kernel_outbox_and_ooda(tmp_path):
             "intent_id": kernel_result["intent_id"],
             "execution_id": kernel_result["execution_id"],
         },
+        verified=True,
+        evidence_refs=[f"outbox:{receipt['outbox_intent_id']}"],
     )
     assert feedback["ok"] is True
+    assert feedback["verified"] is True
     learned = await deliver_verified_outcome(
         loop,
         decision_id=kernel_result["decision_id"],
@@ -284,10 +292,13 @@ async def test_denied_mission_admission_blocks_director_handler(tmp_path):
     calls: list[int] = []
     kernel = build_wp7_kernel(outbox=outbox, calls=calls, action_type=ACTION)
     context = _request_context(workspace_id)
-    capability = build_intelligence_capability(
+    capability = build_intelligence_action_capability(
         kernel=kernel,
-        outbox=outbox,
-        ai=ai,
+        graph=ai.graph,
+        admission=ai.admission,
+        action_intent_node_id=ai.action_intent.node_id,
+        policy=ai.policy,
+        evaluation=ai.evaluation,
         request_context=context,
         mission_id=mission_id,
         task_id=task_id,
@@ -349,14 +360,19 @@ async def test_terminal_failure_is_truthful_and_learned_as_failure(tmp_path):
         mission_id=mission_id,
         task_id=task_id,
     )
-    capability = build_intelligence_capability(
+    capability = build_intelligence_action_capability(
         kernel=kernel,
-        outbox=outbox,
-        ai=ai,
+        graph=ai.graph,
+        admission=ai.admission,
+        action_intent_node_id=ai.action_intent.node_id,
+        policy=ai.policy,
+        evaluation=ai.evaluation,
         request_context=context,
         mission_id=mission_id,
         task_id=task_id,
         workspace_id=workspace_id,
+        outbox_reader=outbox.get_outbox,
+        process_outbox=kernel.process_outbox_row,
     )
     task = build_director_task(
         director=director,
@@ -387,6 +403,8 @@ async def test_terminal_failure_is_truthful_and_learned_as_failure(tmp_path):
         workspace_id=workspace_id,
         score=0.0,
         source="action_kernel_receipt",
+        verified=True,
+        evidence_refs=[f"decision:{kernel_result['decision_id']}"],
     )
     assert feedback["ok"] is True
     learned = await deliver_verified_outcome(

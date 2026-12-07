@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 import os
 import time
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from core.platform_state import PlatformStateSnapshot, Readiness, ServiceState
@@ -29,6 +30,12 @@ from services.worker_heartbeat import (
     HeartbeatEvidence,
     HeartbeatStatus,
     read_heartbeat,
+)
+from services.worker_health_evidence import (
+    SCHEMA_VERSION,
+    HealthEvidence,
+    HealthEvidenceStatus,
+    read_health_evidence,
 )
 
 
@@ -56,6 +63,7 @@ class WorkerSpec:
     display_name: str
     heartbeat_path: str
     expected_modes: tuple[str, ...]
+    health_evidence_path: str | None = None
     freshness_threshold_seconds: float = 30.0
     enable_flag: str | None = None
     enabled_values: tuple[str, ...] = ()
@@ -100,6 +108,8 @@ class WorkerReadiness:
     remediation: str
     required: bool
     heartbeat: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    health_evidence: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    health_evidence_status: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,12 +128,15 @@ class WorkerReadiness:
             "remediation": self.remediation,
             "required": self.required,
             "heartbeat": dict(self.heartbeat),
+            "health_evidence": dict(self.health_evidence),
+            "health_evidence_status": self.health_evidence_status,
         }
 
     def to_public_dict(self) -> dict[str, Any]:
         """Operator-facing projection without local heartbeat path or PID."""
         data = self.to_dict()
         data.pop("heartbeat", None)
+        data.pop("health_evidence", None)
         return data
 
 
@@ -135,10 +148,24 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
     Procfile, so its absence is reported as unverified rather than healthy.
     """
     env = os.environ if environ is None else environ
-    shared_path = env.get("KDO_HEARTBEAT_FILE", DEFAULT_HEARTBEAT_PATH)
+    action_outbox_path = env.get(
+        "KDO_ACTION_OUTBOX_HEARTBEAT_FILE",
+        "/tmp/kdo-runtime-heartbeat-action-outbox.json",
+    )
+    service_path = (env.get("KDO_SERVICE_WORKERS_HEARTBEAT_FILE") or "").strip()
+    if not service_path:
+        legacy_path = (env.get("KDO_HEARTBEAT_FILE") or "").strip()
+        if legacy_path and Path(legacy_path).resolve() != Path(action_outbox_path).resolve():
+            service_path = legacy_path
+        else:
+            service_path = DEFAULT_HEARTBEAT_PATH
     engineering_path = env.get(
         "KDO_ENGINEERING_HEARTBEAT_FILE",
         "/tmp/kdo-runtime-heartbeat-engineering.json",
+    )
+    engineering_health_path = env.get(
+        "KDO_ENGINEERING_HEALTH_EVIDENCE_FILE",
+        "/tmp/kdo-engineering-health.json",
     )
     return (
         WorkerSpec(
@@ -146,6 +173,7 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
             display_name="KDO Engineering Worker",
             heartbeat_path=engineering_path,
             expected_modes=("engineering-worker",),
+            health_evidence_path=engineering_health_path,
             freshness_threshold_seconds=30.0,
             enable_flag="KDO_ENGINEERING_WORKER_ENABLED",
             default_enabled=False,
@@ -159,7 +187,7 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
         WorkerSpec(
             worker_id="action-outbox",
             display_name="Action Outbox Drainer",
-            heartbeat_path=shared_path,
+            heartbeat_path=action_outbox_path,
             expected_modes=("action-outbox",),
             freshness_threshold_seconds=30.0,
             enable_flag=None,
@@ -173,7 +201,7 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
         WorkerSpec(
             worker_id="service-workers",
             display_name="SERVICE_MODE workers runtime",
-            heartbeat_path=shared_path,
+            heartbeat_path=service_path,
             expected_modes=("workers", "full"),
             freshness_threshold_seconds=30.0,
             enable_flag="SERVICE_MODE",
@@ -227,6 +255,128 @@ def readiness_dependency_graph(
 
 def _heartbeat_dict(evidence: HeartbeatEvidence | None) -> dict[str, Any]:
     return evidence.to_dict() if evidence is not None else {}
+
+
+_HEALTH_REQUIRED_KEYS = frozenset(
+    {"schema_version", "worker_id", "mode", "pid", "timestamp", "status"}
+)
+
+
+def _coerce_mapping_health_evidence(
+    spec: WorkerSpec,
+    value: Mapping[str, Any],
+    *,
+    now: datetime,
+    pid_probe: Callable[[int], bool] | None = None,
+) -> HealthEvidence:
+    """Validate a mapping with the same rules as the typed health reader."""
+    projection = dict(value)
+    if not _HEALTH_REQUIRED_KEYS.issubset(projection):
+        return HealthEvidence(
+            status=HealthEvidenceStatus.INVALID,
+            path=spec.health_evidence_path or "",
+            max_age_seconds=spec.freshness_threshold_seconds,
+            reason="health_evidence_missing_fields",
+        )
+    if projection.get("schema_version") != SCHEMA_VERSION:
+        return HealthEvidence(
+            status=HealthEvidenceStatus.INVALID,
+            path=spec.health_evidence_path or "",
+            max_age_seconds=spec.freshness_threshold_seconds,
+            reason="health_evidence_schema_mismatch",
+        )
+    worker_id = str(projection.get("worker_id") or "").strip()
+    mode = str(projection.get("mode") or "").strip()
+    reported = str(projection.get("status") or "").strip().lower()
+    try:
+        pid = int(projection.get("pid"))
+        timestamp = float(projection.get("timestamp"))
+    except (TypeError, ValueError):
+        return HealthEvidence(
+            status=HealthEvidenceStatus.INVALID,
+            path=spec.health_evidence_path or "",
+            worker_id=worker_id or None,
+            mode=mode or None,
+            max_age_seconds=spec.freshness_threshold_seconds,
+            reason="health_evidence_invalid_values",
+        )
+    if worker_id != spec.worker_id:
+        return HealthEvidence(
+            status=HealthEvidenceStatus.WORKER_MISMATCH,
+            path=spec.health_evidence_path or "",
+            worker_id=worker_id or None,
+            mode=mode or None,
+            reported_status=reported or None,
+            max_age_seconds=spec.freshness_threshold_seconds,
+            reason="health_evidence_worker_mismatch",
+        )
+    if mode not in set(spec.expected_modes):
+        return HealthEvidence(
+            status=HealthEvidenceStatus.MODE_MISMATCH,
+            path=spec.health_evidence_path or "",
+            worker_id=worker_id,
+            mode=mode,
+            reported_status=reported or None,
+            max_age_seconds=spec.freshness_threshold_seconds,
+            reason="health_evidence_mode_mismatch",
+        )
+    observed_at = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    age = (now - observed_at).total_seconds()
+    if age < -5.0:
+        return HealthEvidence(
+            status=HealthEvidenceStatus.INVALID,
+            path=spec.health_evidence_path or "",
+            worker_id=worker_id,
+            mode=mode,
+            reported_status=reported or None,
+            observed_at=observed_at,
+            age_seconds=age,
+            max_age_seconds=spec.freshness_threshold_seconds,
+            reason="health_evidence_timestamp_in_future",
+        )
+    if age > spec.freshness_threshold_seconds:
+        return HealthEvidence(
+            status=HealthEvidenceStatus.STALE,
+            path=spec.health_evidence_path or "",
+            worker_id=worker_id,
+            mode=mode,
+            reported_status=reported or None,
+            observed_at=observed_at,
+            age_seconds=age,
+            max_age_seconds=spec.freshness_threshold_seconds,
+            reason="health_evidence_stale",
+        )
+    alive: bool | None = None
+    if pid_probe is not None:
+        try:
+            alive = bool(pid_probe(pid))
+        except Exception:
+            alive = None
+    if alive is False:
+        return HealthEvidence(
+            status=HealthEvidenceStatus.INVALID,
+            path=spec.health_evidence_path or "",
+            worker_id=worker_id,
+            mode=mode,
+            reported_status=reported or None,
+            pid=pid,
+            observed_at=observed_at,
+            age_seconds=age,
+            max_age_seconds=spec.freshness_threshold_seconds,
+            reason="health_evidence_pid_not_alive",
+        )
+    return HealthEvidence(
+        status=HealthEvidenceStatus.OK,
+        path=spec.health_evidence_path or "",
+        worker_id=worker_id,
+        mode=mode,
+        reported_status=reported or None,
+        pid=pid,
+        observed_at=observed_at,
+        age_seconds=age,
+        max_age_seconds=spec.freshness_threshold_seconds,
+        reason="health_evidence_fresh",
+    )
 
 
 def evaluate_worker(
@@ -348,18 +498,59 @@ def evaluate_worker(
         )
 
     # A fresh heartbeat is evidence of a running process, not of worker health.
-    if health_evidence is not None:
-        reported = str(
-            health_evidence.get("status", health_evidence.get("state", "unknown"))
-        ).strip().lower()
-        if reported in {"healthy", "ok", "nominal", "ready"}:
-            state, healthy, reason = WorkerState.HEALTHY, True, "heartbeat_fresh_and_health_evidence"
-        elif reported == "degraded":
-            state, healthy, reason = WorkerState.DEGRADED, False, "heartbeat_fresh_health_degraded"
-        elif reported in {"unhealthy", "unavailable", "failed", "offline", "critical"}:
-            state, healthy, reason = WorkerState.UNAVAILABLE, False, "heartbeat_fresh_health_unavailable"
-        else:
-            state, healthy, reason = WorkerState.RUNNING, None, "heartbeat_fresh_health_unknown"
+    health_projection: dict[str, Any] = {}
+    health_status: str | None = None
+    if isinstance(health_evidence, HealthEvidence):
+        health_projection = health_evidence.to_dict()
+        health_status = health_evidence.status.value
+        if health_evidence.status is not HealthEvidenceStatus.OK:
+            # A fresh heartbeat with unusable health evidence is running but
+            # unverified. It must never be promoted to healthy.
+            return WorkerReadiness(
+                state=WorkerState.DEGRADED,
+                running=True,
+                healthy=False,
+                evidence_source=source,
+                observed_at=evidence.observed_at,
+                age_seconds=evidence.age_seconds,
+                reason=f"health_evidence_unusable:{health_evidence.status.value}:{health_evidence.reason}",
+                health_evidence=health_projection,
+                health_evidence_status=health_status,
+                **base,
+            )
+        reported = str(health_evidence.reported_status or "unknown").strip().lower()
+    elif health_evidence is not None:
+        typed_health = _coerce_mapping_health_evidence(
+            spec, health_evidence, now=current, pid_probe=pid_probe
+        )
+        health_projection = typed_health.to_dict()
+        health_status = typed_health.status.value
+        if typed_health.status is not HealthEvidenceStatus.OK:
+            return WorkerReadiness(
+                state=WorkerState.DEGRADED,
+                running=True,
+                healthy=False,
+                evidence_source=source,
+                observed_at=evidence.observed_at,
+                age_seconds=evidence.age_seconds,
+                reason=f"health_evidence_unusable:{typed_health.status.value}:{typed_health.reason}",
+                health_evidence=health_projection,
+                health_evidence_status=health_status,
+                **base,
+            )
+        reported = str(typed_health.reported_status or "unknown").strip().lower()
+    else:
+        reported = ""
+
+    if reported in {"healthy", "ok", "nominal", "ready"}:
+        state, healthy, reason = WorkerState.HEALTHY, True, "heartbeat_fresh_and_health_evidence"
+    elif reported in {"degraded", "running", "starting", "stopping"}:
+        # Self-reported lifecycle progress is not independent health proof.
+        state, healthy, reason = WorkerState.DEGRADED, False, "heartbeat_fresh_health_degraded"
+    elif reported in {"unhealthy", "unavailable", "failed", "stopped", "offline", "critical"}:
+        state, healthy, reason = WorkerState.UNAVAILABLE, False, "heartbeat_fresh_health_unavailable"
+    elif reported:
+        state, healthy, reason = WorkerState.RUNNING, None, "heartbeat_fresh_health_unknown"
     else:
         state, healthy, reason = WorkerState.RUNNING, None, "heartbeat_fresh_health_unverified"
 
@@ -371,6 +562,8 @@ def evaluate_worker(
         observed_at=evidence.observed_at,
         age_seconds=evidence.age_seconds,
         reason=reason,
+        health_evidence=health_projection,
+        health_evidence_status=health_status,
         **base,
     )
 
@@ -425,6 +618,7 @@ def build_operational_readiness(
     environ: Mapping[str, str] | None = None,
     heartbeat_reader: Callable[[WorkerSpec], HeartbeatEvidence] | None = None,
     worker_health_evidence: Mapping[str, Mapping[str, Any]] | None = None,
+    worker_health_reader: Callable[[WorkerSpec], HealthEvidence | Mapping[str, Any] | None] | None = None,
     pid_probe: Callable[[int], bool] | None = None,
     dependency_statuses: Mapping[str, str] | None = None,
     dependency_observed_at: datetime | None = None,
@@ -478,13 +672,25 @@ def build_operational_readiness(
     workers: list[WorkerReadiness] = []
     for spec in specs:
         evidence = heartbeat_reader(spec) if heartbeat_reader is not None else None
+        health_value = (worker_health_evidence or {}).get(spec.worker_id)
+        if health_value is None and worker_health_reader is not None:
+            health_value = worker_health_reader(spec)
+        if health_value is None and spec.health_evidence_path:
+            health_value = read_health_evidence(
+                spec.health_evidence_path,
+                expected_worker_id=spec.worker_id,
+                expected_modes=spec.expected_modes,
+                max_age_seconds=spec.freshness_threshold_seconds,
+                now=current,
+                pid_probe=pid_probe,
+            )
         workers.append(
             evaluate_worker(
                 spec,
                 environ=environ,
                 now=current,
                 heartbeat=evidence,
-                health_evidence=(worker_health_evidence or {}).get(spec.worker_id),
+                health_evidence=health_value,
                 pid_probe=pid_probe,
             )
         )

@@ -73,6 +73,42 @@ class AutonomousRunBlock(str, Enum):
 TERMINAL = frozenset({AutonomousRunStatus.COMPLETED, AutonomousRunStatus.FAILED, AutonomousRunStatus.CANCELLED})
 
 
+def _normalize_automation_result(result: Any) -> str:
+    """Map BusinessAutomation execution statuses to one run outcome.
+
+    Never infer success from the presence of a result. An empty execution list,
+    an unknown status, or a mixed list that contains any non-success is not a
+    completed run.
+    """
+    rows = result if isinstance(result, (list, tuple)) else [result]
+    statuses: list[str] = []
+    for row in rows:
+        if row is None:
+            continue
+        if isinstance(row, Mapping):
+            status = row.get("status")
+        else:
+            status = getattr(row, "status", None)
+        statuses.append(str(status or "").strip().lower())
+    if not statuses:
+        return "empty"
+    if any(status in {"failed", "error"} for status in statuses):
+        return "failed"
+    if any(status in {"uncertain", "reconciliation_required"} for status in statuses):
+        return "uncertain"
+    if any(status in {"approval_required", "awaiting_approval"} for status in statuses):
+        return "approval_required"
+    if any(status in {"in_progress", "started", "running", "queued"} for status in statuses):
+        return "in_progress"
+    if all(status in {"completed", "succeeded", "success"} for status in statuses):
+        return "completed"
+    if all(status == "dry_run" for status in statuses):
+        return "dry_run"
+    if all(status == "replayed" for status in statuses):
+        return "replayed"
+    return "unknown"
+
+
 @dataclass(frozen=True)
 class AutonomousRun:
     run_id: str
@@ -136,6 +172,9 @@ class BoundedAutonomousOperationsRegistry:
         takeover_registry: Optional[HumanTakeoverRegistry] = None,
         coordination_registry: Optional[MultiAgentCoordinationRegistry] = None,
         db: Any = None,
+        require_control_plane_persistence: bool = False,
+        control_plane_persistence: Any = None,
+        control_plane_persistence_report: Any = None,
     ):
         ws = str(workspace_id or "").strip()
         registries = (identity_registry, permission_registry, planning_registry,
@@ -151,9 +190,32 @@ class BoundedAutonomousOperationsRegistry:
         self.takeover_registry = takeover_registry
         self.coordination_registry = coordination_registry
         self.db = db
+        self.require_control_plane_persistence = bool(require_control_plane_persistence)
+        self.control_plane_persistence = control_plane_persistence
+        self.control_plane_persistence_report = control_plane_persistence_report
         self.durable_budget_reservations = (DurableAgentBudgetReservations(db=db, workspace_id=ws) if db is not None else None)
         self._budget_reservations: dict[str, BudgetReservation] = {}
         self._runs: dict[str, AutonomousRun] = {}
+
+    def _control_plane_persistence_block_reason(self) -> Optional[str]:
+        """Fail closed when durable control-plane state is required but absent.
+
+        An empty in-memory budget/permission/takeover registry after restart is
+        not evidence of "no restriction". Consultation/read paths stay open;
+        admission and execution do not.
+        """
+        if not self.require_control_plane_persistence:
+            return None
+        persistence = self.control_plane_persistence
+        report = self.control_plane_persistence_report
+        if persistence is None:
+            return "control_plane_persistence_unavailable"
+        if (
+            getattr(report, "durable", False) is not True
+            or getattr(report, "restart_safe", False) is not True
+        ):
+            return "control_plane_persistence_not_authoritative"
+        return None
 
     def _active_agent(self, agent_id: str):
         agent = self.identity_registry.get(str(agent_id))
@@ -232,6 +294,10 @@ class BoundedAutonomousOperationsRegistry:
             raise ValueError(AutonomousRunBlock.TERMINAL.value)
         self._active_agent(run.agent_id)
         reasons: list[str] = []
+
+        persistence_block = self._control_plane_persistence_block_reason()
+        if persistence_block:
+            reasons.append(persistence_block)
 
         plan = self.planning_registry.get(run.plan_id)
         if plan is None:
@@ -332,10 +398,38 @@ class BoundedAutonomousOperationsRegistry:
                 self.budget_registry.record_usage(
                     run.budget_id, actions=budget_actions, cost=budget_cost, risk_units=budget_risk_units
                 )
-            summary = {"workflow_admission": decision.to_dict(), "execution_result": _safe_summary(result)}
-            self._replace(self.get(run_id), status=AutonomousRunStatus.COMPLETED,
-                          disposition=AutonomousRunDisposition.EXECUTION_CANDIDATE,
-                          result_summary=summary)
+            execution_status = _normalize_automation_result(result)
+            summary = {
+                "workflow_admission": decision.to_dict(),
+                "execution_status": execution_status,
+                "execution_result": _safe_summary(result),
+            }
+            if execution_status == "completed":
+                self._replace(self.get(run_id), status=AutonomousRunStatus.COMPLETED,
+                              disposition=AutonomousRunDisposition.EXECUTION_CANDIDATE,
+                              result_summary={**summary, "verified_outcome": False})
+            elif execution_status in {"dry_run", "replayed"}:
+                # Neither a dry run nor a replay is a fresh completed execution.
+                self._replace(self.get(run_id), status=AutonomousRunStatus.PAUSED,
+                              disposition=AutonomousRunDisposition.BLOCKED,
+                              result_summary=summary)
+            elif execution_status == "approval_required":
+                self._replace(self.get(run_id), status=AutonomousRunStatus.BLOCKED,
+                              disposition=AutonomousRunDisposition.GOVERNANCE_REVIEW_REQUIRED,
+                              result_summary=summary)
+            elif execution_status == "in_progress":
+                self._replace(self.get(run_id), status=AutonomousRunStatus.PAUSED,
+                              disposition=AutonomousRunDisposition.GOVERNANCE_REVIEW_REQUIRED,
+                              result_summary=summary)
+            elif execution_status == "failed":
+                self._replace(self.get(run_id), status=AutonomousRunStatus.FAILED,
+                              disposition=AutonomousRunDisposition.BLOCKED,
+                              result_summary=summary)
+            else:
+                # uncertain/reconciliation_required/unknown/empty are never success.
+                self._replace(self.get(run_id), status=AutonomousRunStatus.PAUSED,
+                              disposition=AutonomousRunDisposition.BLOCKED,
+                              result_summary=summary)
             return result
         except Exception as exc:
             # A failed/uncertain execution consumes a reservation conservatively;

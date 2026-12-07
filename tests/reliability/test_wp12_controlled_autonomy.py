@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core.decision_gate import DecisionGate, DecisionGateError, DecisionSource
+from core.request_context import RequestContext
 from services.business_autonomy_envelope import (
     AutonomyMode,
     BusinessAutonomyEnvelope,
@@ -249,13 +250,20 @@ def test_human_takeover_escalates_and_keeps_advisory_audit_trail():
     assert case.context["mission_id"] == "mission-wp12"
     assert case.case_fingerprint == case.fingerprint()
 
-    claimed = takeovers.claim(case.case_id, human_id="operator-wp12")
+    principal = RequestContext(
+        principal_id="operator-wp12",
+        workspace_id=WORKSPACE,
+        role="operator",
+        principal_type="human",
+        auth_method="supabase_jwt",
+    )
+    claimed = takeovers.claim(case.case_id, principal=principal)
     assert claimed.status == TakeoverStatus.CLAIMED
     assert claimed.claimed_by == "operator-wp12"
 
     resolved = takeovers.resolve(
         case.case_id,
-        human_id="operator-wp12",
+        principal=principal,
         disposition=TakeoverDisposition.ESCALATE,
         note="escalated to policy review",
     )
@@ -285,7 +293,13 @@ def test_takeover_cannot_be_resolved_by_an_unclaimed_human():
     with pytest.raises(ValueError):
         takeovers.resolve(
             case.case_id,
-            human_id="operator-other",
+            principal=RequestContext(
+                principal_id="operator-other",
+                workspace_id=WORKSPACE,
+                role="operator",
+                principal_type="human",
+                auth_method="supabase_jwt",
+            ),
             disposition=TakeoverDisposition.RESUME_TO_GOVERNANCE,
         )
 

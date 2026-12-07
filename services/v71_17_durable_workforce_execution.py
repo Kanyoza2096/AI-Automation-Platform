@@ -50,9 +50,39 @@ class WorkforceExecutionResult:
     authoritative: bool
     reason: str = ""
     execution_result: Any = None
+    verification: Any = None
+
+    @staticmethod
+    def _verification_is_authoritative(evidence: Any) -> bool:
+        return bool(
+            isinstance(evidence, Mapping)
+            and evidence.get("authoritative") is True
+            and evidence.get("decision_id")
+            and (evidence.get("execution_id") or evidence.get("intent_id"))
+            and isinstance(evidence.get("evidence_refs"), (list, tuple))
+            and any(str(ref).strip() for ref in evidence.get("evidence_refs") or ())
+        )
 
     def to_dict(self) -> dict[str, Any]:
-        return self.__dict__.copy()
+        payload = self.__dict__.copy()
+        evidence = self.verification
+        # A status string is never verification. Only an explicit,
+        # authoritative verifier record with durable evidence references may
+        # promote this result into OODA learning.
+        if self._verification_is_authoritative(evidence):
+            payload["verified_outcome"] = True
+            payload["outcome_evidence"] = {
+                "outcome": evidence.get("outcome"),
+                "score": evidence.get("score"),
+                "decision_id": evidence.get("decision_id"),
+                "execution_id": evidence.get("execution_id"),
+                "intent_id": evidence.get("intent_id"),
+                "mission_id": evidence.get("mission_id"),
+                "task_id": evidence.get("task_id"),
+                "evidence_refs": list(evidence.get("evidence_refs") or ()),
+                "reason": evidence.get("reason") or "authoritative_verification_record",
+            }
+        return payload
 
 
 def _dt(value: Any) -> datetime:
@@ -179,13 +209,62 @@ class DurableWorkforceExecutionCoordinator:
                 lease, envelope=envelope, workflow=workflow, engine=engine, approved=False,
                 budget_actions=budget_actions, budget_cost=budget_cost, budget_risk_units=budget_risk_units,
             )
-            return WorkforceExecutionResult(lease.run_id, self.workspace_id, "completed",
-                                            AutonomousRunDisposition.EXECUTION_CANDIDATE.value,
-                                            True, True, "governed_workflow_completed", {
-                                                "objective_id": str(objective_context["objective_id"]),
-                                                "objective_context_fingerprint": str(objective_context["context_fingerprint"]),
-                                                "result": result,
-                                            })
+            snap_after = await durable.get(lease.run_id)
+            summary = dict(snap_after.run.result_summary or {})
+            execution_status = str(summary.get("execution_status") or "").strip().lower()
+            run_status = snap_after.run.status.value
+            verification = None
+            if isinstance(result, Mapping):
+                candidate = result.get("verification")
+                if isinstance(candidate, Mapping):
+                    verification = dict(candidate)
+            if isinstance(summary.get("verification"), Mapping):
+                verification = dict(summary["verification"])
+            execution_payload = {
+                "objective_id": str(objective_context["objective_id"]),
+                "objective_context_fingerprint": str(objective_context["context_fingerprint"]),
+                "execution_status": execution_status or "unknown",
+                "result": result,
+            }
+            if run_status == "completed" and execution_status == "completed":
+                authoritative = self._verification_is_authoritative(verification)
+                return WorkforceExecutionResult(
+                    lease.run_id, self.workspace_id,
+                    "completed" if authoritative else "unverified_completed",
+                    (
+                        AutonomousRunDisposition.EXECUTION_CANDIDATE.value
+                        if authoritative else AutonomousRunDisposition.GOVERNANCE_REVIEW_REQUIRED.value
+                    ),
+                    True, authoritative,
+                    (
+                        "governed_workflow_completed"
+                        if authoritative else "governed_workflow_completed_without_verification"
+                    ),
+                    execution_payload, verification,
+                )
+            if run_status == "failed":
+                return WorkforceExecutionResult(
+                    lease.run_id, self.workspace_id, "failed",
+                    snap_after.run.disposition.value, False, snap_after.authoritative,
+                    "governed_workflow_failed", execution_payload, None,
+                )
+            if run_status == "blocked":
+                return WorkforceExecutionResult(
+                    lease.run_id, self.workspace_id, "blocked",
+                    snap_after.run.disposition.value, False, snap_after.authoritative,
+                    f"governed_workflow_{execution_status or 'blocked'}", execution_payload, None,
+                )
+            if run_status == "paused":
+                return WorkforceExecutionResult(
+                    lease.run_id, self.workspace_id, "reconciliation_required",
+                    snap_after.run.disposition.value, False, snap_after.authoritative,
+                    f"governed_workflow_{execution_status or 'paused'}", execution_payload, None,
+                )
+            return WorkforceExecutionResult(
+                lease.run_id, self.workspace_id, "uncertain",
+                snap_after.run.disposition.value, False, False,
+                f"governed_workflow_{run_status or 'unknown'}", execution_payload, None,
+            )
         except ValueError as exc:
             try:
                 await durable.finalize(lease, status=AutonomousRunStatus.BLOCKED,

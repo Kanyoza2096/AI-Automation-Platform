@@ -7,7 +7,23 @@ must carry the same scope.  It is an evidence/control boundary only.
 from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib, json, sqlite3
+import hashlib, hmac, json, os, secrets, sqlite3
+
+
+_EPHEMERAL_INTEGRITY_KEY = secrets.token_bytes(32)
+_INTEGRITY_MODE = "process_ephemeral"
+
+
+def _integrity_key() -> bytes:
+    raw = (os.getenv("KDO_ISOLATION_INTEGRITY_KEY") or "").strip()
+    if raw:
+        return raw.encode("utf-8")
+    return _EPHEMERAL_INTEGRITY_KEY
+
+
+def _mac(value: dict) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return hmac.new(_integrity_key(), payload, hashlib.sha256).hexdigest()
 
 
 class IsolationViolation(ValueError):
@@ -42,6 +58,10 @@ class TenantWorkspaceIsolation:
 
     def __init__(self, db_path: str = ":memory:"):
         self.db_path = db_path
+        self.integrity_mode = (
+            "hmac_sha256" if (os.getenv("KDO_ISOLATION_INTEGRITY_KEY") or "").strip()
+            else _INTEGRITY_MODE
+        )
         self._db = sqlite3.connect(db_path)
         self._db.row_factory = sqlite3.Row
         self._db.execute("""CREATE TABLE IF NOT EXISTS isolation_bindings (
@@ -62,12 +82,12 @@ class TenantWorkspaceIsolation:
         if existing and (existing["tenant_id"], existing["workspace_id"]) != vals[2:]:
             raise IsolationViolation("resource_scope_rebinding_denied")
         observed = bound_at or _now()
-        fp = _sha({"version": self.VERSION, "resource_type": vals[0], "resource_id": vals[1], "tenant_id": vals[2], "workspace_id": vals[3], "bound_at": observed})
+        fp = _mac({"version": self.VERSION, "resource_type": vals[0], "resource_id": vals[1], "tenant_id": vals[2], "workspace_id": vals[3], "bound_at": observed})
         self._db.execute("""INSERT INTO isolation_bindings
             (resource_type,resource_id,tenant_id,workspace_id,bound_at,fingerprint,record_fingerprint)
             VALUES(?,?,?,?,?,?,?) ON CONFLICT(resource_type,resource_id) DO UPDATE SET
             bound_at=excluded.bound_at,fingerprint=excluded.fingerprint,record_fingerprint=excluded.record_fingerprint""",
-            (*vals, observed, fp, _sha({"resource_type": vals[0], "resource_id": vals[1], "tenant_id": vals[2], "workspace_id": vals[3], "bound_at": observed, "fingerprint": fp})))
+            (*vals, observed, fp, _mac({"resource_type": vals[0], "resource_id": vals[1], "tenant_id": vals[2], "workspace_id": vals[3], "bound_at": observed, "fingerprint": fp})))
         self._db.commit()
         return IsolationBinding(*vals, observed, fp)
 
@@ -91,10 +111,9 @@ class TenantWorkspaceIsolation:
         row = self._db.execute("SELECT * FROM isolation_bindings WHERE resource_type=? AND resource_id=?", (resource_type, resource_id)).fetchone()
         if not row: return False
         body = {"resource_type": row["resource_type"], "resource_id": row["resource_id"], "tenant_id": row["tenant_id"], "workspace_id": row["workspace_id"], "bound_at": row["bound_at"], "fingerprint": row["fingerprint"]}
-        return _sha(body) == row["record_fingerprint"]
+        return hmac.compare_digest(_mac(body), row["record_fingerprint"])
 
     def close(self): self._db.close()
 
 
 def _now(): return datetime.now(timezone.utc).isoformat()
-def _sha(v): return hashlib.sha256(json.dumps(v, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

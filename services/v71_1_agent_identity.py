@@ -73,6 +73,8 @@ class AgentIdentity:
 
 
 class AgentIdentityRegistry:
+    DURABLE = False
+    PERSISTENCE_MODE = "process_memory_non_durable"
     VERSION = "v71.1"
 
     def __init__(self, workspace_id: str):

@@ -32,7 +32,10 @@ def _strict_default() -> bool:
 
 
 def _auto_issue_enabled() -> bool:
-    """Only used on non-strict/legacy paths."""
+    """Only used on non-strict/legacy paths, never in production."""
+    env = (os.getenv("ENVIRONMENT") or os.getenv("ENV") or "development").lower()
+    if env in {"production", "prod", "staging"}:
+        return False
     v = os.getenv("AUTO_ISSUE_PUBLISH_DECISION", "0").lower()
     return v in ("1", "true", "yes", "on")
 

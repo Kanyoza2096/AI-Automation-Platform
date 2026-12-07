@@ -100,7 +100,10 @@ def test_heal_consumer_throttles_duplicate_engine_alerts():
         return {"transaction_id": "txn-1"}
 
     consumer._dispatch = fake_dispatch
-    event = {"event_name": "heal_command", "payload": {"engine": "scheduler"}}
+    event = {
+        "event_name": "heal_command",
+        "payload": {"engine": "scheduler", "workspace_id": "ws-a"},
+    }
     asyncio.run(consumer._on_heal_command(event=event))
     asyncio.run(consumer._on_heal_command(event=event))
 
@@ -118,8 +121,34 @@ def test_heal_consumer_does_not_count_unaccepted_dispatch_as_handled():
     consumer._dispatch = fake_dispatch
     asyncio.run(consumer._on_heal_command(event={
         "event_name": "heal_command",
-        "payload": {"engine": "scheduler"},
+        "payload": {"engine": "scheduler", "workspace_id": "ws-a"},
     }))
 
     assert consumer.get_status()["events_handled"] == 0
     assert consumer.get_status()["events_failed"] == 1
+
+
+def test_heal_consumer_withholds_missing_workspace_and_never_dispatches():
+    consumer = HealCommandConsumer(bus=FakeBus())
+    calls = []
+
+    async def fake_dispatch(command_id, body):
+        calls.append((command_id, body))
+        return {"ok": True, "transaction_id": "must-not-exist"}
+
+    consumer._dispatch = fake_dispatch
+    asyncio.run(consumer._on_heal_command(event={
+        "event_name": "heal_command",
+        "payload": {"engine": "scheduler", "reason": "tenantless"},
+    }))
+
+    assert calls == []
+    assert consumer.get_status()["events_ignored"] == 1
+    assert consumer.get_status()["self_heal_available"] is False
+
+
+def test_heal_consumer_real_dispatch_is_unavailable_not_http():
+    consumer = HealCommandConsumer(bus=FakeBus())
+    result = asyncio.run(consumer._dispatch("scheduler.restart", {"workspace_id": "ws-a"}))
+    assert result["ok"] is False
+    assert result["error"] == "self_heal_automation_unavailable"

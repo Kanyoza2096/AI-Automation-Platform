@@ -515,20 +515,17 @@ async def run_canonical_publish(
         error_code=c.get("error_code"),
         **{k: v for k, v in c.items() if k not in ("status", "error_code")},
     )
-    if c["status"] in ("veto", "reject", "deny", "block"):
-        return _fail("council_veto", c.get("reason", "Council vetoed"), trace)
-    if c["status"] in ("needs_revision", "escalated"):
-        return _fail(
-            "council_needs_revision",
-            c.get("reason", "Council requires revision or escalation"),
-            trace,
-            decision_id=c.get("decision_id"),
+    if c["status"] in ("veto", "reject", "deny", "block", "needs_revision", "escalated"):
+        # Council output is advisory evidence only. It cannot veto or approve
+        # a publish. The Director/DecisionGate check below remains authoritative.
+        trace.mark(
+            "council_advisory",
+            c["status"],
+            reason=c.get("reason"),
+            advisory_only=True,
         )
     if c["status"] == "unavailable" and _require_council:
         return _fail("council_unavailable", "Council required but unavailable", trace)
-
-    if c.get("decision_id") and not decision_id:
-        decision_id = c["decision_id"]
 
     # ── Director / DecisionGate ─────────────────────────────────────────
     try:
@@ -1080,54 +1077,26 @@ async def _council_deliberate(
                 "decision": status,
             }
 
-        decision_id = None
-        try:
-            from core.decision_gate import decision_gate, DecisionSource
-            approved = status in (
-                "approved", "approve", "ok",
-                "approved_with_warnings", "approvedwithwarnings",
-            )
-            issued = decision_gate.issue(
-                source=(
-                    DecisionSource.COUNCIL
-                    if hasattr(DecisionSource, "COUNCIL")
-                    else list(DecisionSource)[0]
-                ),
-                workspace_id=workspace_id or "platform",
-                action_name="publish",
-                approved=approved,
-                risk_level=str(getattr(result, "risk_level", "medium")),
-                reason=reason[:300],
-                votes=[
-                    {
-                        "member": getattr(v, "member", None),
-                        "vote": getattr(v, "vote", None),
-                        "confidence": getattr(v, "confidence", None),
-                    }
-                    for v in (getattr(result, "votes", None) or [])
-                ],
-                metadata={"council_status": status},
-            )
-            decision_id = issued.decision_id
-        except Exception as gate_exc:
-            logger.warning(
-                "decision_gate.issue failed after council: %s", gate_exc
-            )
-
-        if not status.startswith("approv") and status not in (
-            "ok", "approved_with_warnings"
-        ):
-            if decision_id is None:
-                return {
-                    "status": "needs_revision",
-                    "reason": reason,
-                    "decision": status,
-                }
-
+        approved = status in (
+            "approved", "approve", "ok",
+            "approved_with_warnings", "approvedwithwarnings",
+        )
+        votes = [
+            {
+                "member": getattr(v, "member", None),
+                "vote": getattr(v, "vote", None),
+                "confidence": getattr(v, "confidence", None),
+            }
+            for v in (getattr(result, "votes", None) or [])
+        ]
+        # Advisory evidence only: no DecisionGate record is minted here.
         return {
             "status": "ok",
             "decision": status,
-            "decision_id": decision_id,
+            "decision_id": None,
+            "advisory_only": True,
+            "council_verdict": "approved" if approved else "not_approved",
+            "votes": votes,
             "reason": reason,
         }
     except Exception as exc:

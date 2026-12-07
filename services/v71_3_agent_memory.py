@@ -95,6 +95,8 @@ class MemoryRecall:
 
 
 class AgentMemoryRegistry:
+    DURABLE = False
+    PERSISTENCE_MODE = "process_memory_non_durable"
     VERSION = "v71.3"
 
     def __init__(self, workspace_id: str, identity_registry: AgentIdentityRegistry):
@@ -141,7 +143,10 @@ class AgentMemoryRegistry:
         return memory
 
     def get(self, memory_id: str) -> Optional[AgentMemory]:
-        return self._memories.get(str(memory_id))
+        memory = self._memories.get(str(memory_id))
+        if memory is not None:
+            self.assert_integrity(memory)
+        return memory
 
     def assert_integrity(self, memory: AgentMemory) -> None:
         if memory.workspace_id != self.workspace_id:
@@ -194,12 +199,30 @@ class AgentMemoryRegistry:
         return tuple(m for m in values if m.agent_id == str(agent_id))
 
     def usable_context(self, *, agent_id: str, subject: Optional[str] = None) -> tuple[Mapping[str, Any], ...]:
-        """Return context only; this method intentionally exposes no action/authority fields."""
-        return tuple({"memory_id": r.memory.memory_id, "kind": r.memory.kind.value,
-                      "subject": r.memory.subject, "content": r.memory.content,
-                      "source": r.memory.source, "confidence": r.memory.confidence,
-                      "advisory": True, "conflict_ids": r.conflict_ids}
-                     for r in self.recall(agent_id=agent_id, subject=subject))
+        """Return workspace-scoped, provenance-bearing context only.
+
+        This method intentionally exposes no action/authority fields.
+        """
+        return tuple({
+            "memory_id": r.memory.memory_id,
+            "workspace_id": r.memory.workspace_id,
+            "agent_id": r.memory.agent_id,
+            "kind": r.memory.kind.value,
+            "subject": r.memory.subject,
+            "content": r.memory.content,
+            "source": r.memory.source,
+            "confidence": r.memory.confidence,
+            "created_at": r.memory.created_at,
+            "provenance": {
+                "source": r.memory.source,
+                "memory_id": r.memory.memory_id,
+                "workspace_id": r.memory.workspace_id,
+                "agent_id": r.memory.agent_id,
+                "created_at": r.memory.created_at,
+            },
+            "advisory": True,
+            "conflict_ids": r.conflict_ids,
+        } for r in self.recall(agent_id=agent_id, subject=subject))
 
 
 __all__ = ["MemoryKind", "MemoryStatus", "MemoryBlock", "AgentMemory", "MemoryRecall", "AgentMemoryRegistry"]

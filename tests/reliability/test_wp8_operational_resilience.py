@@ -91,22 +91,22 @@ async def test_bounded_retry_exhausts_without_success():
 
 
 @pytest.mark.asyncio
-async def test_timeout_is_terminal_and_never_reported_as_success():
+async def test_timeout_requests_cancellation_and_requires_reconciliation():
     outbox = WP7OutboxSubstrate()
     cancellation = threading.Event()
     side_effects: list[str] = []
 
-    def handler(row):
+    def non_cooperative_handler(row):
+        # asyncio cannot kill this thread. The side effect may happen after the
+        # timeout is reported, so the outcome must be reconciled, not trusted.
         time.sleep(0.05)
-        if cancellation.is_set():
-            raise ExecutionCancelled("cancelled_after_timeout")
         side_effects.append(row["intent_id"])
         return {"ok": True}
 
     runner = ResilientOutboxRunner(
         outbox=outbox,
         action_type=ACTION,
-        handler=handler,
+        handler=non_cooperative_handler,
         max_attempts=3,
         timeout_seconds=0.01,
         cancellation_event=cancellation,
@@ -116,12 +116,15 @@ async def test_timeout_is_terminal_and_never_reported_as_success():
     outcome = await runner.process("act-wp8-timeout")
     assert outcome.status == "timeout"
     assert outcome.error == "execution_timeout"
+    assert outcome.cancellation_requested is True
+    assert outcome.cancellation_confirmed is False
+    assert outcome.reconciliation_required is True
 
-    # Let the worker thread observe cancellation. It must not perform the
-    # side effect after the timeout was reported.
     await asyncio.sleep(0.08)
-    assert side_effects == []
-    assert outbox.get_outbox("act-wp8-timeout")["status"] == "timeout"
+    # The thread did run. That is exactly why timeout is not a success and the
+    # row is parked for reconciliation instead of being marked terminal.
+    assert side_effects == ["act-wp8-timeout"]
+    assert outbox.get_outbox("act-wp8-timeout")["status"] == "reconciliation_required"
 
 
 @pytest.mark.asyncio

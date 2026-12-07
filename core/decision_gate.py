@@ -140,10 +140,12 @@ class DecisionGate:
         except Exception:
             return None
 
-    def _persist(self, decision: Decision) -> None:
+    def _persist(self, decision: Decision) -> bool:
         db = self._get_db()
         if db is None:
-            return
+            if self._is_production():
+                raise RuntimeError("Durable decision store unavailable in production")
+            return False
         try:
             db.table("decisions").upsert({
                 "decision_id": decision.decision_id,
@@ -163,10 +165,12 @@ class DecisionGate:
                 "platform_post_id": decision.platform_post_id,
                 "created_at": decision.created_at.isoformat(),
             }).execute()
+            return True
         except Exception as exc:
             logger.warning("Decision persistence failed id=%s: %s", decision.decision_id, exc)
             if self._is_production():
                 raise RuntimeError("Decision persistence unavailable in production") from exc
+            return False
 
     @staticmethod
     def _is_production() -> bool:
@@ -209,6 +213,10 @@ class DecisionGate:
         target_workspace_ids: Sequence[str] | None = None,
         platform_global_action: bool = False,
     ) -> Decision:
+        if source is DecisionSource.SPECIES_OVERRIDE:
+            raise DecisionGateError(
+                "species_override must be verified through the authenticated override token path"
+            )
         if approved and source in {
             DecisionSource.COUNCIL,
             DecisionSource.REFLEX_ALLOW,
@@ -300,8 +308,10 @@ class DecisionGate:
             votes=votes or [],
             metadata=decision_meta,
         )
-        self._decisions[decision.decision_id] = decision
+        # Persist before publishing into the process cache. A production
+        # decision that cannot be durably recorded must never become usable.
         self._persist(decision)
+        self._decisions[decision.decision_id] = decision
         # Cap memory
         if len(self._decisions) > 5000:
             for key in list(self._decisions.keys())[:1000]:
@@ -446,6 +456,18 @@ class DecisionGate:
         if not decision.approved:
             raise DecisionGateError("Decision is not approved")
         self._assert_active(decision)
+        if decision.source not in {
+            DecisionSource.DIRECTOR_AUTO,
+            DecisionSource.SPECIES_OVERRIDE,
+        }:
+            raise DecisionGateError(
+                f"Decision source '{decision.source.value}' cannot authorize execution"
+            )
+        if (
+            decision.source is DecisionSource.SPECIES_OVERRIDE
+            and (decision.metadata or {}).get("override_authenticated") is not True
+        ):
+            raise DecisionGateError("Species override lacks authenticated issuance evidence")
 
         # get() verifies a species override against the configured secret.
         if decision.source != DecisionSource.SPECIES_OVERRIDE:
@@ -485,6 +507,18 @@ class DecisionGate:
                         )
         return decision
 
+    @staticmethod
+    def _assert_legacy_publish_enabled() -> None:
+        import os
+        env = (os.getenv("ENVIRONMENT") or os.getenv("ENV") or "development").lower()
+        enabled = (os.getenv("KDO_ENABLE_LEGACY_PUBLISH_DECISIONS") or "0").lower() in {
+            "1", "true", "yes", "on",
+        }
+        if env in {"production", "prod", "staging"} or not enabled:
+            raise DecisionGateError(
+                "Legacy publish compatibility is disabled; a real Director decision is required"
+            )
+
     def require_for_publish(
         self,
         decision_id: Optional[str],
@@ -504,6 +538,7 @@ class DecisionGate:
                     "Publish blocked: missing decision_id "
                     "(Council/Director/Reflex must authorize first)"
                 )
+            self._assert_legacy_publish_enabled()
             logger.warning(
                 "Publish without decision_id (legacy) workspace=%s",
                 workspace_id,
@@ -522,6 +557,7 @@ class DecisionGate:
                 raise DecisionGateError(
                     f"Publish blocked: unknown decision_id '{decision_id}'"
                 )
+            self._assert_legacy_publish_enabled()
             logger.warning("Unknown decision_id %s — allowing legacy", decision_id)
             return self.issue(
                 source=DecisionSource.LEGACY,

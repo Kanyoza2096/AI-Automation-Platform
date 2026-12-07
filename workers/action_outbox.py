@@ -24,24 +24,24 @@ import time
 from pathlib import Path
 
 from services.action_outbox_worker import ActionOutboxWorker
+from services.worker_heartbeat import clear_heartbeat, write_heartbeat
 
 logger = logging.getLogger("kanyoza.action_outbox")
 
-HEARTBEAT_FILE = Path(os.getenv("KDO_HEARTBEAT_FILE", "/tmp/kdo-runtime-heartbeat.json"))
+HEARTBEAT_FILE = Path(
+    os.getenv(
+        "KDO_ACTION_OUTBOX_HEARTBEAT_FILE",
+        "/tmp/kdo-runtime-heartbeat-action-outbox.json",
+    )
+)
 
 
 def _write_heartbeat() -> None:
-    payload = {"pid": os.getpid(), "mode": "action-outbox", "timestamp": time.time()}
-    tmp = HEARTBEAT_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload), encoding="utf-8")
-    tmp.replace(HEARTBEAT_FILE)
+    write_heartbeat(HEARTBEAT_FILE, "action-outbox")
 
 
 def _clear_heartbeat() -> None:
-    try:
-        HEARTBEAT_FILE.unlink(missing_ok=True)
-    except OSError:
-        logger.warning("Unable to remove action-outbox heartbeat file %s", HEARTBEAT_FILE)
+    clear_heartbeat(HEARTBEAT_FILE)
 
 
 async def _heartbeat_loop(stopping: asyncio.Event) -> None:

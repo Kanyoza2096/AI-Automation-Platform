@@ -218,6 +218,7 @@ def _kernel(
     *,
     db: Optional[CertificationOutboxDB] = None,
 ) -> ActionKernel:
+    gate._get_db = lambda: None
     kernel = ActionKernel(
         db=db,
         allow_in_memory=db is None,

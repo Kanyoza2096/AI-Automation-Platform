@@ -43,6 +43,9 @@ class ResilienceOutcome:
     error: Optional[str] = None
     replayed: bool = False
     side_effect_count: int = 0
+    cancellation_requested: bool = False
+    cancellation_confirmed: bool = False
+    reconciliation_required: bool = False
 
     @property
     def terminal(self) -> bool:
@@ -207,17 +210,24 @@ class ResilientOutboxRunner:
                     timeout=self.timeout_seconds,
                 )
             except asyncio.TimeoutError:
+                # asyncio cancellation cannot kill a Python thread. This is a
+                # cancellation request, not proof that the side effect stopped.
+                # The row is parked for reconciliation instead of being marked
+                # as a terminal success or a confirmed cancellation.
                 self.cancellation_event.set()
                 self._finalize(
                     intent_id,
-                    status="timeout",
-                    error="execution_timeout",
+                    status="reconciliation_required",
+                    error="execution_timeout_cancellation_unconfirmed",
                     attempts=1,
                 )
                 return ResilienceOutcome(
                     status="timeout",
                     attempts=1,
                     error="execution_timeout",
+                    cancellation_requested=True,
+                    cancellation_confirmed=False,
+                    reconciliation_required=True,
                 )
 
             if result.success:
@@ -258,6 +268,8 @@ class ResilientOutboxRunner:
                     status="cancelled",
                     attempts=result.attempts,
                     error=str(error),
+                    cancellation_requested=True,
+                    cancellation_confirmed=True,
                 )
             self._finalize(
                 intent_id,
