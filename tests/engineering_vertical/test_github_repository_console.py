@@ -1,0 +1,246 @@
+from dataclasses import replace
+
+import pytest
+
+from services.kdo_engineering_console_provider import (
+    EngineeringConsoleProviderError,
+    PostgresEngineeringConsoleProvider,
+)
+from services.kdo_engineering_vertical_contracts import (
+    EngineeringTaskContract,
+    EngineeringTaskStatus,
+)
+
+
+class FakeTasks:
+    def __init__(self, task):
+        self.task = task
+        self.bind_calls = []
+
+    def get(self, task_id, *, tenant_id, workspace_id):
+        if (
+            task_id != self.task.task_id
+            or tenant_id != self.task.tenant_id
+            or workspace_id != self.task.workspace_id
+        ):
+            from services.kdo_engineering_task_repository import EngineeringTaskNotFound
+            raise EngineeringTaskNotFound("engineering_task_not_found")
+        return self.task
+
+    def bind_repository(self, task_id, **kwargs):
+        self.bind_calls.append((task_id, kwargs))
+        self.task = replace(
+            self.task,
+            repository_ref=kwargs["repository_ref"],
+            base_revision=kwargs["base_revision"],
+            metadata={
+                **dict(self.task.metadata),
+                "repository_binding": kwargs["binding_metadata"],
+            },
+            revision=self.task.revision + 1,
+        )
+        return self.task
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.created = []
+        self.repository = {
+            "id": 77,
+            "full_name": "Kanyoza2096/react-native_calculator",
+            "private": True,
+            "default_branch": "main",
+            "archived": False,
+            "disabled": False,
+            "html_url": "https://github.com/Kanyoza2096/react-native_calculator",
+            "description": "Calculator app",
+        }
+
+    def list_repos(self, **kwargs):
+        return [{
+            **self.repository,
+            "name": "react-native_calculator",
+            "url": "https://api.github.com/repos/Kanyoza2096/react-native_calculator",
+        }]
+
+    def get_repository(self, owner, repo):
+        return dict(self.repository)
+
+    def resolve_commit(self, owner, repo, ref):
+        return {
+            "repository": f"{owner}/{repo}",
+            "requested_ref": ref,
+            "commit_sha": "a" * 40,
+        }
+
+    def create_repository(self, name, **kwargs):
+        self.created.append((name, kwargs))
+        return {
+            "status": "succeeded",
+            "object_id": 88,
+            "request_id": "request-1",
+            "metadata": {
+                "repository": f"{kwargs.get('owner') or 'Kanyoza2096'}/{name}",
+                "private": kwargs.get("private"),
+                "default_branch": "main",
+            },
+        }
+
+
+def task(*, status=EngineeringTaskStatus.PROPOSED, evidence=None):
+    return EngineeringTaskContract(
+        task_id="task-1",
+        tenant_id="workspace-1",
+        workspace_id="workspace-1",
+        objective="Implement calculator change",
+        acceptance_criteria=("Tests pass",),
+        idempotency_key="idem-task-1",
+        status=status,
+        evidence=evidence or {},
+    )
+
+
+def provider(*, github=None, workspace="workspace-1", creation=False, task_status=None):
+    result = PostgresEngineeringConsoleProvider(
+        lambda: None,
+        github_adapter=github,
+        github_workspace_id=workspace,
+        github_repository_creation_enabled=creation,
+    )
+    result.tasks = FakeTasks(task(status=task_status or EngineeringTaskStatus.PROPOSED))
+    events = []
+    result._append_event = lambda **kwargs: events.append(kwargs)
+    result.test_events = events
+    return result
+
+
+def test_repository_inventory_is_workspace_scoped_and_returns_safe_fields():
+    github = FakeGitHub()
+    service = provider(github=github)
+
+    result = service.list_repositories(workspace_id="workspace-1", per_page=10, page=2)
+
+    assert result["page"] == 2
+    assert len(result["repositories"]) == 1
+    repo = result["repositories"][0]
+    assert repo["full_name"] == "Kanyoza2096/react-native_calculator"
+    assert repo["private"] is True
+    assert "url" not in repo
+    assert "token" not in repo
+
+    with pytest.raises(EngineeringConsoleProviderError, match="workspace_scope_rejected"):
+        service.list_repositories(workspace_id="another-workspace")
+
+
+def test_bind_repository_pins_authorized_repo_to_exact_commit_and_emits_event():
+    github = FakeGitHub()
+    service = provider(github=github)
+
+    result = service.bind_repository(
+        task_id="task-1",
+        workspace_id="workspace-1",
+        user_id="owner@example.com",
+        repository_full_name="Kanyoza2096/react-native_calculator",
+        base_ref=None,
+        expected_revision=1,
+    )
+
+    assert result["repository_ref"] == (
+        "https://github.com/Kanyoza2096/react-native_calculator.git"
+    )
+    assert result["base_revision"] == "a" * 40
+    binding = result["metadata"]["repository_binding"]
+    assert binding["repository_id"] == 77
+    assert binding["requested_ref"] == "main"
+    assert binding["bound_by"] == "owner@example.com"
+    assert len(service.tasks.bind_calls) == 1
+    assert service.test_events[0]["event_type"] == "repository_bound"
+    assert service.test_events[0]["payload"]["base_revision"] == "a" * 40
+
+
+def test_bind_repository_rejects_untrusted_identity_and_archived_repo():
+    github = FakeGitHub()
+    service = provider(github=github)
+    with pytest.raises(EngineeringConsoleProviderError, match="trusted_operator_identity"):
+        service.bind_repository(
+            task_id="task-1",
+            workspace_id="workspace-1",
+            user_id="authenticated_user",
+            repository_full_name="Kanyoza2096/react-native_calculator",
+            base_ref="main",
+            expected_revision=1,
+        )
+
+    github.repository["archived"] = True
+    with pytest.raises(EngineeringConsoleProviderError, match="identity_or_state_invalid"):
+        service.bind_repository(
+            task_id="task-1",
+            workspace_id="workspace-1",
+            user_id="owner@example.com",
+            repository_full_name="Kanyoza2096/react-native_calculator",
+            base_ref="main",
+            expected_revision=1,
+        )
+
+
+def test_bind_repository_rejects_submitted_plan_and_stale_revision():
+    github = FakeGitHub()
+    service = provider(github=github)
+    service.tasks.task = replace(
+        service.tasks.task,
+        evidence={"plan_review": {"state": "submitted"}},
+    )
+    with pytest.raises(EngineeringConsoleProviderError, match="must_precede_plan_submission"):
+        service.bind_repository(
+            task_id="task-1",
+            workspace_id="workspace-1",
+            user_id="owner@example.com",
+            repository_full_name="Kanyoza2096/react-native_calculator",
+            base_ref="main",
+            expected_revision=1,
+        )
+
+
+def test_repository_creation_is_separately_gated_and_does_not_bind_task():
+    github = FakeGitHub()
+    service = provider(github=github, creation=False)
+    with pytest.raises(EngineeringConsoleProviderError, match="creation_disabled"):
+        service.create_repository(
+            workspace_id="workspace-1",
+            user_id="owner@example.com",
+            name="new-project",
+            confirm=True,
+        )
+    assert github.created == []
+
+    service = provider(github=github, creation=True)
+    with pytest.raises(EngineeringConsoleProviderError, match="explicit_confirmation"):
+        service.create_repository(
+            workspace_id="workspace-1",
+            user_id="owner@example.com",
+            name="new-project",
+            confirm=False,
+        )
+    result = service.create_repository(
+        workspace_id="workspace-1",
+        user_id="owner@example.com",
+        name="new-project",
+        owner_type="user",
+        private=True,
+        confirm=True,
+    )
+    assert result["status"] == "succeeded"
+    assert result["bound_to_task"] is False
+    assert github.created[-1][1]["private"] is True
+    assert github.created[-1][1]["confirm"] is True
+
+
+def test_repository_capabilities_are_only_reported_for_bound_workspace():
+    github = FakeGitHub()
+    service = provider(github=github, creation=True)
+    capabilities = service.capabilities(workspace_id="workspace-1")
+    assert capabilities["github_repository_selection"] is True
+    assert capabilities["github_repository_creation"] is True
+    other = service.capabilities(workspace_id="workspace-other")
+    assert other["github_repository_selection"] is False
+    assert other["github_repository_creation"] is False

@@ -19,3 +19,31 @@ both values separately; the GitHub commit SHA remains the authoritative upstream
 This source adapter is not yet connected to the approved task workflow. It grants no
 repository creation, dispatch, patch, merge, or release authority. New repository
 creation is a separate explicit GitHub action through the guarded adapter method.
+
+
+## Engineering Console integration
+
+The Engineering Console provider can list repositories and bind an existing repository
+to a proposed task. It verifies repository access and state, resolves the selected
+branch/tag to a full commit SHA, and persists that immutable SHA into the task before
+plan submission. The plan is then reviewed and approved with its repository context
+already fixed. A repository binding cannot be changed after it is set; exact retries
+are idempotent.
+
+The console routes are workspace-operator-only:
+- `GET /api/v1/engineering/console/repositories`
+- `POST /api/v1/engineering/console/tasks/{task_id}/repository`
+- `POST /api/v1/engineering/console/repositories` (creation)
+
+For the current single-operator deployment, the environment-provided GitHub token is
+bound to one workspace only, selected by `KDO_ENGINEERING_GITHUB_WORKSPACE_ID` or
+the configured `DEFAULT_WORKSPACE_ID`. Other workspaces receive no GitHub repository
+capability. Repository creation is separately disabled by default and requires
+`KDO_ENGINEERING_GITHUB_REPOSITORY_CREATE_ENABLED=true` plus an explicit API
+confirmation. New repositories default to private and are not automatically bound to
+a task.
+
+This environment token is a deployment-scoped integration, not a user OAuth grant.
+A multi-tenant rollout must replace this single-workspace binding with a durable,
+workspace-owned GitHub App/OAuth connection before exposing repository inventory to
+multiple tenants.
