@@ -384,10 +384,13 @@ class KDOPhase162Workflow:
             return {"task": final, "workspace": self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id),
                     "inspection": snapshot}
         except Exception as exc:
-            # Preserve an interrupted snapshot when possible. This is evidence
-            # for later reconciliation only; it never resumes or releases work.
+            # Preserve an interrupted snapshot only while this worker still owns
+            # the lease. A stale worker must not publish newer evidence over the
+            # workspace produced by a replacement worker.
             if self.artifact_lifecycle is not None and record is not None:
                 try:
+                    with guard():
+                        pass
                     self.artifact_lifecycle.persist_workspace(
                         task=task,
                         workspace_path=record.path,
@@ -398,16 +401,23 @@ class KDOPhase162Workflow:
                     )
                 except Exception:
                     pass
+            # All task/workspace state changes remain behind the same durable
+            # lease fence as the success path. On lease loss, queue reconciliation
+            # owns the unresolved RUNNING state; this worker cannot block it.
             try:
-                current = self.tasks.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
-                if current.status == EngineeringTaskStatus.RUNNING:
-                    self.tasks.transition(task_id, EngineeringTaskStatus.BLOCKED,
-                        tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=current.revision,
-                        evidence={"build_execution": {"state": "interrupted_or_failed", "error_type": type(exc).__name__,
-                            "automatic_resume": False, "workspace_cleanup_required": True, "release_authorized": False}})
-                self.workspaces.mark_status(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
-                    status="interrupted_or_failed")
+                with guard():
+                    current = self.tasks.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
+                    if current.status == EngineeringTaskStatus.RUNNING:
+                        self.tasks.transition(task_id, EngineeringTaskStatus.BLOCKED,
+                            tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=current.revision,
+                            evidence={"build_execution": {"state": "interrupted_or_failed", "error_type": type(exc).__name__,
+                                "automatic_resume": False, "workspace_cleanup_required": True, "release_authorized": False}})
+                    self.workspaces.mark_status(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
+                        status="interrupted_or_failed")
             except (EngineeringTaskNotFound, EngineeringTaskConflict, EngineeringTaskScopeError):
+                pass
+            except Exception:
+                # A rejected lease fence is intentionally non-mutating here.
                 pass
             if isinstance(exc, (Phase162Error, EngineeringWorkspaceError)):
                 raise
