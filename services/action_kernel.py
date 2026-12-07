@@ -88,6 +88,16 @@ _STATUS_SUCCESS = frozenset({"ok", "success", "succeeded", "completed", "done"})
 _STATUS_FAILURE = frozenset({"error", "failed", "failure", "rejected"})
 _STATUS_UNCERTAIN = frozenset({"in_progress", "pending", "processing", "queued"})
 
+# action_outbox.status has a CHECK constraint (migrations/046) that does not
+# include "governance_required". Governance holds persist under the allowed
+# non-executable "approval_required" hold, distinguishable by a NULL
+# decision_id; the decision gate re-holds them and approve() rejects them.
+_DB_STATUS_MAP = {"governance_required": "approval_required"}
+
+
+def _db_status(status: str) -> str:
+    return _DB_STATUS_MAP.get(str(status), status)
+
 
 def _normalize_status(raw: Any) -> str:
     """Map any handler status vocabulary into the kernel contract vocabulary."""
@@ -347,7 +357,7 @@ class ActionKernel:
             "correlation_id": intent.correlation_id,
             "idempotency_key": intent.idempotency_key,
             "source": intent.source,
-            "status": status,
+            "status": _db_status(status) if self.db is not None else status,
         }
         if self.db is None:
             self._memory_intents[intent_id] = row
@@ -375,8 +385,11 @@ class ActionKernel:
             if row:
                 row.update(fields)
             return
+        db_fields = dict(fields)
+        if "status" in db_fields:
+            db_fields["status"] = _db_status(str(db_fields["status"]))
         try:
-            self.db.table("action_outbox").update(fields).eq(
+            self.db.table("action_outbox").update(db_fields).eq(
                 "intent_id", intent_id
             ).eq("workspace_id", workspace_id).execute()
         except Exception:
@@ -522,7 +535,7 @@ class ActionKernel:
                 "correlation_id": intent.correlation_id,
                 "idempotency_key": intent.idempotency_key,
                 "source": intent.source,
-                "status": status,
+                "status": _db_status(status),
                 "approved": False,
             }
             try:
@@ -551,9 +564,15 @@ class ActionKernel:
                         raise RuntimeError(
                             "durable action intent persistence failed"
                         ) from exc
+                    existing_status = str(existing_row.get("status", "pending"))
+                    if (
+                        existing_status == "approval_required"
+                        and not existing_row.get("decision_id")
+                    ):
+                        existing_status = "governance_required"
                     return {
                         "ok": True,
-                        "status": existing_row.get("status", "pending"),
+                        "status": existing_status,
                         "intent_id": existing_row.get("intent_id", intent_id),
                         "action_type": intent.action_type,
                         "idempotency_key": intent.idempotency_key,
@@ -600,6 +619,8 @@ class ActionKernel:
                 raise ValueError("action intent not found")
             if row.get("status") != "approval_required":
                 raise ValueError("action intent not found or not awaiting approval")
+            if not row.get("decision_id"):
+                raise ValueError("governance decision required before approval")
             row["approved"] = True
             row["approved_by"] = approver
             row["approved_role"] = role
@@ -630,6 +651,7 @@ class ActionKernel:
             .eq("intent_id", iid)
             .eq("workspace_id", ws)
             .eq("status", "approval_required")
+            .not_.is_("decision_id", "null")
             .execute()
         )
         if not getattr(result, "data", None):
@@ -700,7 +722,10 @@ class ActionKernel:
                 "process_outbox_row requires a lease_token for durable execution"
             )
 
-        self._update_intent(intent_id, intent.workspace_id, status="processing")
+        # claim_action_outbox already set status='processing' under the lease.
+        # Re-writing it here would be an unfenced write: a stale owner could
+        # resurrect a row finalized by a newer owner (and strand it with a NULL
+        # lease). Keep the lease as the only writer of the processing state.
         operation = lambda: contract.handler(intent.parameters, intent)
         result = await self.executor.execute(
             workspace_id=intent.workspace_id,

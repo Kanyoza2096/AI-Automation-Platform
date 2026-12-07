@@ -36,6 +36,16 @@ the lease is reported as `uncertain` (reconciliation required), never as a false
 success. Provider success without a concrete object ID is downgraded to
 `uncertain`.
 
+## Governance hold status
+
+`action_outbox.status` has a CHECK constraint (migration 046) that does not
+include `governance_required`. A governance hold (governed intent with no
+`decision_id`) is persisted as the allowed, non-executable `approval_required`
+status with a NULL `decision_id`. The kernel still returns
+`governance_required` to callers, re-checks `decision_id` before any execution,
+and `approve()` rejects decision-less holds. No invalid status is written and
+no schema change is required.
+
 ## Lifecycle
 
 - **Polling**: `KDO_ACTION_OUTBOX_POLL_SECONDS` (default 2s), one bounded batch

@@ -291,13 +291,15 @@ def test_claim_failure_is_retried_and_loop_survives():
             def __init__(self) -> None:
                 self.claim_attempts = 0
                 self.recovered = asyncio.Event()
+                self.loop = asyncio.get_running_loop()
 
             def rpc(self, name, payload):
                 if name == "claim_action_outbox":
                     self.claim_attempts += 1
                     if self.claim_attempts < 3:
                         raise RuntimeError("database unavailable")
-                    self.recovered.set()
+                    # rpc runs in a worker thread; wake the loop safely.
+                    self.loop.call_soon_threadsafe(self.recovered.set)
                     return _Result([])
                 return _Result(True)
 
@@ -357,6 +359,31 @@ def test_uncertain_result_is_never_counted_as_published():
         assert result["claimed"] == 1
         assert result["published"] == 0
         assert result["failed"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_non_terminal_outcomes_are_held_not_failed():
+    async def scenario():
+        lease = LeaseOutboxDB([_row("act-a"), _row("act-b"), _row("act-c")])
+        db = RpcOutboxDB(lease)
+        worker = ActionOutboxWorker(db=db, batch_size=3)
+        statuses = {
+            "act-a": "succeeded",
+            "act-b": "approval_required",
+            "act-c": "in_progress",
+        }
+
+        async def fake_process(row):
+            return {"status": statuses[row["intent_id"]]}
+
+        worker.process_row = fake_process
+        result = await worker.run_once()
+
+        assert result["claimed"] == 3
+        assert result["published"] == 1
+        assert result["failed"] == 0
+        assert result["held"] == 2
 
     asyncio.run(scenario())
 

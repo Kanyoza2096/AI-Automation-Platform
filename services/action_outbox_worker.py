@@ -260,14 +260,23 @@ class ActionOutboxWorker:
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
 
-        published = sum(
-            1 for result in results
-            if str((result or {}).get("status") or "") in {"succeeded", "ok", "published"}
-        )
+        terminal_failures = {"failed", "uncertain", "reconciliation_required", "cancelled"}
+        published = 0
+        failed = 0
+        for result in results:
+            status = str((result or {}).get("status") or "")
+            if status in {"succeeded", "ok", "published"}:
+                published += 1
+            elif status in terminal_failures:
+                failed += 1
         return {
             "claimed": len(rows),
             "published": published,
-            "failed": len(results) - published,
+            "failed": failed,
+            # Held = non-terminal outcomes (approval_required, governance_required,
+            # in_progress). They are not failures; they are waiting on authority or
+            # another lease holder.
+            "held": len(results) - published - failed,
             "results": list(results),
         }
 
