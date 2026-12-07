@@ -9,6 +9,8 @@ platform authority model:
 - `service_integration`: service-to-service access, scoped to a workspace.
 - `website_connector`: website connector access, scoped to a workspace and
   constrained to declared website integration resources.
+- `engineering_worker`: worker-only access, scoped to one workspace and tenant,
+  with write permission constrained to the `execute_build` action.
 
 Human platform super-admin authority is never minted as an API token. It
 continues to come only from the verified human identity exchange.
@@ -59,3 +61,22 @@ now enabled; service-integration credentials remain disabled.
    durable Supabase token storage.
 3. Keep `service_integration` disabled until its own endpoint consumers,
    permission presets, and resource-policy tests are implemented.
+
+## Engineering Worker credential extension
+
+Migration `208_engineering_worker_credential_purpose.sql` extends the
+`api_tokens_credential_purpose_check` constraint to admit
+`engineering_worker`. It does not alter existing credential records or token
+hashes. The dedicated issuer returns a `kny_`-prefixed secret once and records
+only its SHA-256 hash, with exact constraints:
+
+- Name: `kdo-engineering-worker`
+- Permission: `write` only
+- Resource constraint: one `tenant_id` and `allowed_actions=["execute_build"]`
+- Workspace: the human administrator's current active workspace
+- Expiry: caller-selected, bounded to 1–365 days (90 days by default)
+
+The worker host verifies every field at composition and rechecks the same
+record before each authorized build operation. Generic workspace API issuance
+cannot create this purpose. The token does not authorize plan submission,
+approval, merge, deployment, or release.

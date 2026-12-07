@@ -194,7 +194,13 @@ class FakeScopeConnection:
 def test_authenticated_workflow_authorizer_checks_actor_scope_role_and_token():
     token = {
         "id": "token-1", "workspace_id": "workspace-1",
-        "permissions": ["read", "write"], "expires_at": None, "revoked": False,
+        "name": "kdo-engineering-worker",
+        "permissions": ["write"], "expires_at": (datetime.now(timezone.utc) + timedelta(days=90)).isoformat(), "revoked": False,
+        "credential_purpose": "engineering_worker",
+        "resource_constraints": {
+            "tenant_id": "tenant-1",
+            "allowed_actions": ["execute_build"],
+        },
     }
     config = _worker_config()
     authorize = _build_authenticated_workflow_authorizer(
@@ -212,7 +218,13 @@ def test_authenticated_workflow_authorizer_rejects_read_only_and_expired_tokens(
     config = _worker_config()
     read_only = {
         "id": "token-1", "workspace_id": "workspace-1",
+        "name": "kdo-engineering-worker",
         "permissions": ["read"], "expires_at": None, "revoked": False,
+        "credential_purpose": "engineering_worker",
+        "resource_constraints": {
+            "tenant_id": "tenant-1",
+            "allowed_actions": ["execute_build"],
+        },
     }
     authorize = _build_authenticated_workflow_authorizer(
         db=FakeDatabase(read_only), config=config, worker_token="kny_test_secret",
@@ -222,9 +234,15 @@ def test_authenticated_workflow_authorizer_rejects_read_only_and_expired_tokens(
 
     expired = {
         "id": "token-1", "workspace_id": "workspace-1",
+        "name": "kdo-engineering-worker",
         "permissions": ["write"],
         "expires_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
         "revoked": False,
+        "credential_purpose": "engineering_worker",
+        "resource_constraints": {
+            "tenant_id": "tenant-1",
+            "allowed_actions": ["execute_build"],
+        },
     }
     authorize_expired = _build_authenticated_workflow_authorizer(
         db=FakeDatabase(expired), config=config, worker_token="kny_test_secret",

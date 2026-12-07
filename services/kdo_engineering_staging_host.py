@@ -148,7 +148,7 @@ def _build_authenticated_workflow_authorizer(
         try:
             token_response = (
                 db.table("api_tokens")
-                .select("id,workspace_id,permissions,expires_at,revoked")
+                .select("id,workspace_id,name,permissions,expires_at,revoked,credential_purpose,resource_constraints")
                 .eq("token_hash", token_hash)
                 .eq("revoked", False)
                 .maybe_single()
@@ -159,16 +159,28 @@ def _build_authenticated_workflow_authorizer(
                 return False
             if token.get("workspace_id") != config.workspace_id or token.get("revoked") is not False:
                 return False
+            if token.get("name") != "kdo-engineering-worker":
+                return False
+            if token.get("credential_purpose") != "engineering_worker":
+                return False
+            expected_constraints = {
+                "tenant_id": config.tenant_id,
+                "allowed_actions": ["execute_build"],
+            }
+            if token.get("resource_constraints") != expected_constraints:
+                return False
             permissions = {str(item).strip().lower() for item in (token.get("permissions") or [])}
-            if not permissions.intersection({"write", "operator", "admin", "owner"}):
+            if permissions != {"write"}:
                 return False
             expiry = token.get("expires_at")
-            if expiry:
+            if not expiry:
+                return False
+            try:
                 parsed_expiry = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
-                if parsed_expiry.tzinfo is None:
-                    parsed_expiry = parsed_expiry.replace(tzinfo=timezone.utc)
-                if datetime.now(timezone.utc) >= parsed_expiry:
+                if parsed_expiry.tzinfo is None or datetime.now(timezone.utc) >= parsed_expiry:
                     return False
+            except (TypeError, ValueError):
+                return False
 
             workspace_response = (
                 db.table("workspaces")
@@ -230,7 +242,7 @@ def _build_host_arguments(
         raise StagingWorkerHostConfigurationError("worker_project_ref_not_allowlisted")
     worker_token = _required(env, "KDO_ENGINEERING_WORKER_API_TOKEN")
     if not worker_token.startswith("kny_"):
-        raise StagingWorkerHostConfigurationError("workspace_scoped_kny_worker_token_required")
+        raise StagingWorkerHostConfigurationError("dedicated_engineering_worker_token_required")
 
     from services.supabase import get_service_client_from_settings
     db = get_service_client_from_settings()
@@ -240,7 +252,7 @@ def _build_host_arguments(
     token_hash = hashlib.sha256(worker_token.encode("utf-8")).hexdigest()
     token = _one_row(
         db.table("api_tokens")
-        .select("id,workspace_id,permissions,expires_at,revoked")
+        .select("id,workspace_id,name,permissions,expires_at,revoked,credential_purpose,resource_constraints")
         .eq("token_hash", token_hash)
         .eq("revoked", False)
         .maybe_single()
@@ -250,16 +262,30 @@ def _build_host_arguments(
         raise StagingWorkerHostConfigurationError("worker_actor_must_match_persisted_api_token_id")
     if token.get("workspace_id") != config.workspace_id:
         raise StagingWorkerHostConfigurationError("worker_token_workspace_mismatch")
+    if token.get("name") != "kdo-engineering-worker":
+        raise StagingWorkerHostConfigurationError("dedicated_engineering_worker_token_name_required")
+    if token.get("credential_purpose") != "engineering_worker":
+        raise StagingWorkerHostConfigurationError("dedicated_engineering_worker_credential_purpose_required")
+    expected_constraints = {
+        "tenant_id": config.tenant_id,
+        "allowed_actions": ["execute_build"],
+    }
+    if token.get("resource_constraints") != expected_constraints:
+        raise StagingWorkerHostConfigurationError("engineering_worker_token_scope_mismatch")
     permissions = {str(item).strip().lower() for item in (token.get("permissions") or [])}
-    if not permissions.intersection({"write", "operator", "admin", "owner"}):
-        raise StagingWorkerHostConfigurationError("worker_token_requires_write_permission")
+    if permissions != {"write"}:
+        raise StagingWorkerHostConfigurationError("engineering_worker_token_must_be_write_only")
     expiry = token.get("expires_at")
-    if expiry:
+    if not expiry:
+        raise StagingWorkerHostConfigurationError("engineering_worker_token_expiry_required")
+    try:
         parsed_expiry = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
         if parsed_expiry.tzinfo is None:
-            parsed_expiry = parsed_expiry.replace(tzinfo=timezone.utc)
+            raise ValueError("timezone_required")
         if datetime.now(timezone.utc) >= parsed_expiry:
             raise StagingWorkerHostConfigurationError("worker_token_expired")
+    except (TypeError, ValueError) as exc:
+        raise StagingWorkerHostConfigurationError("engineering_worker_token_expiry_invalid") from exc
     workspace = _one_row(
         db.table("workspaces")
         .select("id,status")

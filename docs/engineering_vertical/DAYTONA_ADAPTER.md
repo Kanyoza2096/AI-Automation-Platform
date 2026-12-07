@@ -333,3 +333,34 @@ The regression test uses a synthetic SDK module to verify the import namespace, 
 The trusted adapter now caps configured Daytona resources at 4 vCPU, 8 GiB memory, and 10 GiB disk, matching the currently documented organization-level maximums; account-specific lower limits can still reject a create request.
 
 Official reference: https://www.daytona.io/docs/en/python-sdk/
+
+
+## Hosted Daytona acceptance evidence — 2026-12-07
+
+The one-shot hosted acceptance run returned a final result with overall
+status `passed` (run ID `aa4d55808cf94338bd4a6123477e757c`). All eight
+reported checks passed:
+
+- Exact SDK version check.
+- Public digest-pinned image pull and sandbox creation.
+- Private sandbox policy and outbound network blocking.
+- Remote patch verification followed by KDO managed-workspace mirroring.
+- Host-allowlisted pytest execution (exit code 0).
+- Independent deletion verification after patch execution.
+- Cancellation while a test was running.
+- Independent deletion verification after cancellation.
+
+The patch receipt confirmed both sandbox cleanup and workspace mirroring, with
+patch digest
+`4aa28963bf50f13682b5c15ea80632df0a0bebf8a2fd911effce9b8806bf25af`.
+The test receipt confirmed cleanup, exit code 0, and a two-file workspace.
+The cancellation receipt also confirmed cleanup. The run used separate execution
+IDs for patch, test and cancellation operations.
+
+This is live vendor-backed evidence for the Daytona adapter and its three
+disposable execution paths. It supersedes earlier statements in this document
+that the hosted provider had not yet been exercised. It does **not** prove the
+KDO worker can claim an admitted queue job, pass Council/Action Kernel admission,
+renew/fence leases, reconcile process restarts, or reach the review-ready
+boundary. The Engineering Worker remains disabled pending those separate
+governed-lifecycle checks and production host identity configuration.
