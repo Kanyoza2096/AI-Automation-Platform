@@ -40,10 +40,11 @@ This document is the durable programme plan. The machine-readable companion is
 | WP9 Adaptive intelligence | Local implementation and acceptance evidence at `77099ce`; independent review pending | `docs/WP9_ADAPTIVE_INTELLIGENCE.md` |
 | WP10 Mission Control | Local implementation and acceptance evidence at `6e846db`; independent review pending | `docs/WP10_MISSION_CONTROL.md` |
 | WP11 OODA learning | Local implementation and acceptance evidence at `aa44be6`; independent review pending | `docs/WP11_OODA_LEARNING.md` |
-| WP12–WP15 | Planned; WP12 is next eligible | This plan |
+| WP12 Controlled autonomy | Local implementation and acceptance evidence at `d3afa5e`; independent review pending | `docs/WP12_CONTROLLED_AUTONOMY.md` |
+| WP13–WP15 | Planned; WP13 is next eligible | This plan |
 
-WP4 is pushed. WP5, WP6, WP7, WP8, WP9, WP10 and WP11 are local only and must
-not be assumed to exist on the remote.
+WP4 is pushed. WP5, WP6, WP7, WP8, WP9, WP10, WP11 and WP12 are local only and
+must not be assumed to exist on the remote.
 
 ## Dependency graph
 
@@ -282,8 +283,7 @@ ALLOWED_ORIGINS='*' PYTHONDONTWRITEBYTECODE=1 ./scripts/run_wp7_integration.sh
 
 ## Next eligible work
 
-WP12 controlled autonomy is eligible from the WP11 checkpoint `aa44be6`.
-WP13 can start after WP10 + WP11, so it is also eligible now; WP14 follows
-WP12 + WP13. Recommended order: WP12, then WP13, then WP14. No dependent WP
-starts until its prerequisites have committed checkpoints and regression
-evidence.
+WP13 organisational intelligence is eligible from the WP12 checkpoint
+`d3afa5e` because WP10 and WP11 are done. WP14 follows WP12 + WP13, and WP15
+follows WP12 + WP14. No dependent WP starts until its prerequisites have
+committed checkpoints and regression evidence.
