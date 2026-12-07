@@ -195,7 +195,7 @@ def test_authenticated_workflow_authorizer_checks_actor_scope_role_and_token():
     token = {
         "id": "token-1", "workspace_id": "workspace-1",
         "name": "kdo-engineering-worker",
-        "permissions": ["write"], "expires_at": None, "revoked": False,
+        "permissions": ["write"], "expires_at": (datetime.now(timezone.utc) + timedelta(days=90)).isoformat(), "revoked": False,
         "credential_purpose": "engineering_worker",
         "resource_constraints": {
             "tenant_id": "tenant-1",
