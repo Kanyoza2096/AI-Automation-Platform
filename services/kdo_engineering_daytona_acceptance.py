@@ -363,7 +363,12 @@ def register_daytona_acceptance_route(app: FastAPI) -> None:
         os.environ.pop(_TOKEN_ENV, None)
         run_id = uuid.uuid4().hex
         app.state.daytona_acceptance_result = {"run_id": run_id, "status": "running"}
-        task = asyncio.create_task(asyncio.to_thread(_run_acceptance, run_id, app.state))
-        app.state.daytona_acceptance_task = task
         logger.info("daytona_hosted_acceptance_started", extra={"event": "daytona_hosted_acceptance_started", "run_id": run_id})
-        return JSONResponse(status_code=202, content={"run_id": run_id, "status": "started"})
+        # Keep this one-shot diagnostic attached to the operator request so its
+        # final PASS/FAIL receipt is returned directly instead of being lost in
+        # process-local background-task state after a Render restart.
+        await asyncio.to_thread(_run_acceptance, run_id, app.state)
+        result = getattr(app.state, "daytona_acceptance_result", None)
+        if not isinstance(result, dict) or result.get("run_id") != run_id:
+            result = {"run_id": run_id, "status": "unknown", "error_code": "acceptance_result_unavailable"}
+        return JSONResponse(status_code=200, content=result)
