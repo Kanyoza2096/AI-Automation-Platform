@@ -374,7 +374,9 @@ class DaytonaRemoteTestProvider:
         if not callable(list_sandboxes):
             raise DaytonaRemoteTestProviderError("daytona_inventory_api_unavailable")
         try:
-            inventory = list_sandboxes()
+            # Bound the API round trip so a stalled control plane cannot leave
+            # runtime readiness and worker liveness waiting indefinitely.
+            inventory = list_sandboxes(request_timeout=8.0)
             iterator = iter(inventory)
             next(iterator, None)
         except Exception as exc:
