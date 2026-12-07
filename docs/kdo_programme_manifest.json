@@ -59,6 +59,11 @@
       "branch": "feat/wp11-ooda-learning",
       "head": "aa44be6",
       "remote": false
+    },
+    "wp12": {
+      "branch": "feat/wp12-controlled-autonomy",
+      "head": "d3afa5e",
+      "remote": false
     }
   },
   "gates": [
@@ -180,9 +185,12 @@
     {
       "id": "WP12",
       "title": "Controlled autonomy",
-      "status": "todo",
+      "status": "done",
       "depends_on": ["WP7", "WP8"],
-      "acceptance": "Policy-bounded autonomy with independent DecisionGate authorization, risk tiers, approval, audit, expiry and revocation."
+      "branch": "feat/wp12-controlled-autonomy",
+      "head": "d3afa5e",
+      "acceptance": "Policy-bounded autonomy with independent DecisionGate authorization, risk tiers, approval, audit, expiry and revocation.",
+      "evidence": "docs/WP12_CONTROLLED_AUTONOMY.md"
     },
     {
       "id": "WP13",
