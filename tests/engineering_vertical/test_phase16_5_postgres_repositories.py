@@ -322,7 +322,11 @@ def test_postgres_repository_binding_is_scope_bound_and_immutable(repositories):
             expected_revision=bound.revision,
             repository_ref="https://github.com/Kanyoza2096/another_repo.git",
             base_revision="b" * 40,
-            binding_metadata={**binding, "repository_full_name": "Kanyoza2096/another_repo"},
+            binding_metadata={
+                **binding,
+                "repository_full_name": "Kanyoza2096/another_repo",
+                "commit_sha": "b" * 40,
+            },
         )
 
     with pytest.raises(EngineeringTaskNotFound):

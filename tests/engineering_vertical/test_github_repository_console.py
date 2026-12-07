@@ -287,7 +287,7 @@ def test_plan_generation_requires_bound_repository_and_receives_exact_commit():
     }
     with pytest.raises(
         EngineeringConsoleProviderError,
-        match="repository_binding_required_before_plan_generation",
+        match="verified_github_repository_binding_required",
     ):
         service.generate_plan(task_id="task-1", workspace_id="workspace-1")
 
@@ -322,7 +322,7 @@ def test_plan_submission_requires_repository_binding():
     )
     with pytest.raises(
         EngineeringConsoleProviderError,
-        match="repository_binding_required_before_plan_submission",
+        match="verified_github_repository_binding_required",
     ):
         service.submit_plan(
             task_id="task-1",
