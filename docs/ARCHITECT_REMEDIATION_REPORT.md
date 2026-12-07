@@ -146,6 +146,8 @@ All commands used deterministic local fakes. No deployment, Render/Supabase conf
 
 Pre-existing collection errors on both branches: `tests/test_legacy_devotional_source.py` (syntax error) and `tests/test_trend_smart_sensor.py` (`plugins.trend_intelligence` missing).
 
+CI verification at code head `334ccc5e765994ccd4e2cfe04d26348700d55eec`: success — https://github.com/Kanyoza2096/AI-Automation-Platform/actions/runs/47896839584.
+
 CI: `.github/workflows/architect-remediation.yml` runs WP4–WP15 acceptance scripts and focused governance/tenant/worker/outbox/Director suites on pull requests, offline with deterministic fakes. The earlier CI failure in `test_canonical_heal_consumer_enqueues_one_governed_command` was corrected: the consumer intentionally has no governed self-heal contract, so the test now asserts zero dispatch/enqueue, advisory unavailable status, and a missing-workspace zero-dispatch case.
 
 ## Blocked follow-ons

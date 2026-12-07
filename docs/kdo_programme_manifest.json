@@ -1,6 +1,6 @@
 {
   "schema_version": "kdo.engineering.programme.v1",
-  "updated_at": "2026-12-07T19:15:00+00:00",
+  "updated_at": "2026-12-07T19:30:00+00:00",
   "authority": {
     "owner": "Founder/Owner",
     "reviewer": "ChatGPT \u2014 Chief Principal Software Engineer & Chief Architect",
@@ -402,8 +402,8 @@
     "autonomy_activated": false,
     "workflow": ".github/workflows/architect-remediation.yml",
     "report": "docs/ARCHITECT_REMEDIATION_REPORT.md",
-    "head": "40e0ed0",
-    "head_scope": "code_and_report_commit; the final manifest commit is the published PR head",
+    "head": "334ccc5e765994ccd4e2cfe04d26348700d55eec",
+    "head_scope": "last code commit verified by architect-remediation CI run 47896839584; the final manifest-only commit is the published PR head",
     "findings": [
       {
         "id": "F-04b",
@@ -445,6 +445,8 @@
         "evidence": "Self-heal consumer test asserts no nonexistent dispatch/enqueue, advisory unavailable status, and zero dispatch for missing workspace.",
         "residual": "Governed self-heal contract remains blocked and unavailable."
       }
-    ]
+    ],
+    "ci_run": "https://github.com/Kanyoza2096/AI-Automation-Platform/actions/runs/47896839584",
+    "ci_conclusion": "success"
   }
 }
