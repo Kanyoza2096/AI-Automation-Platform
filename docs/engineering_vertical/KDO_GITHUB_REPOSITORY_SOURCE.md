@@ -16,9 +16,13 @@ synthetic Git baseline so existing patch primitives can operate on it.
 The synthetic local commit hash is not the GitHub commit. The workspace result stores
 both values separately; the GitHub commit SHA remains the authoritative upstream base.
 
-This source adapter is not yet connected to the approved task workflow. It grants no
-repository creation, dispatch, patch, merge, or release authority. New repository
-creation is a separate explicit GitHub action through the guarded adapter method.
+The trusted worker host injects this adapter into the approved Phase 16.2 workflow.
+The adapter hydrates each bound task from its immutable upstream commit, and the
+artifact lifecycle stores a base snapshot before queueing. The source archive is
+packaged for Daytona patch application/testing without forwarding GitHub credentials.
+This grants no repository creation, patch approval, merge, or release authority.
+New repository creation is a separate explicit GitHub action through the guarded
+Action Kernel path described below.
 
 
 ## Engineering Console integration
