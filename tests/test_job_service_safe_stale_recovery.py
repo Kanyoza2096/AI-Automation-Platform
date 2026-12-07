@@ -23,6 +23,9 @@ BASE_JOB = {
     "platform_post_id": None,
     "updated_at": "2026-12-07T11:58:00+00:00",
     "result": {
+        "workflow_name": "post_publish",
+        "schema_version": 1,
+        "duration_ms": 8122,
         "completed_steps": ["select_topic"],
         "failed_steps": [{
             "step": "knowledge_context",
@@ -79,6 +82,14 @@ class FakeQuery:
             if ok:
                 matches.append(row)
 
+        if (
+            self.update_values is not None
+            and self.table_name == "automation_jobs"
+            and self.update_values.get("status") == JobStatus.RETRY_PENDING.value
+            and self.client.simulate_retry_cas_miss
+        ):
+            return SimpleNamespace(data=[])
+
         if self.update_values is not None:
             for row in matches:
                 row.update(deepcopy(self.update_values))
@@ -94,6 +105,7 @@ class FakeSupabase:
             "publish_outbox": deepcopy(outbox or []),
         }
         self.calls = []
+        self.simulate_retry_cas_miss = False
 
     def table(self, name):
         self.calls.append(name)
@@ -194,3 +206,21 @@ def test_idempotent_second_recovery_does_not_duplicate_or_change_identity():
     assert row["status"] == "QUEUED"
     assert row["job_id"] == BASE_JOB["job_id"]
     assert row["idempotency_key"] == BASE_JOB["idempotency_key"]
+
+
+
+def test_compare_and_set_race_loss_keeps_stale_job_held():
+    client = FakeSupabase()
+    client.simulate_retry_cas_miss = True
+
+    assert _recover(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "STALE"
+
+
+def test_unexpected_result_fields_fail_closed():
+    job = deepcopy(BASE_JOB)
+    job["result"]["publish_started"] = True
+    client = FakeSupabase(job=job)
+
+    assert _recover(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "STALE"
