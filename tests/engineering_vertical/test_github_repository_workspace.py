@@ -79,7 +79,7 @@ def test_prepare_workspace_binds_repository_to_exact_upstream_commit(tmp_path):
     )
 
     workspace = __import__("pathlib").Path(result.path)
-    assert result.repository_full_name == "Example/Calculator"
+    assert result.repository_full_name == "example/calculator"
     assert result.base_revision == "a" * 40
     assert result.synthetic_revision != result.base_revision
     assert result.file_count == 2
@@ -154,6 +154,7 @@ def test_existing_workspace_destination_is_not_overwritten(tmp_path):
 def test_repository_identity_mismatch_fails_before_archive_download(tmp_path):
     class WrongRepository(FakeGitHub):
         def get_repository(self, owner, repo):
+            self.calls.append(("repository", owner, repo))
             return {"id": 42, "full_name": "another-owner/other-repo", "archived": False}
 
     github = WrongRepository(archive([("repo/", b"", "dir"), ("repo/a.py", b"a", "file")]))
