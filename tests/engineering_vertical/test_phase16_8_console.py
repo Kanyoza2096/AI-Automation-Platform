@@ -44,7 +44,7 @@ class FakeEngineeringConsoleProvider:
 
     def capabilities(self, *, workspace_id):
         self.calls.append(("capabilities", workspace_id))
-        return {"runtime_connected": True, "live_events": True, "workspace_id": workspace_id}
+        return {"runtime_connected": True, "live_events": True, "workspace_id": workspace_id, "workspace_recovery": True}
 
     def list_tasks(self, *, workspace_id, limit):
         self.calls.append(("list_tasks", workspace_id, limit))
@@ -80,6 +80,19 @@ class FakeEngineeringConsoleProvider:
     def decide(self, *, task_id, workspace_id, user_id, decision, expected_revision):
         self.calls.append(("decide", task_id, workspace_id, user_id, decision, expected_revision))
         return {"task_id": task_id, "decision": decision, "status": "decision_recorded", "revision": expected_revision + 1}
+    def reconcile_workspace(self, *, task_id, workspace_id, user_id):
+        self.calls.append(("reconcile_workspace", task_id, workspace_id, user_id))
+        return {
+            "task_id": task_id,
+            "status": "restored_for_review",
+            "artifact_id": "artifact-test-1",
+            "restored_revision": "b" * 40,
+            "restored_base_revision": "a" * 40,
+            "task_status": "awaiting_review",
+            "automatic_resume": False,
+            "release_authorized": False,
+        }
+
     def admit_build(self, *, task_id, workspace_id, user_id):
         self.calls.append(("admit_build", task_id, workspace_id, user_id))
         return {
@@ -223,7 +236,16 @@ def test_postgres_console_provider_persists_validated_specialist_plan_evidence()
         task_id="task-structured", tenant_id="workspace-a", workspace_id="workspace-a",
         objective="Build a calculator", acceptance_criteria=("All operations work",),
         idempotency_key="structured-plan", status=EngineeringTaskStatus.PROPOSED,
-        repository_ref=None, base_revision=None, metadata={}, evidence={}, revision=1,
+        repository_ref="https://github.com/example/calculator.git", base_revision="a" * 40,
+        metadata={"repository_binding": {
+            "provider": "github",
+            "repository_full_name": "example/calculator",
+            "repository_id": 123,
+            "requested_ref": "main",
+            "bound_by": "operator@example.test",
+            "commit_sha": "a" * 40,
+        }},
+        evidence={}, revision=1,
     )
 
     class TaskRepository:
@@ -421,3 +443,41 @@ def test_build_admission_requires_provider_integration():
     )
     assert response.status_code == 503
     assert response.json()["detail"] == "engineering_provider_missing_admit_build"
+
+
+def test_workspace_recovery_route_is_workspace_operator_scoped_and_non_resuming():
+    provider = FakeEngineeringConsoleProvider()
+    client = make_client(provider)
+    headers = signed_gateway_context(workspace_id="workspace-2", actor_id="operator-92")
+    response = client.post(
+        "/api/v1/engineering/console/tasks/task-9/workspace/reconcile",
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "restored_for_review"
+    assert response.json()["automatic_resume"] is False
+    assert response.json()["release_authorized"] is False
+    assert provider.calls[-1] == ("reconcile_workspace", "task-9", "workspace-2", "operator-92")
+
+
+def test_workspace_recovery_route_rejects_missing_trusted_operator_identity():
+    provider = FakeEngineeringConsoleProvider()
+    client = make_client(provider)
+    response = client.post(
+        "/api/v1/engineering/console/tasks/task-9/workspace/reconcile",
+        headers={"x-test-workspace": "workspace-1", "x-test-user": ""},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"] == "authenticated_operator_identity_required"
+    assert not any(call[0] == "reconcile_workspace" for call in provider.calls)
+
+
+def test_workspace_recovery_route_fails_closed_when_provider_feature_is_disabled():
+    provider = PostgresEngineeringConsoleProvider(lambda: None)
+    client = make_client(provider)
+    response = client.post(
+        "/api/v1/engineering/console/tasks/task-9/workspace/reconcile",
+        headers={"x-test-workspace": "workspace-1", "x-test-user": "operator@example.test"},
+    )
+    assert response.status_code == 503
+    assert response.json()["detail"] == "engineering_persistence_or_provider_unavailable"

@@ -18,7 +18,9 @@ from services.kdo_engineering_phase16_5 import (
 
 def create_postgres_engineering_workflow(*, connection_factory: Callable[[], Any],
         source_repository_path: str | Path, managed_root: str | Path,
-        authorize: Callable[[str, str, str, str], bool]) -> KDOPhase162Workflow:
+        authorize: Callable[[str, str, str, str], bool],
+        repository_source: Any = None,
+        artifact_lifecycle: Any = None) -> KDOPhase162Workflow:
     """Compose Phase 16.2 workflow with shared PostgreSQL task/workspace adapters.
 
     The caller must provide a server-side connection factory configured for the
@@ -35,4 +37,6 @@ def create_postgres_engineering_workflow(*, connection_factory: Callable[[], Any
         source_repository_path=source_repository_path,
         managed_root=managed_root,
         authorize=authorize,
+        repository_source=repository_source,
+        artifact_lifecycle=artifact_lifecycle,
     )

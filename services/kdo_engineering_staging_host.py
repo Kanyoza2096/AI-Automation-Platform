@@ -150,6 +150,106 @@ def _build_daytona_remote_test_provider(
         ) from exc
 
 
+def _require_ephemeral_task_workspace_roots(
+    env: Mapping[str, str],
+) -> tuple[Path, Path]:
+    """Create isolated per-process source/worktree roots beneath ephemeral /tmp.
+
+    Durable state is stored in Supabase Storage + Postgres. These paths are only
+    disposable working copies and can be lost safely between deploys.
+    """
+    raw = str(env.get("KDO_ENGINEERING_EPHEMERAL_WORKSPACE_ROOT", "/tmp/kdo-engineering") or "").strip()
+    candidate = Path(raw)
+    if not candidate.is_absolute() or any(part in {"", ".", ".."} for part in candidate.parts[1:]):
+        raise StagingWorkerHostConfigurationError("ephemeral_workspace_root_must_be_absolute_and_normalized")
+    tmp_root = Path("/tmp").resolve()
+    raw_absolute = Path(os.path.abspath(candidate))
+    if raw_absolute == tmp_root or not raw_absolute.is_relative_to(tmp_root):
+        raise StagingWorkerHostConfigurationError("ephemeral_workspace_root_must_be_under_tmp")
+    cursor = tmp_root
+    for part in raw_absolute.relative_to(tmp_root).parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise StagingWorkerHostConfigurationError("ephemeral_workspace_symlink_forbidden")
+    resolved = raw_absolute.resolve(strict=False)
+    if resolved == tmp_root or not resolved.is_relative_to(tmp_root):
+        raise StagingWorkerHostConfigurationError("ephemeral_workspace_root_must_be_under_tmp")
+    try:
+        resolved.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(resolved, 0o700)
+        source_root = resolved / "sources"
+        managed_root = resolved / "workspaces"
+        for path in (source_root, managed_root):
+            if path.is_symlink():
+                raise StagingWorkerHostConfigurationError("ephemeral_workspace_symlink_forbidden")
+            path.mkdir(mode=0o700, exist_ok=True)
+            os.chmod(path, 0o700)
+            if not path.is_dir():
+                raise StagingWorkerHostConfigurationError("ephemeral_workspace_directory_required")
+    except StagingWorkerHostConfigurationError:
+        raise
+    except OSError as exc:
+        raise StagingWorkerHostConfigurationError("ephemeral_workspace_root_unavailable") from exc
+    source_root = source_root.resolve()
+    managed_root = managed_root.resolve()
+    if (
+        source_root == managed_root
+        or source_root in managed_root.parents
+        or managed_root in source_root.parents
+        or not source_root.is_relative_to(tmp_root)
+        or not managed_root.is_relative_to(tmp_root)
+    ):
+        raise StagingWorkerHostConfigurationError("ephemeral_workspace_roots_invalid")
+    return source_root, managed_root
+
+
+def _build_repository_artifact_adapters(
+    *,
+    config: ProductionWorkerConfig,
+    environ: Mapping[str, str],
+    connection_factory: Any,
+    storage_client: Any,
+    source_root: str | Path,
+    managed_root: str | Path,
+):
+    """Build task-scoped GitHub source and private Supabase artifact adapters."""
+    github_workspace = (
+        str(environ.get("KDO_ENGINEERING_GITHUB_WORKSPACE_ID", "") or "").strip()
+        or str(environ.get("DEFAULT_WORKSPACE_ID", "") or "").strip()
+    )
+    if not github_workspace or github_workspace != config.workspace_id:
+        raise StagingWorkerHostConfigurationError("github_connector_workspace_scope_mismatch")
+    # Match the Engineering Console's single-workspace connection exactly;
+    # source hydration and repository binding must use the same GitHub identity.
+    github_token = str(environ.get("GITHUB_ACCESS_TOKEN", "") or "").strip()
+    if not github_token:
+        raise StagingWorkerHostConfigurationError("engineering_github_connector_token_required")
+    try:
+        from services.connectors.github_adapter import GitHubAdapter
+        from services.kdo_engineering_repository_source import GitHubRepositorySource
+        from services.kdo_engineering_supabase_artifacts import SupabaseEngineeringArtifactRepository
+        from services.kdo_engineering_workspace_artifact_lifecycle import EngineeringWorkspaceArtifactLifecycle
+
+        github_adapter = GitHubAdapter(
+            token=github_token,
+            allow_mutations=False,
+            allow_high_risk=False,
+        )
+        repository_source = GitHubRepositorySource(github=github_adapter)
+        artifact_repository = SupabaseEngineeringArtifactRepository(
+            connection_factory=connection_factory,
+            storage_client=storage_client,
+        )
+        artifact_lifecycle = EngineeringWorkspaceArtifactLifecycle(
+            artifact_repository=artifact_repository,
+            source_root=source_root,
+            managed_root=managed_root,
+        )
+    except Exception as exc:
+        raise StagingWorkerHostConfigurationError("repository_artifact_adapters_unavailable") from exc
+    return repository_source, artifact_lifecycle
+
+
 def _project_ref_from_settings(
     settings: Any,
     config: ProductionWorkerConfig,
@@ -387,7 +487,15 @@ def _build_host_arguments(
     def repair_capabilities_factory(_task: Any, _steps: tuple[str, ...]):
         return repair_capabilities
 
-    _, source_path, managed_root = _require_persistent_workspace_paths(env)
+    source_path, managed_root = _require_ephemeral_task_workspace_roots(env)
+    repository_source, artifact_lifecycle = _build_repository_artifact_adapters(
+        config=config,
+        environ=env,
+        connection_factory=connection_factory,
+        storage_client=db,
+        source_root=source_path,
+        managed_root=managed_root,
+    )
     image_setting = (
         "KDO_ENGINEERING_DAYTONA_WORKER_IMAGE"
         if config.test_execution_mode == "remote"
@@ -413,6 +521,8 @@ def _build_host_arguments(
         "repair_capabilities_factory": repair_capabilities_factory,
         "event_store": event_store,
         "remote_test_provider": remote_test_provider,
+        "repository_source": repository_source,
+        "artifact_lifecycle": artifact_lifecycle,
         "docker_binary": env.get("KDO_ENGINEERING_DOCKER_BINARY", "docker").strip() or "docker",
         "test_profile": env.get("KDO_ENGINEERING_TEST_PROFILE", "pytest").strip() or "pytest",
         "test_timeout_seconds": _bounded_int_setting(

@@ -270,6 +270,37 @@ jobs:
                       connection.execute(f"CREATE ROLE {role} NOLOGIN")
               # Match Supabase's service_role behavior in this disposable DB.
               connection.execute("ALTER ROLE service_role BYPASSRLS")
+              # Exercise the production artifact manifest and private Storage
+              # bucket migration against disposable PostgreSQL only.
+              connection.execute("CREATE SCHEMA IF NOT EXISTS storage")
+              connection.execute("""
+                  CREATE TABLE IF NOT EXISTS storage.buckets (
+                      id TEXT PRIMARY KEY,
+                      name TEXT NOT NULL,
+                      public BOOLEAN NOT NULL DEFAULT FALSE,
+                      file_size_limit BIGINT,
+                      allowed_mime_types TEXT[]
+                  )
+              """)
+              artifact_migration = Path(
+                  "migrations/209_kdo_engineering_artifact_storage.sql"
+              ).read_text(encoding="utf-8")
+              connection.execute(artifact_migration, prepare=False)
+              artifact_security = connection.execute("""
+                  SELECT c.relrowsecurity,
+                         has_table_privilege('service_role', 'public.kdo_engineering_artifacts', 'SELECT'),
+                         has_table_privilege('service_role', 'public.kdo_engineering_artifacts', 'INSERT'),
+                         has_table_privilege('service_role', 'public.kdo_engineering_artifacts', 'UPDATE'),
+                         has_table_privilege('anon', 'public.kdo_engineering_artifacts', 'SELECT'),
+                         b.public, b.file_size_limit
+                  FROM pg_class c
+                  JOIN pg_namespace n ON n.oid=c.relnamespace
+                  JOIN storage.buckets b ON b.id='kdo-engineering-artifacts'
+                  WHERE n.nspname='public' AND c.relname='kdo_engineering_artifacts'
+              """).fetchone()
+              if artifact_security != (True, True, True, False, False, False, 15000000):
+                  raise RuntimeError("engineering artifact storage migration security contract failed")
+
               migration = Path(
                   "migrations/140_kdo_engineering_shared_build_queue.sql"
               ).read_text(encoding="utf-8")
@@ -576,8 +607,14 @@ jobs:
             tests/engineering_vertical/test_gateway_agents.py \
             tests/engineering_vertical/test_gateway_build_executor.py \
             tests/engineering_vertical/test_daytona_adapter.py \
+            tests/engineering_vertical/test_supabase_engineering_artifacts.py \
+            tests/engineering_vertical/test_github_repository_source.py \
+            tests/engineering_vertical/test_github_repository_workspace.py \
+            tests/engineering_vertical/test_github_repository_console.py \
+            tests/engineering_vertical/test_github_repository_creation_action.py \
             tests/engineering_vertical/test_daytona_adapter_lifecycle.py \
             tests/engineering_vertical/test_workspace_packager.py \
+            tests/engineering_vertical/test_workspace_artifact_lifecycle.py \
             tests/engineering_vertical/test_test_execution_provider.py \
             tests/engineering_vertical/test_remote_test_runner.py \
             tests/security/test_phase6_production_tenant_hardening.py \

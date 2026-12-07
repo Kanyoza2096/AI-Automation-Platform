@@ -509,7 +509,7 @@ def test_claimed_worker_renews_lease_during_long_running_executor(tmp_path):
     queue.close()
 
 
-def test_claimed_worker_timeout_marks_job_uncertain_and_blocks_late_finalization(tmp_path):
+def test_claimed_worker_timeout_marks_job_uncertain_and_keeps_task_unresolved_until_death_is_confirmed(tmp_path):
     from services.kdo_engineering_phase16_3 import run_claimed_build_job
     from services.kdo_engineering_vertical_contracts import EngineeringTaskStatus
 
@@ -535,12 +535,16 @@ def test_claimed_worker_timeout_marks_job_uncertain_and_blocks_late_finalization
         )
     assert queue.get(claimed.job_id, tenant_id=task.tenant_id,
                      workspace_id=task.workspace_id).status == "uncertain"
-    # The executor cannot be forcibly killed; once it returns, the execution guard
-    # prevents the late worker from publishing an awaiting_review task state.
+    # The executor cannot be forcibly killed. Even after it returns, the worker
+    # cannot mutate task state after releasing its lease. The uncertain queue job
+    # prevents automatic replay; task reconciliation must wait for authoritative
+    # worker-death evidence rather than treating a timeout as proof of process death.
     time.sleep(0.25)
     stored_after = workflow.tasks.get(task.task_id, tenant_id=task.tenant_id,
                                       workspace_id=task.workspace_id)
-    assert stored_after.status == EngineeringTaskStatus.BLOCKED
+    assert stored_after.status == EngineeringTaskStatus.RUNNING
+    assert queue.get(claimed.job_id, tenant_id=task.tenant_id,
+                     workspace_id=task.workspace_id).status == "uncertain"
     queue.close()
 
 

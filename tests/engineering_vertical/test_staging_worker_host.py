@@ -11,6 +11,8 @@ from services.kdo_engineering_staging_host import (
     _build_authenticated_workflow_authorizer,
     _project_ref_from_settings,
     _require_persistent_workspace_paths,
+    _require_ephemeral_task_workspace_roots,
+    _build_repository_artifact_adapters,
 )
 
 
@@ -352,4 +354,46 @@ def test_worker_host_rejects_repository_or_workspace_outside_persistent_mount(tm
                 "KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT": str(managed),
             },
             mounts_file=mounts,
+        )
+
+
+
+def test_ephemeral_task_workspace_roots_are_separate_private_tmp_directories(tmp_path):
+    source_root, managed_root = _require_ephemeral_task_workspace_roots({
+        "KDO_ENGINEERING_EPHEMERAL_WORKSPACE_ROOT": str(tmp_path / "kdo-engineering"),
+    })
+    assert source_root != managed_root
+    assert source_root.parent == managed_root.parent
+    assert source_root.is_dir() and managed_root.is_dir()
+    assert source_root.stat().st_mode & 0o777 == 0o700
+    assert managed_root.stat().st_mode & 0o777 == 0o700
+
+
+def test_ephemeral_task_workspace_root_rejects_paths_outside_tmp(tmp_path):
+    with pytest.raises(StagingWorkerHostConfigurationError, match="must_be_under_tmp"):
+        _require_ephemeral_task_workspace_roots({
+            "KDO_ENGINEERING_EPHEMERAL_WORKSPACE_ROOT": "/var/tmp/kdo-engineering-test-escape",
+        })
+
+
+def test_ephemeral_task_workspace_root_rejects_symlinked_components(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "linked"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(StagingWorkerHostConfigurationError, match="symlink_forbidden"):
+        _require_ephemeral_task_workspace_roots({
+            "KDO_ENGINEERING_EPHEMERAL_WORKSPACE_ROOT": str(link / "engineering"),
+        })
+
+
+def test_github_repository_adapter_requires_exact_worker_workspace_scope():
+    with pytest.raises(StagingWorkerHostConfigurationError, match="github_connector_workspace_scope_mismatch"):
+        _build_repository_artifact_adapters(
+            config=_worker_config(),
+            environ={"DEFAULT_WORKSPACE_ID": "different-workspace", "GITHUB_TOKEN": "placeholder"},
+            connection_factory=lambda: None,
+            storage_client=object(),
+            source_root="/tmp/kdo-test-sources",
+            managed_root="/tmp/kdo-test-workspaces",
         )

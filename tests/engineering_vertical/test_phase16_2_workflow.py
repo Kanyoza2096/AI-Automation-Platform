@@ -1,5 +1,7 @@
 from pathlib import Path
 from dataclasses import replace
+from contextlib import contextmanager
+from types import SimpleNamespace
 import os
 import subprocess
 
@@ -12,6 +14,8 @@ from services.kdo_engineering_task_repository import (
 from services.kdo_engineering_phase16_2 import (
     KDOPhase162Workflow, Phase162Error, SQLiteEngineeringWorkspaceRepository,
 )
+from services.kdo_engineering_artifacts import SQLiteEngineeringArtifactRepository
+from services.kdo_engineering_workspace_artifact_lifecycle import EngineeringWorkspaceArtifactLifecycle
 
 
 def git(repo: Path, *args: str) -> str:
@@ -198,14 +202,16 @@ def test_reconciliation_blocks_only_confirmed_dead_worker_and_never_auto_resumes
         workspace_id=task.workspace_id, task_id=task.task_id, base_ref="HEAD")
     workspaces.put(tenant_id=task.tenant_id, workspace_id=task.workspace_id, task_id=task.task_id,
         path=wt.path, branch=wt.branch, base_revision=wt.base_revision, head_revision=wt.head_revision)
-    # Unknown liveness is not enough evidence to block a task.
+    # Unknown liveness must not even inspect or touch a RUNNING workspace.
     unknown = workflow.reconcile_workspaces(tenant_id=task.tenant_id, workspace_id=task.workspace_id,
         actor_id="builder", worker_is_alive=lambda _: (_ for _ in ()).throw(RuntimeError("probe unavailable")))
-    assert unknown[0]["status"] == "reconciled"
+    assert unknown[0]["status"] == "worker_liveness_unconfirmed"
+    assert unknown[0]["workspace_mutated"] is False
     assert tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id).status == EngineeringTaskStatus.RUNNING
+    assert workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id).status == "active"
     recovered = workflow.reconcile_workspaces(tenant_id=task.tenant_id, workspace_id=task.workspace_id,
         actor_id="builder", worker_is_alive=lambda _: False)
-    assert recovered[0]["status"] == "interrupted_worker_confirmed_absent"
+    assert recovered[0]["status"] == "reconciled"
     blocked = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
     assert blocked.status == EngineeringTaskStatus.BLOCKED
     assert blocked.evidence["recovery"]["automatic_resume"] is False
@@ -328,3 +334,141 @@ def test_build_rejects_non_git_source_checkout_before_queueing(env, tmp_path):
     assert tasks.get(
         original.task_id, tenant_id=original.tenant_id, workspace_id=original.workspace_id
     ).status is EngineeringTaskStatus.PLANNED
+
+
+
+def test_reconcile_restores_persisted_review_workspace_without_resuming_task(env):
+    tmp_path, _source, tasks, workspaces, workflow, original_task = env
+    task = replace(
+        original_task,
+        repository_ref="https://github.com/acme/widget.git",
+        base_revision="a" * 40,
+    )
+    bound_env = (tmp_path, _source, tasks, workspaces, workflow, task)
+    approved(bound_env)
+
+    class FakeBoundRepositorySource:
+        def prepare_workspace(self, repository_ref, base_ref, destination):
+            root = Path(destination)
+            root.mkdir(parents=True)
+            git(root, "init", "-q")
+            (root / "app.py").write_text("print('base')\\n", encoding="utf-8")
+            git(root, "add", "app.py")
+            git(root, "config", "user.name", "KDO Test")
+            git(root, "config", "user.email", "kdo-test@invalid")
+            git(root, "commit", "-qm", "base source")
+            git(root, "remote", "add", "origin", repository_ref)
+            return SimpleNamespace(
+                repository_ref=repository_ref,
+                repository_full_name="acme/widget",
+                repository_id=42,
+                base_revision=base_ref,
+                synthetic_revision=git(root, "rev-parse", "HEAD"),
+                path=str(root),
+                file_count=1,
+                total_bytes=20,
+            )
+
+    lifecycle = EngineeringWorkspaceArtifactLifecycle(
+        artifact_repository=SQLiteEngineeringArtifactRepository(),
+        source_root=tmp_path / "artifact-sources",
+        managed_root=workflow.managed_root,
+    )
+    workflow.repository_source = FakeBoundRepositorySource()
+    workflow.artifact_lifecycle = lifecycle
+
+    def executor(path, _contract, _plan):
+        (Path(path) / "app.py").write_text("print('review-ready')\\n", encoding="utf-8")
+        return {"quality_loop": {"status": "awaiting_authorization"}, "patch": "generated"}
+
+    result = workflow.execute_approved_build(
+        task.task_id,
+        tenant_id=task.tenant_id,
+        workspace_id=task.workspace_id,
+        actor_id="builder",
+        executor=executor,
+    )
+    assert result["task"].status == EngineeringTaskStatus.AWAITING_REVIEW
+    record = workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    import shutil
+    shutil.rmtree(record.path)
+
+    reconciled = workflow.reconcile_workspaces(
+        tenant_id=task.tenant_id,
+        workspace_id=task.workspace_id,
+        actor_id="builder",
+    )
+
+    assert reconciled[0]["status"] == "restored_for_review"
+    assert reconciled[0]["automatic_resume"] is False
+    assert reconciled[0]["release_authorized"] is False
+    restored_record = workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert restored_record.status == "restored_for_review"
+    assert restored_record.base_revision == reconciled[0]["restored_base_revision"]
+    stored_task = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert stored_task.status == EngineeringTaskStatus.AWAITING_REVIEW
+    assert "review-ready" in (Path(record.path) / "app.py").read_text(encoding="utf-8")
+
+def test_lost_lease_fence_prevents_interruption_handler_from_mutating_task(env):
+    _, _source, tasks, workspaces, workflow, task = env
+    approved(env)
+    guard_entries = 0
+
+    @contextmanager
+    def execution_guard():
+        nonlocal guard_entries
+        guard_entries += 1
+        if guard_entries >= 5:
+            raise Phase162Error("worker_lease_fence_rejected")
+        yield
+
+    def interrupted(path, *_args):
+        (Path(path) / "partial.txt").write_text("partial output", encoding="utf-8")
+        raise RuntimeError("simulated executor interruption")
+
+    with pytest.raises(Phase162Error, match="build_execution_failed_workspace_preserved"):
+        workflow.execute_approved_build(
+            task.task_id,
+            tenant_id=task.tenant_id,
+            workspace_id=task.workspace_id,
+            actor_id="builder",
+            executor=interrupted,
+            execution_guard=execution_guard,
+        )
+
+    current = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    record = workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert current.status == EngineeringTaskStatus.RUNNING
+    assert record.status == "active"
+    assert Path(record.path, "partial.txt").read_text(encoding="utf-8") == "partial output"
+
+
+def test_lost_lease_before_queue_transition_keeps_task_planned(env):
+    _, _, tasks, workspaces, workflow, task = env
+    approved(env)
+    guard_entries = 0
+    executor_calls = []
+
+    @contextmanager
+    def execution_guard():
+        nonlocal guard_entries
+        guard_entries += 1
+        if guard_entries >= 2:
+            raise Phase162Error("worker_lease_fence_rejected")
+        yield
+
+    with pytest.raises(Phase162Error, match="worker_lease_fence_rejected"):
+        workflow.execute_approved_build(
+            task.task_id,
+            tenant_id=task.tenant_id,
+            workspace_id=task.workspace_id,
+            actor_id="builder",
+            executor=lambda *args: executor_calls.append(args) or {},
+            execution_guard=execution_guard,
+        )
+
+    current = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    with pytest.raises(EngineeringTaskNotFound):
+        workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert current.status == EngineeringTaskStatus.PLANNED
+    assert executor_calls == []
