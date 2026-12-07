@@ -1,5 +1,6 @@
 from pathlib import Path
 from dataclasses import replace
+from contextlib import contextmanager
 import os
 import subprocess
 
@@ -373,3 +374,37 @@ def test_reconcile_restores_persisted_review_workspace_without_resuming_task(env
     stored_task = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
     assert stored_task.status == EngineeringTaskStatus.AWAITING_REVIEW
     assert "review-ready" in (Path(record.path) / "app.py").read_text(encoding="utf-8")
+
+
+def test_lost_lease_fence_prevents_interruption_handler_from_mutating_task(env):
+    _, _source, tasks, workspaces, workflow, task = env
+    approved(env)
+    guard_entries = 0
+
+    @contextmanager
+    def execution_guard():
+        nonlocal guard_entries
+        guard_entries += 1
+        if guard_entries >= 4:
+            raise Phase162Error("worker_lease_fence_rejected")
+        yield
+
+    def interrupted(path, *_args):
+        (Path(path) / "partial.txt").write_text("partial output", encoding="utf-8")
+        raise RuntimeError("simulated executor interruption")
+
+    with pytest.raises(Phase162Error, match="build_execution_failed_workspace_preserved"):
+        workflow.execute_approved_build(
+            task.task_id,
+            tenant_id=task.tenant_id,
+            workspace_id=task.workspace_id,
+            actor_id="builder",
+            executor=interrupted,
+            execution_guard=execution_guard,
+        )
+
+    current = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    record = workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert current.status == EngineeringTaskStatus.RUNNING
+    assert record.status == "active"
+    assert Path(record.path, "partial.txt").read_text(encoding="utf-8") == "partial output"
