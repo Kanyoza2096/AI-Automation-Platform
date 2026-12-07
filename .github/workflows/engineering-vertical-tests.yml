@@ -576,6 +576,8 @@ jobs:
             tests/engineering_vertical/test_gateway_agents.py \
             tests/engineering_vertical/test_gateway_build_executor.py \
             tests/engineering_vertical/test_daytona_adapter.py \
+            tests/engineering_vertical/test_supabase_engineering_artifacts.py \
+            tests/engineering_vertical/test_github_repository_source.py \
             tests/engineering_vertical/test_daytona_adapter_lifecycle.py \
             tests/engineering_vertical/test_workspace_packager.py \
             tests/engineering_vertical/test_test_execution_provider.py \
