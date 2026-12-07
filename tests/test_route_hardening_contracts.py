@@ -95,3 +95,32 @@ def test_director_hands_is_disabled_in_production():
         assert getattr(exc.value, "status_code", None) == 404
     finally:
         settings.environment = original
+
+
+def test_daytona_acceptance_trigger_returns_final_result_and_consumes_token(monkeypatch):
+    from services import kdo_engineering_daytona_acceptance as acceptance
+
+    app = FastAPI()
+    app.state.boot_completed = True
+    monkeypatch.setenv(acceptance._TOKEN_ENV, "one-time-token")
+
+    def fake_run(run_id, state):
+        state.daytona_acceptance_result = {
+            "run_id": run_id,
+            "status": "passed",
+            "checks": {"synthetic": "passed"},
+        }
+
+    monkeypatch.setattr(acceptance, "_run_acceptance", fake_run)
+    acceptance.register_daytona_acceptance_route(app)
+
+    with TestClient(app) as client:
+        response = client.get("/_internal/daytona-acceptance?token=one-time-token")
+        repeated = client.get("/_internal/daytona-acceptance?token=one-time-token")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "passed"
+    assert response.json()["checks"]["synthetic"] == "passed"
+    assert response.json()["run_id"]
+    assert repeated.status_code == 404
+    assert acceptance._TOKEN_ENV not in os.environ
