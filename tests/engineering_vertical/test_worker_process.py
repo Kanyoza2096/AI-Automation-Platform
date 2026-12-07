@@ -95,7 +95,24 @@ def test_remote_runtime_mode_uses_daytona_for_patch_and_tests_without_docker_pre
         "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
         "KDO_ENGINEERING_REMOTE_TESTS_ENABLED": "true",
     }
-    monkeypatch.setattr(process, "_load_factory", lambda spec: lambda **kwargs: {})
+    heartbeat_records = []
+
+    class FakeHeartbeatStore:
+        def record(self, **record):
+            heartbeat_records.append(record)
+
+    remote_provider = SimpleNamespace(
+        probe_connection=lambda: {"provider": "daytona", "status": "ready"}
+    )
+    monkeypatch.setattr(
+        process,
+        "PostgresEngineeringWorkerHeartbeatStore",
+        lambda connection_factory: FakeHeartbeatStore(),
+    )
+    monkeypatch.setattr(
+        process, "_load_factory",
+        lambda spec: lambda **kwargs: {"remote_test_provider": remote_provider},
+    )
     monkeypatch.setattr(
         process, "validate_docker_runtime",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Docker must not be required in Daytona mode")),
@@ -107,6 +124,10 @@ def test_remote_runtime_mode_uses_daytona_for_patch_and_tests_without_docker_pre
     fake_psycopg = types.SimpleNamespace(connect=lambda *args, **kwargs: object())
     monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
     assert process.run_worker(env) == 0
+    assert [item["worker_status"] for item in heartbeat_records] == [
+        "starting", "running", "stopped",
+    ]
+    assert all(item["runtime_status"] == "ready" for item in heartbeat_records)
 
 
 def test_remote_runtime_mode_without_opt_in_fails_before_database_import(monkeypatch):
