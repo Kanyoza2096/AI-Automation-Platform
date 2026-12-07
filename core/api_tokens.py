@@ -19,7 +19,7 @@ import hashlib
 import logging
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("kanyoza.core.api_tokens")
@@ -203,6 +203,18 @@ class APITokenManager:
         tenant = str(tenant_id or "").strip()
         if not workspace or not tenant or len(tenant) > 128:
             raise ValueError("A workspace and valid tenant_id are required")
+        expiry_raw = str(expires_at or "").strip()
+        if not expiry_raw:
+            raise ValueError("Engineering worker credentials must expire")
+        try:
+            expiry = datetime.fromisoformat(expiry_raw.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("Engineering worker credential expiry must be ISO-8601") from exc
+        if expiry.tzinfo is None:
+            raise ValueError("Engineering worker credential expiry must include a timezone")
+        now = datetime.now(timezone.utc)
+        if not now < expiry <= now + timedelta(days=365):
+            raise ValueError("Engineering worker credential expiry must be within the next 365 days")
         return self.create_token(
             workspace_id=workspace,
             name="kdo-engineering-worker",
