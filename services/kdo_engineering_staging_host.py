@@ -14,6 +14,7 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 from services.kdo_engineering_worker_bootstrap import ProductionWorkerConfig
+from services.kdo_engineering_workspaces import EngineeringWorkspaceError, validate_task_repository
 
 
 class StagingWorkerHostConfigurationError(RuntimeError):
@@ -43,6 +44,68 @@ def _bounded_int_setting(
     if not minimum <= value <= maximum:
         raise StagingWorkerHostConfigurationError("worker_setting_out_of_range:" + name)
     return value
+
+
+def _decode_mount_path(value: str) -> str:
+    return (
+        value.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+    )
+
+
+def _require_persistent_workspace_paths(
+    env: Mapping[str, str],
+    *,
+    mounts_file: str | Path = "/proc/self/mounts",
+) -> tuple[Path, Path, Path]:
+    """Require source checkout and managed worktrees to live on a real mounted disk.
+
+    Render's container filesystem is ephemeral across deploys/restarts. This
+    check requires an explicit mountpoint in the current process mount table and
+    confines both repository and worktree directories beneath that mount. It
+    performs no directory creation or writes.
+    """
+    mount_root = Path(_required(env, "KDO_ENGINEERING_PERSISTENT_WORKSPACE_ROOT")).resolve()
+    source_path = Path(_required(env, "KDO_ENGINEERING_SOURCE_REPOSITORY_PATH")).resolve()
+    managed_root = Path(_required(env, "KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT")).resolve()
+    try:
+        mount_lines = Path(mounts_file).read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise StagingWorkerHostConfigurationError("persistent_workspace_mount_table_unavailable") from exc
+
+    mounted_paths = set()
+    for line in mount_lines:
+        fields = line.split()
+        if len(fields) >= 2:
+            mounted_paths.add(Path(_decode_mount_path(fields[1])).resolve())
+
+    if mount_root not in mounted_paths or not mount_root.is_dir():
+        raise StagingWorkerHostConfigurationError("persistent_workspace_mount_required")
+    for name, candidate in (
+        ("source_repository", source_path),
+        ("managed_workspace", managed_root),
+    ):
+        if candidate == mount_root or not candidate.is_relative_to(mount_root):
+            raise StagingWorkerHostConfigurationError(name + "_must_be_inside_persistent_mount")
+    if (
+        source_path == managed_root
+        or source_path in managed_root.parents
+        or managed_root in source_path.parents
+    ):
+        raise StagingWorkerHostConfigurationError("source_and_managed_workspace_roots_must_be_disjoint")
+    if not source_path.is_dir():
+        raise StagingWorkerHostConfigurationError("engineering_source_repository_path_missing")
+    try:
+        source_path = validate_task_repository(
+            source_path, repository_ref=None, base_ref="HEAD"
+        )
+    except EngineeringWorkspaceError as exc:
+        raise StagingWorkerHostConfigurationError(
+            "engineering_source_repository_git_checkout_required"
+        ) from exc
+    return mount_root, source_path, managed_root
 
 
 def _build_daytona_remote_test_provider(
@@ -324,10 +387,7 @@ def _build_host_arguments(
     def repair_capabilities_factory(_task: Any, _steps: tuple[str, ...]):
         return repair_capabilities
 
-    source_path = Path(_required(env, "KDO_ENGINEERING_SOURCE_REPOSITORY_PATH")).resolve()
-    if not source_path.is_dir():
-        raise StagingWorkerHostConfigurationError("engineering_source_repository_path_missing")
-    managed_root = Path(_required(env, "KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT")).resolve()
+    _, source_path, managed_root = _require_persistent_workspace_paths(env)
     image_setting = (
         "KDO_ENGINEERING_DAYTONA_WORKER_IMAGE"
         if config.test_execution_mode == "remote"
