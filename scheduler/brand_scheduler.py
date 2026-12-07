@@ -1417,6 +1417,17 @@ class BrandScheduler:
                             self.brand.name, entry.get("id"),
                         )
                         continue
+                    if slot_signal == "STALE_HELD":
+                        self._dead_letter_queue.defer(
+                            entry,
+                            "stale job evidence incomplete; manual reconciliation required",
+                            delay_seconds=6 * 60 * 60,
+                        )
+                        logger.warning(
+                            "[%s] Dead letter entry %s deferred: stale job remains quarantined",
+                            self.brand.name, entry.get("id"),
+                        )
+                        continue
 
                 accepted = self._trigger_workflow(
                     source="dead_letter_retry",
@@ -2082,7 +2093,7 @@ class BrandScheduler:
                     )
                     if automation_job is None and idempotency_key is None:
                         return False
-                    if automation_job is None and idempotency_key == "SLOT_TERMINAL":
+                    if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD"}:
                         return False
                     if automation_job:
                         try:
