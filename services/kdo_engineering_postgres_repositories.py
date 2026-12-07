@@ -288,6 +288,85 @@ class PostgresEngineeringTaskRepository(_PostgresRepository):
         return self._mutate_task(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
                                  expected_revision=expected_revision, evidence=evidence, next_status=None)
 
+    def bind_repository(
+        self,
+        task_id: str,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        expected_revision: int,
+        repository_ref: str,
+        base_revision: str,
+        binding_metadata: dict[str, Any],
+    ) -> EngineeringTaskContract:
+        """Bind an immutable GitHub repository/base commit before plan submission."""
+        import re
+
+        if not tenant_id or not workspace_id:
+            raise EngineeringTaskScopeError("tenant_and_workspace_scope_required")
+        if (
+            not isinstance(repository_ref, str)
+            or not re.fullmatch(
+                r"https://github\.com/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.git",
+                repository_ref,
+            )
+        ):
+            raise Phase162Error("task_repository_ref_must_be_canonical_github_https")
+        if not isinstance(base_revision, str) or not re.fullmatch(r"[0-9a-f]{40,64}", base_revision):
+            raise Phase162Error("task_repository_base_revision_must_be_full_commit_sha")
+        if not isinstance(binding_metadata, dict):
+            raise Phase162Error("task_repository_binding_metadata_invalid")
+        try:
+            metadata_json = json.dumps(
+                binding_metadata, sort_keys=True, separators=(",", ":"), default=None,
+            )
+            normalized_binding = json.loads(metadata_json)
+        except (TypeError, ValueError) as exc:
+            raise Phase162Error("task_repository_binding_metadata_invalid") from exc
+
+        def op(_conn: Any, cur: Any) -> EngineeringTaskContract:
+            cur.execute(
+                f"SELECT * FROM {self.TABLE} WHERE task_id=%s AND tenant_id=%s AND workspace_id=%s FOR UPDATE",
+                (task_id, tenant_id, workspace_id),
+            )
+            row = _row_dict(cur, cur.fetchone())
+            if row is None:
+                raise EngineeringTaskNotFound("engineering_task_not_found")
+            current = self._task(row)
+            if current.revision != expected_revision:
+                raise EngineeringTaskConflict("stale_revision")
+            if current.status != EngineeringTaskStatus.PROPOSED:
+                raise Phase162Error("repository_binding_requires_proposed_task")
+            plan_review = dict(current.evidence.get("plan_review", {}))
+            if plan_review.get("state") in {"submitted", "approved", "rejected"}:
+                raise Phase162Error("repository_binding_must_precede_plan_submission")
+            metadata = dict(current.metadata or {})
+            metadata["repository_binding"] = normalized_binding
+            updated = replace(
+                current,
+                repository_ref=repository_ref,
+                base_revision=base_revision,
+                metadata=metadata,
+                revision=current.revision + 1,
+            )
+            encoded = _encode(updated)
+            cur.execute(
+                f"""UPDATE {self.TABLE}
+                    SET repository_ref=%s, base_revision=%s, metadata=%s::jsonb,
+                        revision=%s, fingerprint=%s, updated_at=now()
+                    WHERE task_id=%s AND tenant_id=%s AND workspace_id=%s AND revision=%s""",
+                (
+                    encoded["repository_ref"], encoded["base_revision"], encoded["metadata"],
+                    encoded["revision"], encoded["fingerprint"], task_id,
+                    tenant_id, workspace_id, expected_revision,
+                ),
+            )
+            if cur.rowcount != 1:
+                raise EngineeringTaskConflict("compare_and_swap_failed")
+            return updated
+
+        return self._run(op, write=True)
+
 
 class PostgresEngineeringWorkspaceRepository(_PostgresRepository):
     """Durable scope-keyed workspace metadata and immutable first plan decision."""
