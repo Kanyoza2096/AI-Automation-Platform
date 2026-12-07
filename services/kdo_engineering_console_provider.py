@@ -841,7 +841,7 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
             github_adapter = GitHubAdapter(
                 token=github_token,
                 allow_mutations=repository_creation_enabled,
-                allow_high_risk=False,
+                allow_high_risk=repository_creation_enabled,
             )
         except Exception:
             # Keep repository access visibly unavailable; never substitute an
