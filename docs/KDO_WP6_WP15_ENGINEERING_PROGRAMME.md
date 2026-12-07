@@ -35,10 +35,11 @@ This document is the durable programme plan. The machine-readable companion is
 | WP4 Regression/reconciliation | Pushed baseline at `8063577` | `docs/WP4_REGRESSION_RECONCILIATION.md` |
 | WP5 Local end-to-end mission proof | Local baseline at `bcd89f6` | `docs/WP5_END_TO_END_MISSION_PROOF.md` |
 | WP6 Truthful readiness/observability | Local implementation and acceptance evidence at `29701b4`; independent review pending | `docs/WP6_TRUTHFUL_OPERATIONAL_READINESS.md`, `docs/WP6_ACCEPTANCE_REPORT.md` |
-| WP7–WP15 | Planned; WP7 is next eligible | This plan |
+| WP7 Governed end-to-end integration | Local implementation and acceptance evidence at `cf3a0e1`; independent review pending | `docs/WP7_END_TO_END_INTEGRATION.md` |
+| WP8–WP15 | Planned; WP8 is next eligible | This plan |
 
-WP4 is pushed. WP5 and WP6 are local only and must not be assumed to exist on
-the remote.
+WP4 is pushed. WP5, WP6 and WP7 are local only and must not be assumed to exist
+on the remote.
 
 ## Dependency graph
 
@@ -277,5 +278,8 @@ ALLOWED_ORIGINS='*' PYTHONDONTWRITEBYTECODE=1 ./scripts/run_wp7_integration.sh
 
 ## Next eligible work
 
-WP7.1–WP7.4 on a local branch based on the WP6 acceptance commit. No dependent
-WP starts until WP7 has a committed checkpoint and regression evidence.
+WP8 operational resilience on a local branch based on the WP7 checkpoint
+`cf3a0e1`. WP9, WP11 and WP12 become eligible after WP8 only where the
+dependency graph says so; WP9, WP11 and WP12 depend directly on WP7 and may be
+sequenced after WP8 for review stability. No dependent WP starts until its
+prerequisites have committed checkpoints and regression evidence.
