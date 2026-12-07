@@ -19,6 +19,7 @@ from core.decision_gate import (
     Decision,
     DecisionGateError,
     DecisionSource,
+    PlatformSystemIssuer,
     decision_gate,
 )
 
@@ -64,13 +65,22 @@ def assert_publish_allowed(
                 "(Council/Director/Reflex must authorize first)"
             )
         if _auto_issue_enabled():
+            target_workspace = workspace_id or "platform"
             issued = decision_gate.issue(
                 source=DecisionSource.DIRECTOR_AUTO,
-                workspace_id=workspace_id or "platform",
+                workspace_id=target_workspace,
                 action_name="publish",
                 approved=True,
                 reason="auto_issue_non_strict",
                 risk_level="low",
+                trusted_system_issuer=(
+                    PlatformSystemIssuer(
+                        "publish_authorization.issue_internal_publish_decision"
+                    )
+                    if target_workspace == "platform"
+                    else None
+                ),
+                platform_global_action=(target_workspace == "platform"),
             )
             decision_id = issued.decision_id
             logger.info(
@@ -144,6 +154,12 @@ def issue_internal_publish_decision(
         correlation_id=correlation_id,
         risk_level=risk,
         reason=f"trusted_{trigger}_publish_trigger",
+        trusted_system_issuer=(
+            PlatformSystemIssuer("publish_authorization.issue_internal_publish_decision")
+            if ws == "platform"
+            else None
+        ),
+        platform_global_action=(ws == "platform"),
         metadata={
             "trigger_source": trigger,
             "brand_id": brand_id,

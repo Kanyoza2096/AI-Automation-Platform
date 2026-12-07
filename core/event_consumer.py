@@ -659,62 +659,25 @@ class EventConsumer:
         })
 
     def _handle_heal_command(self, payload: Dict[str, Any]) -> bool:
-        """Execute only governed, explicitly supported recovery commands.
+        """Observe heal requests only; the canonical consumer executes them.
 
-        AutonomousLoop emits a heal_command as a request/fact.  This consumer
-        is the bridge into GuardianRecovery; it never performs an ungoverned
-        restart directly.
+        The legacy EventConsumer must not instantiate GuardianRecovery or call
+        a recovery executor directly. Doing so would duplicate the governed
+        Action Kernel transaction created by HealCommandConsumer and bypass
+        its operator approval. This handler is deliberately advisory.
         """
         action = payload.get("action") or payload.get("recommended_action")
         target = payload.get("engine") or payload.get("service") or payload.get("target")
-        workspace_id = payload.get("workspace_id") or "platform"
-        correlation_id = payload.get("correlation_id") or f"heal:{action}:{target}"
         if not action or not target:
             logger.warning("Ignoring malformed heal_command: action/target required")
             return True
-        try:
-            from services.recovery_guardian import GuardianRecovery, build_internal_recovery_executor
-            recovery = GuardianRecovery()
-            executor = build_internal_recovery_executor()
-
-            async def run() -> dict:
-                async def verify(params: dict) -> bool:
-                    try:
-                        from services import meta_engine as module
-                        meta = getattr(module, "meta_engine", None)
-                        if meta is None:
-                            return False
-                        check = getattr(meta, "check_engine_health", None)
-                        if not callable(check):
-                            return False
-                        result = check(params["target"], force=True)
-                        if inspect.isawaitable(result):
-                            result = await result
-                        status = getattr(result, "status", result.get("status") if isinstance(result, dict) else None)
-                        value = getattr(status, "value", status)
-                        return str(value).lower() in {"healthy", "nominal", "ok", "alive"}
-                    except Exception as exc:
-                        logger.warning("Recovery verification failed for %s: %s", target, exc)
-                        return False
-
-                return await recovery.recover(
-                    workspace_id=workspace_id,
-                    action=action,
-                    target=target,
-                    reason=payload.get("reason", "autonomous recovery request"),
-                    correlation_id=correlation_id,
-                    executor=executor.execute,
-                    verifier=verify,
-                    blast_radius=int(payload.get("blast_radius") or 1),
-                    critical=bool(payload.get("critical", False)),
-                )
-
-            result = asyncio.run(run())
-            logger.info("Governed recovery result action=%s target=%s status=%s", action, target, result.get("status"))
-            return result.get("status") not in {"failed", "verification_failed", "not_recovered"}
-        except Exception as exc:
-            logger.exception("Governed recovery dispatch failed: %s", exc)
-            return False
+        logger.info(
+            "heal_command observed by legacy consumer (advisory only): action=%s target=%s; "
+            "canonical HealCommandConsumer owns governed execution",
+            action,
+            target,
+        )
+        return True
 
     def _handle_heartbeat(self, payload: Dict[str, Any]) -> None:
         """Service heartbeat — track uptime."""

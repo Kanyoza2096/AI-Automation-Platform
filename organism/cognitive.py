@@ -165,32 +165,26 @@ class CognitiveDecisionPlane:
                 metadata={"goal_id": goal.goal_id, "tier_used": result.tier_used},
             )
 
-        gate_decision = self.decision_gate.issue(
-            source=DecisionSource.COUNCIL,
-            workspace_id=state.workspace_id,
-            action_name=action_name,
-            approved=True,
-            correlation_id=correlation_id,
-            risk_level=result.risk_level.value,
-            reason="Council authorized organism goal action",
-            votes=[v.__dict__ for v in result.votes],
-            metadata={
-                "goal_id": goal.goal_id,
-                "tier_used": result.tier_used,
-                "confidence": result.confidence,
-            },
-        )
+        # Council is advisory. Return recommendation evidence only; no
+        # DecisionGate token is minted here. The Director must issue its own
+        # decision after weighing this evidence.
         return CognitiveDecision(
             workspace_id=state.workspace_id,
             action_name=action_name,
             decision=result.decision,
-            decision_id=gate_decision.decision_id,
+            decision_id=None,
             correlation_id=correlation_id,
             risk_level=result.risk_level,
             confidence=result.confidence,
-            reason="Council authorized organism goal action",
+            reason="Council recommended the action; Director decision required",
             warnings=tuple(warnings + list(result.warnings)),
-            metadata={"goal_id": goal.goal_id, "tier_used": result.tier_used},
+            metadata={
+                "goal_id": goal.goal_id,
+                "tier_used": result.tier_used,
+                "advisory_only": True,
+                "council_verdict": "approved",
+                "decision_authority": "director",
+            },
         )
 
     @staticmethod

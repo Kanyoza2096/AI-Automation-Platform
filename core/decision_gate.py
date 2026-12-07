@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 logger = logging.getLogger("kanyoza.core.decision_gate")
 
@@ -29,6 +29,51 @@ class DecisionSource(str, Enum):
     DIRECTOR_AUTO = "director_auto"
     SPECIES_OVERRIDE = "species_override"
     LEGACY = "legacy"  # transition only
+    ADVISORY = "advisory"  # advisory evidence; never authorizes execution
+
+
+# Internal issuers that may mint a platform-scope decision for cross-workspace
+# system workflows. This is an explicit allowlist, not a client-controlled
+# string: request bodies never reach ``issue`` with this argument.
+_TRUSTED_PLATFORM_SYSTEM_ISSUERS = frozenset({
+    "publish_authorization.issue_internal_publish_decision",
+    "recovery_guardian.governed_recovery",
+})
+
+
+@dataclass(frozen=True)
+class PlatformSystemIssuer:
+    """Server-side issuer identity for platform-scope system decisions."""
+
+    name: str
+
+    def __post_init__(self) -> None:
+        if self.name not in _TRUSTED_PLATFORM_SYSTEM_ISSUERS:
+            raise ValueError(f"untrusted platform system issuer: {self.name}")
+
+
+def _authorized_platform_principal(principal: Any) -> bool:
+    """Accept only a server-bound, human platform principal.
+
+    Mirrors ``RequestContext.has_permission``: platform grants are human-only,
+    Supabase-JWT, non-species, and require the narrow ``platform:authorize``
+    permission (or a super-admin platform grant).
+    """
+    if principal is None:
+        return False
+    if getattr(principal, "principal_type", "") != "human":
+        return False
+    if getattr(principal, "auth_method", "") != "supabase_jwt":
+        return False
+    if bool(getattr(principal, "species_privileges", False)):
+        return False
+    has_permission = getattr(principal, "has_permission", None)
+    if not callable(has_permission):
+        return False
+    try:
+        return bool(has_permission("platform:authorize"))
+    except Exception:
+        return False
 
 
 @dataclass
@@ -158,7 +203,91 @@ class DecisionGate:
         reason: str = "",
         votes: Optional[list] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        scope: Optional[str] = None,
+        platform_principal: Any | None = None,
+        trusted_system_issuer: PlatformSystemIssuer | None = None,
+        target_workspace_ids: Sequence[str] | None = None,
+        platform_global_action: bool = False,
     ) -> Decision:
+        if approved and source in {
+            DecisionSource.COUNCIL,
+            DecisionSource.REFLEX_ALLOW,
+            DecisionSource.ADVISORY,
+            DecisionSource.LEGACY,
+        }:
+            raise DecisionGateError(
+                f"{source.value} is advisory and cannot issue an approved decision"
+            )
+        requested_scope = str(scope or "").strip().lower()
+        if not requested_scope:
+            requested_scope = "platform" if str(workspace_id).strip() == "platform" else "workspace"
+        if requested_scope not in {"workspace", "platform"}:
+            raise DecisionGateError("Decision scope must be workspace or platform")
+        decision_meta: Dict[str, Any] = dict(metadata or {})
+        if requested_scope == "platform":
+            if str(workspace_id).strip() != "platform":
+                raise DecisionGateError("Platform-scope decision requires workspace_id='platform'")
+            targets = tuple(sorted({
+                str(item).strip() for item in (target_workspace_ids or ())
+                if str(item).strip() and str(item).strip() != "platform"
+            }))
+            if platform_global_action:
+                if _authorized_platform_principal(platform_principal):
+                    if not platform_principal.has_permission("platform:decisions:global"):
+                        raise DecisionGateError(
+                            "Platform-global action requires platform:decisions:global"
+                        )
+                elif not isinstance(trusted_system_issuer, PlatformSystemIssuer):
+                    raise DecisionGateError(
+                        "Platform-global action requires an authenticated principal "
+                        "or an allowlisted server-side system issuer"
+                    )
+                decision_meta.update({
+                    "platform_scope": "platform",
+                    "platform_authorized": True,
+                    "platform_global_action": True,
+                    "platform_authorization": (
+                        "authenticated_platform_principal"
+                        if _authorized_platform_principal(platform_principal)
+                        else "trusted_system"
+                    ),
+                })
+            elif _authorized_platform_principal(platform_principal):
+                if not targets:
+                    raise DecisionGateError(
+                        "Platform-scope grant must bind at least one target workspace"
+                    )
+                decision_meta.update({
+                    "platform_scope": "platform",
+                    "platform_authorized": True,
+                    "platform_authorization": "authenticated_platform_principal",
+                    "platform_principal_id": str(getattr(platform_principal, "principal_id", "")),
+                    "platform_authorization_method": str(getattr(platform_principal, "auth_method", "")),
+                    "allowed_workspace_ids": list(targets),
+                })
+            elif isinstance(trusted_system_issuer, PlatformSystemIssuer):
+                if not targets:
+                    raise DecisionGateError(
+                        "Platform-scope grant must bind at least one target workspace"
+                    )
+                decision_meta.update({
+                    "platform_scope": "platform",
+                    "platform_authorized": True,
+                    "platform_authorization": "trusted_system",
+                    "platform_issuer": trusted_system_issuer.name,
+                    "allowed_workspace_ids": list(targets),
+                })
+            else:
+                raise DecisionGateError(
+                    "Platform-scope decision requires an authenticated platform "
+                    "principal or an allowlisted server-side system issuer"
+                )
+        else:
+            decision_meta.setdefault("platform_scope", "workspace")
+            if platform_principal is not None or trusted_system_issuer is not None:
+                raise DecisionGateError(
+                    "Platform issuer authority cannot be attached to a workspace-scope decision"
+                )
         decision = Decision(
             decision_id=f"dec_{uuid.uuid4().hex[:16]}",
             source=source,
@@ -169,7 +298,7 @@ class DecisionGate:
             risk_level=risk_level,
             reason=reason,
             votes=votes or [],
-            metadata=metadata or {},
+            metadata=decision_meta,
         )
         self._decisions[decision.decision_id] = decision
         self._persist(decision)
@@ -187,7 +316,15 @@ class DecisionGate:
         )
         return decision
 
-    def get(self, decision_id: str) -> Optional[Decision]:
+    def get(self, decision_id: str, *, fresh: bool = False) -> Optional[Decision]:
+        """Return a decision; ``fresh=True`` bypasses the process cache.
+
+        Revocation and consumption are persisted as decision metadata. A
+        process that only reads its own cache can keep accepting a decision
+        that another process has revoked. Authorization checks therefore pass
+        ``fresh=True`` when a database is available and fail closed if the
+        fresh read cannot be completed in production.
+        """
         if not decision_id:
             return None
         if decision_id.startswith("species_override:"):
@@ -227,7 +364,7 @@ class DecisionGate:
             logger.info("Species override accepted reason=%s", reason[:80])
             return decision
         cached = self._decisions.get(decision_id)
-        if cached is not None:
+        if cached is not None and not fresh:
             return cached
         db = self._get_db()
         if db is not None:
@@ -237,11 +374,18 @@ class DecisionGate:
                     decision = self._from_row(res.data[0])
                     self._decisions[decision.decision_id] = decision
                     return decision
+                if fresh:
+                    # A fresh read that no longer finds the row is authoritative:
+                    # the decision was deleted or is no longer visible.
+                    self._decisions.pop(decision_id, None)
+                    return None
             except Exception as exc:
                 logger.warning("Decision lookup failed id=%s: %s", decision_id, exc)
                 if self._is_production():
                     return None
-        return None
+        elif fresh and self._is_production():
+            return None
+        return cached
 
     @staticmethod
     def _assert_active(decision: Decision) -> None:
@@ -282,6 +426,8 @@ class DecisionGate:
         *,
         action_name: str,
         workspace_id: str,
+        fresh: bool = False,
+        platform_principal: Any | None = None,
     ) -> Decision:
         """Require an existing, approved, action- and workspace-bound decision.
 
@@ -294,7 +440,7 @@ class DecisionGate:
         if not decision_key or not requested_action or not requested_workspace:
             raise DecisionGateError("A decision, action, and workspace are required")
 
-        decision = self.get(decision_key)
+        decision = self.get(decision_key, fresh=fresh)
         if decision is None:
             raise DecisionGateError("Unknown or unavailable decision")
         if not decision.approved:
@@ -309,6 +455,34 @@ class DecisionGate:
                 )
             if decision.workspace_id not in (requested_workspace, "platform"):
                 raise DecisionGateError("Decision workspace mismatch")
+            if decision.workspace_id == "platform":
+                meta = decision.metadata or {}
+                if meta.get("platform_authorized") is not True:
+                    raise DecisionGateError(
+                        "Platform-scope decision lacks authenticated issuance evidence"
+                    )
+                if meta.get("platform_scope") != "platform":
+                    raise DecisionGateError("Platform-scope decision scope is invalid")
+                if platform_principal is not None and not _authorized_platform_principal(platform_principal):
+                    raise DecisionGateError("Platform principal is not authorized")
+                if meta.get("platform_global_action") is True:
+                    if meta.get("platform_authorization") not in {
+                        "authenticated_platform_principal",
+                        "trusted_system",
+                    }:
+                        raise DecisionGateError(
+                            "Platform-global decision lacks issuance evidence"
+                        )
+                else:
+                    allowed = {
+                        str(item).strip()
+                        for item in (meta.get("allowed_workspace_ids") or ())
+                        if str(item).strip()
+                    }
+                    if requested_workspace not in allowed:
+                        raise DecisionGateError(
+                            "Platform-scope decision does not authorize this workspace"
+                        )
         return decision
 
     def require_for_publish(
