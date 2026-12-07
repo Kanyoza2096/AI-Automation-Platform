@@ -644,7 +644,15 @@ class JobService:
                 return None
 
             evidence = row.get("result")
-            if not isinstance(evidence, dict):
+            if (
+                not isinstance(evidence, dict)
+                or set(evidence) - {
+                    "duration_ms", "failed_steps", "workflow_name",
+                    "schema_version", "completed_steps",
+                }
+                or evidence.get("workflow_name") != "post_publish"
+                or evidence.get("schema_version") != 1
+            ):
                 return None
             completed = evidence.get("completed_steps")
             failed = evidence.get("failed_steps")
