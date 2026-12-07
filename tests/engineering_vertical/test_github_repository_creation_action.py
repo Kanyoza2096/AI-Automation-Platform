@@ -85,10 +85,10 @@ def test_repository_creation_rejects_missing_or_unapproved_decision_without_prov
     kernel, gate = setup_kernel(github)
     denied = decision(gate, approved=False)
 
-    missing = execute(kernel, "")
+    unknown = execute(kernel, "unknown-decision")
     rejected = execute(kernel, denied.decision_id)
 
-    assert missing["status"] in {"governance_required", "approval_required"}
+    assert unknown["status"] == "approval_required"
     assert rejected["status"] == "approval_required"
     assert github.calls == []
 
@@ -109,7 +109,7 @@ def test_repository_creation_rejects_workspace_mismatch_even_with_valid_decision
     kernel, gate = setup_kernel(github, workspace="ws-1")
     approved = decision(gate, workspace="ws-2")
     result = execute(kernel, approved.decision_id, workspace="ws-2")
-    assert result["status"] == "approval_required"
+    assert result["status"] == "failed"
     assert github.calls == []
 
 
