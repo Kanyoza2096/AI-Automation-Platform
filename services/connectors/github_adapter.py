@@ -215,7 +215,7 @@ class GitHubAdapter(EnterpriseProviderAdapter):
         """
         if confirm is not True:
             raise PermissionError("repository creation requires explicit confirm=True")
-        self._require_mutation(confirm=True)
+        self._require_mutation(high_risk=True, confirm=True)
         if (
             not isinstance(name, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", name)
