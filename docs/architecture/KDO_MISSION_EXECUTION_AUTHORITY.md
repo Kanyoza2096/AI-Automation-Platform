@@ -86,6 +86,29 @@ Director records the task in a process-local deferred set and publishes
    `execute()`. Blank or whitespace-only values are treated as absent and
    cannot authorize an inline execution, durable enqueue, approval, or worker
    drain.
+8. `ActionKernel.process_outbox_row()` revalidates every governed durable row
+   through `DecisionGate.require_for_action()` after lease ownership is
+   established and immediately before the executor can invoke the handler.
+   Approval metadata and a non-blank `decision_id` are never sufficient.
+9. `ActionKernel.approve()` validates the exact decision before promoting a
+   durable row to `pending`; execution revalidates again so a decision revoked
+   after approval still fails closed.
+10. Decision-denial holds are lease-fenced (`status = 'processing'` and the
+    current `lease_token`), and approval metadata is cleared on the hold.
+
+## Durable outbox decision binding
+
+The durable path uses the contract's `decision_action` as the canonical
+DecisionGate action name when present (`publish_content` and `website_publish`
+bind to `publish`). Otherwise it uses the registered action type. The decision
+must exist, be approved, be active (not revoked, consumed, or expired), and be
+bound to that action and workspace. If handler parameters also carry a
+`decision_id`, it must match the intent's authoritative decision exactly. A
+gate that is missing, unavailable, or raises is treated as a denial.
+
+This preserves the existing DecisionGate semantics, including the
+secret-authenticated `species_override` contract. It does not add a second
+authorization path, mint decisions, or bypass the Action Kernel.
 
 ## Fail-closed rules
 
@@ -98,6 +121,10 @@ Director records the task in a process-local deferred set and publishes
 - Governed mode (`action_kernel`, `proposal_action_kernel`, or high/critical
   `legacy_direct`) without a non-blank decision id: denied.
 - Blank or whitespace-only decision ids are never authorization.
+- Durable governed actions are denied when the decision is unknown,
+  unapproved, revoked, consumed, expired, action-mismatched,
+  workspace-mismatched, or when the DecisionGate is unavailable or raises.
+- A decision revoked after approval is denied at execution time.
 - A v2-owned mission is never executed by the legacy Director path.
 
 ## Compatibility
@@ -127,6 +154,8 @@ Until then, the denial reason is carried in the task error/result and the
 
 ## Evidence
 
-Focused regression tests: `tests/test_wp3_mission_execution_authority.py`.
+Focused regression tests:
+`tests/test_wp3_mission_execution_authority.py` and
+`tests/reliability/test_wp3_durable_outbox_decision_authorization.py`.
 Related suites: Director mission/runtime, worker-wave, Director governance, and
 reliability/outbox tests.

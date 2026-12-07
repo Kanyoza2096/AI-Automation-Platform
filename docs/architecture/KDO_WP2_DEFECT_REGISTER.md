@@ -21,34 +21,50 @@ WP3 closes the execution bypass:
 - `MissionExecutionAuthority` refuses a governed mission task without a
   non-blank decision id.
 
-Residual: the DB `approve()` path still uses a NULL-only filter. A legacy row
-whose stored `decision_id` is whitespace can be marked approved by that path.
-It still cannot execute: `process_outbox_row()` rebuilds the intent through
-`_build_intent()`, normalizes the value to `None`, and holds the row. This is a
-semantic inconsistency, not an execution authorization bypass.
+The DB `approve()` path now pre-selects the row, normalizes the stored
+decision id, and rejects a blank value before the update. The update is also
+bound to the exact normalized decision id. This closes the previous NULL-only
+filter inconsistency.
 
-## Open, non-blocking
+### Durable outbox DecisionGate authorization bypass
+
+WP2's durable path accepted a non-blank `decision_id` plus operator approval
+metadata as sufficient authority. It never called
+`DecisionGate.require_for_action()`, so a forged, expired, revoked,
+wrong-action, or cross-workspace decision could execute a governed action
+through the drainer.
+
+WP3 closes the bypass:
+
+- `ActionKernel.process_outbox_row()` revalidates every governed durable row
+  through `DecisionGate.require_for_action()` after lease ownership is
+  established and immediately before the executor can invoke the handler.
+- `ActionKernel.approve()` validates the same decision before promoting a row
+  to `pending`. A decision revoked after approval is still rejected at
+  execution time.
+- The decision must exist, be approved, be active (not revoked/consumed/
+  expired), and be bound to the contract's `decision_action` (or the action
+  type when no separate DecisionGate action is declared) and workspace. A
+  handler parameter `decision_id`, when present, must match exactly.
+- A missing/unavailable gate, malformed/blank decision, mismatch, expiry,
+  revocation, or gate exception fails closed and persists a non-executable
+  `approval_required` hold. Approval metadata is cleared on the hold.
+- Hold writes are lease-fenced (`status = 'processing'` and the current
+  `lease_token`) so a stale owner cannot overwrite a newer owner's state.
+- Valid decisions still execute through the same Execution Ledger
+  idempotency and outbox lease fencing. No second authorization path was
+  added.
 
 ### Unfenced governance/approval hold writes in the durable drain
 
-`ActionKernel.process_outbox_row()` writes `governance_required` and
-`approval_required` hold states through `_update_intent()` without an
-owner/lease predicate. A stale worker that lost its lease could overwrite a
-newer owner's terminal state with a hold status. The execution path is still
-protected by the claim/lease and the `governance_required` re-check, but the
-write is not fenced.
-
-Suggested hardening: make hold transitions lease-fenced in the same way as the
-claim/finalization path, or route them through a DB RPC that checks
-`lease_token` and `status = 'processing'`.
+Closed by the lease-fenced `_hold_intent_for_decision()` path described above.
 
 ### DB approval blank-string guard
 
-The DB `approve()` path filters only `decision_id IS NOT NULL`. It does not
-pre-select and reject `''` or whitespace. The memory path now rejects those
-values. Suggested hardening: pre-select the row under the workspace/intent
-predicate and normalize/reject a blank decision before the update, or add a DB
-constraint/function that enforces the same rule.
+Closed by the pre-select + normalize + exact-decision-bound update in
+`ActionKernel.approve()`.
+
+## Open, non-blocking
 
 ### Drainer deployment evidence is incomplete
 

@@ -42,9 +42,19 @@ success. Provider success without a concrete object ID is downgraded to
 include `governance_required`. A governance hold (governed intent with no
 `decision_id`) is persisted as the allowed, non-executable `approval_required`
 status with a NULL `decision_id`. The kernel still returns
-`governance_required` to callers, re-checks `decision_id` before any execution,
-and `approve()` rejects decision-less holds. No invalid status is written and
-no schema change is required.
+`governance_required` to callers and `approve()` rejects decision-less holds.
+No invalid status is written and no schema change is required.
+
+Every governed durable row is revalidated through
+`DecisionGate.require_for_action()` after lease ownership is established and
+immediately before the executor can invoke the handler. Approval metadata and
+a non-blank `decision_id` are not authority. The decision must exist, be
+approved, be active (not revoked/consumed/expired), and be bound to the
+contract's `decision_action` (or action type) and workspace. A handler
+parameter `decision_id`, when present, must match the intent's authoritative
+decision. `approve()` runs the same validation before promoting a row to
+`pending`, and execution revalidates so a decision revoked after approval still
+fails closed. Decision holds are lease-fenced and clear the approval flag.
 
 ## Lifecycle
 
@@ -101,5 +111,10 @@ starts the same guarded drainer.
 `tests/reliability/test_wp2_action_outbox_drainer.py` covers exactly-one-owner,
 duplicate-claim prevention, lease expiry/recovery and stale-token fencing,
 graceful shutdown, bounded concurrency, retry resilience, and the "no drainer in
-the web process / default Procfile" invariants. These are unit-level guarantees;
-they do not by themselves certify production draining.
+the web process / default Procfile" invariants.
+`tests/reliability/test_wp3_durable_outbox_decision_authorization.py` covers
+forged, missing, malformed, expired, revoked, wrong-action, and cross-workspace
+decisions; blank/whitespace ids; gate exception/unavailable; approval-path
+rejection; post-approval revocation; lease-fenced holds; and the positive valid
+decision path. These are unit-level guarantees; they do not by themselves
+certify production draining.

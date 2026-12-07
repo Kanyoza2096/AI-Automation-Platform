@@ -1,5 +1,6 @@
 import pytest
 import asyncio
+from core.decision_gate import DecisionGate, DecisionSource
 from services.action_kernel import ActionContract, ActionKernel, ActionIntent, build_default_action_kernel
 
 
@@ -49,9 +50,16 @@ def test_async_enqueue_does_not_execute_side_effect():
 
 
 def test_async_enqueue_high_risk_requires_approval_then_approval_releases():
-    k = ActionKernel(allow_in_memory=True)
+    gate = DecisionGate()
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="ws",
+        action_name="danger_async",
+        approved=True,
+    )
+    k = ActionKernel(allow_in_memory=True, decision_gate=gate)
     k.register(ActionContract("danger_async", risk_level="high", requires_approval=True, handler=lambda p, i: {"ok": True}))
-    out = asyncio.run(k.enqueue(workspace_id="ws", action_type="danger_async", risk_level="high", decision_id="decision-2", idempotency_key="q"))
+    out = asyncio.run(k.enqueue(workspace_id="ws", action_type="danger_async", risk_level="high", decision_id=decision.decision_id, idempotency_key="q"))
     assert out["status"] == "approval_required"
     approved = asyncio.run(k.approve(workspace_id="ws", intent_id=out["intent_id"], approver_id="operator-1", approver_role="operator", approval_source="test"))
     assert approved["status"] == "pending"

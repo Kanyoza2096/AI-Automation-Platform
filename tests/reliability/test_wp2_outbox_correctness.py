@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
+from core.decision_gate import DecisionGate, DecisionSource
 from services.action_kernel import ActionContract, ActionKernel
 
 
@@ -28,6 +29,7 @@ class _Table:
         self.db = db
         self.fields = None
         self.filters: dict[str, object] = {}
+        self.is_select = False
 
     def update(self, fields):
         self.fields = dict(fields)
@@ -38,6 +40,7 @@ class _Table:
         return self
 
     def select(self, *args, **kwargs):
+        self.is_select = True
         return self
 
     def eq(self, column, value):
@@ -56,6 +59,8 @@ class _Table:
         return self
 
     def execute(self):
+        if self.is_select:
+            return _Result(self.db.select_data)
         if self.fields is not None:
             self.db.updates.append(
                 {"fields": dict(self.fields), "filters": dict(self.filters)}
@@ -68,6 +73,14 @@ class RecordingDB:
         self.updates: list[dict] = []
         self.inserts: list[dict] = []
         self.rpc_calls: list[tuple[str, dict]] = []
+        self.select_data = [{
+            "intent_id": "act-1",
+            "workspace_id": "ws-1",
+            "action_type": "danger",
+            "risk_level": "high",
+            "decision_id": "dec-1",
+            "status": "approval_required",
+        }]
 
     def table(self, name):
         return _Table(self)
@@ -92,8 +105,17 @@ class _FakeExecutor:
 
 
 def _kernel(db: RecordingDB) -> ActionKernel:
-    # Pass a dummy decision gate so the shared singleton is not mutated by tests.
-    return ActionKernel(db=db, allow_in_memory=False, decision_gate=object())
+    gate = DecisionGate()
+    gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="ws-1",
+        action_name="danger",
+        approved=True,
+    )
+    # Keep the fake selected row aligned with the decision just issued.
+    decision_id = next(iter(gate._decisions))
+    db.select_data[0]["decision_id"] = decision_id
+    return ActionKernel(db=db, allow_in_memory=False, decision_gate=gate)
 
 
 def _row(**overrides):
@@ -155,6 +177,14 @@ def test_worker_path_does_not_rewrite_processing_status():
 def test_approve_db_query_excludes_decisionless_governance_holds():
     db = RecordingDB()
     kernel = _kernel(db)
+    kernel.register(
+        ActionContract(
+            "danger",
+            risk_level="high",
+            requires_approval=True,
+            handler=lambda p, i: {"ok": True},
+        )
+    )
 
     asyncio.run(
         kernel.approve(
