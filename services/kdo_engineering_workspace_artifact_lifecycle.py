@@ -10,7 +10,6 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
-import tarfile
 from typing import Any
 
 from services.kdo_engineering_workspace_packager import (
