@@ -111,6 +111,24 @@ def test_source_and_final_workspace_snapshots_restore_clean_review_checkout(tmp_
     )
     assert status.stdout == ""
 
+    patch = subprocess.run(
+        ["git", "diff", "HEAD^", "HEAD", "--", "app.py"],
+        cwd=workspace,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "-print('original')" in patch.stdout
+    assert "+print('changed')" in patch.stdout
+    origin = subprocess.run(
+        ["git", "config", "--local", "--get", "remote.origin.url"],
+        cwd=workspace,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert origin.stdout.strip() == "https://github.com/acme/widget.git"
+
 
 def test_restore_chooses_latest_review_snapshot_not_base_snapshot(tmp_path):
     source_root = tmp_path / "sources"
