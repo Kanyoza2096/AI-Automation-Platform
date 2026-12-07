@@ -171,3 +171,75 @@ def test_render_process_main_stays_inert_until_shutdown_when_disabled(monkeypatc
 
     assert event.waited is True
     assert "Engineering worker is disabled; waiting without polling." in caplog.text
+
+
+def test_runtime_readiness_loss_stops_worker_polling_and_records_degraded_heartbeat(monkeypatch):
+    import sys
+    import types
+    import services.kdo_engineering_worker_process as process
+
+    env = {
+        "KDO_ENGINEERING_WORKER_ENABLED": "true",
+        "KDO_ENGINEERING_DATABASE_URL": "postgresql://worker:secret@localhost:5432/kdo",
+        "KDO_ENGINEERING_WORKER_ID": "worker-a",
+        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKSPACE_ID": "workspace-a",
+        "KDO_ENGINEERING_WORKER_ACTOR_ID": "engineering-worker",
+        "KDO_ENGINEERING_WORKER_HOST_FACTORY": "trusted.module:factory",
+        "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
+        "KDO_ENGINEERING_REMOTE_TESTS_ENABLED": "true",
+    }
+    records = []
+
+    class FakeHeartbeatStore:
+        def record(self, **record):
+            records.append(dict(record))
+
+    class RemoteProvider:
+        calls = 0
+
+        def probe_connection(self):
+            self.calls += 1
+            if self.calls == 1:
+                return {"provider": "daytona", "status": "ready"}
+            raise RuntimeError("daytona_probe_failed")
+
+    remote_provider = RemoteProvider()
+    monkeypatch.setattr(process, "HEARTBEAT_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(process, "RUNTIME_PROBE_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(
+        process,
+        "PostgresEngineeringWorkerHeartbeatStore",
+        lambda connection_factory: FakeHeartbeatStore(),
+    )
+    monkeypatch.setattr(
+        process, "_load_factory",
+        lambda spec: lambda **kwargs: {"remote_test_provider": remote_provider},
+    )
+    monkeypatch.setattr(process.signal, "signal", lambda *args: None)
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(
+        connect=lambda *args, **kwargs: object()
+    ))
+
+    observed = {}
+
+    def run(**kwargs):
+        observed["stopping"] = kwargs["stopping"]
+        kwargs["stopping"].wait(1)
+        observed["stopped_by_readiness_failure"] = kwargs["stopping"].is_set()
+        return {"status": "stopped"}
+
+    monkeypatch.setattr(
+        process,
+        "build_trusted_gateway_worker_host",
+        lambda **kwargs: {"run": run},
+    )
+
+    assert process.run_worker(env) == 0
+    assert observed["stopped_by_readiness_failure"] is True
+    assert any(
+        item["runtime_status"] == "unavailable"
+        and item["worker_status"] == "running"
+        for item in records
+    )
+    assert records[-1]["worker_status"] == "stopped"
