@@ -54,6 +54,11 @@
       "branch": "feat/wp10-mission-control",
       "head": "6e846db",
       "remote": false
+    },
+    "wp11": {
+      "branch": "feat/wp11-ooda-learning",
+      "head": "aa44be6",
+      "remote": false
     }
   },
   "gates": [
@@ -165,9 +170,12 @@
     {
       "id": "WP11",
       "title": "OODA learning",
-      "status": "todo",
+      "status": "done",
       "depends_on": ["WP7", "WP8"],
-      "acceptance": "Only verified outcomes with provenance update organisational knowledge; unverified claims do not."
+      "branch": "feat/wp11-ooda-learning",
+      "head": "aa44be6",
+      "acceptance": "Only verified outcomes with provenance update organisational knowledge; unverified claims do not.",
+      "evidence": "docs/WP11_OODA_LEARNING.md"
     },
     {
       "id": "WP12",
