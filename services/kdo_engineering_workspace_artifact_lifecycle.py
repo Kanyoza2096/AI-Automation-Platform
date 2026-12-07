@@ -376,12 +376,24 @@ class EngineeringWorkspaceArtifactLifecycle:
         """Persist a final or blocked task workspace before its status is committed."""
         if snapshot_role not in {"final", "quality_blocked", "interrupted"}:
             raise EngineeringWorkspaceArtifactLifecycleError("snapshot_role_invalid")
-        workspace = Path(workspace_path).resolve()
+        raw_workspace = Path(os.path.abspath(Path(workspace_path)))
         try:
-            workspace.relative_to(self.managed_root)
+            relative_workspace = raw_workspace.relative_to(self.managed_root)
         except ValueError as exc:
             raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_outside_managed_root") from exc
-        if workspace == self.managed_root or not workspace.is_dir() or workspace.is_symlink():
+        if not relative_workspace.parts:
+            raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_missing_or_unsafe")
+        cursor = self.managed_root
+        for part in relative_workspace.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_symlink_forbidden")
+        workspace = raw_workspace.resolve()
+        if (
+            workspace != raw_workspace
+            or workspace == self.managed_root
+            or not workspace.is_dir()
+        ):
             raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_missing_or_unsafe")
         try:
             bundle = TaskWorkspacePackager(managed_root=self.managed_root).package(workspace)
