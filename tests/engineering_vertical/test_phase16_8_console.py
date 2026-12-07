@@ -481,3 +481,26 @@ def test_workspace_recovery_route_fails_closed_when_provider_feature_is_disabled
     )
     assert response.status_code == 503
     assert response.json()["detail"] == "engineering_persistence_or_provider_unavailable"
+
+
+def test_console_provider_uses_binding_capable_postgres_task_repository():
+    from services.kdo_engineering_postgres_repositories import (
+        PostgresEngineeringTaskRepository as BindingCapableTaskRepository,
+    )
+
+    provider = PostgresEngineeringConsoleProvider(lambda: None)
+    assert isinstance(provider.tasks, BindingCapableTaskRepository)
+    assert callable(getattr(provider.tasks, "bind_repository", None))
+
+
+def test_task_list_integrity_conflict_is_reported_as_conflict_not_internal_server_error():
+    from services.kdo_engineering_task_repository import EngineeringTaskConflict
+
+    class IntegrityFailureProvider:
+        def list_tasks(self, *, workspace_id, limit):
+            raise EngineeringTaskConflict("stored_task_fingerprint_mismatch")
+
+    client = make_client(IntegrityFailureProvider())
+    response = client.get("/api/v1/engineering/console/tasks")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "engineering_task_revision_or_workflow_conflict"
