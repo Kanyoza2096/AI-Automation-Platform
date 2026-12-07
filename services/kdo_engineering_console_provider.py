@@ -123,6 +123,7 @@ class PostgresEngineeringConsoleProvider:
         github_workspace_id: str | None = None,
         github_repository_creation_enabled: bool = False,
         github_repository_creation_kernel: Any = None,
+        workspace_recovery: Any = None,
     ):
         if not callable(connection_factory):
             raise ValueError("postgres_connection_factory_required")
@@ -141,6 +142,11 @@ class PostgresEngineeringConsoleProvider:
         self._github_repository_creation_kernel = (
             github_repository_creation_kernel
             if callable(getattr(github_repository_creation_kernel, "execute", None))
+            else None
+        )
+        self._workspace_recovery = (
+            workspace_recovery
+            if callable(getattr(workspace_recovery, "reconcile", None))
             else None
         )
 
@@ -493,6 +499,58 @@ class PostgresEngineeringConsoleProvider:
                 try: conn.close()
                 except Exception: pass
 
+    def reconcile_workspace(
+        self,
+        *,
+        task_id: str,
+        workspace_id: str,
+        user_id: str,
+    ) -> dict[str, Any]:
+        """Restore one task's missing workspace for review; never resume execution."""
+        if self._workspace_recovery is None:
+            raise EngineeringConsoleProviderError("workspace_recovery_not_configured")
+        if not isinstance(user_id, str) or not user_id.strip() or user_id == "authenticated_user":
+            raise EngineeringConsoleProviderError("trusted_operator_identity_required")
+        if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+            raise EngineeringConsoleProviderError("invalid_engineering_task_id")
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            raise EngineeringConsoleProviderError("workspace_scope_required")
+        try:
+            result = self._workspace_recovery.reconcile(
+                task_id=task_id,
+                tenant_id=workspace_id,
+                workspace_id=workspace_id,
+                actor_id=user_id,
+            )
+        except EngineeringTaskNotFound:
+            raise
+        except Exception as exc:
+            if isinstance(exc, EngineeringConsoleProviderError):
+                raise
+            raise EngineeringConsoleProviderError("workspace_reconciliation_failed") from exc
+        if not isinstance(result, dict) or result.get("task_id") != task_id:
+            raise EngineeringConsoleProviderError("invalid_workspace_recovery_result")
+        if result.get("status") == "restored_for_review":
+            try:
+                self._append_event(
+                    task_id=task_id,
+                    workspace_id=workspace_id,
+                    event_type="workspace_restored_for_review",
+                    actor_id=user_id,
+                    payload={
+                        "artifact_id": result.get("artifact_id"),
+                        "restored_revision": result.get("restored_revision"),
+                        "restored_base_revision": result.get("restored_base_revision"),
+                        "automatic_resume": False,
+                        "release_authorized": False,
+                    },
+                )
+            except Exception:
+                # Recovery evidence is already durable; an event projection
+                # failure must not turn a successful restoration into a retry.
+                pass
+        return result
+
     def capabilities(self, *, workspace_id: str) -> dict[str, Any]:
         if not workspace_id:
             raise EngineeringConsoleProviderError("workspace_scope_required")
@@ -541,6 +599,7 @@ class PostgresEngineeringConsoleProvider:
                 and self._github_repository_creation_enabled
                 and self._github_repository_creation_kernel is not None
             ),
+            "workspace_recovery": self._workspace_recovery is not None,
             "workspace_id": workspace_id,
             "limitations": [
                 *([] if self._plan_generator is not None else ["Dynamic agent planning is not connected to this provider."]),
@@ -825,6 +884,21 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
             # Keep read-only task/plan visibility available, but fail closed for
             # admission. Do not silently substitute an in-memory Action Kernel.
             build_admission_error = type(exc).__name__
+    workspace_recovery = None
+    try:
+        from services.supabase import get_service_client_from_settings
+        from services.kdo_engineering_workspace_recovery import build_workspace_recovery_service
+
+        recovery_db = get_service_client_from_settings()
+        workspace_recovery = build_workspace_recovery_service(
+            connection_factory=connection_factory,
+            storage_client=recovery_db,
+        )
+    except Exception:
+        # Recovery remains unavailable until the private Storage migration
+        # and server-side service client are both ready.
+        workspace_recovery = None
+
     github_adapter = None
     github_workspace_id = (
         os.getenv("KDO_ENGINEERING_GITHUB_WORKSPACE_ID", "").strip()
@@ -881,4 +955,5 @@ def create_console_provider_from_environment() -> PostgresEngineeringConsoleProv
         github_workspace_id=github_workspace_id,
         github_repository_creation_enabled=repository_creation_enabled,
         github_repository_creation_kernel=github_repository_creation_kernel,
+        workspace_recovery=workspace_recovery,
     )
