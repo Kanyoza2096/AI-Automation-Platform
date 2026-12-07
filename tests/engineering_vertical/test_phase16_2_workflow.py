@@ -1,6 +1,7 @@
 from pathlib import Path
 from dataclasses import replace
 from contextlib import contextmanager
+from types import SimpleNamespace
 import os
 import subprocess
 
@@ -201,14 +202,16 @@ def test_reconciliation_blocks_only_confirmed_dead_worker_and_never_auto_resumes
         workspace_id=task.workspace_id, task_id=task.task_id, base_ref="HEAD")
     workspaces.put(tenant_id=task.tenant_id, workspace_id=task.workspace_id, task_id=task.task_id,
         path=wt.path, branch=wt.branch, base_revision=wt.base_revision, head_revision=wt.head_revision)
-    # Unknown liveness is not enough evidence to block a task.
+    # Unknown liveness must not even inspect or touch a RUNNING workspace.
     unknown = workflow.reconcile_workspaces(tenant_id=task.tenant_id, workspace_id=task.workspace_id,
         actor_id="builder", worker_is_alive=lambda _: (_ for _ in ()).throw(RuntimeError("probe unavailable")))
-    assert unknown[0]["status"] == "reconciled"
+    assert unknown[0]["status"] == "worker_liveness_unconfirmed"
+    assert unknown[0]["workspace_mutated"] is False
     assert tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id).status == EngineeringTaskStatus.RUNNING
+    assert workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id).status == "active"
     recovered = workflow.reconcile_workspaces(tenant_id=task.tenant_id, workspace_id=task.workspace_id,
         actor_id="builder", worker_is_alive=lambda _: False)
-    assert recovered[0]["status"] == "interrupted_worker_confirmed_absent"
+    assert recovered[0]["status"] == "reconciled"
     blocked = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
     assert blocked.status == EngineeringTaskStatus.BLOCKED
     assert blocked.evidence["recovery"]["automatic_resume"] is False
