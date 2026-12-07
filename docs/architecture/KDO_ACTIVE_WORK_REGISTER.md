@@ -37,6 +37,7 @@
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Unassigned | Historical [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | DEFERRED — historical assignment cancelled 2026-12-01; Phase 3 remains blocked by Phase 1 | 2026-12-06 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; cross-cutting controls remain enforced | 2026-12-06 |
 | KDO-P3-002 | P3 / Phase 3 | Add operator-mediated durable task handoff around the existing engine ownership state transitions, with explicit human attribution and fresh approval | OpenHands roadmap automation | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | IN PROGRESS — owner directed Phase 3 to proceed before live Phase 1 evidence; implementation merged under that direction; Phase 1 gate remains NOT PASSED | 2026-12-06 |
+| KDO-P1-FAIL-001 | P1 / Phase 1 | Make `mission.failed` reachable from persisted task outcomes so a mission whose tasks all terminally failed cannot stay `running` forever | OpenHands roadmap automation | `automation/roadmap-20261207-0901` / PR opened in this run | IN PROGRESS — implementation and focused tests complete; PR CI is the merge gate; live Phase 1 gate remains NOT PASSED | 2026-12-07 |
 
 ## 2A. Permanent architecture and coordination
 
@@ -438,3 +439,17 @@ Next owner-dependent inputs: read the four effective Render flag values (includi
 - **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. No change to admission, approval, verification or execution authority; the projection remains read-only and never grants retry authority.
 - **Evidence:** focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. Required staging checks green on merge `fb50ebb7`.
 - **Remaining:** no live failure-injection or recovery acceptance run. Phase 4 acceptance remains deferred while Phase 1 is open; Phase 1 remains NOT PASSED.
+
+
+## 17. KDO-P1-FAIL-001 — Outcome-derived mission failure (2026-12-07)
+
+- **Priority / roadmap phase:** P1 / Phase 1 — Swarm Runtime foundation.
+- **Owner:** OpenHands roadmap automation (one bounded change for this run).
+- **Branch / PR:** `automation/roadmap-20261207-0901`, opened against `staging`. Not merged, not deployed.
+- **Objective:** make `mission.failed` reachable from persisted task outcomes so a workspace mission whose tasks all terminally failed is recorded as failed instead of remaining `running` indefinitely.
+- **Scope:** `services/director/orchestration/runtime.py` (`fail_mission`), `services/director/api.py` (`MissionFailureBody`, `POST /missions/{mission_id}/orchestration/fail`), `tests/test_director_mission_failure.py` (30 tests), and the `swarm-focused` CI job/path triggers.
+- **Rule:** failure is committed only when every canonical mission task is `failed` or `cancelled`, at least one task failed, the persisted journal `task_status` agrees with the canonical rows, and no agent, question, handoff or disagreement is active. `blocked`, `approval_required`, `approved`, `executing`, `completed` and `verified` outcomes refuse the transition because the mission can still succeed or be recovered.
+- **Properties:** the event is actor `director` with an outcome-derived reason; a mission already `failed` returns its snapshot without a second event; `completed`, `partial` and `cancelled` are terminal and cannot be overwritten; workspace scope is required.
+- **Explicit exclusions:** no adapter, provider, retry, migration, schema, feature flag, secret, deployment, production data or external action; no new execution authority; no change to admission, approval, verification or completion semantics; no duplicate of PR #582 (mission cancellation) or the handoff lifecycle.
+- **Acceptance evidence:** new file 30 passed; focused Phase 1 runtime/state-machine/lifecycle/health/control/graph set 267 passed; full Director + `tests/director` suite 1097 passed, 7 skipped, 6 subtests. PR CI is the authoritative merge gate.
+- **Remaining:** no deployed rollout and no live route call. Failure derivation is operator-initiated; partial-failure synthesis remains Phase 4 work. Phase 1 remains **NOT PASSED**.
