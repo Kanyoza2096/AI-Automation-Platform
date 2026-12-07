@@ -15,6 +15,8 @@ BASE_JOB = {
     "workspace_id": "workspace-a",
     "brand_id": "brand-a",
     "source": "scheduled",
+    "workflow_type": "content_publish",
+    "completed_at": None,
     "status": "STALE",
     "attempt_count": 1,
     "max_attempts": 3,
@@ -31,6 +33,8 @@ BASE_JOB = {
             "step": "knowledge_context",
             "error_code": "knowledge_context_transient_failure",
             "error": "Scripture retrieval timed out",
+            "detail": {"brand_id": "brand-a"},
+            "latency_ms": 8105,
         }],
     },
 }
