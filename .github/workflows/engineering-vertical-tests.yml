@@ -614,6 +614,7 @@ jobs:
             tests/engineering_vertical/test_github_repository_creation_action.py \
             tests/engineering_vertical/test_daytona_adapter_lifecycle.py \
             tests/engineering_vertical/test_workspace_packager.py \
+            tests/engineering_vertical/test_workspace_artifact_lifecycle.py \
             tests/engineering_vertical/test_test_execution_provider.py \
             tests/engineering_vertical/test_remote_test_runner.py \
             tests/security/test_phase6_production_tenant_hardening.py \
