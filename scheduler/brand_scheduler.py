@@ -1750,7 +1750,11 @@ class BrandScheduler:
                 return None, "SLOT_TERMINAL"
 
         existing = _job_call(
-            self._job_service, "find_by_idempotency_key", idempotency_key,
+            self._job_service,
+            "find_by_idempotency_key",
+            idempotency_key,
+            brand_id=str(brand_id),
+            workspace_id=str(workspace_id),
         )
         if existing:
             if existing.status == JobStatus.RETRY_PENDING:
@@ -1823,7 +1827,7 @@ class BrandScheduler:
                     "[%s] job=%s — STALE job held; insufficient durable pre-publish evidence or recovery race lost",
                     self.brand.name, job_id,
                 )
-                return None, None
+                return None, "STALE_HELD"
 
             logger.info(
                 "[%s] job=%s — slot already claimed (status=%s) by %s",
