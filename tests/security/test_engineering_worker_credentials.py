@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +29,7 @@ def test_dedicated_engineering_worker_token_is_write_only_and_tenant_bound():
     result = manager.create_engineering_worker_token(
         "ws-1",
         "tenant-1",
-        expires_at="2099-01-01T00:00:00+00:00",
+        expires_at=(datetime.now(timezone.utc) + timedelta(days=90)).isoformat(),
     )
 
     assert result["token"].startswith("kny_")
@@ -46,6 +47,19 @@ def test_dedicated_engineering_worker_token_is_write_only_and_tenant_bound():
     assert record["permissions"] == ["write"]
     assert record["credential_purpose"] == "engineering_worker"
     assert record["resource_constraints"] == result["resource_constraints"]
+
+
+
+def test_dedicated_engineering_worker_token_must_have_bounded_expiry():
+    manager = APITokenManager(allow_in_memory=True)
+    with pytest.raises(ValueError, match="must expire"):
+        manager.create_engineering_worker_token("ws-1", "tenant-1")
+    with pytest.raises(ValueError, match="within the next 365 days"):
+        manager.create_engineering_worker_token(
+            "ws-1",
+            "tenant-1",
+            expires_at=(datetime.now(timezone.utc) + timedelta(days=366)).isoformat(),
+        )
 
 
 def test_engineering_worker_token_issuer_rejects_empty_tenant_scope():
@@ -66,7 +80,7 @@ def test_engineering_worker_authorizer_requires_exact_dedicated_credential_scope
         "workspace_id": workspace_id,
         "name": "kdo-engineering-worker",
         "permissions": ["write"],
-        "expires_at": None,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=90)).isoformat(),
         "revoked": False,
         "credential_purpose": "engineering_worker",
         "resource_constraints": {
