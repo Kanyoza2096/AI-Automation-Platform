@@ -162,12 +162,21 @@ class KDOPhase162Workflow:
     def __init__(self, *, task_repository: SQLiteEngineeringTaskRepository,
                  workspace_repository: SQLiteEngineeringWorkspaceRepository,
                  source_repository_path: str | Path, managed_root: str | Path,
-                 authorize: Callable[[str, str, str, str], bool]) -> None:
+                 authorize: Callable[[str, str, str, str], bool],
+                 repository_source: Any = None,
+                 artifact_lifecycle: Any = None) -> None:
         self.tasks = task_repository
         self.workspaces = workspace_repository
+        # In repository-source mode this is a task-scoped source cache root,
+        # not a shared checkout. The root is ephemeral and is never used as
+        # durable state; task snapshots are written to the artifact repository.
         self.source_repository_path = Path(source_repository_path).resolve()
         self.managed_root = Path(managed_root).resolve()
         self.authorize = authorize
+        self.repository_source = repository_source
+        self.artifact_lifecycle = artifact_lifecycle
+        if self.repository_source is not None and self.artifact_lifecycle is None:
+            raise Phase162Error("repository_source_requires_durable_artifact_lifecycle")
 
     def _require(self, actor_id: str, action: str, tenant_id: str, workspace_id: str) -> None:
         if not all(isinstance(v, str) and v.strip() for v in (actor_id, tenant_id, workspace_id)):
@@ -256,13 +265,27 @@ class KDOPhase162Workflow:
         if (approval_record["decision"] != "approved" or approval_record["plan_digest"] != review["digest"]
             or approval_record["reviewer_id"] != review.get("reviewed_by")):
             raise Phase162Error("durable_plan_approval_mismatch")
-        # Validate the actual Git checkout against the task's declared repository
-        # and base commit before changing durable task state or creating a worktree.
+        # Resolve and hydrate the task's immutable repository binding before
+        # queueing. The downloaded source is task-scoped and disposable; its
+        # synthetic local Git commit is distinct from the authoritative GitHub SHA.
+        source_repository_path = self.source_repository_path
+        source_base_ref = task.base_revision or "HEAD"
+        source_workspace = None
+        if self.repository_source is not None:
+            try:
+                source_workspace = self.artifact_lifecycle.prepare_repository(
+                    task=task,
+                    repository_source=self.repository_source,
+                )
+                source_repository_path = Path(source_workspace.path).resolve()
+                source_base_ref = source_workspace.synthetic_revision
+            except Exception as exc:
+                raise Phase162Error("task_repository_source_unavailable") from exc
         try:
             validate_task_repository(
-                self.source_repository_path,
+                source_repository_path,
                 repository_ref=task.repository_ref,
-                base_ref=task.base_revision or "HEAD",
+                base_ref=source_base_ref,
             )
         except EngineeringWorkspaceError as exc:
             code = str(exc).split(":", 1)[0]
@@ -280,12 +303,13 @@ class KDOPhase162Workflow:
         running = self.tasks.transition(task_id, EngineeringTaskStatus.RUNNING,
             tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=queued.revision,
             evidence={"build_execution": {"state": "running", "requested_by": actor_id}})
+        record = None
         try:
             with guard():
                 pass
-            wt = create_task_worktree(self.source_repository_path, self.managed_root,
+            wt = create_task_worktree(source_repository_path, self.managed_root,
                 tenant_id=tenant_id, workspace_id=workspace_id, task_id=task_id,
-                base_ref=task.base_revision or "HEAD")
+                base_ref=source_base_ref)
             record = self.workspaces.put(tenant_id=tenant_id, workspace_id=workspace_id, task_id=task_id,
                 path=wt.path, branch=wt.branch, base_revision=wt.base_revision,
                 head_revision=wt.head_revision, status="active")
@@ -310,6 +334,16 @@ class KDOPhase162Workflow:
                 # A dynamic QA/repair loop that is blocked or inconclusive must not
                 # be presented as an ordinary review-ready build. Preserve workspace
                 # and evidence for diagnosis; never auto-resume or release.
+                artifact_evidence = {}
+                if self.artifact_lifecycle is not None:
+                    artifact_evidence = self.artifact_lifecycle.persist_workspace(
+                        task=task,
+                        workspace_path=record.path,
+                        snapshot_role="quality_blocked",
+                        upstream_base_revision=task.base_revision or record.base_revision,
+                        synthetic_revision=source_base_ref,
+                        status="quality_blocked",
+                    )
                 with guard():
                     self.workspaces.mark_status(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
                         status="quality_blocked", head_revision=snapshot["revision"])
@@ -317,24 +351,53 @@ class KDOPhase162Workflow:
                         tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=running.revision,
                         evidence={"build_execution": {"state": "quality_blocked",
                             "workspace_path": record.path, "branch": record.branch,
-                            "base_revision": record.base_revision, "head_revision": snapshot["revision"],
+                            "base_revision": task.base_revision or record.base_revision,
+                            "synthetic_base_revision": source_base_ref,
+                            "head_revision": snapshot["revision"],
+                            "artifacts": artifact_evidence,
                             "output": dict(output), "release_authorized": False,
                             "automatic_resume": False, "workspace_cleanup_required": True}})
                 return {"task": blocked, "workspace": self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id),
                         "inspection": snapshot, "quality_loop": dict(quality)}
+            artifact_evidence = {}
+            if self.artifact_lifecycle is not None:
+                artifact_evidence = self.artifact_lifecycle.persist_workspace(
+                    task=task,
+                    workspace_path=record.path,
+                    snapshot_role="final",
+                    upstream_base_revision=task.base_revision or record.base_revision,
+                    synthetic_revision=source_base_ref,
+                    status="awaiting_review",
+                )
             with guard():
                 self.workspaces.mark_status(task_id, tenant_id=tenant_id, workspace_id=workspace_id,
                     status="awaiting_review", head_revision=snapshot["revision"])
                 final = self.tasks.transition(task_id, EngineeringTaskStatus.AWAITING_REVIEW,
                     tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=running.revision,
                     evidence={"build_execution": {"state": "awaiting_review", "workspace_path": record.path,
-                        "branch": record.branch, "base_revision": record.base_revision,
-                        "head_revision": snapshot["revision"], "output": dict(output),
+                        "branch": record.branch,
+                        "base_revision": task.base_revision or record.base_revision,
+                        "synthetic_base_revision": source_base_ref,
+                        "head_revision": snapshot["revision"],
+                        "artifacts": artifact_evidence, "output": dict(output),
                         "release_authorized": False}})
             return {"task": final, "workspace": self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id),
                     "inspection": snapshot}
         except Exception as exc:
-            # Never auto-resume or delete the worktree on interruption/failure; preserve evidence for review.
+            # Preserve an interrupted snapshot when possible. This is evidence
+            # for later reconciliation only; it never resumes or releases work.
+            if self.artifact_lifecycle is not None and record is not None:
+                try:
+                    self.artifact_lifecycle.persist_workspace(
+                        task=task,
+                        workspace_path=record.path,
+                        snapshot_role="interrupted",
+                        upstream_base_revision=task.base_revision or record.base_revision,
+                        synthetic_revision=source_base_ref,
+                        status="interrupted_or_failed",
+                    )
+                except Exception:
+                    pass
             try:
                 current = self.tasks.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
                 if current.status == EngineeringTaskStatus.RUNNING:
