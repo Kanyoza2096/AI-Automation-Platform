@@ -360,6 +360,33 @@ class DaytonaRemoteTestProvider:
         # Resolve the lazy SDK symbols now, before the worker can claim a job.
         _ = (CreateSandboxFromImageParams, Daytona, DaytonaConfig, Resources)
 
+    def probe_connection(self) -> dict[str, Any]:
+        """Verify the configured Daytona API credential with a read-only inventory call.
+
+        This deliberately does not create a sandbox. A successful result proves
+        the SDK can authenticate and reach the configured Daytona account API;
+        actual sandbox lifecycle remains covered by the governed execution and
+        acceptance paths.
+        """
+        client = self._client()
+        api = self._v0_api(client)
+        list_sandboxes = getattr(api, "list", None)
+        if not callable(list_sandboxes):
+            raise DaytonaRemoteTestProviderError("daytona_inventory_api_unavailable")
+        try:
+            inventory = list_sandboxes()
+            iterator = iter(inventory)
+            next(iterator, None)
+        except Exception as exc:
+            raise DaytonaRemoteTestProviderError("daytona_api_probe_failed") from exc
+        return {
+            "provider": "daytona",
+            "status": "ready",
+            "sdk_version": self._expected_sdk_version,
+            "inventory_api": "responding",
+            "sandbox_created": False,
+        }
+
     def _client(self) -> Any:
         if self._daytona_client is not None:
             return self._daytona_client
