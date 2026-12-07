@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import pytest
 
-from core.decision_gate import DecisionGate, DecisionGateError, DecisionSource
+from core.decision_gate import (
+    DecisionGate,
+    DecisionGateError,
+    DecisionSource,
+    PlatformSystemIssuer,
+)
 from services.v68_16_multi_tenant_adversarial_certification import (
     run_adversarial_certification,
 )
@@ -114,6 +119,8 @@ def test_cross_org_authorization_requires_platform_scoped_decision():
         action_name="cross_org_action",
         approved=True,
         reason="explicit platform authorization",
+        trusted_system_issuer=PlatformSystemIssuer("recovery_guardian.governed_recovery"),
+        target_workspace_ids=(WS_A, WS_B),
     )
     assert gate.require_for_action(
         platform_decision.decision_id, action_name="cross_org_action", workspace_id=WS_A
@@ -128,6 +135,8 @@ def test_cross_org_authorization_requires_platform_scoped_decision():
         action_name="cross_org_action",
         approved=False,
         reason="denied platform authorization",
+        trusted_system_issuer=PlatformSystemIssuer("recovery_guardian.governed_recovery"),
+        target_workspace_ids=(WS_A,),
     )
     with pytest.raises(DecisionGateError, match="not approved"):
         gate.require_for_action(

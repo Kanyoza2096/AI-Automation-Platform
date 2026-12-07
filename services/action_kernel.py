@@ -455,6 +455,8 @@ class ActionKernel:
         contract: ActionContract,
         action_type: str,
         workspace_id: str,
+        parameters: Optional[Mapping[str, Any]] = None,
+        risk_level: str | None = None,
     ) -> None:
         """Revalidate a durable intent against the authoritative DecisionGate.
 
@@ -470,16 +472,26 @@ class ActionKernel:
         if not callable(require):
             raise DecisionGateError("Decision gate unavailable")
         try:
-            require(
+            decision = require(
                 decision_id,
                 action_name=action_name,
                 workspace_id=workspace_id,
                 fresh=bool(self.db is not None),
+                parameters=parameters,
             )
         except DecisionGateError:
             raise
         except Exception as exc:
             raise DecisionGateError("Decision gate unavailable") from exc
+        if str(risk_level or "").lower() in {"high", "critical"}:
+            meta = getattr(decision, "metadata", {}) or {}
+            if (
+                not meta.get("action_parameter_digest")
+                and meta.get("parameter_binding") != "trusted_server_policy"
+            ):
+                raise DecisionGateError(
+                    "High-risk action requires a parameter-bound decision"
+                )
 
     def _hold_intent_for_decision(
         self,
@@ -764,6 +776,7 @@ class ActionKernel:
                     contract=contract,
                     action_type=action_type,
                     workspace_id=ws,
+                    risk_level=row.get("risk_level"),
                 )
             row["approved"] = True
             row["approved_by"] = approver
@@ -950,6 +963,8 @@ class ActionKernel:
                         contract=contract,
                         action_type=intent.action_type,
                         workspace_id=intent.workspace_id,
+                        parameters=intent.parameters,
+                        risk_level=intent.risk_level,
                     )
                 except DecisionGateError as exc:
                     denial_reason = str(exc) or "decision authorization invalid"
@@ -1204,6 +1219,7 @@ class ActionKernel:
                     supplied_decision,
                     action_name=expected_action,
                     workspace_id=intent.workspace_id,
+                    parameters=intent.parameters,
                 )
             except Exception as exc:
                 logger.warning(

@@ -18,7 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 logger = logging.getLogger("kanyoza.core.decision_gate")
 
@@ -66,6 +66,14 @@ def _authorized_platform_principal(principal: Any) -> bool:
     if getattr(principal, "auth_method", "") != "supabase_jwt":
         return False
     if bool(getattr(principal, "species_privileges", False)):
+        return False
+    if getattr(principal, "platform_role", "") != "super_admin":
+        return False
+    meta = getattr(principal, "metadata", None) or {}
+    if (
+        meta.get("authority_source") != "verified_kcpg_hmac"
+        or meta.get("platform_role_source") != "verified_kcpg_hmac"
+    ):
         return False
     has_permission = getattr(principal, "has_permission", None)
     if not callable(has_permission):
@@ -212,6 +220,7 @@ class DecisionGate:
         trusted_system_issuer: PlatformSystemIssuer | None = None,
         target_workspace_ids: Sequence[str] | None = None,
         platform_global_action: bool = False,
+        parameter_digest: str | None = None,
     ) -> Decision:
         if source is DecisionSource.SPECIES_OVERRIDE:
             raise DecisionGateError(
@@ -232,6 +241,8 @@ class DecisionGate:
         if requested_scope not in {"workspace", "platform"}:
             raise DecisionGateError("Decision scope must be workspace or platform")
         decision_meta: Dict[str, Any] = dict(metadata or {})
+        if parameter_digest:
+            decision_meta["action_parameter_digest"] = str(parameter_digest).strip()
         if requested_scope == "platform":
             if str(workspace_id).strip() != "platform":
                 raise DecisionGateError("Platform-scope decision requires workspace_id='platform'")
@@ -398,6 +409,45 @@ class DecisionGate:
         return cached
 
     @staticmethod
+    def _assert_decision_scope(
+        decision: Decision,
+        *,
+        requested_workspace: str,
+        species_override: bool,
+    ) -> None:
+        if species_override or decision.workspace_id == requested_workspace:
+            return
+        if decision.workspace_id != "platform":
+            raise DecisionGateError(
+                f"Decision workspace mismatch "
+                f"({decision.workspace_id} != {requested_workspace})"
+            )
+        meta = decision.metadata or {}
+        if meta.get("platform_scope") != "platform" or meta.get("platform_authorized") is not True:
+            raise DecisionGateError("Platform decision lacks explicit platform authorization")
+        if meta.get("platform_global_action") is True:
+            return
+        allowed = meta.get("allowed_workspace_ids") or []
+        if requested_workspace not in allowed:
+            raise DecisionGateError(
+                "Platform decision does not bind the requested target workspace"
+            )
+
+    @staticmethod
+    def _is_verified_species_override(decision: Decision) -> bool:
+        """Only the HMAC-token path may produce an override exemption.
+
+        A persisted ``dec_*`` row with source=species_override is not proof:
+        the id format and the authenticated metadata must both match the
+        token path, and ``get()`` re-validates the token before returning it.
+        """
+        return (
+            decision.source is DecisionSource.SPECIES_OVERRIDE
+            and str(decision.decision_id).startswith("species_override:")
+            and (decision.metadata or {}).get("override_authenticated") is True
+        )
+
+    @staticmethod
     def _assert_active(decision: Decision) -> None:
         """Refuse decisions that have been revoked, consumed, or have expired.
 
@@ -430,6 +480,28 @@ class DecisionGate:
                     "Decision expiry metadata is invalid"
                 ) from exc
 
+    @staticmethod
+    def canonical_parameter_digest(parameters: Mapping[str, Any] | None) -> str:
+        """Digest the caller-visible action payload, excluding runtime refs."""
+        import hashlib
+        import json
+
+        def sanitize(value: Any) -> Any:
+            if isinstance(value, Mapping):
+                return {
+                    str(key): sanitize(item)
+                    for key, item in value.items()
+                    if str(key) not in {"decision_id", "container", "container_ref"}
+                }
+            if isinstance(value, (list, tuple)):
+                return [sanitize(item) for item in value]
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                return value
+            return f"<runtime:{type(value).__name__}>"
+
+        raw = json.dumps(sanitize(parameters or {}), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode()).hexdigest()
+
     def require_for_action(
         self,
         decision_id: Optional[str],
@@ -438,6 +510,7 @@ class DecisionGate:
         workspace_id: str,
         fresh: bool = False,
         platform_principal: Any | None = None,
+        parameters: Mapping[str, Any] | None = None,
     ) -> Decision:
         """Require an existing, approved, action- and workspace-bound decision.
 
@@ -463,14 +536,25 @@ class DecisionGate:
             raise DecisionGateError(
                 f"Decision source '{decision.source.value}' cannot authorize execution"
             )
-        if (
-            decision.source is DecisionSource.SPECIES_OVERRIDE
-            and (decision.metadata or {}).get("override_authenticated") is not True
-        ):
-            raise DecisionGateError("Species override lacks authenticated issuance evidence")
+        species_override = self._is_verified_species_override(decision)
+        if decision.source is DecisionSource.SPECIES_OVERRIDE and not species_override:
+            raise DecisionGateError("Species override lacks authenticated token issuance evidence")
+
+        bound_digest = str((decision.metadata or {}).get("action_parameter_digest") or "").strip()
+        if bound_digest:
+            if parameters is None:
+                raise DecisionGateError(
+                    "Decision is parameter-bound but no action parameters were supplied"
+                )
+            actual_digest = self.canonical_parameter_digest(parameters)
+            import hmac
+            if not hmac.compare_digest(bound_digest, actual_digest):
+                raise DecisionGateError(
+                    "Decision parameter binding does not match this action payload"
+                )
 
         # get() verifies a species override against the configured secret.
-        if decision.source != DecisionSource.SPECIES_OVERRIDE:
+        if not species_override:
             if decision.action_name != requested_action:
                 raise DecisionGateError(
                     f"Decision authorizes '{decision.action_name}', not '{requested_action}'"
@@ -525,6 +609,7 @@ class DecisionGate:
         *,
         workspace_id: str,
         strict: bool = True,
+        fresh: bool = True,
     ) -> Decision:
         """
         Validate decision before publish.
@@ -551,7 +636,7 @@ class DecisionGate:
                 reason="legacy_no_decision",
             )
 
-        decision = self.get(decision_id)
+        decision = self.get(decision_id, fresh=fresh)
         if decision is None:
             if strict:
                 raise DecisionGateError(
@@ -576,20 +661,24 @@ class DecisionGate:
 
         # A valid decision is action-scoped.  Possessing an approved decision
         # for another operation must never authorize publishing.
-        if decision.source != DecisionSource.SPECIES_OVERRIDE and decision.action_name != "publish":
+        species_override = self._is_verified_species_override(decision)
+        if decision.source is DecisionSource.SPECIES_OVERRIDE and not species_override:
+            raise DecisionGateError("Species override lacks authenticated token issuance evidence")
+        if not species_override and decision.source is not DecisionSource.DIRECTOR_AUTO:
+            raise DecisionGateError(
+                f"Decision source '{decision.source.value}' cannot authorize publish"
+            )
+        if not species_override and decision.action_name != "publish":
             raise DecisionGateError(
                 f"Publish blocked: decision {decision_id} authorizes "
                 f"'{decision.action_name}', not 'publish'"
             )
 
-        if (
-            decision.workspace_id not in (workspace_id, "platform")
-            and decision.source != DecisionSource.SPECIES_OVERRIDE
-        ):
-            raise DecisionGateError(
-                f"Publish blocked: decision workspace mismatch "
-                f"({decision.workspace_id} != {workspace_id})"
-            )
+        self._assert_decision_scope(
+            decision,
+            requested_workspace=workspace_id,
+            species_override=species_override,
+        )
 
         return decision
 

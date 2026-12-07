@@ -108,6 +108,15 @@ def test_admission_fails_closed_without_durable_control_plane():
     assert result.status == AutonomousRunStatus.BLOCKED
     assert "control_plane_persistence_not_authoritative" in result.reasons
 
-    reg.control_plane_persistence_report = SimpleNamespace(durable=True, restart_safe=True)
+    reg.control_plane_persistence_report = SimpleNamespace(
+        durable=True, restart_safe=True, mutations_durable=False
+    )
+    result = reg.admit("r-persist", envelope=envelope, workflow=workflow, risk="low")
+    assert result.status == AutonomousRunStatus.BLOCKED
+    assert "control_plane_persistence_not_authoritative" in result.reasons
+
+    reg.control_plane_persistence_report = SimpleNamespace(
+        durable=True, restart_safe=True, mutations_durable=True
+    )
     result = reg.admit("r-persist", envelope=envelope, workflow=workflow, risk="low")
     assert result.status == AutonomousRunStatus.READY

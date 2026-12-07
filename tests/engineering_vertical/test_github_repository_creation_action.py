@@ -1,7 +1,5 @@
 import asyncio
 
-import pytest
-
 from core.decision_gate import DecisionGate, DecisionSource
 from services.action_kernel import ActionKernel
 from services.sector_github_repository_creation_execution import (
@@ -29,14 +27,29 @@ class FakeGitHub:
         return self.receipt
 
 
+def repository_parameters(decision_id, *, name="new-project", confirm=True):
+    return {
+        "name": name,
+        "owner_type": "user",
+        "owner": None,
+        "private": True,
+        "description": "",
+        "confirm": confirm,
+        "decision_id": decision_id,
+    }
+
+
 def decision(gate, *, workspace="ws-1", approved=True, action=GITHUB_REPOSITORY_CREATE_ACTION):
     return gate.issue(
-        source=DecisionSource.COUNCIL,
+        source=DecisionSource.DIRECTOR_AUTO,
         workspace_id=workspace,
         action_name=action,
         approved=approved,
         risk_level="high",
-        reason="Repository creation approved by Council",
+        reason="Repository creation approved by Director",
+        parameter_digest=gate.canonical_parameter_digest(
+            repository_parameters("pending")
+        ),
     )
 
 
@@ -51,15 +64,7 @@ def execute(kernel, decision_id, *, workspace="ws-1", name="new-project", confir
     return asyncio.run(kernel.execute(
         workspace_id=workspace,
         action_type=GITHUB_REPOSITORY_CREATE_ACTION,
-        parameters={
-            "name": name,
-            "owner_type": "user",
-            "owner": None,
-            "private": True,
-            "description": "",
-            "confirm": confirm,
-            "decision_id": decision_id,
-        },
+        parameters=repository_parameters(decision_id, name=name, confirm=confirm),
         risk_level="high",
         decision_id=decision_id,
         idempotency_key=f"repository-create:{workspace}:{decision_id}",

@@ -269,6 +269,8 @@ async def test_measurable_outcome_links_to_objective_and_workspace():
         workspace_id=WORKSPACE,
         score=0.87,
         source="action_kernel_receipt",
+        verified=True,
+        evidence_refs=("action_kernel:act-org",),
         metadata={
             "objective_id": "objective-org",
             "mission_id": "mission-org",

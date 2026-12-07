@@ -213,6 +213,7 @@ class BoundedAutonomousOperationsRegistry:
         if (
             getattr(report, "durable", False) is not True
             or getattr(report, "restart_safe", False) is not True
+            or getattr(report, "mutations_durable", False) is not True
         ):
             return "control_plane_persistence_not_authoritative"
         return None

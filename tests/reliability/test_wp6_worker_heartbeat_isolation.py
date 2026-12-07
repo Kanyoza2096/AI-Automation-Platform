@@ -167,3 +167,149 @@ def test_fresh_typed_health_evidence_is_healthy():
     )
     assert result.state is WorkerState.HEALTHY
     assert result.healthy is True
+
+
+def test_durable_engineering_heartbeat_store_projects_to_readiness():
+    from datetime import datetime, timezone
+
+    from services.kdo_engineering_worker_heartbeat import (
+        PostgresEngineeringWorkerHeartbeatStore,
+        heartbeat_evidence_from_row,
+    )
+    from services.operational_readiness import (
+        WorkerSpec,
+        WorkerState,
+        build_operational_readiness,
+    )
+
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    row = {
+        "tenant_id": "tenant-a",
+        "workspace_id": "ws-a",
+        "worker_id": "engineering-worker",
+        "worker_status": "running",
+        "runtime_provider": "docker",
+        "runtime_status": "ready",
+        "execution_mode": "docker",
+        "runtime_checked_at": now.isoformat(),
+        "last_heartbeat_at": now.isoformat(),
+    }
+
+    class Cursor:
+        description = [(key,) for key in row]
+        def execute(self, *_a, **_k):
+            return None
+        def fetchone(self):
+            return tuple(row.values())
+        def close(self):
+            return None
+
+    class Connection:
+        def cursor(self):
+            return Cursor()
+        def commit(self):
+            return None
+        def rollback(self):
+            return None
+        def close(self):
+            return None
+
+    store = PostgresEngineeringWorkerHeartbeatStore(lambda: Connection())
+    latest = store.latest_for_workspace(tenant_id="tenant-a", workspace_id="ws-a")
+    evidence = heartbeat_evidence_from_row(
+        latest,
+        expected_tenant_id="tenant-a",
+        expected_workspace_id="ws-a",
+        expected_worker_id="engineering-worker",
+        max_age_seconds=30.0,
+        now=now,
+    )
+    assert evidence.status is HeartbeatStatus.OK
+    health = {
+        "schema_version": "kdo.worker_health.v1",
+        "worker_id": "engineering-worker",
+        "mode": "engineering-worker",
+        "status": "ready",
+        "pid": os.getpid(),
+        "timestamp": now.timestamp(),
+    }
+    spec = WorkerSpec(
+        worker_id="engineering-worker",
+        display_name="KDO Engineering Worker",
+        heartbeat_path="/tmp/unused-engineering.json",
+        expected_modes=("engineering-worker",),
+        freshness_threshold_seconds=30.0,
+        enable_flag="KDO_ENGINEERING_WORKER_ENABLED",
+        default_enabled=True,
+    )
+    projection = build_operational_readiness(
+        health_reports={},
+        worker_specs=(spec,),
+        heartbeat_reader=lambda _spec: evidence,
+        worker_health_evidence={"engineering-worker": health},
+        now=now,
+    )
+    worker = projection["workers"][0]
+    assert worker["state"] == WorkerState.HEALTHY.value
+    assert worker["evidence_source"] == "heartbeat"
+
+
+def test_configured_worker_id_and_durable_health_degradation():
+    from datetime import datetime, timezone
+
+    from services.kdo_engineering_worker_heartbeat import (
+        health_evidence_from_row,
+        heartbeat_evidence_from_row,
+    )
+    from services.operational_readiness import (
+        WorkerSpec,
+        WorkerState,
+        build_operational_readiness,
+        default_worker_specs,
+    )
+
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    specs = default_worker_specs({"KDO_ENGINEERING_WORKER_ID": "worker-custom"})
+    assert specs[0].worker_id == "worker-custom"
+    row = {
+        "tenant_id": "tenant-a",
+        "workspace_id": "ws-a",
+        "worker_id": "worker-custom",
+        "worker_status": "running",
+        "runtime_status": "unavailable",
+        "last_heartbeat_at": now.isoformat(),
+        "runtime_checked_at": now.isoformat(),
+        "runtime_metadata": {},
+    }
+    heartbeat = heartbeat_evidence_from_row(
+        row, expected_tenant_id="tenant-a", expected_workspace_id="ws-a",
+        expected_worker_id="worker-custom", max_age_seconds=30.0, now=now,
+    )
+    health = health_evidence_from_row(
+        row, expected_tenant_id="tenant-a", expected_workspace_id="ws-a",
+        expected_worker_id="worker-custom", now=now,
+    )
+    spec = WorkerSpec(
+        worker_id="worker-custom", display_name="Worker", heartbeat_path="/tmp/unused.json",
+        expected_modes=("engineering-worker",), freshness_threshold_seconds=30.0,
+        enable_flag="KDO_ENGINEERING_WORKER_ENABLED", default_enabled=True,
+    )
+    projection = build_operational_readiness(
+        health_reports={}, worker_specs=(spec,), now=now,
+        heartbeat_reader=lambda _spec: heartbeat,
+        worker_health_evidence={"worker-custom": health},
+    )
+    assert projection["workers"][0]["state"] == WorkerState.DEGRADED.value
+
+    stale = heartbeat_evidence_from_row(
+        {**row, "last_heartbeat_at": "2026-12-07T11:00:00+00:00"},
+        expected_tenant_id="tenant-a", expected_workspace_id="ws-a",
+        expected_worker_id="worker-custom", max_age_seconds=30.0, now=now,
+    )
+    assert stale.status is HeartbeatStatus.STALE
+
+    mismatched = heartbeat_evidence_from_row(
+        row, expected_tenant_id="tenant-a", expected_workspace_id="ws-b",
+        expected_worker_id="worker-custom", max_age_seconds=30.0, now=now,
+    )
+    assert mismatched.status is HeartbeatStatus.MODE_MISMATCH

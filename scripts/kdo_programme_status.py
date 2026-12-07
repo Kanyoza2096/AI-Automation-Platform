@@ -36,7 +36,7 @@ def main() -> int:
     print()
 
     print("status:")
-    for state in ("done", "in_progress", "todo", "blocked"):
+    for state in ("done", "local_implementation_review_pending", "in_progress", "todo", "blocked"):
         ids = [task["id"] for task in tasks if task.get("status") == state]
         if ids:
             print(f"  {state}: {', '.join(ids)}")

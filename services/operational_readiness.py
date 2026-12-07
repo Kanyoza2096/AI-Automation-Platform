@@ -159,6 +159,9 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
             service_path = legacy_path
         else:
             service_path = DEFAULT_HEARTBEAT_PATH
+    engineering_worker_id = (
+        env.get("KDO_ENGINEERING_WORKER_ID") or "engineering-worker"
+    ).strip()
     engineering_path = env.get(
         "KDO_ENGINEERING_HEARTBEAT_FILE",
         "/tmp/kdo-runtime-heartbeat-engineering.json",
@@ -169,7 +172,7 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
     )
     return (
         WorkerSpec(
-            worker_id="engineering-worker",
+            worker_id=engineering_worker_id,
             display_name="KDO Engineering Worker",
             heartbeat_path=engineering_path,
             expected_modes=("engineering-worker",),

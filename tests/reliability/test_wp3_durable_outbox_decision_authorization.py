@@ -95,7 +95,7 @@ def _issue(
         workspace_id=workspace_id,
         action_name=action_name,
         approved=approved,
-        metadata=metadata or {},
+        metadata={"parameter_binding": "trusted_server_policy", **(metadata or {})},
     )
 
 

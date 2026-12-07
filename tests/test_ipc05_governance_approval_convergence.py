@@ -29,6 +29,7 @@ async def test_approval_evidence_is_required_before_worker_execution():
         workspace_id="ws",
         action_name="danger",
         approved=True,
+        metadata={"parameter_binding": "trusted_server_policy"},
     )
     k = ActionKernel(allow_in_memory=True, decision_gate=gate)
     k.register(ActionContract("danger", risk_level="high", requires_approval=True, handler=lambda p, i: {"object_id": "x"}))
@@ -50,6 +51,7 @@ async def test_authoritative_approval_releases_worker():
         workspace_id="ws",
         action_name="danger",
         approved=True,
+        metadata={"parameter_binding": "trusted_server_policy"},
     )
     k = ActionKernel(allow_in_memory=True, decision_gate=gate)
     k.register(ActionContract("danger", risk_level="high", requires_approval=True, handler=lambda p, i: calls.append(1) or {"ok": True, "object_id": "x"}))

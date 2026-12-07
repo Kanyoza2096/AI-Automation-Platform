@@ -1,0 +1,51 @@
+name: architect-remediation
+
+on:
+  pull_request:
+    branches: [staging, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ALLOWED_ORIGINS: "*"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  offline-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install pytest pytest-asyncio httpx
+      - name: WP4-WP15 acceptance scripts (deterministic local fakes)
+        run: |
+          for script in scripts/run_wp4_*.sh scripts/run_wp5_*.sh \
+            scripts/run_wp6_*.sh scripts/run_wp7_*.sh scripts/run_wp8_*.sh \
+            scripts/run_wp9_*.sh scripts/run_wp10_*.sh scripts/run_wp11_*.sh \
+            scripts/run_wp12_*.sh scripts/run_wp13_*.sh scripts/run_wp14_*.sh \
+            scripts/run_wp15_*.sh; do
+            echo "== $script =="
+            bash "$script"
+          done
+      - name: Focused governance, tenant, worker and Director suites
+        run: |
+          python -m pytest -q \
+            tests/reliability/test_authority_remediation.py \
+            tests/reliability/test_wp6_worker_heartbeat_isolation.py \
+            tests/reliability/test_wp12_controlled_autonomy.py \
+            tests/reliability/test_wp13_organisational_intelligence.py \
+            tests/reliability/test_wp14_multi_organisation_platform.py \
+            tests/test_action_kernel_inline_decision_gate.py \
+            tests/test_v71_9_bounded_autonomous_operations.py \
+            tests/test_v71_18_workforce_control_plane_persistence.py \
+            tests/engineering_vertical/test_github_repository_creation_action.py

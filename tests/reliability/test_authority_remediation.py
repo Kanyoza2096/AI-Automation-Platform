@@ -24,6 +24,10 @@ def _human(*, platform=False, role="operator", workspace_id="ws-a"):
         auth_method="supabase_jwt",
         platform_role="super_admin" if platform else "",
         platform_permissions=("platform:authorize",) if platform else (),
+        metadata=(
+            {"authority_source": "verified_kcpg_hmac", "platform_role_source": "verified_kcpg_hmac"}
+            if platform else {}
+        ),
     )
 
 
@@ -355,3 +359,280 @@ def test_production_issue_fails_closed_without_durable_store(monkeypatch):
             approved=True,
         )
     assert gate._decisions == {}
+
+
+@pytest.mark.parametrize("method", ["require_for_action", "require_for_publish"])
+def test_persisted_dec_row_with_species_source_is_not_override_proof(method):
+    from core.decision_gate import Decision
+
+    gate = DecisionGate()
+    decision = Decision(
+        decision_id="dec_persisted_species",
+        source=DecisionSource.SPECIES_OVERRIDE,
+        workspace_id="platform",
+        action_name="publish",
+        approved=True,
+        correlation_id="corr-species",
+        metadata={"override_authenticated": True},
+    )
+    gate._decisions[decision.decision_id] = decision
+    with pytest.raises(DecisionGateError, match="authenticated token"):
+        if method == "require_for_action":
+            gate.require_for_action(
+                decision.decision_id, action_name="publish", workspace_id="ws-a"
+            )
+        else:
+            gate.require_for_publish(decision.decision_id, workspace_id="ws-a")
+
+
+def test_parameter_bound_decision_rejects_tampered_payload():
+    gate = DecisionGate()
+    digest = DecisionGate.canonical_parameter_digest({"to": "a@example.com", "body": "hello"})
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="ws-a",
+        action_name="send_email",
+        approved=True,
+        parameter_digest=digest,
+    )
+    assert gate.require_for_action(
+        decision.decision_id,
+        action_name="send_email",
+        workspace_id="ws-a",
+        parameters={"to": "a@example.com", "body": "hello", "decision_id": decision.decision_id},
+    )
+    with pytest.raises(DecisionGateError, match="parameter binding"):
+        gate.require_for_action(
+            decision.decision_id,
+            action_name="send_email",
+            workspace_id="ws-a",
+            parameters={"to": "attacker@example.com", "body": "hello"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_public_outcome_route_cannot_self_certify(monkeypatch):
+    from types import SimpleNamespace
+
+    from api.timeline_routes import OutcomeBody, post_outcome
+    import core.outcome_feedback as feedback
+
+    captured = {}
+
+    async def fake_record(**kwargs):
+        captured.update(kwargs)
+        return {"ok": False, "verified": False}
+
+    monkeypatch.setattr(feedback, "record_action_outcome", fake_record)
+    request = SimpleNamespace(
+        state=SimpleNamespace(auth_identity=SimpleNamespace(user_id="u1", workspace_id="ws-a"))
+    )
+    body = OutcomeBody(
+        outcome="success",
+        workspace_id="ws-a",
+        evidence_refs=["fake:evidence"],
+        intent_id="fake-intent",
+        execution_id="fake-execution",
+        mission_id="fake-mission",
+    )
+    await post_outcome(body, request)
+
+    assert captured["verified"] is False
+    assert captured["evidence_refs"] == ()
+    assert captured["provenance"] is None
+    assert captured["metadata"]["verification"] == "not_performed_client_report"
+
+
+class _Query:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def select(self, *_a, **_k):
+        return self
+
+    def eq(self, *_a, **_k):
+        return self
+
+    def limit(self, *_a, **_k):
+        return self
+
+    def execute(self):
+        return type("R", (), {"data": self._rows})()
+
+
+class _Db:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def table(self, name):
+        return _Query(self._rows.get(name, []))
+
+
+@pytest.mark.asyncio
+async def test_server_verifier_rejects_missing_receipt_and_accepts_durable_receipt(monkeypatch):
+    import services.outcome_verification as verification
+
+    calls = []
+
+    async def fake_record(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "verified": True}
+
+    monkeypatch.setattr(verification, "record_action_outcome", fake_record)
+    outbox = [{
+        "intent_id": "intent-1",
+        "workspace_id": "ws-a",
+        "decision_id": "dec-1",
+        "correlation_id": "corr-1",
+        "action_type": "send_email",
+        "status": "succeeded",
+        "execution_id": "exec-1",
+    }]
+    with pytest.raises(verification.OutcomeVerificationError, match="ledger_receipt"):
+        await verification.verify_and_record_outcome(
+            db=_Db({"action_outbox": outbox}),
+            workspace_id="ws-a",
+            intent_id="intent-1",
+            outcome="success",
+        )
+    assert calls == []
+
+    db = _Db({
+        "action_outbox": outbox,
+        "external_execution_ledger": [{"execution_id": "exec-1", "status": "succeeded"}],
+    })
+    result = await verification.verify_and_record_outcome(
+        db=db,
+        workspace_id="ws-a",
+        intent_id="intent-1",
+        outcome="success",
+        decision_id="dec-1",
+    )
+    assert result["verified"] is True
+    assert calls[0]["evidence_refs"] == (
+        "action_outbox:intent-1",
+        "execution_ledger:exec-1",
+    )
+
+
+def test_platform_publish_scope_matrix():
+    from core.decision_gate import Decision, PlatformSystemIssuer
+
+    gate = DecisionGate()
+    issued = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="platform",
+        action_name="publish",
+        approved=True,
+        trusted_system_issuer=PlatformSystemIssuer("publish_authorization.issue_internal_publish_decision"),
+        target_workspace_ids=("ws-a",),
+    )
+    assert gate.require_for_publish(issued.decision_id, workspace_id="ws-a").decision_id == issued.decision_id
+    with pytest.raises(DecisionGateError, match="does not bind|does not authorize"):
+        gate.require_for_publish(issued.decision_id, workspace_id="ws-b")
+
+    unbound = Decision(
+        decision_id="dec_unbound_platform",
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="platform",
+        action_name="publish",
+        approved=True,
+        correlation_id="corr-unbound",
+        metadata={},
+    )
+    gate._decisions[unbound.decision_id] = unbound
+    with pytest.raises(DecisionGateError, match="explicit platform authorization"):
+        gate.require_for_publish(unbound.decision_id, workspace_id="ws-a")
+
+    global_decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="platform",
+        action_name="publish",
+        approved=True,
+        trusted_system_issuer=PlatformSystemIssuer("publish_authorization.issue_internal_publish_decision"),
+        platform_global_action=True,
+    )
+    assert gate.require_for_publish(global_decision.decision_id, workspace_id="ws-b").decision_id == global_decision.decision_id
+
+
+def test_platform_principal_requires_verified_kcpg_metadata():
+    from types import SimpleNamespace
+
+    from core.decision_gate import _authorized_platform_principal
+
+    def principal(meta):
+        return SimpleNamespace(
+            principal_type="human",
+            auth_method="supabase_jwt",
+            species_privileges=False,
+            platform_role="super_admin",
+            metadata=meta,
+            has_permission=lambda permission: permission == "platform:authorize",
+        )
+
+    assert not _authorized_platform_principal(principal({}))
+    assert not _authorized_platform_principal(principal({"authority_source": "verified_kcpg_hmac"}))
+    assert _authorized_platform_principal(
+        principal({
+            "authority_source": "verified_kcpg_hmac",
+            "platform_role_source": "verified_kcpg_hmac",
+        })
+    )
+
+
+@pytest.mark.parametrize("source", [DecisionSource.COUNCIL, DecisionSource.REFLEX_ALLOW, DecisionSource.LEGACY])
+def test_persisted_non_authoritative_source_cannot_publish(source):
+    from core.decision_gate import Decision
+
+    gate = DecisionGate()
+    decision = Decision(
+        decision_id=f"dec_{source.value}",
+        source=source,
+        workspace_id="ws-a",
+        action_name="publish",
+        approved=True,
+        correlation_id="corr",
+    )
+    gate._decisions[decision.decision_id] = decision
+    with pytest.raises(DecisionGateError, match="cannot authorize publish"):
+        gate.require_for_publish(decision.decision_id, workspace_id="ws-a")
+
+
+def test_high_risk_action_kernel_rejects_unbound_decision_and_accepts_bound_payload():
+    from core.decision_gate import Decision
+    from services.action_kernel import ActionContract, ActionKernel
+
+    decision = Decision(
+        decision_id="dec_bound",
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="ws-a",
+        action_name="send_email",
+        approved=True,
+        correlation_id="corr",
+    )
+    gate = DecisionGate()
+    gate.require_for_action = lambda *a, **k: decision
+    kernel = ActionKernel(None, allow_in_memory=True, decision_gate=gate)
+    contract = ActionContract(action_type="send_email", risk_level="high")
+
+    with pytest.raises(DecisionGateError, match="parameter-bound"):
+        kernel._require_durable_decision(
+            decision_id="dec_bound", contract=contract, action_type="send_email",
+            workspace_id="ws-a", parameters={"recipient": "a@example.com"},
+            risk_level="high",
+        )
+
+    decision.metadata["action_parameter_digest"] = gate.canonical_parameter_digest(
+        {"recipient": "a@example.com"}
+    )
+    kernel._require_durable_decision(
+        decision_id="dec_bound", contract=contract, action_type="send_email",
+        workspace_id="ws-a", parameters={"recipient": "a@example.com"},
+        risk_level="high",
+    )
+    gate._decisions[decision.decision_id] = decision
+    with pytest.raises(DecisionGateError, match="parameter"):
+        DecisionGate.require_for_action(
+            gate, "dec_bound", action_name="send_email", workspace_id="ws-a",
+            parameters={"recipient": "attacker@example.com"},
+        )

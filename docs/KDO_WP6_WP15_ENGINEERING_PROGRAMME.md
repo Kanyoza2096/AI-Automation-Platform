@@ -285,5 +285,8 @@ ALLOWED_ORIGINS='*' PYTHONDONTWRITEBYTECODE=1 ./scripts/run_wp7_integration.sh
 
 ## Next eligible work
 
-All WP6–WP15 work packages now have local implementation checkpoints. No further
-work package is eligible. Independent review remains pending for WP6–WP15.
+WP6–WP15 have local implementation checkpoints and local fake-backed proofs only.
+They are not production integration, deployed, or live-verified. The independent
+architect remediation branch is `fix/architect-remediation-20261207` (draft PR
+#603, base `staging`, not merged). Blocked follow-ons are listed in
+`docs/ARCHITECT_REMEDIATION_REPORT.md`; no work package is claimed complete.

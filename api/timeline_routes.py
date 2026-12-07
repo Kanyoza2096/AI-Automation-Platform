@@ -27,10 +27,8 @@ class OutcomeBody(BaseModel):
     workspace_id: str = "default"
     score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     source: str = "human"
-    # Human/API reports are observations unless a trusted verifier supplies
-    # durable receipt/evidence references. ``verified=True`` without evidence
-    # is rejected by ``record_action_outcome``.
-    verified: bool = False
+    # Client claims are never verification. The public route always records
+    # an unverified observation; server-side receipt verification is separate.
     evidence_refs: List[str] = Field(default_factory=list)
     mission_id: Optional[str] = None
     task_id: Optional[str] = None
@@ -136,17 +134,23 @@ async def post_outcome(
         platform_post_id=body.platform_post_id,
         workspace_id=workspace_id,
         score=body.score,
-        # Never trust a client-supplied source string as verifier identity.
+        # Never trust a client-supplied source string or evidence as verifier
+        # identity. This route records observations only.
         source="human_api",
-        verified=bool(body.verified),
-        evidence_refs=tuple(body.evidence_refs),
-        provenance={
-            "mission_id": body.mission_id,
-            "task_id": body.task_id,
-            "intent_id": body.intent_id,
-            "execution_id": body.execution_id,
-            "reported_source": body.source,
+        verified=False,
+        evidence_refs=(),
+        provenance=None,
+        metadata={
+            "client_claims": {
+                "source": body.source,
+                "evidence_refs": list(body.evidence_refs),
+                "mission_id": body.mission_id,
+                "task_id": body.task_id,
+                "intent_id": body.intent_id,
+                "execution_id": body.execution_id,
+            },
             "principal_id": getattr(identity, "user_id", None),
+            "verification": "not_performed_client_report",
         },
     )
     return result

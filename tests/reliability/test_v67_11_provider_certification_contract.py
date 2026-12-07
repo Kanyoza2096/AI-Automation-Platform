@@ -2,12 +2,26 @@ from services.v67_external_side_effect_sandbox import SandboxProvider
 from services.v67_provider_certification_contract import certify_adapter
 
 
-def test_sandbox_provider_meets_v6711_certification_contract():
+def test_sandbox_provider_self_declaration_is_declared_only():
     result = certify_adapter(SandboxProvider())
-    assert result.status == "passed"
+    assert result.status == "declared_only"
+    assert result.independent is False
     assert result.checks["provider_idempotency_documented"] is True
     assert result.checks["sandbox_isolation"] is True
     assert result.checks["controlled_termination"] is True
+
+
+def test_sandbox_provider_passes_only_with_independent_attestation():
+    result = certify_adapter(
+        SandboxProvider(),
+        verifier_evidence={
+            "verifier_id": "independent-auditor",
+            "attested": True,
+            "evidence_refs": ["audit:provider-1"],
+        },
+    )
+    assert result.status == "passed"
+    assert result.independent is True
 
 
 def test_certification_fails_closed_for_non_sandbox_adapter():

@@ -155,3 +155,159 @@ class PostgresEngineeringWorkerHeartbeatStore:
                     connection.close()
                 except Exception:
                     pass
+
+
+def heartbeat_evidence_from_row(
+    row: Mapping[str, Any] | None,
+    *,
+    expected_tenant_id: str,
+    expected_workspace_id: str,
+    expected_worker_id: str,
+    max_age_seconds: float = 30.0,
+    now: datetime | None = None,
+) -> Any:
+    """Project a durable worker heartbeat row into readiness evidence.
+
+    The durable row is authoritative only when tenant, workspace, worker and
+    runtime readiness all match the expected scope and both the heartbeat and
+    the bounded runtime check are fresh.
+    """
+    from services.worker_heartbeat import HeartbeatEvidence, HeartbeatStatus
+
+    current = now or datetime.now(timezone.utc)
+    if row is None:
+        return HeartbeatEvidence(
+            status=HeartbeatStatus.MISSING,
+            path="postgres:kdo_engineering_worker_heartbeats",
+            max_age_seconds=max_age_seconds,
+            reason="durable_heartbeat_missing",
+        )
+    if (
+        str(row.get("tenant_id") or "") != expected_tenant_id
+        or str(row.get("workspace_id") or "") != expected_workspace_id
+        or str(row.get("worker_id") or "") != expected_worker_id
+    ):
+        return HeartbeatEvidence(
+            status=HeartbeatStatus.MODE_MISMATCH,
+            path="postgres:kdo_engineering_worker_heartbeats",
+            mode="engineering-worker",
+            max_age_seconds=max_age_seconds,
+            reason="durable_heartbeat_scope_mismatch",
+        )
+
+    def parse(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+
+    heartbeat_at = parse(row.get("last_heartbeat_at"))
+    runtime_at = parse(row.get("runtime_checked_at"))
+    if heartbeat_at is None or runtime_at is None:
+        return HeartbeatEvidence(
+            status=HeartbeatStatus.INVALID,
+            path="postgres:kdo_engineering_worker_heartbeats",
+            mode="engineering-worker",
+            max_age_seconds=max_age_seconds,
+            reason="durable_heartbeat_timestamp_invalid",
+        )
+    age = (current - heartbeat_at).total_seconds()
+    runtime_age = (current - runtime_at).total_seconds()
+    if age < 0 or runtime_age < 0:
+        return HeartbeatEvidence(
+            status=HeartbeatStatus.INVALID,
+            path="postgres:kdo_engineering_worker_heartbeats",
+            mode="engineering-worker",
+            max_age_seconds=max_age_seconds,
+            reason="durable_heartbeat_from_future",
+        )
+    if age > max_age_seconds:
+        return HeartbeatEvidence(
+            status=HeartbeatStatus.STALE,
+            path="postgres:kdo_engineering_worker_heartbeats",
+            mode="engineering-worker",
+            timestamp=heartbeat_at.timestamp(),
+            observed_at=heartbeat_at,
+            age_seconds=age,
+            max_age_seconds=max_age_seconds,
+            reason="durable_heartbeat_stale",
+        )
+    if str(row.get("worker_status") or "") not in {"running", "starting"}:
+        return HeartbeatEvidence(
+            status=HeartbeatStatus.INVALID,
+            path="postgres:kdo_engineering_worker_heartbeats",
+            mode="engineering-worker",
+            timestamp=heartbeat_at.timestamp(),
+            observed_at=heartbeat_at,
+            age_seconds=age,
+            max_age_seconds=max_age_seconds,
+            reason="durable_heartbeat_runtime_not_ready",
+            payload=dict(row),
+        )
+    return HeartbeatEvidence(
+        status=HeartbeatStatus.OK,
+        path="postgres:kdo_engineering_worker_heartbeats",
+        mode="engineering-worker",
+        timestamp=heartbeat_at.timestamp(),
+        observed_at=heartbeat_at,
+        age_seconds=age,
+        max_age_seconds=max_age_seconds,
+        reason="durable_heartbeat_fresh_runtime_ready",
+        payload=dict(row),
+    )
+
+
+def health_evidence_from_row(
+    row: Mapping[str, Any] | None,
+    *,
+    expected_tenant_id: str,
+    expected_workspace_id: str,
+    expected_worker_id: str,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Build worker health evidence from the same durable heartbeat row.
+
+    A fresh heartbeat proves the process wrote recently. ``runtime_status``
+    separately determines whether that running process is healthy.
+    """
+    if row is None:
+        return None
+    if (
+        str(row.get("tenant_id") or "") != expected_tenant_id
+        or str(row.get("workspace_id") or "") != expected_workspace_id
+        or str(row.get("worker_id") or "") != expected_worker_id
+    ):
+        return None
+    current = now or datetime.now(timezone.utc)
+    raw_heartbeat = row.get("last_heartbeat_at")
+    try:
+        timestamp = (
+            raw_heartbeat.timestamp()
+            if isinstance(raw_heartbeat, datetime)
+            else datetime.fromisoformat(str(raw_heartbeat).replace("Z", "+00:00")).timestamp()
+        )
+    except (TypeError, ValueError):
+        return None
+    runtime_status = str(row.get("runtime_status") or "").strip().lower()
+    metadata = row.get("runtime_metadata")
+    pid = 0
+    if isinstance(metadata, Mapping):
+        try:
+            pid = int(metadata.get("pid") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+    return {
+        "schema_version": "kdo.worker_health.v1",
+        "worker_id": expected_worker_id,
+        "mode": "engineering-worker",
+        "status": "ready" if runtime_status == "ready" else "degraded",
+        "pid": pid,
+        "timestamp": timestamp,
+        "observed_at": current.isoformat(),
+        "reason": f"durable_runtime_{runtime_status or 'unknown'}",
+    }
