@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import shutil
 import subprocess
 
+import pytest
+
 from services.kdo_engineering_artifacts import SQLiteEngineeringArtifactRepository
 from services.kdo_engineering_workspace_artifact_lifecycle import (
     EngineeringWorkspaceArtifactLifecycle,
