@@ -94,12 +94,23 @@ async def generate_engineering_worker_token(
             tenant_id,
             expires_at=expires_at,
         )
-        await append_audit(
-            audit_log,
-            "engineering_worker_credential_issued",
-            f"key:{result['id']}",
-            status_str="success",
-        )
+        try:
+            await append_audit(
+                audit_log,
+                "engineering_worker_credential_issued",
+                f"key:{result['id']}",
+                status_str="success",
+            )
+        except Exception:
+            revoked = await _async_wrap(
+                api_token_manager.revoke_token, result["id"], workspace_id
+            )
+            logger.exception(
+                "Engineering worker credential audit failed; issuance was revoked "
+                "workspace=%s key_id=%s revoked=%s",
+                workspace_id, result["id"], bool(revoked),
+            )
+            return _err("Credential issuance was not completed because its audit record could not be stored", 503)
         return _ok({
             "key_id": result["id"],
             "token": result["token"],
