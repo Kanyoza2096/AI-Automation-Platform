@@ -1,6 +1,6 @@
 {
   "schema_version": "kdo.engineering.programme.v1",
-  "updated_at": "2026-12-07T18:30:00+00:00",
+  "updated_at": "2026-12-07T19:15:00+00:00",
   "authority": {
     "owner": "Founder/Owner",
     "reviewer": "ChatGPT \u2014 Chief Principal Software Engineer & Chief Architect",
@@ -401,6 +401,50 @@
     "deployed": false,
     "autonomy_activated": false,
     "workflow": ".github/workflows/architect-remediation.yml",
-    "report": "docs/ARCHITECT_REMEDIATION_REPORT.md"
+    "report": "docs/ARCHITECT_REMEDIATION_REPORT.md",
+    "head": "40e0ed0",
+    "head_scope": "code_and_report_commit; the final manifest commit is the published PR head",
+    "findings": [
+      {
+        "id": "F-04b",
+        "severity": "critical",
+        "status": "fixed_local_fake_proof",
+        "path": "core/security/deps.py, core/decision_gate.py, tests/reliability/test_architect_remediation_governance.py",
+        "evidence": "Platform-scope issuance accepts only a gateway-bound context carrying verified_kcpg_hmac metadata; synthesized metadata is rejected.",
+        "residual": "Process-boundary trust anchor; a compromised process can still synthesize metadata."
+      },
+      {
+        "id": "F-06b",
+        "severity": "critical",
+        "status": "fixed_local_fake_proof",
+        "path": "services/outcome_verification.py",
+        "evidence": "Verified outcomes require outbox workspace/action/decision/correlation/execution lineage, ledger workspace/action/idempotency, ledger evidence intent/decision/correlation, provider_object_id, and receipt verification. Missing lineage fails closed.",
+        "residual": "Ledger must persist lineage evidence; verifier is not wired to a public route."
+      },
+      {
+        "id": "F-07b",
+        "severity": "high",
+        "status": "fixed_local_fake_proof",
+        "path": "services/v71_17_durable_workforce_execution.py, services/outcome_verification.py",
+        "evidence": "Only a server-issued TrustedOutcomeVerification may set verified_outcome; adversarial authoritative mappings are rejected and withhold OODA.",
+        "residual": "No production path currently issues the trusted record from execute_claimed."
+      },
+      {
+        "id": "F-10b",
+        "severity": "high",
+        "status": "fixed_local_fake_proof",
+        "path": "services/kdo_engineering_worker_heartbeat.py, services/operational_readiness.py, api/routers/system.py, main.py, routes/command_center_routes.py, services/vnext_platform_control_plane_read_model.py, services/unified_health.py",
+        "evidence": "All readiness callsites consume engineering_readiness_kwargs(); Engineering Worker requires a durable scoped heartbeat and never falls back to a file.",
+        "residual": "Requires deployment-provided KDO_ENGINEERING_DATABASE_URL and exact tenant/workspace/worker env; not live-verified."
+      },
+      {
+        "id": "F-18",
+        "severity": "medium",
+        "status": "fixed_local_fake_proof",
+        "path": "tests/reliability/test_authority_remediation.py",
+        "evidence": "Self-heal consumer test asserts no nonexistent dispatch/enqueue, advisory unavailable status, and zero dispatch for missing workspace.",
+        "residual": "Governed self-heal contract remains blocked and unavailable."
+      }
+    ]
   }
 }
