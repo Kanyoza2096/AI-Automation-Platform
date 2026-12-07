@@ -1,20 +1,40 @@
 #!/usr/bin/env python3
 """Container health probe for non-HTTP KDO processes.
 
-The API has /health/live; CORE and WORKERS do not.  Those processes publish a
+The API has /health/live; CORE and WORKERS do not. Those processes publish a
 small local heartbeat file so the container supervisor can distinguish a live
 process from a wedged process without opening a network listener.
+
+This probe validates the heartbeat mode when KDO_HEARTBEAT_EXPECTED_MODE is
+set. Without that check, two workers sharing the default heartbeat path could
+make one worker look healthy using the other worker's heartbeat.
 """
 from __future__ import annotations
 
-import json
 import os
-import sys
-import time
 from pathlib import Path
+import sys
 
-DEFAULT_PATH = Path("/tmp/kdo-runtime-heartbeat.json")
-DEFAULT_MAX_AGE = 30.0
+try:
+    from services.worker_heartbeat import (
+        DEFAULT_HEARTBEAT_PATH,
+        DEFAULT_MAX_AGE_SECONDS,
+        HeartbeatStatus,
+        pid_alive,
+        read_heartbeat,
+    )
+except ModuleNotFoundError:  # direct ``python scripts/worker_health.py`` execution
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from services.worker_heartbeat import (
+        DEFAULT_HEARTBEAT_PATH,
+        DEFAULT_MAX_AGE_SECONDS,
+        HeartbeatStatus,
+        pid_alive,
+        read_heartbeat,
+    )
+
+DEFAULT_PATH = Path(DEFAULT_HEARTBEAT_PATH)
+DEFAULT_MAX_AGE = DEFAULT_MAX_AGE_SECONDS
 
 
 def main() -> int:
@@ -24,18 +44,20 @@ def main() -> int:
     except ValueError:
         max_age = DEFAULT_MAX_AGE
 
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        timestamp = float(payload["timestamp"])
-        pid = int(payload["pid"])
-        mode = str(payload["mode"])
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
-        return 1
+    expected_raw = os.getenv("KDO_HEARTBEAT_EXPECTED_MODE", "").strip()
+    expected_modes = (
+        tuple(item.strip() for item in expected_raw.split(",") if item.strip())
+        if expected_raw
+        else None
+    )
 
-    age = time.time() - timestamp
-    if pid <= 0 or not mode or age < -5 or age > max_age:
-        return 1
-    return 0
+    evidence = read_heartbeat(
+        path,
+        expected_modes=expected_modes,
+        max_age_seconds=max_age,
+        pid_probe=pid_alive,
+    )
+    return 0 if evidence.status is HeartbeatStatus.OK else 1
 
 
 if __name__ == "__main__":

@@ -20,8 +20,37 @@ from typing import Any, Callable
 from services.kdo_engineering_worker_bootstrap import ProductionWorkerConfig
 from services.kdo_engineering_phase16_12_container_worker import docker_cli_environment
 from services.kdo_engineering_trusted_worker_host import build_trusted_gateway_worker_host
+from services.worker_heartbeat import clear_heartbeat, write_heartbeat
 
 logger = logging.getLogger("kdo.engineering.worker.process")
+
+ENGINEERING_HEARTBEAT_DEFAULT = "/tmp/kdo-runtime-heartbeat-engineering.json"
+ENGINEERING_HEARTBEAT_INTERVAL_SECONDS = 5.0
+
+
+def engineering_heartbeat_path(environ: Mapping[str, str] | None = None) -> str:
+    env = os.environ if environ is None else environ
+    return env.get("KDO_ENGINEERING_HEARTBEAT_FILE", ENGINEERING_HEARTBEAT_DEFAULT)
+
+
+def _start_heartbeat(path: str) -> tuple[threading.Event, threading.Thread]:
+    stopping = threading.Event()
+
+    def beat() -> None:
+        while not stopping.is_set():
+            try:
+                write_heartbeat(path, "engineering-worker")
+            except OSError as exc:
+                logger.warning("Engineering worker heartbeat write failed: %s", exc)
+            stopping.wait(ENGINEERING_HEARTBEAT_INTERVAL_SECONDS)
+
+    thread = threading.Thread(
+        target=beat,
+        name="engineering-worker-heartbeat",
+        daemon=True,
+    )
+    thread.start()
+    return stopping, thread
 
 
 def validate_docker_runtime(
@@ -117,7 +146,14 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     def health_sink(snapshot: Mapping[str, Any]) -> None:
         logger.info("Engineering worker health: %s", dict(snapshot))
 
-    result = host["run"](stopping=stopping, health_sink=health_sink)
+    heartbeat_path = engineering_heartbeat_path(env)
+    heartbeat_stopping, heartbeat_thread = _start_heartbeat(heartbeat_path)
+    try:
+        result = host["run"](stopping=stopping, health_sink=health_sink)
+    finally:
+        heartbeat_stopping.set()
+        heartbeat_thread.join(timeout=5.0)
+        clear_heartbeat(heartbeat_path)
     logger.info("Engineering worker stopped: status=%s", result.get("status", "unknown"))
     return 0
 
