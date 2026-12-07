@@ -212,11 +212,17 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
                     "last_probe_monotonic": time.monotonic(),
                     "error_code": type(exc).__name__,
                 })
+            with state_lock:
+                state["last_error_code"] = type(exc).__name__
             logger.warning(
                 "Engineering isolated runtime readiness probe failed: provider=%s error=%s",
                 runtime_provider,
                 type(exc).__name__,
             )
+            # A previously ready worker must stop claiming/executing jobs if
+            # the isolated runtime later fails its live readiness check.
+            if state.get("status") == "running":
+                stopping.set()
             return False
 
     def publish_health(snapshot: Mapping[str, Any]) -> None:
@@ -234,9 +240,10 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
             try:
                 persist_heartbeat()
             except Exception:
-                # A heartbeat write failure must be visible, but it must not
-                # corrupt queue leases or fabricate runtime readiness.
+                # Without durable liveness the Console must not report readiness,
+                # and the worker must not continue claiming jobs.
                 logger.exception("Engineering worker heartbeat persistence failed")
+                stopping.set()
 
     try:
         # Startup liveness is persisted before optional host composition. Runtime
