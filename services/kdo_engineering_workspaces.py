@@ -94,21 +94,26 @@ def canonical_github_repository_ref(reference: str) -> str:
     if value.startswith("git@github.com:"):
         path = value[len("git@github.com:"):]
     else:
-        parsed = urlsplit(value)
+        try:
+            parsed = urlsplit(value)
+            hostname = parsed.hostname
+            port = parsed.port
+        except ValueError as exc:
+            raise EngineeringWorkspaceError("task_repository_ref_unsupported") from exc
         if (
             parsed.scheme == "https"
-            and parsed.hostname == "github.com"
+            and hostname == "github.com"
             and parsed.username is None
             and parsed.password is None
-            and parsed.port is None
+            and port is None
         ):
             pass
         elif (
             parsed.scheme == "ssh"
-            and parsed.hostname == "github.com"
+            and hostname == "github.com"
             and parsed.username == "git"
             and parsed.password is None
-            and parsed.port is None
+            and port is None
         ):
             pass
         else:
