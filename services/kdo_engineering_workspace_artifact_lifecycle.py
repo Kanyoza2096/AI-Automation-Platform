@@ -7,14 +7,17 @@ from __future__ import annotations
 
 import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
+import tarfile
+import io
 from typing import Any
 
 from services.kdo_engineering_workspace_packager import (
     TaskWorkspacePackager,
     WorkspaceBundleError,
+    WorkspaceResultValidator,
 )
 
 
@@ -121,6 +124,138 @@ class EngineeringWorkspaceArtifactLifecycle:
             if isinstance(exc, EngineeringWorkspaceArtifactLifecycleError):
                 raise
             raise EngineeringWorkspaceArtifactLifecycleError("source_snapshot_persistence_failed") from exc
+
+    def restore_workspace(
+        self,
+        *,
+        task: Any,
+        workspace_path: str | Path,
+        branch: str,
+    ) -> dict[str, Any]:
+        """Restore the latest saved non-base snapshot for review, never execution."""
+        if not isinstance(branch, str) or not branch.strip() or "\\x00" in branch:
+            raise EngineeringWorkspaceArtifactLifecycleError("workspace_branch_invalid")
+        destination_raw = Path(os.path.abspath(Path(workspace_path)))
+        try:
+            relative = destination_raw.relative_to(self.managed_root)
+        except ValueError as exc:
+            raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_outside_managed_root") from exc
+        if not relative.parts:
+            raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_path_invalid")
+        cursor = self.managed_root
+        for part in relative.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_symlink_forbidden")
+        if destination_raw.exists():
+            raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_already_exists")
+        resolved = destination_raw.resolve(strict=False)
+        try:
+            resolved.relative_to(self.managed_root)
+        except ValueError as exc:
+            raise EngineeringWorkspaceArtifactLifecycleError("task_workspace_path_escape") from exc
+
+        try:
+            artifacts = self.artifacts.list_task(
+                task.task_id,
+                tenant_id=task.tenant_id,
+                workspace_id=task.workspace_id,
+                limit=100,
+            )
+        except Exception as exc:
+            raise EngineeringWorkspaceArtifactLifecycleError("task_artifact_inventory_unavailable") from exc
+        candidates = [
+            item for item in artifacts
+            if item.kind == "repository_snapshot"
+            and isinstance(item.metadata, dict)
+            and item.metadata.get("snapshot_role") in {"final", "quality_blocked", "interrupted"}
+        ]
+        if not candidates:
+            raise EngineeringWorkspaceArtifactLifecycleError("review_workspace_snapshot_not_found")
+        artifact = candidates[0]
+        try:
+            manifest, archive_bytes = self.artifacts.get(
+                artifact.artifact_id,
+                tenant_id=task.tenant_id,
+                workspace_id=task.workspace_id,
+                task_id=task.task_id,
+            )
+            validated = WorkspaceResultValidator().validate(archive_bytes)
+        except Exception as exc:
+            raise EngineeringWorkspaceArtifactLifecycleError("review_workspace_snapshot_integrity_failed") from exc
+
+        try:
+            destination_raw.mkdir(mode=0o700, parents=True, exist_ok=False)
+            root = destination_raw.resolve()
+            for item in validated.files:
+                relative_file = PurePosixPath(item.path)
+                output_path = root.joinpath(*relative_file.parts)
+                output_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                real_parent = output_path.parent.resolve()
+                if os.path.commonpath((str(root), str(real_parent))) != str(root):
+                    raise EngineeringWorkspaceArtifactLifecycleError("snapshot_restore_path_escape")
+                descriptor = os.open(
+                    output_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                    0o600,
+                )
+                with os.fdopen(descriptor, "wb") as stream:
+                    stream.write(item.content)
+
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(root),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_PAGER": "cat",
+                "LC_ALL": "C",
+            }
+
+            def git(args: list[str]) -> str:
+                result = subprocess.run(
+                    ["git", *args],
+                    cwd=str(root),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    errors="replace",
+                    timeout=30,
+                    shell=False,
+                    check=False,
+                )
+                if result.returncode != 0:
+                    raise EngineeringWorkspaceArtifactLifecycleError("snapshot_restore_git_initialization_failed")
+                return result.stdout.strip()
+
+            git(["check-ref-format", "--branch", branch])
+            git(["init", "--quiet"])
+            git(["config", "core.hooksPath", os.devnull])
+            git(["config", "user.name", "KDO Engineering"])
+            git(["config", "user.email", "kdo-engineering@invalid"])
+            git(["checkout", "-b", branch])
+            git(["add", "--all"])
+            git(["commit", "--quiet", "-m", "Restore KDO review snapshot"])
+            revision = git(["rev-parse", "--verify", "HEAD"])
+            if len(revision) != 40 or any(char not in "0123456789abcdef" for char in revision):
+                raise EngineeringWorkspaceArtifactLifecycleError("snapshot_restore_revision_invalid")
+        except EngineeringWorkspaceArtifactLifecycleError:
+            raise
+        except (OSError, subprocess.TimeoutExpired, tarfile.TarError, ValueError) as exc:
+            raise EngineeringWorkspaceArtifactLifecycleError("review_workspace_restore_failed") from exc
+
+        return {
+            "artifact_id": manifest.artifact_id,
+            "snapshot_role": artifact.metadata["snapshot_role"],
+            "restored_path": str(root),
+            "restored_revision": revision,
+            "upstream_base_revision": artifact.base_revision,
+            "restore_is_advisory": True,
+            "automatic_resume": False,
+            "release_authorized": False,
+        }
 
     def persist_workspace(
         self,
