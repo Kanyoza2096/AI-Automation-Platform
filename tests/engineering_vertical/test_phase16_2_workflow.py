@@ -335,17 +335,47 @@ def test_build_rejects_non_git_source_checkout_before_queueing(env, tmp_path):
 
 
 def test_reconcile_restores_persisted_review_workspace_without_resuming_task(env):
-    tmp_path, _source, tasks, workspaces, workflow, task = env
-    approved(env)
+    tmp_path, _source, tasks, workspaces, workflow, original_task = env
+    task = replace(
+        original_task,
+        repository_ref="https://github.com/acme/widget.git",
+        base_revision="a" * 40,
+    )
+    bound_env = (tmp_path, _source, tasks, workspaces, workflow, task)
+    approved(bound_env)
+
+    class FakeBoundRepositorySource:
+        def prepare_workspace(self, repository_ref, base_ref, destination):
+            root = Path(destination)
+            root.mkdir(parents=True)
+            git(root, "init", "-q")
+            (root / "app.py").write_text("print('base')\\n", encoding="utf-8")
+            git(root, "add", "app.py")
+            git(root, "config", "user.name", "KDO Test")
+            git(root, "config", "user.email", "kdo-test@invalid")
+            git(root, "commit", "-qm", "base source")
+            git(root, "remote", "add", "origin", repository_ref)
+            return SimpleNamespace(
+                repository_ref=repository_ref,
+                repository_full_name="acme/widget",
+                repository_id=42,
+                base_revision=base_ref,
+                synthetic_revision=git(root, "rev-parse", "HEAD"),
+                path=str(root),
+                file_count=1,
+                total_bytes=20,
+            )
+
     lifecycle = EngineeringWorkspaceArtifactLifecycle(
         artifact_repository=SQLiteEngineeringArtifactRepository(),
         source_root=tmp_path / "artifact-sources",
         managed_root=workflow.managed_root,
     )
+    workflow.repository_source = FakeBoundRepositorySource()
     workflow.artifact_lifecycle = lifecycle
 
     def executor(path, _contract, _plan):
-        (Path(path) / "app.py").write_text("print('review-ready')\n", encoding="utf-8")
+        (Path(path) / "app.py").write_text("print('review-ready')\\n", encoding="utf-8")
         return {"quality_loop": {"status": "awaiting_authorization"}, "patch": "generated"}
 
     result = workflow.execute_approved_build(
@@ -375,7 +405,6 @@ def test_reconcile_restores_persisted_review_workspace_without_resuming_task(env
     stored_task = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
     assert stored_task.status == EngineeringTaskStatus.AWAITING_REVIEW
     assert "review-ready" in (Path(record.path) / "app.py").read_text(encoding="utf-8")
-
 
 def test_lost_lease_fence_prevents_interruption_handler_from_mutating_task(env):
     _, _source, tasks, workspaces, workflow, task = env
