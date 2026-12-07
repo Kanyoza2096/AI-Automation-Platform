@@ -319,3 +319,33 @@ def test_remote_mode_requires_explicit_opt_in_and_trusted_provider(tmp_path):
     deps = build_worker_dependencies(config=remote_config, remote_test_provider=provider, **args)
     assert callable(deps["executor"])
     assert deps["executor"].worker_authorizer is not None
+
+
+
+def test_composition_injects_repository_source_and_durable_artifact_lifecycle(tmp_path):
+    source = tmp_path / "source-cache"
+    managed = tmp_path / "managed-workspaces"
+    source.mkdir()
+    managed.mkdir()
+    repository_source = object()
+    artifact_lifecycle = object()
+    scoped_authorizer = ScopedAuthorizer()
+
+    dependencies = build_worker_dependencies(
+        config=config(),
+        connection_factory=lambda: None,
+        source_repository_path=source,
+        managed_workspace_root=managed,
+        pinned_worker_image="registry.example/kdo-worker@sha256:" + "a" * 64,
+        workflow_authorize=lambda *_args: True,
+        build_executor=lambda *_args, **_kwargs: {"status": "built"},
+        registry_factory=lambda *_args: object(),
+        repair_capabilities_factory=lambda *_args: {"python"},
+        pipeline_authorize=scoped_authorizer.authorize,
+        admission_receipt_verifier=lambda _scope, _receipt: True,
+        repository_source=repository_source,
+        artifact_lifecycle=artifact_lifecycle,
+    )
+
+    assert dependencies["workflow"].repository_source is repository_source
+    assert dependencies["workflow"].artifact_lifecycle is artifact_lifecycle
