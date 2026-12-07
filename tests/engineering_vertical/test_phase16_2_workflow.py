@@ -12,6 +12,8 @@ from services.kdo_engineering_task_repository import (
 from services.kdo_engineering_phase16_2 import (
     KDOPhase162Workflow, Phase162Error, SQLiteEngineeringWorkspaceRepository,
 )
+from services.kdo_engineering_artifacts import SQLiteEngineeringArtifactRepository
+from services.kdo_engineering_workspace_artifact_lifecycle import EngineeringWorkspaceArtifactLifecycle
 
 
 def git(repo: Path, *args: str) -> str:
@@ -328,3 +330,46 @@ def test_build_rejects_non_git_source_checkout_before_queueing(env, tmp_path):
     assert tasks.get(
         original.task_id, tenant_id=original.tenant_id, workspace_id=original.workspace_id
     ).status is EngineeringTaskStatus.PLANNED
+
+
+
+def test_reconcile_restores_persisted_review_workspace_without_resuming_task(env):
+    tmp_path, _source, tasks, workspaces, workflow, task = env
+    approved(env)
+    lifecycle = EngineeringWorkspaceArtifactLifecycle(
+        artifact_repository=SQLiteEngineeringArtifactRepository(),
+        source_root=tmp_path / "artifact-sources",
+        managed_root=workflow.managed_root,
+    )
+    workflow.artifact_lifecycle = lifecycle
+
+    def executor(path, _contract, _plan):
+        (Path(path) / "app.py").write_text("print('review-ready')\n", encoding="utf-8")
+        return {"quality_loop": {"status": "awaiting_authorization"}, "patch": "generated"}
+
+    result = workflow.execute_approved_build(
+        task.task_id,
+        tenant_id=task.tenant_id,
+        workspace_id=task.workspace_id,
+        actor_id="builder",
+        executor=executor,
+    )
+    assert result["task"].status == EngineeringTaskStatus.AWAITING_REVIEW
+    record = workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    import shutil
+    shutil.rmtree(record.path)
+
+    reconciled = workflow.reconcile_workspaces(
+        tenant_id=task.tenant_id,
+        workspace_id=task.workspace_id,
+        actor_id="builder",
+    )
+
+    assert reconciled[0]["status"] == "restored_for_review"
+    assert reconciled[0]["automatic_resume"] is False
+    assert reconciled[0]["release_authorized"] is False
+    restored_record = workspaces.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert restored_record.status == "restored_for_review"
+    stored_task = tasks.get(task.task_id, tenant_id=task.tenant_id, workspace_id=task.workspace_id)
+    assert stored_task.status == EngineeringTaskStatus.AWAITING_REVIEW
+    assert "review-ready" in (Path(record.path) / "app.py").read_text(encoding="utf-8")
