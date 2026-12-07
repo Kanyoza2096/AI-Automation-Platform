@@ -44,6 +44,11 @@
       "branch": "feat/wp8-operational-resilience",
       "head": "ae2d4b1",
       "remote": false
+    },
+    "wp9": {
+      "branch": "feat/wp9-adaptive-intelligence",
+      "head": "77099ce",
+      "remote": false
     }
   },
   "gates": [
@@ -135,9 +140,12 @@
     {
       "id": "WP9",
       "title": "Adaptive intelligence",
-      "status": "todo",
+      "status": "done",
       "depends_on": ["WP7"],
-      "acceptance": "Complexity assessment, decomposition, specialist selection, conditional spawning, budgets, stop conditions and evidence-based adaptation."
+      "branch": "feat/wp9-adaptive-intelligence",
+      "head": "77099ce",
+      "acceptance": "Complexity assessment, decomposition, specialist selection, conditional spawning, budgets, stop conditions and evidence-based adaptation.",
+      "evidence": "docs/WP9_ADAPTIVE_INTELLIGENCE.md"
     },
     {
       "id": "WP10",
