@@ -276,3 +276,57 @@ def test_same_repository_binding_retry_returns_original_binding_without_rewritin
     assert second["base_revision"] == "a" * 40
     assert second["metadata"]["repository_binding"] == original_binding
     assert len(service.tasks.bind_calls) == 1
+
+
+def test_plan_generation_requires_bound_repository_and_receives_exact_commit():
+    github = FakeGitHub()
+    service = provider(github=github)
+    service._plan_generator = lambda **kwargs: {
+        "steps": ["Inspect repository", "Implement change", "Run tests"],
+        "summary": "Build against the selected repository",
+    }
+    with pytest.raises(
+        EngineeringConsoleProviderError,
+        match="repository_binding_required_before_plan_generation",
+    ):
+        service.generate_plan(task_id="task-1", workspace_id="workspace-1")
+
+    service.bind_repository(
+        task_id="task-1",
+        workspace_id="workspace-1",
+        user_id="owner@example.com",
+        repository_full_name="Kanyoza2096/react-native_calculator",
+        base_ref=None,
+        expected_revision=1,
+    )
+    seen = {}
+    def planner(*, task, workspace_id):
+        seen.update(task)
+        return {"steps": ["Inspect source", "Implement", "Test"], "summary": "Pinned"}
+    service._plan_generator = planner
+    proposal = service.generate_plan(task_id="task-1", workspace_id="workspace-1")
+    assert proposal["steps"] == ["Inspect source", "Implement", "Test"]
+    assert seen["repository_ref"] == (
+        "https://github.com/Kanyoza2096/react-native_calculator.git"
+    )
+    assert seen["base_revision"] == "a" * 40
+
+
+def test_plan_submission_requires_repository_binding():
+    service = provider(github=FakeGitHub())
+    service.tasks.task = replace(
+        service.tasks.task,
+        repository_ref=None,
+        base_revision=None,
+        metadata={},
+    )
+    with pytest.raises(
+        EngineeringConsoleProviderError,
+        match="repository_binding_required_before_plan_submission",
+    ):
+        service.submit_plan(
+            task_id="task-1",
+            workspace_id="workspace-1",
+            user_id="owner@example.com",
+            steps=["Inspect", "Implement", "Test"],
+        )

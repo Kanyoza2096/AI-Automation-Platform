@@ -602,9 +602,17 @@ class PostgresEngineeringConsoleProvider:
             raise EngineeringConsoleProviderError("planning_requires_proposed_task")
         if task.evidence.get("plan_review", {}).get("state") in {"submitted", "approved", "rejected"}:
             raise EngineeringConsoleProviderError("plan_already_submitted")
+        if not task.repository_ref or not task.base_revision:
+            raise EngineeringConsoleProviderError("repository_binding_required_before_plan_generation")
         try:
-            proposal = self._plan_generator(task={"task_id": task.task_id, "objective": task.objective,
-                "acceptance_criteria": list(task.acceptance_criteria)}, workspace_id=workspace_id)
+            proposal = self._plan_generator(task={
+                "task_id": task.task_id,
+                "objective": task.objective,
+                "acceptance_criteria": list(task.acceptance_criteria),
+                "repository_ref": task.repository_ref,
+                "base_revision": task.base_revision,
+                "repository_binding": dict((task.metadata or {}).get("repository_binding", {})),
+            }, workspace_id=workspace_id)
         except Exception as exc:
             raise EngineeringConsoleProviderError("dynamic_planning_failed") from exc
         if not isinstance(proposal, dict) or not isinstance(proposal.get("steps"), list):
@@ -619,6 +627,8 @@ class PostgresEngineeringConsoleProvider:
             raise EngineeringConsoleProviderError("plan_already_submitted")
         if task.status != EngineeringTaskStatus.PROPOSED:
             raise EngineeringConsoleProviderError("plan_submission_requires_proposed_task")
+        if not task.repository_ref or not task.base_revision:
+            raise EngineeringConsoleProviderError("repository_binding_required_before_plan_submission")
         normalized = [step.strip() for step in steps]
         normalized_assignments = None
         if assignments is not None:
