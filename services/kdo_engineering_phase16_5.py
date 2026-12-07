@@ -283,13 +283,18 @@ class PostgresEngineeringWorkspaceRepository(_PostgresAdapter):
         return self._run(op)
 
     def mark_status(self, task_id: str, *, tenant_id: str, workspace_id: str, status: str,
-                    head_revision: str | None = None) -> WorkspaceRecord:
+                    head_revision: str | None = None,
+                    base_revision: str | None = None) -> WorkspaceRecord:
         if not status: raise ValueError("workspace_status_required")
         def op(_conn: Any,cur: Any) -> None:
-            if head_revision is None:
+            if head_revision is None and base_revision is None:
                 cur.execute(f"UPDATE {self.WORKSPACES} SET status=%s,updated_at=now() WHERE task_id=%s AND tenant_id=%s AND workspace_id=%s RETURNING task_id",(status,task_id,tenant_id,workspace_id))
-            else:
+            elif base_revision is None:
                 cur.execute(f"UPDATE {self.WORKSPACES} SET status=%s,head_revision=%s,updated_at=now() WHERE task_id=%s AND tenant_id=%s AND workspace_id=%s RETURNING task_id",(status,head_revision,task_id,tenant_id,workspace_id))
+            elif head_revision is None:
+                cur.execute(f"UPDATE {self.WORKSPACES} SET status=%s,base_revision=%s,updated_at=now() WHERE task_id=%s AND tenant_id=%s AND workspace_id=%s RETURNING task_id",(status,base_revision,task_id,tenant_id,workspace_id))
+            else:
+                cur.execute(f"UPDATE {self.WORKSPACES} SET status=%s,head_revision=%s,base_revision=%s,updated_at=now() WHERE task_id=%s AND tenant_id=%s AND workspace_id=%s RETURNING task_id",(status,head_revision,base_revision,task_id,tenant_id,workspace_id))
             if cur.fetchone() is None: raise EngineeringTaskNotFound("engineering_workspace_not_found")
         self._run(op,write=True)
         return self.get(task_id,tenant_id=tenant_id,workspace_id=workspace_id)
