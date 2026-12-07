@@ -94,3 +94,23 @@ this workspace and are not claimed as passed:
 
 These require an authorized environment and are intentionally outside the
 no-migration/no-deploy boundary of this work.
+
+## WP4 regression disposition
+
+WP4 does not close the open items above. It adds a repeatable WP1-WP3
+certification command and a cross-phase suite that preserves the security
+invariants:
+
+```bash
+scripts/run_wp4_regression.sh
+```
+
+The new suite covers forged, blank, expired, revoked, wrong-action, and
+wrong-workspace decisions through both inline and durable paths, valid execution
+and replay, lease-fenced decision holds, and mission-admission plus Action
+Kernel layering. See `docs/WP4_REGRESSION_RECONCILIATION.md` for the phase
+failure attribution and the full inherited-failure list.
+
+DecisionGate cache freshness, post-side-effect receipt replay, the Gmail raw
+provider HTTP boundary finding, and the approval-metadata documentation mismatch
+remain deferred to the later coordinated hardening phase.
