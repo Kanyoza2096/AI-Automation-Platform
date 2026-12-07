@@ -70,7 +70,7 @@ def test_archived_scheduled_slot_is_terminal_before_job_recreation():
             assert workspace_id == "workspace-a"
             return {"job_id": "pub_20261205_archived"}
 
-        async def find_by_idempotency_key(self, _idempotency_key):
+        async def find_by_idempotency_key(self, _idempotency_key, **_scope):
             raise AssertionError("archived slot must not be queried as a live job")
 
     scheduler = BrandScheduler.__new__(BrandScheduler)
@@ -115,8 +115,10 @@ def test_stale_dead_letter_slot_uses_only_evidence_gated_same_job_recovery():
     class JobServiceStub:
         called = None
 
-        async def find_by_idempotency_key(self, key):
+        async def find_by_idempotency_key(self, key, *, brand_id, workspace_id):
             assert key == original.idempotency_key
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
             return original
 
         async def recover_safe_pre_publish_stale_job(self, **kwargs):
@@ -162,7 +164,9 @@ def test_regular_scheduled_slot_does_not_recover_stale_job():
     )
 
     class JobServiceStub:
-        async def find_by_idempotency_key(self, _key):
+        async def find_by_idempotency_key(self, _key, *, brand_id, workspace_id):
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
             return stale
 
         async def recover_safe_pre_publish_stale_job(self, **_kwargs):
