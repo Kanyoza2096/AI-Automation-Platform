@@ -86,13 +86,17 @@ class APITokenManager:
         v2.0: Raises RuntimeError if DB persistence fails, rather than
         returning a token that was never stored.
         """
-        allowed_purposes = {"workspace_api", "service_integration", "website_connector"}
+        allowed_purposes = {
+            "workspace_api", "service_integration", "website_connector", "engineering_worker"
+        }
         if credential_purpose not in allowed_purposes:
             raise ValueError("Unsupported credential purpose")
         if credential_purpose == "service_integration":
             raise ValueError("Service integration credentials are not enabled")
         if credential_purpose == "website_connector" and not _purpose_authorized:
             raise ValueError("Website connector credentials must use the dedicated issuance flow")
+        if credential_purpose == "engineering_worker" and not _purpose_authorized:
+            raise ValueError("Engineering worker credentials must use the dedicated issuance flow")
         if credential_purpose == "workspace_api" and _purpose_authorized:
             raise ValueError("Purpose authorization cannot be used for workspace API credentials")
         constraints = resource_constraints if resource_constraints is not None else {}
@@ -107,7 +111,20 @@ class APITokenManager:
                 or len(integration_id) > 128
             ):
                 raise ValueError("Website connector credentials require exactly one integration_id constraint")
-        raw_token = f"{self._PREFIX}{secrets.token_hex(32)}"
+        if credential_purpose == "engineering_worker":
+            tenant_id = constraints.get("tenant_id")
+            allowed_actions = constraints.get("allowed_actions")
+            if (
+                set(constraints) != {"tenant_id", "allowed_actions"}
+                or not isinstance(tenant_id, str)
+                or not tenant_id.strip()
+                or len(tenant_id) > 128
+                or allowed_actions != ["execute_build"]
+                or permissions != ["write"]
+            ):
+                raise ValueError("Engineering worker credentials require one tenant and execute_build-only write scope")
+        prefix = "kny_" if credential_purpose == "engineering_worker" else self._PREFIX
+        raw_token = f"{prefix}{secrets.token_hex(32)}"
         token_hash = self._hash(raw_token)
         token_id = f"tok-{uuid.uuid4().hex[:12]}"
 
@@ -168,6 +185,36 @@ class APITokenManager:
             "credential_purpose": credential_purpose,
             "resource_constraints": constraints,
         }
+
+    def create_engineering_worker_token(
+        self,
+        workspace_id: str,
+        tenant_id: str,
+        *,
+        expires_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Issue a write-only, tenant-bound credential for the Engineering Worker.
+
+        This credential is distinct from ordinary workspace API keys. The worker
+        host independently verifies its persisted purpose, workspace, tenant and
+        execute_build-only resource constraint before it can compose.
+        """
+        workspace = str(workspace_id or "").strip()
+        tenant = str(tenant_id or "").strip()
+        if not workspace or not tenant or len(tenant) > 128:
+            raise ValueError("A workspace and valid tenant_id are required")
+        return self.create_token(
+            workspace_id=workspace,
+            name="kdo-engineering-worker",
+            permissions=["write"],
+            expires_at=expires_at,
+            credential_purpose="engineering_worker",
+            resource_constraints={
+                "tenant_id": tenant,
+                "allowed_actions": ["execute_build"],
+            },
+            _purpose_authorized=True,
+        )
 
     def create_website_connector_token(
         self,
