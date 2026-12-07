@@ -50,6 +50,63 @@ def _workspace_id(request: Request) -> str:
     return str(ctx.workspace_id)
 
 
+def _operational_readiness(request: Request) -> dict:
+    """Read-only readiness projection from cached health and heartbeat evidence."""
+    from services.operational_readiness import (
+        build_operational_readiness,
+        default_worker_specs,
+    )
+    from lifecycle import health_registry
+
+    monitor = None
+    container = getattr(request.app.state, "container", None)
+    if container is not None:
+        try:
+            from services.health_monitor_service import HealthMonitorService
+
+            getter = getattr(container, "try_get_instance", None)
+            if callable(getter):
+                monitor = getter(HealthMonitorService)
+            else:
+                monitor = container.try_resolve(HealthMonitorService)
+        except Exception:
+            monitor = None
+    return build_operational_readiness(
+        health_reports=health_registry.read_snapshot(),
+        worker_specs=default_worker_specs(),
+        dependency_statuses=monitor.dependency_statuses() if monitor else None,
+        dependency_observed_at=monitor.dependency_observed_at() if monitor else None,
+        liveness={
+            "api_process": (
+                "alive"
+                if getattr(request.app.state, "boot_completed", False)
+                else "starting"
+            ),
+            "boot_completed": bool(getattr(request.app.state, "boot_completed", False)),
+        },
+    )
+
+
+def _public_readiness(readiness: dict) -> dict:
+    keys = (
+        "schema_version",
+        "generated_at",
+        "authority",
+        "liveness",
+        "api_state",
+        "api_ready",
+        "platform_state",
+        "platform_ready",
+        "reasons",
+        "services",
+        "evidence",
+    )
+    return {
+        **{key: readiness.get(key) for key in keys},
+        "workers": readiness.get("public_workers", []),
+    }
+
+
 def _db():
     """Resolve the canonical service-role Supabase client.
 
@@ -213,17 +270,26 @@ async def command_center_situation(request: Request):
 
 @router.get("/diagnostics", dependencies=[Depends(_auth_dep())])
 async def command_center_diagnostics(request: Request):
-    """Read-only runtime diagnostics. Never executes, never grants authority."""
+    """Read-only runtime diagnostics. Never executes, never grants authority.
+
+    ``boot_verified`` means the runtime wiring was verified at boot. It does not
+    mean services or workers are currently healthy. ``state`` is therefore
+    derived from the readiness contract, not from boot wiring alone.
+    """
     workspace_id = _workspace_id(request)
     runtime = getattr(request.app.state, "production_runtime", None)
+    readiness = _operational_readiness(request)
     if runtime is None:
         from core.evidence_provenance import attach_evidence_provenance
         payload = {
             "schema": "CommandCenterDiagnostics/v1",
             "version": "v72.4",
             "workspaceId": workspace_id,
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
             "state": "UNKNOWN",
             "reason": "production_runtime_not_installed",
+            "liveness": readiness["liveness"],
+            "readiness": _public_readiness(readiness),
             "authority": {"readOnly": True, "actionAuthorityGranted": False},
         }
         return attach_evidence_provenance(
@@ -235,16 +301,30 @@ async def command_center_diagnostics(request: Request):
         layers = status.get("layers", []) or []
         wired_states = {"wired", "fenced-legacy"}
         wired = sum(1 for layer in layers if layer.get("status") in wired_states)
+        if readiness["platform_ready"]:
+            state = "LIVE"
+        elif readiness["api_ready"]:
+            state = "DEGRADED"
+        else:
+            state = "UNKNOWN"
         from core.evidence_provenance import attach_evidence_provenance
         payload = {
             "schema": "CommandCenterDiagnostics/v1",
             "version": status.get("version", "v71.13"),
             "workspaceId": workspace_id,
             "generatedAt": datetime.now(timezone.utc).isoformat(),
-            "state": "LIVE" if status.get("boot_verified") else "DEGRADED",
+            "state": state,
             "boot_verified": bool(status.get("boot_verified", False)),
+            "boot_verified_is_wiring_only": True,
+            "liveness": readiness["liveness"],
+            "readiness": _public_readiness(readiness),
             "layers": layers,
-            "summary": {"layersTotal": len(layers), "layersWired": wired},
+            "summary": {
+                "layersTotal": len(layers),
+                "layersWired": wired,
+                "readinessState": readiness["api_state"],
+                "platformReady": readiness["platform_ready"],
+            },
             "authority": {"readOnly": True, "actionAuthorityGranted": False},
         }
         return attach_evidence_provenance(

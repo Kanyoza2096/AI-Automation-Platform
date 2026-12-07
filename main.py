@@ -428,6 +428,63 @@ async def _read_health_snapshot(caller: str) -> dict[str, Any]:
     return snapshot
 
 
+def _health_monitor_instance(app: FastAPI):
+    """Return the already-created HealthMonitor, never construct it lazily."""
+    container = getattr(app.state, "container", None)
+    if container is None:
+        return None
+    try:
+        from services.health_monitor_service import HealthMonitorService
+
+        getter = getattr(container, "try_get_instance", None)
+        if callable(getter):
+            return getter(HealthMonitorService)
+        return container.try_resolve(HealthMonitorService)
+    except Exception:
+        return None
+
+
+def _build_readiness(app: FastAPI, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build the truthful readiness projection from cached evidence only."""
+    from services.operational_readiness import (
+        build_operational_readiness,
+        default_worker_specs,
+    )
+
+    reports = snapshot if snapshot is not None else health_registry.read_snapshot()
+    monitor = _health_monitor_instance(app)
+    dependency_statuses = monitor.dependency_statuses() if monitor is not None else None
+    dependency_observed_at = (
+        monitor.dependency_observed_at() if monitor is not None else None
+    )
+    return build_operational_readiness(
+        health_reports=reports,
+        worker_specs=default_worker_specs(),
+        dependency_statuses=dependency_statuses,
+        dependency_observed_at=dependency_observed_at,
+        liveness={
+            "api_process": "alive" if getattr(app.state, "boot_completed", False) else "starting",
+            "boot_completed": bool(getattr(app.state, "boot_completed", False)),
+        },
+    )
+
+
+def _public_worker_summary(workers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip local paths/PIDs from worker evidence on public endpoints."""
+    keys = (
+        "worker_id",
+        "display_name",
+        "state",
+        "configured",
+        "enabled",
+        "running",
+        "healthy",
+        "reason",
+        "required",
+    )
+    return [{key: worker.get(key) for key in keys} for worker in workers]
+
+
 def _register_health_endpoints(app: FastAPI) -> None:
     """Register liveness, readiness and detailed health endpoints."""
 
@@ -452,29 +509,22 @@ def _register_health_endpoints(app: FastAPI) -> None:
             )
 
         snapshot = await _read_health_snapshot("readiness_check")
-
-        unhealthy = [
-            name for name, report in snapshot.items()
-            if report.status == HealthStatus.UNHEALTHY
-        ]
-        degraded = [
-            name for name, report in snapshot.items()
-            if report.status == HealthStatus.DEGRADED
-        ]
-        unknown = [
-            name for name, report in snapshot.items()
-            if report.status == HealthStatus.UNKNOWN
-        ]
+        readiness = _build_readiness(app, snapshot)
         boot_warnings = list(getattr(app.state, "boot_warnings", None) or _boot_warnings)
 
-        if unhealthy or degraded or boot_warnings:
+        if not readiness["api_ready"] or boot_warnings:
+            reasons = list(readiness["reasons"])
+            reasons.extend(f"boot_warning:{warning}" for warning in boot_warnings)
             return Response(
                 content=json.dumps({
                     "status": "not_ready",
-                    "reason": "Required startup/services are degraded",
-                    "unhealthy_services": unhealthy,
-                    "degraded_services": degraded,
-                    "unknown_services": unknown,
+                    "reason": "Required services do not have fresh healthy evidence",
+                    "api_state": readiness["api_state"],
+                    "platform_state": readiness["platform_state"],
+                    "platform_ready": readiness["platform_ready"],
+                    "reasons": reasons[:25],
+                    "workers": _public_worker_summary(readiness["workers"]),
+                    "liveness": readiness["liveness"],
                     "boot_warnings": boot_warnings,
                     **_boot_meta(app),
                 }, default=str),
@@ -484,7 +534,12 @@ def _register_health_endpoints(app: FastAPI) -> None:
             )
         return {
             "status": "ready",
-            "services_monitored": len(snapshot),
+            "api_state": readiness["api_state"],
+            "platform_state": readiness["platform_state"],
+            "platform_ready": readiness["platform_ready"],
+            "workers": _public_worker_summary(readiness["workers"]),
+            "liveness": readiness["liveness"],
+            "evidence": readiness["evidence"],
             **_boot_meta(app),
         }
 
@@ -513,13 +568,13 @@ async def _build_health_response(app: FastAPI) -> dict[str, Any]:
         }
 
     service_health = await _read_health_snapshot("detailed_health")
-    statuses = [report.status for report in service_health.values()]
+    readiness = _build_readiness(app, service_health)
 
-    if any(status == HealthStatus.UNHEALTHY for status in statuses):
+    if readiness["platform_state"] == "not_ready":
         overall = "unhealthy"
-    elif any(status == HealthStatus.DEGRADED for status in statuses):
-        overall = "degraded"
-    elif _boot_warnings:
+    elif readiness["platform_state"] == "unknown":
+        overall = "unknown"
+    elif readiness["platform_state"] == "degraded" or _boot_warnings:
         overall = "degraded"
     else:
         overall = "healthy"
@@ -548,6 +603,25 @@ async def _build_health_response(app: FastAPI) -> dict[str, Any]:
             round(snapshot_age, 2) if snapshot_age is not None else None
         ),
         "services": {name: report.to_dict() for name, report in service_health.items()},
+        "readiness": {
+            **{
+                key: readiness[key]
+                for key in (
+                    "schema_version",
+                    "generated_at",
+                    "authority",
+                    "liveness",
+                    "api_state",
+                    "api_ready",
+                    "platform_state",
+                    "platform_ready",
+                    "reasons",
+                    "services",
+                    "evidence",
+                )
+            },
+            "workers": _public_worker_summary(readiness["workers"]),
+        },
         "checked_at": datetime.now(timezone.utc).isoformat(),
         **_boot_meta(app),
     }
