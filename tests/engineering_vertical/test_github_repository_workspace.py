@@ -7,6 +7,7 @@ from services.kdo_engineering_repository_source import (
     GitHubRepositorySource,
     GitHubRepositorySourceError,
 )
+from services.kdo_engineering_workspaces import validate_task_repository
 
 
 def archive(entries):
@@ -87,6 +88,11 @@ def test_prepare_workspace_binds_repository_to_exact_upstream_commit(tmp_path):
     assert not (workspace / ".env").exists()
     assert not (workspace / ".ssh").exists()
     assert (workspace / ".git").is_dir()
+    assert validate_task_repository(
+        workspace,
+        repository_ref="https://github.com/Example/Calculator.git",
+        base_ref=result.synthetic_revision,
+    ) == workspace
     assert [call[0] for call in github.calls] == ["repository", "commit", "archive"]
 
 
