@@ -173,12 +173,14 @@ def _build_authenticated_workflow_authorizer(
             if permissions != {"write"}:
                 return False
             expiry = token.get("expires_at")
-            if expiry:
+            if not expiry:
+                return False
+            try:
                 parsed_expiry = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
-                if parsed_expiry.tzinfo is None:
-                    parsed_expiry = parsed_expiry.replace(tzinfo=timezone.utc)
-                if datetime.now(timezone.utc) >= parsed_expiry:
+                if parsed_expiry.tzinfo is None or datetime.now(timezone.utc) >= parsed_expiry:
                     return False
+            except (TypeError, ValueError):
+                return False
 
             workspace_response = (
                 db.table("workspaces")
@@ -274,12 +276,16 @@ def _build_host_arguments(
     if permissions != {"write"}:
         raise StagingWorkerHostConfigurationError("engineering_worker_token_must_be_write_only")
     expiry = token.get("expires_at")
-    if expiry:
+    if not expiry:
+        raise StagingWorkerHostConfigurationError("engineering_worker_token_expiry_required")
+    try:
         parsed_expiry = datetime.fromisoformat(str(expiry).replace("Z", "+00:00"))
         if parsed_expiry.tzinfo is None:
-            parsed_expiry = parsed_expiry.replace(tzinfo=timezone.utc)
+            raise ValueError("timezone_required")
         if datetime.now(timezone.utc) >= parsed_expiry:
             raise StagingWorkerHostConfigurationError("worker_token_expired")
+    except (TypeError, ValueError) as exc:
+        raise StagingWorkerHostConfigurationError("engineering_worker_token_expiry_invalid") from exc
     workspace = _one_row(
         db.table("workspaces")
         .select("id,status")
