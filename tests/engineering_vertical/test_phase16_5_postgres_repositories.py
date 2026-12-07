@@ -385,5 +385,12 @@ def test_postgres_repository_binding_must_precede_plan_submission(repositories):
             expected_revision=submitted.revision,
             repository_ref="https://github.com/Kanyoza2096/react-native_calculator.git",
             base_revision="a" * 40,
-            binding_metadata={"repository_id": 123},
+            binding_metadata={
+                "provider": "github",
+                "repository_id": 123,
+                "repository_full_name": "Kanyoza2096/react-native_calculator",
+                "bound_by": "user-1",
+                "requested_ref": "main",
+                "commit_sha": "a" * 40,
+            },
         )
