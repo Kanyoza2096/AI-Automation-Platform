@@ -332,7 +332,7 @@ class EngineeringWorkspaceArtifactLifecycle:
             git(["remote", "add", "origin", f"https://{canonical}.git"])
             git(["checkout", "-b", branch])
             git(["add", "--all"])
-            git(["commit", "--quiet", "-m", "Restore KDO review snapshot"])
+            git(["commit", "--allow-empty", "--quiet", "-m", "Restore KDO review snapshot"])
             revision = git(["rev-parse", "--verify", "HEAD"])
             if (
                 len(baseline_revision) != 40
