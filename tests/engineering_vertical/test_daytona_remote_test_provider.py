@@ -133,8 +133,9 @@ class _FakeDaytonaV0:
             return None
         return self.owner.sandbox
 
-    def list(self):
+    def list(self, request_timeout=None):
         self.owner.list_calls += 1
+        self.owner.list_timeout = request_timeout
         return []
 
 
@@ -148,6 +149,7 @@ class _FakeDaytona:
         self.delete_calls = 0
         self.get_calls = 0
         self.list_calls = 0
+        self.list_timeout = None
         self.v0 = _FakeDaytonaV0(self)
 
 
@@ -589,6 +591,7 @@ def test_daytona_readiness_probe_calls_inventory_api_without_creating_a_sandbox(
         "sandbox_created": False,
     }
     assert client.list_calls == 1
+    assert client.list_timeout == 8.0
     assert client.created_with is None
     assert client.delete_calls == 0
 
