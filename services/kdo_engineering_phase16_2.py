@@ -434,29 +434,64 @@ class KDOPhase162Workflow:
             raise Phase162Error("build_execution_failed_workspace_preserved") from exc
 
     def reconcile_workspaces(self, *, tenant_id: str, workspace_id: str, actor_id: str,
-                             limit: int = 100,
+                             task_id: str | None = None, limit: int = 100,
                              worker_is_alive: Callable[[EngineeringTaskContract], bool] | None = None) -> list[dict[str, Any]]:
         """Inspect or restore saved workspaces for review; never automatically resume."""
         self._require(actor_id, "reconcile_workspaces", tenant_id, workspace_id)
+        if task_id is not None:
+            if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+                raise Phase162Error("invalid_engineering_task_id")
+            records = [self.workspaces.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)]
+        else:
+            records = self.workspaces.list_scope(tenant_id=tenant_id, workspace_id=workspace_id, limit=limit)
         results = []
-        for record in self.workspaces.list_scope(tenant_id=tenant_id, workspace_id=workspace_id, limit=limit):
+        for record in records:
             task = self.tasks.get(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id)
             worker_absent = False
-            if task.status == EngineeringTaskStatus.RUNNING and worker_is_alive is not None:
+            if task.status == EngineeringTaskStatus.RUNNING:
+                if worker_is_alive is None:
+                    results.append({
+                        "task_id": task.task_id,
+                        "status": "worker_liveness_unconfirmed",
+                        "task_status": task.status.value,
+                        "automatic_resume": False,
+                        "workspace_mutated": False,
+                        "review_snapshot_restored": False,
+                    })
+                    continue
                 try:
                     alive = worker_is_alive(task)
                 except Exception:
-                    alive = None  # Unknown liveness is never treated as worker absence.
-                worker_absent = alive is False
-                if worker_absent:
-                    try:
-                        task = self.tasks.transition(task.task_id, EngineeringTaskStatus.BLOCKED,
-                            tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
-                            evidence={"recovery": {"status": "interrupted_worker_confirmed_absent",
-                                "automatic_resume": False, "cleanup_required": True,
-                                "reason": "worker_absence_confirmed; saved artifacts may be restored for review"}})
-                    except EngineeringTaskConflict:
-                        task = self.tasks.get(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id)
+                    alive = None
+                if alive is not False:
+                    results.append({
+                        "task_id": task.task_id,
+                        "status": "worker_active" if alive is True else "worker_liveness_unconfirmed",
+                        "task_status": task.status.value,
+                        "automatic_resume": False,
+                        "workspace_mutated": False,
+                        "review_snapshot_restored": False,
+                    })
+                    continue
+                try:
+                    task = self.tasks.transition(task.task_id, EngineeringTaskStatus.BLOCKED,
+                        tenant_id=tenant_id, workspace_id=workspace_id, expected_revision=task.revision,
+                        evidence={"recovery": {"status": "interrupted_worker_confirmed_absent",
+                            "automatic_resume": False, "cleanup_required": True,
+                            "reason": "worker_absence_confirmed; saved artifacts may be restored for review"}})
+                    worker_absent = True
+                except EngineeringTaskConflict:
+                    task = self.tasks.get(record.task_id, tenant_id=tenant_id, workspace_id=workspace_id)
+                    if task.status == EngineeringTaskStatus.RUNNING:
+                        results.append({
+                            "task_id": task.task_id,
+                            "status": "task_state_changed_during_reconciliation",
+                            "task_status": task.status.value,
+                            "automatic_resume": False,
+                            "workspace_mutated": False,
+                            "review_snapshot_restored": False,
+                        })
+                        continue
 
             try:
                 snapshot = inspect_task_worktree(record.path, managed_root=self.managed_root)
@@ -470,7 +505,7 @@ class KDOPhase162Workflow:
                 results.append({"task_id": record.task_id, "status": status, "inspection": snapshot,
                                 "task_status": task.status.value, "automatic_resume": False})
             except (EngineeringWorkspaceError, OSError):
-                # Do not restore over a workspace that may still have a live worker.
+                # Never restore over a workspace that may still have a live worker.
                 may_restore = task.status != EngineeringTaskStatus.RUNNING or worker_absent
                 restored = None
                 if may_restore and self.artifact_lifecycle is not None:
@@ -519,5 +554,4 @@ class KDOPhase162Workflow:
                     "automatic_cleanup": False,
                     "review_snapshot_restored": False,
                 })
-
         return results
