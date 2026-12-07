@@ -84,23 +84,33 @@ No Render environment variables, database rows, migrations, deployment settings,
 or worker flags were changed as part of this implementation.
 
 
-## Current Render execution-host blocker — observed 2026-12-01
+## Runtime topology and historical local-Docker blocker — updated 2026-12-07
 
-The currently connected Render service `AI-Automation-Platform` is a Free
-single-instance web service on the `staging` branch. Its deployed Dockerfile
-uses `python:3.12-slim`, installs application/system libraries but does not
-install the Docker CLI or a Docker daemon, and switches to the unprivileged
-`botuser`. No Docker socket or remote Docker endpoint was present in the
-inspected service configuration. The worker's `validate_docker_runtime`
-preflight therefore has no proven executor endpoint and will fail closed.
+The original 2026-12-01 observation remains true for **local Docker mode**:
+the Render service does not install a Docker CLI/daemon or expose a Docker
+socket. The worker must not try to run untrusted task code inside the web
+container or mount a host Docker socket.
 
-Installing only the Docker CLI would not solve this: a reachable, separately
-managed daemon with authenticated transport and independently verified
-rootless/user-namespace, egress, disk, and hard-cancellation controls is also
-required. Do not mount an untrusted host socket into the web service or run a
-privileged Docker daemon beside the public web process.
+That local-Docker blocker is superseded for remote mode by the hosted Daytona
+acceptance run recorded in `DAYTONA_ADAPTER.md`. The deployed image includes
+the Daytona 2.8.0 v0 SDK dependency, a public digest-pinned worker image is
+configured, and the trusted provider now has live evidence for image pull,
+private/network-blocked sandbox creation, remote patch verification, local
+workspace mirroring, allowlisted pytest, cancellation, and deletion checks.
+In remote mode, `KDO_ENGINEERING_TEST_EXECUTION_MODE=remote` together with
+`KDO_ENGINEERING_REMOTE_TESTS_ENABLED=true` bypasses the local Docker preflight
+and routes both patch verification and tests through Daytona.
 
-Consequently, the production host factory can be composed in code, but this
-Render service is not yet an acceptable execution host. A separately isolated
-sandbox/runner endpoint and a dedicated worker process topology must be
-provided and verified before the process-enable flag can be considered.
+The existing Render Dockerfile runs Honcho with separate `web` and
+`worker` Procfile processes. The worker process currently waits inertly and
+does not poll the queue. This is a sibling process in the same single-instance
+Render web service, not a separately provisioned Render background-worker
+service. No queue-polling flag has been enabled.
+
+The remaining activation blockers are the dedicated worker identity and scoped
+credential, exact production host configuration, tenant/workspace-bound task
+and admission receipts, plus end-to-end queue lease/fencing, failure/restart
+reconciliation, and review-ready lifecycle evidence. Daytona adapter success
+does not certify those KDO governance and worker-process gates. Keep
+`KDO_ENGINEERING_WORKER_ENABLED=false` until they have been proven.
+
