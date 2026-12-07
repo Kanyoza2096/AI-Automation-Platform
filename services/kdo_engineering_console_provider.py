@@ -567,9 +567,94 @@ class PostgresEngineeringConsoleProvider:
             if conn is not None:
                 try: conn.close()
                 except Exception: pass
+        worker_heartbeat: dict[str, Any] | None = None
+        try:
+            from services.kdo_engineering_worker_heartbeat import (
+                PostgresEngineeringWorkerHeartbeatStore,
+            )
+            worker_heartbeat = PostgresEngineeringWorkerHeartbeatStore(
+                self._connect
+            ).latest_for_workspace(
+                tenant_id=workspace_id,
+                workspace_id=workspace_id,
+            )
+        except Exception:
+            # A missing/unreadable heartbeat never becomes a positive capability.
+            worker_heartbeat = None
+
+        now = datetime.now(timezone.utc)
+
+        def recent_timestamp(value: Any, *, max_age_seconds: int) -> bool:
+            if isinstance(value, str):
+                try:
+                    value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                except ValueError:
+                    return False
+            if not isinstance(value, datetime) or value.tzinfo is None:
+                return False
+            age = (now - value.astimezone(timezone.utc)).total_seconds()
+            return 0 <= age <= max_age_seconds
+
+        worker_status = (
+            str(worker_heartbeat.get("worker_status") or "unknown")
+            if worker_heartbeat else "unknown"
+        )
+        runtime_provider = (
+            str(worker_heartbeat.get("runtime_provider") or "unknown")
+            if worker_heartbeat else "unknown"
+        )
+        runtime_status = (
+            str(worker_heartbeat.get("runtime_status") or "unknown")
+            if worker_heartbeat else "unknown"
+        )
+        execution_mode = (
+            str(worker_heartbeat.get("execution_mode") or "unknown")
+            if worker_heartbeat else "unknown"
+        )
+        worker_live = bool(
+            worker_heartbeat
+            and worker_status == "running"
+            and recent_timestamp(
+                worker_heartbeat.get("last_heartbeat_at"),
+                max_age_seconds=45,
+            )
+        )
+        runtime_recent = bool(
+            worker_heartbeat
+            and runtime_status == "ready"
+            and recent_timestamp(
+                worker_heartbeat.get("runtime_checked_at"),
+                max_age_seconds=120,
+            )
+        )
+        sandbox_execution = bool(
+            worker_live
+            and runtime_recent
+            and runtime_provider == "daytona"
+            and execution_mode == "remote"
+        )
+        runtime_metadata = (
+            worker_heartbeat.get("runtime_metadata")
+            if worker_heartbeat and isinstance(worker_heartbeat.get("runtime_metadata"), dict)
+            else {}
+        )
+        sandbox_limitations = []
+        if not worker_live:
+            sandbox_limitations.append(
+                "No fresh running Engineering Worker heartbeat is available for this workspace."
+            )
+        elif not runtime_recent:
+            sandbox_limitations.append(
+                "The isolated runtime has no recent successful readiness probe."
+            )
+        elif runtime_provider != "daytona" or execution_mode != "remote":
+            sandbox_limitations.append(
+                "The configured worker is not using the Daytona remote sandbox runtime."
+            )
+
         return {
             "provider_configured": True,
-            "runtime_connected": False,
+            "runtime_connected": worker_live,
             "database_connected": db_ok,
             "task_persistence": True,
             "persisted_events": True,
@@ -582,7 +667,16 @@ class PostgresEngineeringConsoleProvider:
             "build_admission_requires_council": True,
             "build_admission_requires_receipt_verification": True,
             "dynamic_agent_planning": self._plan_generator is not None,
-            "sandbox_execution": False,
+            "sandbox_execution": sandbox_execution,
+            "sandbox_worker_alive": worker_live,
+            "sandbox_worker_status": worker_status,
+            "sandbox_worker_id": worker_heartbeat.get("worker_id") if worker_heartbeat else None,
+            "sandbox_worker_last_seen_at": worker_heartbeat.get("last_heartbeat_at") if worker_heartbeat else None,
+            "sandbox_runtime_provider": runtime_provider,
+            "sandbox_runtime_status": runtime_status,
+            "sandbox_runtime_checked_at": worker_heartbeat.get("runtime_checked_at") if worker_heartbeat else None,
+            "sandbox_image_ref": runtime_metadata.get("image_ref"),
+            "sandbox_sdk_version": runtime_metadata.get("sdk_version"),
             "automatic_repair": False,
             "deployment_authority": False,
             "agent_count": 0,
@@ -609,7 +703,8 @@ class PostgresEngineeringConsoleProvider:
                 *([] if self._build_admission_error is None else [
                     "Build admission was requested by configuration but its dependencies did not initialize; admission remains fail-closed."
                 ]),
-                "Build/test execution and automatic repair remain disabled until a governed isolated worker is configured.",
+                *sandbox_limitations,
+                "Build/test execution remains separate from Council admission and still requires an approved, receipt-verified job before a worker may claim it.",
                 *([] if self._github is not None and self._github_workspace_id == workspace_id else [
                     "GitHub repository selection is unavailable for this workspace; a workspace-bound GitHub connection is required."
                 ]),
