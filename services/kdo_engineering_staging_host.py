@@ -219,11 +219,9 @@ def _build_repository_artifact_adapters(
     )
     if not github_workspace or github_workspace != config.workspace_id:
         raise StagingWorkerHostConfigurationError("github_connector_workspace_scope_mismatch")
-    github_token = (
-        str(environ.get("KDO_ENGINEERING_GITHUB_TOKEN", "") or "").strip()
-        or str(environ.get("GITHUB_ACCESS_TOKEN", "") or "").strip()
-        or str(environ.get("GITHUB_TOKEN", "") or "").strip()
-    )
+    # Match the Engineering Console's single-workspace connection exactly;
+    # source hydration and repository binding must use the same GitHub identity.
+    github_token = str(environ.get("GITHUB_ACCESS_TOKEN", "") or "").strip()
     if not github_token:
         raise StagingWorkerHostConfigurationError("engineering_github_connector_token_required")
     try:
