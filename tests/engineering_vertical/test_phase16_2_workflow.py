@@ -415,7 +415,7 @@ def test_lost_lease_fence_prevents_interruption_handler_from_mutating_task(env):
     def execution_guard():
         nonlocal guard_entries
         guard_entries += 1
-        if guard_entries >= 4:
+        if guard_entries >= 5:
             raise Phase162Error("worker_lease_fence_rejected")
         yield
 
