@@ -19,13 +19,15 @@ class RecordingEventBus:
 
 class FakeQuery:
     def __init__(self, row):
-        self.row = row
+        self.row = dict(row)
         self.filters = []
+        self.update_data = None
 
     def insert(self, _data):
         return self
 
-    def update(self, _data):
+    def update(self, data):
+        self.update_data = dict(data)
         return self
 
     def eq(self, key, value):
@@ -36,6 +38,8 @@ class FakeQuery:
         for key, value in self.filters:
             if key == "status" and str(self.row.get("status")) != str(value):
                 return SimpleNamespace(data=[])
+        if self.update_data is not None:
+            self.row.update(self.update_data)
         return SimpleNamespace(data=[self.row])
 
 
