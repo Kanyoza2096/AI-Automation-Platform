@@ -584,7 +584,8 @@ These values are owner-reported; they were not independently read from Render by
 
 ## 27. Phase 1 outcome-derived partial mission — 2026-12-08
 
-- **Task:** `KDO-P1-PARTIAL-001`; branch `automation/roadmap-20261208-0901`; PR opened in this run.
+- **Task:** `KDO-P1-PARTIAL-001`; branch `automation/roadmap-20261208-0901`; PR #607.
+- **Commits:** `a241461cbc4a050c65c8c376ff2222a8e628d75d` (implementation) and `a7eb45f49e59d8562257a63aef916996df4513b7` (documentation/CI evidence).
 - **Defect:** `mission.partial` was handled by the mission state machine but only `finalize_advisory_mission()` (platform-scope read-only diagnosis) could emit it. A workspace mission whose canonical tasks ended as a mix of verified and failed/cancelled stayed `running`/`awaiting_review` forever: it could not complete (not all verified) and could not fail (not all failed). The mission-level partial terminal transition was unreachable, so mission status did not reflect persisted mixed outcomes.
 - **Change:** `MissionOrchestrationRuntime.partial_mission()` and `POST /missions/{mission_id}/orchestration/partial`. Partial is committed only when every canonical mission task is terminal (`verified`, `failed` or `cancelled`), at least one task was verified, at least one was failed/cancelled, the persisted journal `task_status` agrees with the canonical rows, and no agent, question, handoff or disagreement is active. Any `blocked`, `approval_required`, `approved`, `executing` or `completed`-but-unverified task refuses the transition because the mission can still complete or be recovered. The reason is outcome-derived and an optional operator note is appended.
 - **Boundary:** records the terminal status only. It does not synthesise partial results (that remains Phase 4 work), invoke an adapter or provider, retry work, or change execution authority. No migration, schema, feature flag, secret, deployment, production data or external action.
