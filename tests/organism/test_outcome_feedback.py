@@ -47,3 +47,92 @@ def test_intelligence_learns_verified_outcome_by_decision_id():
     assert engine.learn_by_decision_id("dec-test", outcome="success", success=True, score=1.0)
     assert engine._confidence > before
     assert engine._decision_history[-1]["success"] is True
+
+
+def test_execution_receipt_feedback_is_not_council_business_learning(monkeypatch):
+    import core.decision_gate as decision_gate_module
+    import core.outcome_feedback as feedback_module
+
+    gate = DecisionGate()
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="ws-execution-only",
+        action_name="publish",
+        approved=True,
+    )
+    calls = []
+
+    async def record_nudge(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    original_gate = decision_gate_module.decision_gate
+    monkeypatch.setattr(decision_gate_module, "decision_gate", gate)
+    monkeypatch.setattr(feedback_module, "_nudge_council", record_nudge)
+    try:
+        result = asyncio.run(record_action_outcome(
+            outcome="success",
+            decision_id=decision.decision_id,
+            workspace_id="ws-execution-only",
+            source="server_execution_receipt_verifier",
+            verified=True,
+            outcome_kind="execution_receipt",
+            evidence_refs=("action_outbox:intent-1", "execution_ledger:exec-1"),
+            provenance={"execution_id": "exec-1"},
+        ))
+    finally:
+        decision_gate_module.decision_gate = original_gate
+
+    assert result["verified_execution"] is True
+    assert result["business_outcome_verified"] is False
+    assert result["outcome_kind"] == "execution_receipt"
+    assert decision.outcome == "success"
+    assert decision.metadata["verified_execution"] is True
+    assert decision.metadata["business_outcome_verified"] is False
+    assert calls == []
+
+
+def test_execution_receipt_cannot_be_given_a_business_score():
+    import pytest
+
+    try:
+        asyncio.run(record_action_outcome(
+            outcome="success",
+            workspace_id="ws",
+            source="server_execution_receipt_verifier",
+            verified=True,
+            outcome_kind="execution_receipt",
+            score=0.95,
+            evidence_refs=("execution_ledger:exec-1",),
+        ))
+    except ValueError as exc:
+        assert "cannot set a business score" in str(exc)
+    else:
+        raise AssertionError("execution receipt accepted caller-supplied business score")
+
+
+def test_autonomous_loop_rejects_execution_receipt_as_business_outcome_learning():
+    from types import SimpleNamespace
+    from core.autonomous_loop import AutonomousLoop
+
+    class _Learning:
+        def __init__(self):
+            self.calls = []
+
+        def learn_by_decision_id(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+            return True
+
+    loop = object.__new__(AutonomousLoop)
+    learner = _Learning()
+    loop.intelligence = learner
+    loop._metrics = SimpleNamespace(verified_outcomes_learned=0)
+
+    asyncio.run(loop._handle_outcome_recorded({
+        "decision_id": "decision-1",
+        "outcome": "success",
+        "verified_outcome": True,
+        "outcome_kind": "execution_receipt",
+    }))
+
+    assert learner.calls == []
+    assert loop._metrics.verified_outcomes_learned == 0
