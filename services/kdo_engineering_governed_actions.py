@@ -168,7 +168,7 @@ async def execute_council_governed_engineering_action(
         gate = getattr(action_kernel, "decision_gate", None)
         if gate is None or not callable(getattr(gate, "issue", None)):
             raise GovernedEngineeringActionError("decision_gate_required")
-        from core.decision_gate import DecisionSource
+        from core.decision_gate import DecisionGate, DecisionSource
         from services.governed_decision_binding import resolve_or_mint_director_decision
         effective_idempotency_key = idempotency_key or (
             f"engineering:{task['tenant_id']}:{task['workspace_id']}:"
@@ -185,6 +185,7 @@ async def execute_council_governed_engineering_action(
                 source=DecisionSource.DIRECTOR_AUTO,
                 risk_level=str(contract.get("risk_level") or "high"),
                 reason=f"director_approved:{approver}",
+                parameter_digest=DecisionGate.canonical_parameter_digest(scoped_params),
                 correlation_id=(
                     f"director:{task['tenant_id']}:{task['workspace_id']}:"
                     f"{task['task_id']}:{decision_action}:{effective_idempotency_key}"

@@ -296,6 +296,13 @@ async def test_director_decision_id_is_used_without_minting():
         action_name="run_tests",
         approved=True,
         reason="pre-issued",
+        parameter_digest=DecisionGate.canonical_parameter_digest({
+            "tenant_id": "tenant-a",
+            "workspace_id": "workspace-a",
+            "task_id": "task-a",
+            "agent_id": "test-agent",
+            "tool_name": "pytest",
+        }),
     )
     before = len(gate._decisions)
     result = await director_action(action_kernel=kernel, director_decision_id=existing.decision_id)

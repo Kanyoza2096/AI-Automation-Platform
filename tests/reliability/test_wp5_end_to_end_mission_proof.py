@@ -160,12 +160,15 @@ def _director_with_capability(*, authority, kernel, mission_id, task_id, workspa
     return director, task
 
 
-def _valid_decision(*, workspace_id: str):
+def _valid_decision(*, workspace_id: str, mission_id: str, task_id: str):
     return decision_gate.issue(
         source=DecisionSource.DIRECTOR_AUTO,
         workspace_id=workspace_id,
         action_name=ACTION,
         approved=True,
+        parameter_digest=decision_gate.canonical_parameter_digest(
+            {"mission_id": mission_id, "task_id": task_id}
+        ),
     )
 
 
@@ -195,7 +198,9 @@ async def test_full_canonical_lifecycle_yields_verified_receipt_and_ooda_success
     )
 
     # 3. DecisionGate approval (independent authorization authority).
-    decision = _valid_decision(workspace_id=workspace_id)
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
+    )
 
     calls: list[int] = []
     db = DurableOutboxSubstrate()
@@ -267,7 +272,11 @@ async def test_full_canonical_lifecycle_yields_verified_receipt_and_ooda_success
     direct_replay = await kernel.execute(
         workspace_id=workspace_id,
         action_type=ACTION,
-        parameters={"decision_id": decision.decision_id},
+        parameters={
+            "mission_id": mission_id,
+            "task_id": task_id,
+            "decision_id": decision.decision_id,
+        },
         risk_level="high",
         decision_id=decision.decision_id,
         idempotency_key=f"idem-{task_id}",
@@ -331,7 +340,9 @@ async def test_denied_admission_blocks_execution_before_handler():
     workspace_id = "ws-denied"
     mission_id = "mission-denied"
     task_id = "task-denied"
-    decision = _valid_decision(workspace_id=workspace_id)
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
+    )
 
     calls: list[int] = []
     db = DurableOutboxSubstrate()
@@ -366,7 +377,10 @@ async def test_denied_admission_blocks_execution_before_handler():
 async def test_admitted_mission_but_task_outside_admission_is_denied():
     workspace_id = "ws-scope"
     mission_id = "mission-scope"
-    decision = _valid_decision(workspace_id=workspace_id)
+    task_id = "task-outside"
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
+    )
 
     calls: list[int] = []
     db = DurableOutboxSubstrate()
@@ -486,7 +500,9 @@ async def test_uncertain_outcome_is_not_verified_as_success():
     workspace_id = "ws-uncertain"
     mission_id = "mission-uncertain"
     task_id = "task-uncertain"
-    decision = _valid_decision(workspace_id=workspace_id)
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
+    )
 
     calls: list[int] = []
     db = DurableOutboxSubstrate()
@@ -539,7 +555,9 @@ async def test_terminal_failure_is_truthfully_reported_and_learned_as_failure():
     workspace_id = "ws-failure"
     mission_id = "mission-failure"
     task_id = "task-failure"
-    decision = _valid_decision(workspace_id=workspace_id)
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
+    )
 
     calls: list[int] = []
     db = DurableOutboxSubstrate()

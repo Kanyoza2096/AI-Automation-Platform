@@ -75,6 +75,7 @@ def _mint(
     risk_level: str,
     reason: str,
     metadata: Mapping[str, Any],
+    parameter_digest: str | None = None,
 ) -> Decision:
     if not callable(getattr(gate, "issue", None)):
         raise DecisionBindingError("decision_gate_required")
@@ -86,6 +87,7 @@ def _mint(
         correlation_id=correlation_id,
         risk_level=risk_level,
         reason=reason,
+        parameter_digest=parameter_digest,
         metadata=dict(metadata),
     )
 
@@ -103,6 +105,7 @@ def resolve_or_mint_proposal_decision(
     reason: str = "",
     correlation_id: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
+    parameter_digest: str | None = None,
 ) -> Decision:
     """Resolve the DecisionGate decision for an approved proposal, minting once.
 
@@ -145,6 +148,7 @@ def resolve_or_mint_proposal_decision(
         risk_level=_text(risk_level) or "medium",
         reason=_text(reason) or f"proposal_approved:{proposal_key}",
         metadata={**dict(metadata or {}), "decision_binding": binding},
+        parameter_digest=parameter_digest,
     )
     logger.info(
         "Minted DecisionGate decision from proposal: proposal_id=%s decision_id=%s "
@@ -170,6 +174,7 @@ def resolve_or_mint_director_decision(
     reason: str = "",
     correlation_id: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
+    parameter_digest: str | None = None,
 ) -> Decision:
     """Resolve the DecisionGate decision for a Director-approved action.
 
@@ -213,6 +218,7 @@ def resolve_or_mint_director_decision(
         risk_level=_text(risk_level) or "high",
         reason=_text(reason) or f"director_approved:{approver}",
         metadata={**dict(metadata or {}), "decision_binding": binding},
+        parameter_digest=parameter_digest,
     )
     logger.info(
         "Minted DecisionGate decision from Director approval: approval_id=%s "

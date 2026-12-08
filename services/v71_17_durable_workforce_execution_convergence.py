@@ -187,6 +187,57 @@ class DurableWorkforceExecutionConvergence:
             raise RuntimeError("execution handoff finalization lost ownership")
         return updated
 
+    # Explicit status allowlists for the dispatch handoff. Anything not proven
+    # successful stays non-completed; unknown/malformed results are uncertain.
+    _SUCCESS_STATUSES = frozenset({"succeeded", "success", "completed", "complete", "ok", "done"})
+    _FAILED_STATUSES = frozenset({"failed", "failure", "error"})
+    _BLOCKED_STATUSES = frozenset({
+        "blocked", "denied", "rejected", "forbidden", "unauthorized", "cancelled", "canceled",
+    })
+    _AWAITING_STATUSES = frozenset({
+        "pending", "in_progress", "running", "started", "queued", "approval_required",
+        "awaiting_approval", "governance_required", "accepted", "dispatching", "awaiting_execution",
+    })
+
+    @classmethod
+    def _classify_result_status(cls, status: Any) -> str:
+        """Map one result status to a handoff status, defaulting to uncertain."""
+        value = str(status or "").strip().lower()
+        if value in cls._SUCCESS_STATUSES:
+            return "completed"
+        if value in cls._FAILED_STATUSES:
+            return "failed"
+        if value in cls._BLOCKED_STATUSES:
+            return "blocked"
+        if value in cls._AWAITING_STATUSES:
+            return "awaiting_execution"
+        # uncertain, reconciliation_required, unknown, empty and anything
+        # unrecognized must never be certified as completed.
+        return "uncertain"
+
+    @classmethod
+    def _classify_dispatch_result(cls, result: Any) -> str:
+        """Classify the workflow result returned by ``execute_claimed``.
+
+        Only an explicit successful terminal status may map to ``completed``.
+        A list must be non-empty and entirely successful; a non-Mapping scalar
+        carries no authoritative status and is uncertain.
+        """
+        rows = result if isinstance(result, (list, tuple)) else [result]
+        if not rows:
+            return "uncertain"
+        statuses: list[str] = []
+        for row in rows:
+            if isinstance(row, Mapping):
+                statuses.append(cls._classify_result_status(row.get("status")))
+            else:
+                # Non-Mapping rows carry no authoritative status.
+                statuses.append("uncertain")
+        for candidate in ("failed", "blocked", "uncertain", "awaiting_execution"):
+            if candidate in statuses:
+                return candidate
+        return "completed"
+
     async def dispatch_claimed(self, handoff: ExecutionHandoff, *, durable_runtime: Any,
                                envelope: Any, workflow: Mapping[str, Any], engine: Any,
                                approved: bool = False, budget_actions: int = 1,
@@ -214,12 +265,12 @@ class DurableWorkforceExecutionConvergence:
                 budget_actions=budget_actions, budget_cost=budget_cost,
                 budget_risk_units=budget_risk_units,
             )
-            result_status = str((result or {}).get("status") if isinstance(result, Mapping) else "completed").lower()
-            if result_status in {"pending", "in_progress", "approval_required"}:
+            result_status = self._classify_dispatch_result(result)
+            if result_status == "awaiting_execution":
                 return await self.finalize(handoff, status="awaiting_execution", result_summary={"result": result})
-            if result_status in {"uncertain", "reconciliation_required"}:
+            if result_status == "uncertain":
                 return await self.finalize(handoff, status="uncertain", result_summary={"result": result})
-            return await self.finalize(handoff, status="completed", result_summary={"result": result})
+            return await self.finalize(handoff, status=result_status, result_summary={"result": result})
         except Exception as exc:
             await self.finalize(handoff, status="failed", result_summary={"error_type": type(exc).__name__, "error": str(exc)[:500]})
             raise

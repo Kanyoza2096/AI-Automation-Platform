@@ -35,6 +35,22 @@ SUCCESS = frozenset({"ok", "success", "succeeded", "completed", "done"})
 FAILURE = frozenset({"error", "failed", "failure", "rejected"})
 UNCERTAIN = frozenset({"in_progress", "pending", "processing", "queued", "ambiguous"})
 
+_ACTION_PREFIX = "action."
+
+
+def canonical_action_type(action: Any) -> str:
+    """Return the unprefixed action identity shared by kernel, outbox and ledger.
+
+    The Action Kernel passes ``action.<action_type>`` to the executor while the
+    durable outbox stores the bare ``action_type``. Stripping exactly one
+    ``action.`` prefix is the canonical mapping between the two; anything else
+    is preserved verbatim so comparisons stay exact.
+    """
+    value = str(action or "").strip()
+    if value.startswith(_ACTION_PREFIX):
+        return value[len(_ACTION_PREFIX):]
+    return value
+
 
 @dataclass(frozen=True)
 class ProviderReceipt:

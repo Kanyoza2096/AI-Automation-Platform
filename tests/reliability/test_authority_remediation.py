@@ -490,6 +490,47 @@ class _Db:
         return _Query(self._rows.get(name, []))
 
 
+def _ledger_evidence(**overrides):
+    evidence = {
+        "intent_id": "intent-1",
+        "decision_id": "dec-1",
+        "correlation_id": "corr-1",
+        "action_type": "send_email",
+        "execution_id": "exec-1",
+        "idempotency_key": "idem-1",
+        "provider_object_id": "provider-obj-1",
+        "status": "succeeded",
+        "receipt_verified": True,
+    }
+    evidence.update(overrides)
+    return evidence
+
+
+def _outbox_row():
+    return [{
+        "intent_id": "intent-1",
+        "workspace_id": "ws-a",
+        "decision_id": "dec-1",
+        "correlation_id": "corr-1",
+        "action_type": "send_email",
+        "status": "succeeded",
+        "execution_id": "exec-1",
+        "idempotency_key": "idem-1",
+    }]
+
+
+def _ledger_row():
+    return {
+        "workspace_id": "ws-a",
+        "execution_id": "exec-1",
+        "action": "action.send_email",
+        "idempotency_key": "idem-1",
+        "status": "succeeded",
+        "provider_object_id": "provider-obj-1",
+        "evidence": _ledger_evidence(),
+    }
+
+
 @pytest.mark.asyncio
 async def test_server_verifier_rejects_missing_receipt_and_accepts_durable_receipt(monkeypatch):
     import services.outcome_verification as verification
@@ -501,44 +542,18 @@ async def test_server_verifier_rejects_missing_receipt_and_accepts_durable_recei
         return {"ok": True, "verified": True}
 
     monkeypatch.setattr(verification, "record_action_outcome", fake_record)
-    outbox = [{
-        "intent_id": "intent-1",
-        "workspace_id": "ws-a",
-        "decision_id": "dec-1",
-        "correlation_id": "corr-1",
-        "action_type": "send_email",
-        "status": "succeeded",
-        "execution_id": "exec-1",
-    }]
     with pytest.raises(verification.OutcomeVerificationError, match="ledger_receipt"):
         await verification.verify_and_record_outcome(
-            db=_Db({"action_outbox": outbox}),
+            db=_Db({"action_outbox": _outbox_row()}),
             workspace_id="ws-a",
             intent_id="intent-1",
             outcome="success",
         )
     assert calls == []
 
-    ledger = {
-        "workspace_id": "ws-a",
-        "execution_id": "exec-1",
-        "action": "send_email",
-        "status": "succeeded",
-        "provider_object_id": "provider-obj-1",
-        "evidence": {
-            "intent_id": "intent-1",
-            "decision_id": "dec-1",
-            "correlation_id": "corr-1",
-            "action_type": "send_email",
-            "execution_id": "exec-1",
-            "provider_object_id": "provider-obj-1",
-            "status": "succeeded",
-            "receipt_verified": True,
-        },
-    }
     db = _Db({
-        "action_outbox": outbox,
-        "external_execution_ledger": [ledger],
+        "action_outbox": _outbox_row(),
+        "external_execution_ledger": [_ledger_row()],
     })
     result = await verification.verify_and_record_outcome(
         db=db,
@@ -562,15 +577,26 @@ async def test_server_verifier_rejects_missing_receipt_and_accepts_durable_recei
         ({"workspace_id": "ws-b"}, "ledger_workspace_mismatch"),
         ({"action": "other_action"}, "ledger_action_mismatch"),
         ({"provider_object_id": ""}, "provider_object_id_missing"),
-        ({"evidence": {"intent_id": "intent-other", "decision_id": "dec-1",
-                       "correlation_id": "corr-1"}}, "ledger_intent_lineage_mismatch"),
-        ({"evidence": {"intent_id": "intent-1", "decision_id": "dec-other",
-                       "correlation_id": "corr-1"}}, "ledger_decision_lineage_mismatch"),
-        ({"evidence": {"intent_id": "intent-1", "decision_id": "dec-1",
-                       "correlation_id": "corr-other"}}, "ledger_correlation_lineage_mismatch"),
-        ({"evidence": {"intent_id": "intent-1", "decision_id": "dec-1",
-                       "correlation_id": "corr-1", "receipt_verified": False}},
+        ({"idempotency_key": ""}, "ledger_idempotency_missing"),
+        ({"idempotency_key": "idem-other"}, "ledger_idempotency_mismatch"),
+        ({"evidence": _ledger_evidence(intent_id="intent-other")},
+         "ledger_intent_lineage_mismatch"),
+        ({"evidence": _ledger_evidence(decision_id="dec-other")},
+         "ledger_decision_lineage_mismatch"),
+        ({"evidence": _ledger_evidence(correlation_id="corr-other")},
+         "ledger_correlation_lineage_mismatch"),
+        ({"evidence": _ledger_evidence(status="failed")},
+         "provider_receipt_not_successful"),
+        ({"evidence": _ledger_evidence(receipt_verified=False)},
          "provider_receipt_not_verified"),
+        ({"evidence": _ledger_evidence(action_type="other_action")},
+         "ledger_action_type_lineage_mismatch"),
+        ({"evidence": _ledger_evidence(execution_id="exec-other")},
+         "ledger_execution_id_lineage_mismatch"),
+        ({"evidence": _ledger_evidence(idempotency_key="idem-other")},
+         "ledger_idempotency_lineage_mismatch"),
+        ({"evidence": _ledger_evidence(provider_object_id="provider-obj-other")},
+         "provider_object_id_mismatch"),
     ],
 )
 async def test_server_verifier_rejects_incomplete_ledger_lineage(monkeypatch, mutation, reason):
@@ -583,32 +609,42 @@ async def test_server_verifier_rejects_incomplete_ledger_lineage(monkeypatch, mu
         return {"ok": True, "verified": True}
 
     monkeypatch.setattr(verification, "record_action_outcome", fake_record)
-    outbox = [{
-        "intent_id": "intent-1",
-        "workspace_id": "ws-a",
-        "decision_id": "dec-1",
-        "correlation_id": "corr-1",
-        "action_type": "send_email",
-        "status": "succeeded",
-        "execution_id": "exec-1",
-    }]
-    ledger = {
-        "workspace_id": "ws-a",
-        "execution_id": "exec-1",
-        "action": "send_email",
-        "status": "succeeded",
-        "provider_object_id": "provider-obj-1",
-        "evidence": {
-            "intent_id": "intent-1",
-            "decision_id": "dec-1",
-            "correlation_id": "corr-1",
-            "receipt_verified": True,
-        },
-    }
+    ledger = _ledger_row()
     ledger.update(mutation)
     with pytest.raises(verification.OutcomeVerificationError, match=reason):
         await verification.verify_and_record_outcome(
-            db=_Db({"action_outbox": outbox, "external_execution_ledger": [ledger]}),
+            db=_Db({"action_outbox": _outbox_row(), "external_execution_ledger": [ledger]}),
+            workspace_id="ws-a",
+            intent_id="intent-1",
+            outcome="success",
+        )
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_server_verifier_fails_closed_without_full_receipt_evidence(monkeypatch):
+    """Legacy or partial evidence is explicitly unverified, never guessed."""
+    import services.outcome_verification as verification
+
+    calls = []
+
+    async def fake_record(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "verified": True}
+
+    monkeypatch.setattr(verification, "record_action_outcome", fake_record)
+    ledger = _ledger_row()
+    ledger["evidence"] = {
+        "intent_id": "intent-1",
+        "decision_id": "dec-1",
+        "correlation_id": "corr-1",
+        "source": "kdo_engineering_vertical",
+    }
+    with pytest.raises(
+        verification.OutcomeVerificationError, match="provider_receipt_not_successful"
+    ):
+        await verification.verify_and_record_outcome(
+            db=_Db({"action_outbox": _outbox_row(), "external_execution_ledger": [ledger]}),
             workspace_id="ws-a",
             intent_id="intent-1",
             outcome="success",

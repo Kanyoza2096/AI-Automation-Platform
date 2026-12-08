@@ -89,13 +89,15 @@ def _issue(
     workspace_id: str = "ws-1",
     approved: bool = True,
     metadata: Optional[dict[str, Any]] = None,
+    parameters: Optional[dict[str, Any]] = None,
 ):
     return gate.issue(
         source=DecisionSource.DIRECTOR_AUTO,
         workspace_id=workspace_id,
         action_name=action_name,
         approved=approved,
-        metadata={"parameter_binding": "trusted_server_policy", **(metadata or {})},
+        parameter_digest=DecisionGate.canonical_parameter_digest(parameters or {}),
+        metadata=dict(metadata or {}),
     )
 
 
@@ -498,3 +500,186 @@ def test_db_decision_hold_uses_lease_fenced_status():
     assert db.updates[-1]["fields"]["status"] == "approval_required"
     assert db.updates[-1]["filters"]["status"] == "processing"
     assert db.updates[-1]["filters"]["lease_token"] == "lease-1"
+
+
+# ── Parameter-bound durable decisions (approve + outbox execution) ─────────
+
+
+@pytest.mark.asyncio
+async def test_memory_approval_accepts_parameter_bound_decision():
+    calls: list[int] = []
+    gate = DecisionGate()
+    parameters = {"to": "a@example.com", "body": "hello"}
+    decision = _issue(gate, parameters=parameters)
+    kernel = _kernel(gate=gate, calls=calls)
+
+    queued = await kernel.enqueue(
+        workspace_id="ws-1",
+        action_type="danger",
+        parameters=parameters,
+        risk_level="high",
+        decision_id=decision.decision_id,
+        idempotency_key="bound-approval",
+    )
+    approved = await kernel.approve(
+        workspace_id="ws-1",
+        intent_id=queued["intent_id"],
+        approver_id="operator-1",
+        approver_role="operator",
+    )
+
+    assert approved["status"] == "pending"
+    assert kernel._memory_intents[queued["intent_id"]]["approved"] is True
+
+
+@pytest.mark.asyncio
+async def test_memory_approval_rejects_tampered_payload():
+    calls: list[int] = []
+    gate = DecisionGate()
+    parameters = {"to": "a@example.com", "body": "hello"}
+    decision = _issue(gate, parameters=parameters)
+    kernel = _kernel(gate=gate, calls=calls)
+
+    queued = await kernel.enqueue(
+        workspace_id="ws-1",
+        action_type="danger",
+        parameters=parameters,
+        risk_level="high",
+        decision_id=decision.decision_id,
+        idempotency_key="bound-approval-tamper",
+    )
+    kernel._memory_intents[queued["intent_id"]]["parameters"]["to"] = "attacker@example.com"
+
+    with pytest.raises(DecisionGateError, match="parameter binding"):
+        await kernel.approve(
+            workspace_id="ws-1",
+            intent_id=queued["intent_id"],
+            approver_id="operator-1",
+            approver_role="operator",
+        )
+
+    row = kernel._memory_intents[queued["intent_id"]]
+    assert row["status"] == "approval_required"
+    assert row["approved"] is False
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_outbox_execution_rejects_tampered_payload_after_approval():
+    calls: list[int] = []
+    gate = DecisionGate()
+    parameters = {"to": "a@example.com", "body": "hello"}
+    decision = _issue(gate, parameters=parameters)
+    kernel = _kernel(gate=gate, calls=calls)
+
+    queued = await kernel.enqueue(
+        workspace_id="ws-1",
+        action_type="danger",
+        parameters=parameters,
+        risk_level="high",
+        decision_id=decision.decision_id,
+        idempotency_key="bound-exec-tamper",
+    )
+    await kernel.approve(
+        workspace_id="ws-1",
+        intent_id=queued["intent_id"],
+        approver_id="operator-1",
+        approver_role="operator",
+    )
+    row = dict(kernel._memory_intents[queued["intent_id"]])
+    row["parameters"] = {**row["parameters"], "to": "attacker@example.com"}
+
+    result = await kernel.process_outbox_row(row)
+
+    assert result["status"] == "approval_required"
+    assert result["output"]["code"] == "decision_authorization_invalid"
+    assert "parameter binding" in result["output"]["reason"].lower()
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_outbox_execution_accepts_bound_payload_after_approval():
+    calls: list[int] = []
+    gate = DecisionGate()
+    parameters = {"to": "a@example.com", "body": "hello"}
+    decision = _issue(gate, parameters=parameters)
+    kernel = _kernel(gate=gate, calls=calls)
+
+    queued = await kernel.enqueue(
+        workspace_id="ws-1",
+        action_type="danger",
+        parameters=parameters,
+        risk_level="high",
+        decision_id=decision.decision_id,
+        idempotency_key="bound-exec-ok",
+    )
+    await kernel.approve(
+        workspace_id="ws-1",
+        intent_id=queued["intent_id"],
+        approver_id="operator-1",
+        approver_role="operator",
+    )
+    result = await kernel.process_outbox_row(
+        kernel._memory_intents[queued["intent_id"]]
+    )
+
+    assert result["status"] == "succeeded"
+    assert calls == [1]
+
+
+def test_db_approval_accepts_parameter_bound_decision():
+    db = _RecordingDB()
+    gate = DecisionGate()
+    parameters = {"to": "a@example.com", "body": "hello"}
+    decision = _issue(gate, parameters=parameters)
+    db.select_data = {
+        "intent_id": "act-1",
+        "workspace_id": "ws-1",
+        "action_type": "danger",
+        "risk_level": "high",
+        "decision_id": decision.decision_id,
+        "parameters": parameters,
+        "status": "approval_required",
+    }
+    kernel = _kernel(gate=gate, db=db)
+
+    approved = asyncio.run(
+        kernel.approve(
+            workspace_id="ws-1",
+            intent_id="act-1",
+            approver_id="operator-1",
+            approver_role="operator",
+        )
+    )
+
+    assert approved["status"] == "pending"
+    assert len(db.updates) == 1
+    assert db.updates[0]["fields"]["approved"] is True
+
+
+def test_db_approval_rejects_tampered_bound_payload():
+    db = _RecordingDB()
+    gate = DecisionGate()
+    decision = _issue(gate, parameters={"to": "a@example.com", "body": "hello"})
+    db.select_data = {
+        "intent_id": "act-1",
+        "workspace_id": "ws-1",
+        "action_type": "danger",
+        "risk_level": "high",
+        "decision_id": decision.decision_id,
+        "parameters": {"to": "attacker@example.com", "body": "hello"},
+        "status": "approval_required",
+    }
+    kernel = _kernel(gate=gate, db=db)
+
+    with pytest.raises(DecisionGateError, match="parameter binding"):
+        asyncio.run(
+            kernel.approve(
+                workspace_id="ws-1",
+                intent_id="act-1",
+                approver_id="operator-1",
+                approver_role="operator",
+            )
+        )
+
+    assert db.updates == []

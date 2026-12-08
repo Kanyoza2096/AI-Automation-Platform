@@ -32,9 +32,15 @@ import inspect
 from typing import Any, Awaitable, Callable, Optional
 
 from services.execution_ledger import ExecutionLedger, ExecutionRecord
-from services.receipt_protocol import receipt_from_result
+from services.receipt_protocol import canonical_action_type, receipt_from_result
 from organism.goals import Goal
 from organism.learning import LearningEngine
+
+
+# Server-side lineage keys mirrored from kernel metadata into durable evidence.
+# Only these keys are copied; arbitrary caller/provider payload is never treated
+# as verification proof.
+_TRUSTED_LINEAGE_KEYS = ("intent_id", "decision_id", "correlation_id")
 
 
 # Provider object ID keys we accept as a valid receipt across connector
@@ -237,6 +243,57 @@ class ExternalActionExecutor:
         return dict(value)
 
     @staticmethod
+    def _trusted_lineage(metadata: Optional[dict[str, Any]]) -> dict[str, str]:
+        """Copy only trusted server-side lineage identifiers from metadata."""
+        if not isinstance(metadata, dict):
+            return {}
+        lineage: dict[str, str] = {}
+        for key in _TRUSTED_LINEAGE_KEYS:
+            value = metadata.get(key)
+            if isinstance(value, str) and value.strip():
+                lineage[key] = value.strip()
+        return lineage
+
+    @classmethod
+    def _receipt_evidence(
+        cls,
+        *,
+        provider: Optional[str],
+        action: str,
+        record: ExecutionRecord,
+        status: str,
+        result_type: Optional[str] = None,
+        fields: Optional[dict] = None,
+        metadata: Optional[dict[str, Any]] = None,
+        provider_object_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Build the durable evidence row for one terminal execution.
+
+        The lineage fields below are written by the trusted server-side
+        executor from its own record and the kernel-supplied metadata. Provider
+        payload is summarized for reconciliation only and never promotes an
+        outcome to verified success.
+        """
+        fields = fields or {}
+        evidence: dict[str, Any] = {
+            "provider": provider,
+            "result_type": result_type,
+            "status": status,
+            "classified_status": status,
+            "action_type": canonical_action_type(action),
+            "execution_id": record.execution_id,
+            "idempotency_key": record.idempotency_key,
+            "provider_object_id": provider_object_id,
+            "receipt_verified": status == "succeeded" and bool(provider_object_id),
+            "replayed": False,
+            "partial_delivery": fields.get("partial", False),
+            "raw_outcome": fields.get("explicit_outcome") or None,
+            "had_object_id": bool(fields.get("object_id")),
+        }
+        evidence.update(cls._trusted_lineage(metadata))
+        return evidence
+
+    @staticmethod
     def _classify_status(fields: dict) -> str:
         """Return the honest terminal status for a provider result.
 
@@ -351,14 +408,16 @@ class ExternalActionExecutor:
             )
 
             intelligence_provenance = self._intelligence_provenance(metadata)
-            evidence = {
-                "provider": provider,
-                "result_type": type(result).__name__,
-                "partial_delivery": fields["partial"],
-                "raw_outcome": fields["explicit_outcome"] or None,
-                "had_object_id": bool(fields["object_id"]),
-                "classified_status": status,
-            }
+            evidence = self._receipt_evidence(
+                provider=provider,
+                action=action,
+                record=record,
+                status=status,
+                result_type=type(result).__name__,
+                fields=fields,
+                metadata=metadata,
+                provider_object_id=persisted_object_id,
+            )
             if intelligence_provenance is not None:
                 evidence["intelligence_provenance"] = intelligence_provenance
                 receipt.metadata["intelligence_provenance"] = dict(intelligence_provenance)
@@ -438,7 +497,14 @@ class ExternalActionExecutor:
                     status=status,
                     error=str(exc)[:500],
                     evidence={
-                        "provider": provider,
+                        **self._receipt_evidence(
+                            provider=provider,
+                            action=action,
+                            record=record,
+                            status=status,
+                            result_type=type(exc).__name__,
+                            metadata=metadata,
+                        ),
                         "reconcile_required": status == "uncertain",
                         "exception_type": type(exc).__name__,
                         **({"intelligence_provenance": self._intelligence_provenance(metadata)}

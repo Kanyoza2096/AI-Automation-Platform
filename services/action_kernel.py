@@ -71,7 +71,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from core.decision_gate import DecisionGateError
 from services.execution_ledger import ExecutionLedger
@@ -438,6 +438,21 @@ class ActionKernel:
         ).strip()
 
     @staticmethod
+    def _decision_parameters(
+        parameters: Optional[Mapping[str, Any]]
+    ) -> Optional[dict[str, Any]]:
+        """Strip runtime references so the digest matches the canonical payload."""
+        if parameters is None:
+            return None
+        if not isinstance(parameters, Mapping):
+            return dict(parameters)
+        return {
+            str(key): value
+            for key, value in parameters.items()
+            if str(key) not in {"container", "container_ref"}
+        }
+
+    @staticmethod
     def _decision_binding_error(
         parameters: Optional[dict[str, Any]], decision_id: Optional[str]
     ) -> Optional[str]:
@@ -457,6 +472,7 @@ class ActionKernel:
         workspace_id: str,
         parameters: Optional[Mapping[str, Any]] = None,
         risk_level: str | None = None,
+        fresh: bool | None = None,
     ) -> None:
         """Revalidate a durable intent against the authoritative DecisionGate.
 
@@ -476,8 +492,8 @@ class ActionKernel:
                 decision_id,
                 action_name=action_name,
                 workspace_id=workspace_id,
-                fresh=bool(self.db is not None),
-                parameters=parameters,
+                fresh=(bool(self.db is not None) if fresh is None else fresh),
+                parameters=self._decision_parameters(parameters),
             )
         except DecisionGateError:
             raise
@@ -485,10 +501,12 @@ class ActionKernel:
             raise DecisionGateError("Decision gate unavailable") from exc
         if str(risk_level or "").lower() in {"high", "critical"}:
             meta = getattr(decision, "metadata", {}) or {}
-            if (
-                not meta.get("action_parameter_digest")
-                and meta.get("parameter_binding") != "trusted_server_policy"
-            ):
+            # A high/critical action may only be authorized by a decision whose
+            # digest is bound to the exact canonical payload. There is no
+            # caller-settable marker that bypasses this: the previous
+            # `parameter_binding == "trusted_server_policy"` escape hatch was
+            # plain decision metadata and could authorize any payload.
+            if not str(meta.get("action_parameter_digest") or "").strip():
                 raise DecisionGateError(
                     "High-risk action requires a parameter-bound decision"
                 )
@@ -776,6 +794,7 @@ class ActionKernel:
                     contract=contract,
                     action_type=action_type,
                     workspace_id=ws,
+                    parameters=row.get("parameters"),
                     risk_level=row.get("risk_level"),
                 )
             row["approved"] = True
@@ -830,6 +849,8 @@ class ActionKernel:
                 contract=contract,
                 action_type=action_type,
                 workspace_id=ws,
+                parameters=row.get("parameters"),
+                risk_level=row.get("risk_level"),
             )
 
         result = await asyncio.to_thread(
@@ -1215,11 +1236,18 @@ class ActionKernel:
                     },
                 ).to_dict()
             try:
-                self.decision_gate.require_for_action(
-                    supplied_decision,
-                    action_name=expected_action,
+                # Inline execution is the same authorization boundary as the
+                # durable path: one shared invariant, including the high-risk
+                # parameter-digest requirement. inline_with_decision only
+                # permits execution here; it never weakens the check.
+                self._require_durable_decision(
+                    decision_id=supplied_decision,
+                    contract=contract,
+                    action_type=intent.action_type,
                     workspace_id=intent.workspace_id,
                     parameters=intent.parameters,
+                    risk_level=intent.risk_level,
+                    fresh=False,
                 )
             except Exception as exc:
                 logger.warning(

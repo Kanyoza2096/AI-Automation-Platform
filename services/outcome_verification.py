@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Mapping
 
 from core.outcome_feedback import record_action_outcome
+from services.receipt_protocol import canonical_action_type
 
 
 class OutcomeVerificationError(PermissionError):
@@ -101,6 +102,8 @@ async def verify_and_record_outcome(
     idempotency_key = str(outbox.get("idempotency_key") or "").strip()
     _require(bool(execution_id), "execution_receipt_not_found")
     _require(bool(action_type), "outbox_action_type_missing")
+    _require(bool(idempotency_key), "outbox_idempotency_key_missing")
+    canonical_outbox_action = canonical_action_type(action_type)
 
     ledger = _first(
         db.table("external_execution_ledger")
@@ -122,21 +125,26 @@ async def verify_and_record_outcome(
         str(ledger.get("execution_id") or "") == execution_id,
         "ledger_execution_mismatch",
     )
+    # The kernel records action.<action_type> while the outbox stores the bare
+    # action type. Bind through the canonical unprefixed identity, exactly.
     _require(
-        str(ledger.get("action") or "") == action_type,
+        bool(canonical_outbox_action)
+        and canonical_action_type(ledger.get("action")) == canonical_outbox_action,
         "ledger_action_mismatch",
     )
-    if idempotency_key:
-        _require(
-            str(ledger.get("idempotency_key") or idempotency_key) == idempotency_key,
-            "ledger_idempotency_mismatch",
-        )
+    # Exact, non-empty idempotency equality. Never fall back to the outbox key
+    # when the ledger row omits its own key: that would certify an unbound row.
+    ledger_idempotency_key = str(ledger.get("idempotency_key") or "").strip()
+    _require(bool(ledger_idempotency_key), "ledger_idempotency_missing")
+    _require(ledger_idempotency_key == idempotency_key, "ledger_idempotency_mismatch")
 
     provider_object_id = str(ledger.get("provider_object_id") or "").strip()
     _require(bool(provider_object_id), "provider_object_id_missing")
 
     evidence = _mapping(ledger.get("evidence"))
     _require(bool(evidence), "ledger_evidence_missing")
+    # Required lineage. Missing keys fail closed; legacy evidence without the
+    # full server-written lineage is explicitly unverified, never guessed.
     _require(
         str(evidence.get("intent_id") or "") == intent_id,
         "ledger_intent_lineage_mismatch",
@@ -149,34 +157,32 @@ async def verify_and_record_outcome(
         str(evidence.get("correlation_id") or "") == outbox_correlation,
         "ledger_correlation_lineage_mismatch",
     )
-    if evidence.get("action_type") is not None:
-        _require(
-            str(evidence.get("action_type") or "") == action_type,
-            "ledger_action_type_lineage_mismatch",
-        )
-    if evidence.get("execution_id") is not None:
-        _require(
-            str(evidence.get("execution_id") or "") == execution_id,
-            "ledger_execution_id_lineage_mismatch",
-        )
-    evidence_object_id = str(evidence.get("provider_object_id") or "").strip()
-    if evidence_object_id:
-        _require(
-            evidence_object_id == provider_object_id,
-            "provider_object_id_mismatch",
-        )
-    if "status" in evidence:
-        _require(
-            str(evidence.get("status") or "") in {"succeeded", "completed", "ok", "success"},
-            "provider_receipt_not_successful",
-        )
-    receipt_verified = (
-        evidence.get("receipt_verified")
-        if "receipt_verified" in evidence
-        else evidence.get("provider_receipt_verified")
+    _require(
+        str(evidence.get("status") or "") in {"succeeded", "completed"},
+        "provider_receipt_not_successful",
     )
-    if receipt_verified is not None:
-        _require(receipt_verified is True, "provider_receipt_not_verified")
+    _require(evidence.get("receipt_verified") is True, "provider_receipt_not_verified")
+    _require(evidence.get("replayed") is not True, "replayed_receipt_not_new_success")
+    _require(
+        bool(str(evidence.get("action_type") or "").strip())
+        and canonical_action_type(evidence.get("action_type")) == canonical_outbox_action,
+        "ledger_action_type_lineage_mismatch",
+    )
+    _require(
+        str(evidence.get("execution_id") or "") == execution_id,
+        "ledger_execution_id_lineage_mismatch",
+    )
+    _require(
+        bool(str(evidence.get("idempotency_key") or "").strip())
+        and str(evidence.get("idempotency_key")) == idempotency_key,
+        "ledger_idempotency_lineage_mismatch",
+    )
+    evidence_object_id = str(evidence.get("provider_object_id") or "").strip()
+    _require(bool(evidence_object_id), "provider_object_id_lineage_missing")
+    _require(
+        evidence_object_id == provider_object_id,
+        "provider_object_id_mismatch",
+    )
 
     refs = (f"action_outbox:{intent_id}", f"execution_ledger:{execution_id}")
     recorded = await record_action_outcome(

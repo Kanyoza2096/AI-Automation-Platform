@@ -56,7 +56,7 @@ def test_async_enqueue_high_risk_requires_approval_then_approval_releases():
         workspace_id="ws",
         action_name="danger_async",
         approved=True,
-        metadata={"parameter_binding": "trusted_server_policy"},
+        parameter_digest=DecisionGate.canonical_parameter_digest({}),
     )
     k = ActionKernel(allow_in_memory=True, decision_gate=gate)
     k.register(ActionContract("danger_async", risk_level="high", requires_approval=True, handler=lambda p, i: {"ok": True}))

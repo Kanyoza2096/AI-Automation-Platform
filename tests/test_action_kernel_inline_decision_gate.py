@@ -50,20 +50,28 @@ def build_kernel(*, decision_action: str | None = "publish"):
     return kernel, gate, executor, handler_calls
 
 
-async def execute(kernel, decision_id: str, *, parameter_decision_id: str | None = None):
+async def execute(
+    kernel,
+    decision_id: str,
+    *,
+    parameter_decision_id: str | None = None,
+    parameters: dict | None = None,
+):
+    payload = {
+        "decision_id": (
+            parameter_decision_id
+            if parameter_decision_id is not None
+            else decision_id
+        )
+    }
+    payload.update(parameters or {})
     return await kernel.execute(
         workspace_id="workspace-a",
         action_type="publish_test",
-        parameters={
-            "decision_id": (
-                parameter_decision_id
-                if parameter_decision_id is not None
-                else decision_id
-            )
-        },
+        parameters=payload,
         risk_level="high",
         decision_id=decision_id,
-        idempotency_key=f"test-{decision_id}",
+        idempotency_key=f"test-{decision_id}-{sorted((parameters or {}).items())}",
         source="director-test",
     )
 
@@ -74,6 +82,7 @@ def issue(
     workspace_id: str = "workspace-a",
     action_name: str = "publish",
     approved: bool = True,
+    parameters: dict | None = None,
 ):
     kwargs = {}
     if workspace_id == "platform":
@@ -87,6 +96,7 @@ def issue(
         action_name=action_name,
         approved=approved,
         reason="test authorization",
+        parameter_digest=DecisionGate.canonical_parameter_digest(parameters or {}),
         **kwargs,
     )
 
@@ -185,3 +195,67 @@ async def test_platform_decision_can_authorize_platform_wide_action_in_workspace
     assert result["status"] == "succeeded"
     assert executor.calls == 1
     assert len(handler_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_high_risk_inline_unbound_decision_is_refused_before_handler():
+    kernel, gate, executor, handler_calls = build_kernel()
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="workspace-a",
+        action_name="publish",
+        approved=True,
+        reason="unbound high-risk approval",
+    )
+
+    result = await execute(kernel, decision.decision_id)
+
+    assert result["status"] == "approval_required"
+    assert result["output"]["code"] == "decision_authorization_invalid"
+    assert executor.calls == 0
+    assert handler_calls == []
+
+
+@pytest.mark.asyncio
+async def test_trusted_policy_marker_is_not_an_unbound_high_risk_bypass():
+    kernel, gate, executor, handler_calls = build_kernel()
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="workspace-a",
+        action_name="publish",
+        approved=True,
+        metadata={"parameter_binding": "trusted_server_policy"},
+    )
+
+    result = await execute(kernel, decision.decision_id)
+
+    assert result["status"] == "approval_required"
+    assert result["output"]["code"] == "decision_authorization_invalid"
+    assert executor.calls == 0
+    assert handler_calls == []
+
+
+@pytest.mark.asyncio
+async def test_exact_parameter_bound_digest_executes_inline():
+    kernel, gate, executor, handler_calls = build_kernel()
+    parameters = {"caption": "hello"}
+    decision = issue(gate, parameters=parameters)
+
+    result = await execute(kernel, decision.decision_id, parameters=parameters)
+
+    assert result["status"] == "succeeded"
+    assert executor.calls == 1
+    assert len(handler_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_tampered_inline_payload_is_refused_before_handler():
+    kernel, gate, executor, handler_calls = build_kernel()
+    decision = issue(gate, parameters={"caption": "hello"})
+
+    result = await execute(kernel, decision.decision_id, parameters={"caption": "tampered"})
+
+    assert result["status"] == "approval_required"
+    assert result["output"]["code"] == "decision_authorization_invalid"
+    assert executor.calls == 0
+    assert handler_calls == []

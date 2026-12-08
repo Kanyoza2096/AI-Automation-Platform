@@ -171,7 +171,7 @@ def _valid_decision(gate: DecisionGate):
         workspace_id="ws-1",
         action_name="danger",
         approved=True,
-        metadata={"parameter_binding": "trusted_server_policy"},
+        parameter_digest=DecisionGate.canonical_parameter_digest({}),
     )
 
 

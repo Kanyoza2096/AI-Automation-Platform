@@ -79,6 +79,7 @@ class RecordingDB:
             "action_type": "danger",
             "risk_level": "high",
             "decision_id": "dec-1",
+            "parameters": {},
             "status": "approval_required",
         }]
 
@@ -111,6 +112,7 @@ def _kernel(db: RecordingDB) -> ActionKernel:
         workspace_id="ws-1",
         action_name="danger",
         approved=True,
+        parameter_digest=DecisionGate.canonical_parameter_digest({}),
     )
     # Keep the fake selected row aligned with the decision just issued.
     decision_id = next(iter(gate._decisions))
