@@ -294,7 +294,6 @@ def health_evidence_from_row(
         or str(row.get("worker_id") or "") != expected_worker_id
     ):
         return None
-    current = now or datetime.now(timezone.utc)
     raw_runtime_check = row.get("runtime_checked_at")
     try:
         runtime_checked_at = (
