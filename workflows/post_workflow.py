@@ -414,6 +414,7 @@ class KnowledgeContextStep(Step):
             # New Nature's persisted profile deliberately remains
             # "devotional"; its stable identity still requires the Bible
             # retrieval path when the lightweight WEB lookup has no match.
+            from services.scripture_passage_evidence import scripture_reference_from_topic
             is_bible_teaching = is_new_nature or (
                 str(getattr(self._brand, "style_category", "") or "").strip().lower()
                 == "bible_teaching"
