@@ -8,12 +8,12 @@ on:
       - "services/action_kernel.py"
       - "migrations/208_decision_gate_atomic_action_consumption.sql"
       - "tests/reliability/test_wp1_decision_consumption_postgres.py"
-      - "tests/reliability/test_wp5_durable_mission_runtime_postgres.py" \
+      - "tests/reliability/test_wp5_durable_mission_runtime_postgres.py"
       - "core/outcome_feedback.py"
       - "core/autonomous_loop.py"
       - "services/outcome_verification.py"
       - "migrations/211_decision_outcome_evidence_classification.sql"
-      - "tests/reliability/test_decision_outcome_evidence_migration_postgres.py" \
+      - "tests/reliability/test_decision_outcome_evidence_migration_postgres.py"
       - "tests/organism/test_outcome_feedback.py"
       - "services/receipt_protocol.py"
       - "services/operational_readiness.py"
@@ -700,8 +700,8 @@ jobs:
             tests/reliability/test_wp6_worker_heartbeat_isolation.py \
             tests/test_phase56_distributed_certification.py \
             tests/reliability/test_wp2_action_outbox_lease_migrations_postgres.py \
-            tests/reliability/test_wp5_durable_mission_runtime_postgres.py
-            tests/reliability/test_decision_outcome_evidence_migration_postgres.py \
+            tests/reliability/test_wp5_durable_mission_runtime_postgres.py \
+            tests/reliability/test_decision_outcome_evidence_migration_postgres.py \ \
             tests/organism/test_outcome_feedback.py
 
 # Keep U2 goal bootstrap and signed-event integration tests in the focused CI gate.
