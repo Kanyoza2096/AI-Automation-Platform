@@ -111,25 +111,9 @@ async def record_action_outcome(
     if not dec_id and not corr:
         raise ValueError("Verified outcomes require a decision or correlation identity")
 
-    decision = decision_gate.record_outcome(
-        decision_id,
-        correlation_id=correlation_id,
-        outcome=outcome,
-        score=score,
-        source=source,
-        platform_post_id=platform_post_id,
-        metadata={
-            **(metadata or {}),
-            "verified": True,
-            "outcome_kind": outcome_kind,
-            "verified_execution": outcome_kind == "execution_receipt",
-            "business_outcome_verified": outcome_kind == "business_outcome",
-            "evidence_refs": list(clean_refs),
-            "provenance": dict(provenance or {}),
-        },
-    )
-
-    # Durable append-only outcome record linked to mission/task/decision/evidence.
+    # Persist authoritative evidence before mutating any in-memory decision or learner.
+    if db is None and getattr(decision_gate, "_is_production", lambda: False)():
+        raise RuntimeError("Outcome persistence unavailable in production")
     try:
         if db is not None and dec_id:
             db.table("decision_outcomes").insert({
@@ -151,6 +135,24 @@ async def record_action_outcome(
         if getattr(decision_gate, "_is_production", lambda: False)():
             raise RuntimeError("Outcome persistence unavailable in production") from exc
 
+
+    decision = decision_gate.record_outcome(
+        decision_id,
+        correlation_id=correlation_id,
+        outcome=outcome,
+        score=score,
+        source=source,
+        platform_post_id=platform_post_id,
+        metadata={
+            **(metadata or {}),
+            "verified": True,
+            "outcome_kind": outcome_kind,
+            "verified_execution": outcome_kind == "execution_receipt",
+            "business_outcome_verified": outcome_kind == "business_outcome",
+            "evidence_refs": list(clean_refs),
+            "provenance": dict(provenance or {}),
+        },
+    )
     # Bus event for timeline + Dreams collectors
     try:
         from core.unified_bus import get_bus_sync
