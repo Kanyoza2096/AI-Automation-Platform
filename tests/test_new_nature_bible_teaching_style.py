@@ -1769,7 +1769,7 @@ def test_scripture_topic_ranking_rewards_specific_final_concept_and_full_topic_c
         brand_id="brand-new-nature-test",
         workspace_id="workspace-new-nature",
         doc_type="bible_passage_text",
-        content="In quietness and trust is your strength; the Lord gives peace.",
+        content="Be quiet and trust the Lord; his peace remains.",
         metadata={"source_type": "bible_passage_text", "source_id": "web:full"},
     )
 
