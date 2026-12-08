@@ -426,6 +426,9 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
     from services.governed_decision_binding import resolve_or_mint_director_decision
 
     admission_idempotency_key = f"kdo-build-admission:{tenant_id}:{workspace_id}:{task_id}:{digest}"
+    consumption_key = "act_" + hashlib.sha256(
+        f"{workspace_id}|{admission_idempotency_key}".encode()
+    ).hexdigest()[:24]
     director_approval_id = (
         f"engineering-plan-review:{tenant_id}:{workspace_id}:{task_id}:{digest}:{approver_id}"
     )
@@ -450,6 +453,7 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
             risk_level=str(contract.get("risk_level") or "high"),
             reason=f"approved_engineering_plan:{digest}",
             parameter_digest=DecisionGate.canonical_parameter_digest(decision_parameters),
+            consumption_key=consumption_key,
             correlation_id=f"director-engineering-build:{tenant_id}:{workspace_id}:{task_id}:{digest}",
             metadata={
                 "tenant_id": tenant_id,
