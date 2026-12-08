@@ -1736,3 +1736,100 @@ def test_new_nature_caption_repair_revalidates_scripture_after_each_attempt(monk
     assert context["scripture_reference_alignment"]["caption_references"] == [
         "John 3:1-3"
     ]
+
+
+
+def test_new_nature_caption_repair_revalidates_scripture_after_each_attempt(monkeypatch):
+    import asyncio
+    import services.content_evidence as content_evidence
+    from models.media_artifact import MediaArtifact
+    from workflows.post_workflow import GenerateContentStep
+
+    monkeypatch.setattr(
+        content_evidence,
+        "validate_editorial_specificity",
+        lambda _caption: (True, "ok"),
+    )
+    monkeypatch.setattr(
+        content_evidence,
+        "validate_caption_evidence",
+        lambda _caption, _sources: (True, "ok", ["web-john-3-1"]),
+    )
+
+    class PromptBuilder:
+        last_used_axis = None
+
+        def build_post_prompt(self, **_kwargs):
+            return "Grounded New Nature prompt with the supplied WEB passage."
+
+    class Engine:
+        def __init__(self):
+            self.calls = 0
+            self.prompts = []
+
+        async def generate_post(self, **kwargs):
+            self.calls += 1
+            self.prompts.append(kwargs["base_prompt"])
+            captions = {
+                1: "Psalm 66:4 describes praise among the nations.",
+                2: "Ephesians 1:11 describes an inheritance in Christ.",
+                3: "John 3:1-3 describes Jesus teaching Nicodemus about new birth.",
+            }
+            return {
+                "caption": captions[self.calls],
+                "publishable": True,
+                "image_bytes": None,
+                "media_artifact": MediaArtifact.no_media(),
+            }
+
+    brand = _new_nature_brand(workspace_id="workspace-new-nature")
+    engine = Engine()
+    step = GenerateContentStep(
+        content_engine=engine,
+        brand=brand,
+        ai_profile=SimpleNamespace(
+            build_system_prompt=lambda **_kwargs: "New Nature profile."
+        ),
+        prompt_builder=PromptBuilder(),
+    )
+
+    async def no_axis():
+        return None
+
+    async def no_themes():
+        return {}
+
+    monkeypatch.setattr(step, "_fetch_last_used_axis", no_axis)
+    monkeypatch.setattr(step, "_warm_theme_cache", no_themes)
+
+    evidence = [
+        {
+            "source_id": f"web-john-3-{verse}",
+            "text": f"WEB source text for John 3:{verse}.",
+            "metadata": {
+                "scripture_reference": f"John 3:{verse}",
+                "verified": False,
+            },
+            "verified": False,
+        }
+        for verse in range(1, 4)
+    ]
+    context = {
+        "topic": "John 3:1-3 — new birth in Christ",
+        "knowledge_context": "Supplied WEB passage John 3:1-3.",
+        "knowledge_evidence": evidence,
+        "platform": "facebook",
+    }
+
+    result = asyncio.run(step.async_run(context))
+
+    assert engine.calls == 3
+    assert all(
+        "NEW NATURE SCRIPTURE ALIGNMENT REPAIR — MANDATORY" in prompt
+        for prompt in engine.prompts[1:]
+    )
+    assert result["publishable"] is True
+    assert context["scripture_reference_alignment"]["ok"] is True
+    assert context["scripture_reference_alignment"]["caption_references"] == [
+        "John 3:1-3"
+    ]
