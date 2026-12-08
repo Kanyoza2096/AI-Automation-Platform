@@ -2038,6 +2038,9 @@ class AutonomousLoop:
         await self._record_learning(payload, success=False)
 
     async def _handle_outcome_recorded(self, payload: Dict[str, Any]) -> None:
+        if payload.get("outcome_kind") == "execution_receipt":
+            logger.debug("Execution receipt withheld from business-outcome learning")
+            return
         if payload.get("verified_outcome") is not True:
             logger.debug("Outcome withheld from learning: not verified")
             return
