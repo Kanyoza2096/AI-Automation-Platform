@@ -156,6 +156,7 @@ class CouncilOrchestrator:
         *,
         verified: bool = False,
         outcome_kind: str = "operator_observation",
+        workspace_id: Optional[str] = None,
         evidence_refs=(),
         provenance=None,
     ) -> None:
@@ -167,6 +168,7 @@ class CouncilOrchestrator:
             success_metric,
             verified=verified,
             outcome_kind=outcome_kind,
+            workspace_id=workspace_id,
             evidence_refs=evidence_refs,
             provenance=provenance,
         )
