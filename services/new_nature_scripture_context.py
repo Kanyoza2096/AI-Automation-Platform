@@ -410,6 +410,45 @@ def _scripture_search_query_for_topic(topic: str) -> str:
     return query or original
 
 
+_SCRIPTURE_TOPIC_EXPANSIONS = {
+    "encouragement": ("hope", "comfort", "strength", "courage", "refuge", "help", "weary", "fear"),
+    "comfort": ("comfort", "sorrow", "weep", "heal", "hope", "refuge"),
+    "prayer": ("pray", "prayer", "mercy", "ask", "seek", "help", "petition"),
+    "worship": ("praise", "sing", "glory", "bless", "thanks", "thanksgiving"),
+    "praise": ("praise", "sing", "glory", "bless", "thanks", "thanksgiving"),
+    "faith": ("faith", "trust", "believe", "faithful", "rely"),
+    "trust": ("trust", "faith", "believe", "faithful", "rely"),
+    "peace": ("peace", "rest", "still", "quiet", "calm", "fear"),
+    "rest": ("rest", "peace", "still", "quiet", "sleep", "weary"),
+    "alone": ("forsake", "presence", "with", "help", "comfort", "near"),
+    "strength": ("strength", "strengthen", "mighty", "help", "uphold", "weary"),
+    "grief": ("comfort", "sorrow", "weep", "heal", "hope"),
+}
+
+_SCRIPTURE_SEARCH_STOPWORDS = {
+    "the", "and", "for", "with", "from", "this", "that", "you", "your",
+    "are", "not", "our", "into", "about", "week", "day", "daily", "new",
+    "morning", "evening", "reflection", "general", "christ", "community",
+}
+
+
+def _scripture_search_terms_for_topic(topic: str) -> list[str]:
+    """Expand a broad editorial topic into a bounded lexical Scripture search."""
+    query = _scripture_search_query_for_topic(topic)
+    source_tokens = [
+        token for token in re.findall(r"[a-z0-9]+", query.casefold())
+        if len(token) >= 3 and token not in _SCRIPTURE_SEARCH_STOPWORDS
+    ]
+    terms: list[str] = []
+    for token in source_tokens:
+        if token not in terms:
+            terms.append(token)
+        for synonym in _SCRIPTURE_TOPIC_EXPANSIONS.get(token, ()):
+            if synonym not in terms:
+                terms.append(synonym)
+    return terms[:12]
+
+
 async def load_new_nature_scripture_context(
     knowledge_base: Any,
     *,
@@ -507,19 +546,24 @@ async def load_new_nature_scripture_context(
     else:
         # Only run broad semantic search when the topic has no explicit
         # Scripture reference. Explicit references use exact verse retrieval.
-        try:
-            search_query = _scripture_search_query_for_topic(topic)
-            results = await knowledge_base.search(
-                search_query,
-                top_k=40,
-                doc_type="bible_passage_text",
-                exclude_retrieval_excluded=True,
-            )
-        except TypeError:
-            # Compatibility with small repository test doubles and older adapters.
-            results = await knowledge_base.search(
-                _scripture_search_query_for_topic(topic), top_k=40
-            )
+        search_query = _scripture_search_query_for_topic(topic)
+        search_terms = _scripture_search_terms_for_topic(search_query)
+        bounded_search = getattr(knowledge_base, "search_scripture_passages", None)
+        if callable(bounded_search):
+            # Production uses a tenant-scoped Postgres candidate query. It does
+            # not initialise a Python index over the full WEB verse corpus.
+            results = await bounded_search(search_terms, top_k=250)
+        else:
+            # Compatibility for focused test doubles and older adapters only.
+            try:
+                results = await knowledge_base.search(
+                    search_query,
+                    top_k=40,
+                    doc_type="bible_passage_text",
+                    exclude_retrieval_excluded=True,
+                )
+            except TypeError:
+                results = await knowledge_base.search(search_query, top_k=40)
         scores = {
             str(getattr(entry, "id", "")): score
             for entry, score in (results or [])
