@@ -1012,18 +1012,16 @@ class BrandScheduler:
 
         self._supabase_circuit = SupabaseCircuitBreaker()
 
-        # Scope the lease to one tenant brand so a crashed worker cannot
-        # block unrelated brands. The short Redis TTL bounds crash recovery;
-        # a process-owned heartbeat renews it while the workflow is alive.
-        lock_workspace_id = str(getattr(brand, "workspace_id", "") or "").strip()
-        lock_brand_id = str(getattr(brand, "id", "") or "").strip()
+        # Preserve the global publishing mutex and its cross-brand backpressure
+        # policy. An owner-token heartbeat renews a live lease; the short TTL
+        # bounds crash recovery instead of leaving the mutex held for 30 minutes.
         self._distributed_lock = DistributedLock(
-            name=f"publish:{lock_workspace_id}:{lock_brand_id}",
+            name="global:publish",
             redis_client=redis_client,
-            timeout_seconds=120,
+            timeout_seconds=60,
             allow_local_fallback=False,
             auto_renew=True,
-            renew_interval_seconds=30,
+            renew_interval_seconds=15,
         )
 
         self._publish_semaphore = threading.Semaphore(
