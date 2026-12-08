@@ -636,6 +636,15 @@ def run_claimed_build_job(
                     "task_id": current.task_id,
                     "plan_digest": current.plan_digest,
                     "lease_token": lease_token,
+                    # These values are derived from the durable, approved plan
+                    # review record re-read and validated above, not from the job
+                    # payload or the worker/model caller.
+                    "director_approval_id": (
+                        f"engineering-plan-review:{current.tenant_id}:"
+                        f"{current.workspace_id}:{current.task_id}:"
+                        f"{current.plan_digest}:{approval.get('reviewer_id')}"
+                    ),
+                    "director_approved_by": str(approval.get("reviewer_id") or ""),
                 }
                 with binder(execution_context, lambda: (verify_current_lease() is not None)):
                     outcome["result"] = workflow.execute_approved_build(
