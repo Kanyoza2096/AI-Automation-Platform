@@ -72,7 +72,9 @@ async def record_action_outcome(
     if verified and outcome_kind == "business_outcome":
         if ws in {"", "default", "platform"}:
             raise ValueError("Verified business outcomes require an explicit tenant workspace")
-        if candidate is not None and candidate.workspace_id != ws:
+        if candidate is None:
+            raise ValueError("Verified business outcomes require an existing governed decision")
+        if candidate.workspace_id != ws:
             raise PermissionError("Business outcome workspace must exactly match its decision")
     corr = correlation_id or (candidate.correlation_id if candidate else None)
     dec_id = candidate.decision_id if candidate else decision_id
