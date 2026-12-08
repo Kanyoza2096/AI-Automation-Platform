@@ -136,6 +136,55 @@ def _caption_ends_with_question(caption: str) -> bool:
     return body.endswith("?")
 
 
+def _new_nature_primary_passage_instruction(context: dict[str, Any]) -> str:
+    """Return an exact citation requirement only when the retrieved evidence supports it."""
+    status = context.get("scripture_context_status")
+    if not isinstance(status, dict):
+        return ""
+    passage_reference = str(status.get("passage_reference") or "").strip()
+    if not passage_reference:
+        return ""
+
+    evidence = context.get("knowledge_evidence") or []
+    try:
+        from services.scripture_passage_evidence import (
+            normalize_scripture_reference,
+            scripture_verse_references,
+        )
+        available = set()
+        for item in evidence:
+            metadata = item.get("metadata") if isinstance(item, dict) else None
+            if not isinstance(metadata, dict):
+                continue
+            reference = str(metadata.get("scripture_reference") or "").strip()
+            available.update(
+                normalize_scripture_reference(verse)
+                for verse in scripture_verse_references(reference)
+            )
+        required_verses = scripture_verse_references(passage_reference)
+        if not required_verses or any(
+            normalize_scripture_reference(verse) not in available
+            for verse in required_verses
+        ):
+            return ""
+    except Exception:
+        logger.warning(
+            "PostWorkflow: could not validate primary passage citation instruction; "
+            "leaving the existing fail-closed validator authoritative"
+        )
+        return ""
+
+    return (
+        "\\n\\nNEW NATURE EXACT PRIMARY PASSAGE CITATION — REQUIRED\\n"
+        f"The retrieved primary passage for this post is exactly: {passage_reference}.\\n"
+        f"Include the exact citation ‘{passage_reference}’ in the caption itself, "
+        "preferably in its opening sentence. Do not cite a different passage or "
+        "invent a verse range. The caption must still accurately explain only what "
+        "the supplied passage supports. If it cannot support the selected topic, "
+        "do not publish; retain the existing validation failure.\\n"
+    )
+
+
 def _build_publish_audit_metadata(
     context: dict[str, Any],
     *,
@@ -945,6 +994,8 @@ class GenerateContentStep(Step):
             )
             if not isinstance(base_prompt, str) or not base_prompt.strip():
                 raise ValueError("PromptBuilder returned an empty prompt")
+            if str(getattr(self._brand, "id", "") or "") == "brand-f762c6f893b1":
+                base_prompt += _new_nature_primary_passage_instruction(context)
             context["base_prompt"] = base_prompt
             # Store only a digest, never the full prompt or retrieved passages.
             context["prompt_sha256"] = hashlib.sha256(
