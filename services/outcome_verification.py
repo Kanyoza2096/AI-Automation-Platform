@@ -1,8 +1,8 @@
-"""Server-only verification of durable action outcomes.
+"""Server-only verification of durable Action Kernel execution receipts.
 
-Public callers may report observations, never verification. This module loads
-the authoritative Action Outbox row and execution ledger receipt, validates
-workspace/action/decision lineage, and only then records a verified outcome.
+This verifier proves that a governed provider action completed. It does not
+verify a business KPI, customer conversion, objective success, or engagement
+outcome. Those require a separate business-outcome observation and verifier.
 """
 from __future__ import annotations
 
@@ -30,7 +30,9 @@ class TrustedOutcomeVerification:
     evidence_refs: tuple[str, ...]
     provider_object_id: str
     score: float | None = None
-    reason: str = "server_outcome_verifier"
+    reason: str = "server_execution_receipt_verifier"
+    outcome_kind: str = "execution_receipt"
+    business_outcome_verified: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -65,11 +67,17 @@ async def verify_and_record_outcome(
     db: Any,
     workspace_id: str,
     intent_id: str,
-    outcome: str,
+    outcome: str | None = None,
     score: float | None = None,
     decision_id: str | None = None,
     correlation_id: str | None = None,
 ) -> dict[str, Any]:
+    # The database path below accepts successful receipts only. The result is
+    # therefore derived from ledger truth, never from caller-selected labels.
+    if outcome not in (None, "success"):
+        raise OutcomeVerificationError("caller_outcome_mismatch")
+    if score is not None:
+        raise OutcomeVerificationError("execution_receipt_cannot_set_business_score")
     if db is None:
         raise OutcomeVerificationError("durable_outbox_unavailable")
     if not str(workspace_id or "").strip() or not str(intent_id or "").strip():
@@ -185,33 +193,46 @@ async def verify_and_record_outcome(
     )
 
     refs = (f"action_outbox:{intent_id}", f"execution_ledger:{execution_id}")
+    verified_execution_outcome = "success"
+    provenance = {
+        "intent_id": intent_id,
+        "execution_id": execution_id,
+        "action_type": action_type,
+        "decision_id": outbox_decision,
+        "correlation_id": outbox_correlation,
+        "provider_object_id": provider_object_id,
+        "verified_by": "server_execution_receipt_verifier",
+        "outcome_kind": "execution_receipt",
+        "business_outcome_verified": False,
+    }
     recorded = await record_action_outcome(
-        outcome=outcome,
+        outcome=verified_execution_outcome,
         decision_id=outbox_decision,
         correlation_id=outbox_correlation,
         workspace_id=workspace_id,
-        score=score,
-        source="server_outcome_verifier",
+        score=None,
+        source="server_execution_receipt_verifier",
+        outcome_kind="execution_receipt",
         verified=True,
         evidence_refs=refs,
-        provenance={
-            "intent_id": intent_id,
-            "execution_id": execution_id,
-            "action_type": action_type,
-            "decision_id": outbox_decision,
-            "correlation_id": outbox_correlation,
-            "provider_object_id": provider_object_id,
-            "verified_by": "server_outcome_verifier",
+        provenance=provenance,
+        metadata={
+            "outcome_kind": "execution_receipt",
+            "business_outcome_verified": False,
+            "business_outcome_learning_eligible": False,
         },
     )
     recorded["trusted_record"] = TrustedOutcomeVerification(
-        outcome=outcome,
+        outcome=verified_execution_outcome,
         decision_id=outbox_decision,
         correlation_id=outbox_correlation,
         intent_id=intent_id,
         execution_id=execution_id,
         evidence_refs=refs,
         provider_object_id=provider_object_id,
-        score=score,
+        score=None,
+        reason="server_execution_receipt_verifier",
+        outcome_kind="execution_receipt",
+        business_outcome_verified=False,
     )
     return recorded
