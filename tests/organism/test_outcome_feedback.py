@@ -178,3 +178,46 @@ def test_business_outcome_requires_explicit_tenant_workspace():
             evidence_refs=("crm:event-1",),
             provenance={"verified_by": "server_business_outcome_verifier"},
         ))
+
+
+def test_verified_outcome_persistence_fails_before_decision_mutation(monkeypatch):
+    import pytest
+    import core.decision_gate as decision_gate_module
+
+    gate = DecisionGate()
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="ws-durable",
+        action_name="publish",
+        approved=True,
+    )
+
+    class _FailingQuery:
+        def insert(self, _record):
+            return self
+
+        def execute(self):
+            raise RuntimeError("database unavailable")
+
+    class _FailingDB:
+        def table(self, _name):
+            return _FailingQuery()
+
+    monkeypatch.setattr(gate, "_get_db", lambda: _FailingDB())
+    monkeypatch.setattr(gate, "_is_production", lambda: True)
+    monkeypatch.setattr(decision_gate_module, "decision_gate", gate)
+
+    with pytest.raises(RuntimeError, match="Outcome persistence unavailable"):
+        asyncio.run(record_action_outcome(
+            outcome="success",
+            decision_id=decision.decision_id,
+            workspace_id="ws-durable",
+            source="server_execution_receipt_verifier",
+            verified=True,
+            outcome_kind="execution_receipt",
+            evidence_refs=("execution_ledger:exec-1",),
+            provenance={"execution_id": "exec-1"},
+        ))
+
+    assert decision.outcome is None
+    assert decision.metadata.get("verified_execution") is not True
