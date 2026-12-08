@@ -8,8 +8,11 @@ approval is never required.
 
 The function name is retained for compatibility with existing callers. DecisionGate
 remains the independent authorization authority and Action Kernel remains the
-governed execution boundary. The bridge never treats an LLM response,
-caller-provided decision id, Council output, or local event as authorization.
+governed execution boundary. The bridge accepts only an already-issued,
+freshly revalidated Director DecisionGate decision whose persisted binding
+references the durable Director approval record and matches tenant, workspace,
+task and action. Caller booleans, free-form approver strings, Council output,
+local events and unverified decision ids are never authorization.
 Production deployments must provide the authoritative durable Action Kernel.
 """
 from __future__ import annotations
@@ -60,16 +63,18 @@ async def execute_council_governed_engineering_action(
 ) -> dict[str, Any]:
     """Authorize and execute one action through real KDO boundaries.
 
-    Director authorization is mandatory. Pass either an already-issued
-    DecisionGate decision (`director_decision_id`) or explicit Director approval
-    (`director_approved=True` plus `director_approved_by`). When approval is
-    supplied, the bridge mints or reuses one DecisionGate decision keyed on the
-    idempotency key.
+    Director authorization is mandatory. Pass an already-issued
+    `director_decision_id` that resolves to a fresh, persisted DecisionGate
+    record with a valid Director-handoff binding for this exact tenant,
+    workspace, task and action. The bridge never mints authority from
+    `director_approved`, `director_approved_by`, or a Council response.
+    Those legacy arguments cannot independently authorize execution.
 
     `council_deliberate` is optional. If provided, its output is recorded as
     advisory evidence only; a Council denial or failure never blocks a
-    Director-authorized action. The bridge never invokes Council by default.
-    Action Kernel contract validation and its ledger remain in force.
+    separately Director-authorized action. The bridge never invokes Council by default.
+    Action Kernel performs atomic, one-intent DecisionGate consumption immediately
+    before the consequential handler and retains its execution ledger boundary.
     """
     required_scope = ("tenant_id", "workspace_id", "task_id")
     if any(not _nonempty(task.get(key)) for key in required_scope):
