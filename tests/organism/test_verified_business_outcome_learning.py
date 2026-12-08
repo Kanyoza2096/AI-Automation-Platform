@@ -37,6 +37,7 @@ def test_council_memory_trusts_only_server_verified_business_evidence():
         "success",
         verified=True,
         outcome_kind="business_outcome",
+        workspace_id="ws-1",
         evidence_refs=("crm:event-1",),
         provenance={"verified_by": "caller"},
     )
@@ -46,6 +47,7 @@ def test_council_memory_trusts_only_server_verified_business_evidence():
         "success",
         verified=True,
         outcome_kind="business_outcome",
+        workspace_id="ws-1",
         evidence_refs=("crm:event-2",),
         provenance=_trusted_provenance(),
     )
@@ -77,6 +79,7 @@ def test_dream_system_ignores_execution_events_and_operator_reports(monkeypatch)
         success_metric=0.85,
         verified=True,
         outcome_kind="business_outcome",
+        workspace_id="ws-1",
         evidence_refs=("analytics:conversion-7",),
         provenance=_trusted_provenance(),
     )
