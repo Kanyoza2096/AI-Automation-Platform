@@ -1117,7 +1117,9 @@ class AutonomousLoop:
         condition_engine=None,
         container=None,
         ai_provider=None,
+        workspace_id: Optional[str] = None,
     ):
+        self.workspace_id = str(workspace_id).strip() if workspace_id else None
         self.shared_bus = shared_bus
         self.meta_engine = meta_engine
         self.director = director
@@ -2038,6 +2040,11 @@ class AutonomousLoop:
         await self._record_learning(payload, success=False)
 
     async def _handle_outcome_recorded(self, payload: Dict[str, Any]) -> None:
+        loop_workspace = getattr(self, "workspace_id", None)
+        event_workspace = str(payload.get("workspace_id") or "").strip()
+        if not loop_workspace or event_workspace != loop_workspace:
+            logger.debug("Business outcome withheld: OODA loop is not bound to the evidence workspace")
+            return
         if (
             payload.get("outcome_kind") != "business_outcome"
             or payload.get("verified_outcome") is not True
@@ -2089,8 +2096,12 @@ class AutonomousLoop:
         if not isinstance(evidence, dict):
             logger.warning("Verified workforce result missing outcome_evidence")
             return
+        event_workspace = str(payload.get("workspace_id") or "").strip()
+        evidence_workspace = str(evidence.get("workspace_id") or "").strip()
         if (
-            evidence.get("outcome_kind") != "business_outcome"
+            not event_workspace
+            or evidence_workspace != event_workspace
+            or evidence.get("outcome_kind") != "business_outcome"
             or evidence.get("business_outcome_verified") is not True
             or evidence.get("verified_by") != "server_business_outcome_verifier"
         ):
@@ -2106,6 +2117,7 @@ class AutonomousLoop:
             "score": evidence.get("score"),
             "decision_id": decision_id,
             "correlation_id": payload.get("correlation_id"),
+            "workspace_id": event_workspace,
             "source": "verified_workforce_business_outcome",
             "outcome_kind": "business_outcome",
             "verified_outcome": True,
