@@ -32,9 +32,10 @@ class DreamSystem:
     
     VERSION = "1.0.0"
     
-    def __init__(self, container=None, council=None):
+    def __init__(self, container=None, council=None, workspace_id: Optional[str] = None):
         self._container = container
         self._council = council
+        self.workspace_id = str(workspace_id).strip() if workspace_id else None
         self._running = False
         self._dream_task: Optional[asyncio.Task] = None
         self._dream_count = 0
