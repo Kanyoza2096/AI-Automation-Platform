@@ -242,20 +242,13 @@ async def _nudge_council(
         council = org.council
         if not council:
             return
-        # Map outcome to reliability sample
+        # Persist a typed, workspace-scoped observation. Reliability is not
+        # nudged inline: Dreams consumes only the measured business-outcome
+        # denominator and performs one aggregate update for this workspace.
         if score is not None:
             success_rate = max(0.0, min(1.0, float(score)))
         else:
             success_rate = 1.0 if outcome == "success" else (0.5 if outcome == "partial" else 0.0)
-
-        personas = getattr(council, "_personas", None) or getattr(council, "personas", None)
-        if isinstance(personas, dict):
-            for p in personas.values():
-                if hasattr(p, "update_reliability"):
-                    try:
-                        p.update_reliability(success_rate)
-                    except Exception:
-                        pass
 
         # Store outcome in council memory if available
         mem = getattr(council, "memory", None)
@@ -283,11 +276,6 @@ async def _nudge_council(
                 )
             except Exception as exc:
                 logger.debug("Council verified outcome memory write failed: %s", exc)
-        elif mem and hasattr(mem, "add"):
-            try:
-                mem.add(decision_id=getattr(decision, "decision_id", None), outcome=outcome, score=success_rate)
-            except Exception:
-                pass
     except Exception as exc:
         logger.debug("council nudge soft: %s", exc)
 
