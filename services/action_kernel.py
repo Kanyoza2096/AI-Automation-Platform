@@ -473,6 +473,7 @@ class ActionKernel:
         parameters: Optional[Mapping[str, Any]] = None,
         risk_level: str | None = None,
         fresh: bool | None = None,
+        consumption_key: str | None = None,
     ) -> None:
         """Revalidate a durable intent against the authoritative DecisionGate.
 
@@ -494,6 +495,7 @@ class ActionKernel:
                 workspace_id=workspace_id,
                 fresh=(bool(self.db is not None) if fresh is None else fresh),
                 parameters=self._decision_parameters(parameters),
+                consumption_key=consumption_key,
             )
         except DecisionGateError:
             raise
@@ -510,6 +512,38 @@ class ActionKernel:
                 raise DecisionGateError(
                     "High-risk action requires a parameter-bound decision"
                 )
+
+    def _consume_durable_decision(
+        self,
+        *,
+        decision_id: Optional[str],
+        contract: ActionContract,
+        action_type: str,
+        workspace_id: str,
+        parameters: Optional[Mapping[str, Any]],
+        consumption_key: str,
+    ) -> Mapping[str, Any]:
+        """Consume approval through the canonical DecisionGate immediately before execution."""
+        action_name = self._decision_action_name(contract, action_type)
+        gate = getattr(self, "decision_gate", None)
+        consume = getattr(gate, "consume_for_action", None)
+        if not action_name or not callable(consume):
+            raise DecisionGateError("Atomic DecisionGate consumption unavailable")
+        try:
+            result = consume(
+                decision_id,
+                action_name=action_name,
+                workspace_id=workspace_id,
+                parameters=self._decision_parameters(parameters),
+                consumption_key=consumption_key,
+            )
+        except DecisionGateError:
+            raise
+        except Exception as exc:
+            raise DecisionGateError("Atomic DecisionGate consumption unavailable") from exc
+        if not isinstance(result, Mapping) or result.get("allowed") is not True:
+            raise DecisionGateError("Atomic DecisionGate consumption was not confirmed")
+        return result
 
     def _hold_intent_for_decision(
         self,
@@ -986,6 +1020,15 @@ class ActionKernel:
                         workspace_id=intent.workspace_id,
                         parameters=intent.parameters,
                         risk_level=intent.risk_level,
+                        consumption_key=intent_id,
+                    )
+                    self._consume_durable_decision(
+                        decision_id=intent.decision_id,
+                        contract=contract,
+                        action_type=intent.action_type,
+                        workspace_id=intent.workspace_id,
+                        parameters=intent.parameters,
+                        consumption_key=intent_id,
                     )
                 except DecisionGateError as exc:
                     denial_reason = str(exc) or "decision authorization invalid"
@@ -1171,6 +1214,13 @@ class ActionKernel:
             raise ValueError(f"unsupported governed action: {intent.action_type}")
         contract.validate(intent)
 
+        # This stable ID is the authorization-consumption identity as well as
+        # the durable ActionIntent identity. Retries of this exact intent may
+        # replay; another intent cannot reuse the approval.
+        intent_id = "act_" + hashlib.sha256(
+            f"{intent.workspace_id}|{intent.idempotency_key}".encode()
+        ).hexdigest()[:24]
+
         governed = (
             contract.requires_approval
             or contract.irreversible
@@ -1247,10 +1297,19 @@ class ActionKernel:
                     workspace_id=intent.workspace_id,
                     parameters=intent.parameters,
                     risk_level=intent.risk_level,
+                    consumption_key=intent_id,
                     # Inline execution is still an authorization boundary.
                     # Bypass the process cache so a revocation/expiry/consumption
                     # written by another process is observed before the side effect.
                     fresh=True,
+                )
+                self._consume_durable_decision(
+                    decision_id=supplied_decision,
+                    contract=contract,
+                    action_type=intent.action_type,
+                    workspace_id=intent.workspace_id,
+                    parameters=intent.parameters,
+                    consumption_key=intent_id,
                 )
             except Exception as exc:
                 logger.warning(
@@ -1269,9 +1328,6 @@ class ActionKernel:
                     },
                 ).to_dict()
 
-        intent_id = "act_" + hashlib.sha256(
-            f"{intent.workspace_id}|{intent.idempotency_key}".encode()
-        ).hexdigest()[:24]
         self._persist_intent(intent_id, intent, status="pending")
         self._update_intent(intent_id, intent.workspace_id, status="processing")
 
