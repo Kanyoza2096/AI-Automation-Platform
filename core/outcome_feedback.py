@@ -46,6 +46,8 @@ async def record_action_outcome(
         raise ValueError("Invalid outcome")
     if outcome_kind not in {"decision_outcome", "execution_receipt", "business_outcome"}:
         raise ValueError("Invalid outcome_kind")
+    if verified and outcome_kind == "decision_outcome":
+        raise ValueError("Verified outcomes must be classified as execution_receipt or business_outcome")
     if score is not None:
         if isinstance(score, bool) or not 0.0 <= float(score) <= 1.0:
             raise ValueError("Outcome score must be between 0 and 1")
@@ -69,11 +71,14 @@ async def record_action_outcome(
 
     clean_refs = tuple(str(ref).strip() for ref in evidence_refs if str(ref).strip())
     ws = workspace_id or (candidate.workspace_id if candidate else None) or "default"
+    if verified:
+        if candidate is None or not dec_id:
+            raise ValueError("Verified outcomes require an existing governed decision")
+        if candidate.workspace_id not in (ws, "platform"):
+            raise PermissionError("Verified outcome workspace must match its decision")
     if verified and outcome_kind == "business_outcome":
         if ws in {"", "default", "platform"}:
             raise ValueError("Verified business outcomes require an explicit tenant workspace")
-        if candidate is None:
-            raise ValueError("Verified business outcomes require an existing governed decision")
         if candidate.workspace_id != ws:
             raise PermissionError("Business outcome workspace must exactly match its decision")
     corr = correlation_id or (candidate.correlation_id if candidate else None)
