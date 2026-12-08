@@ -73,6 +73,9 @@ BEGIN
         outcome_kind <> 'business_outcome'
         OR (
           verified
+          AND workspace_id IS NOT NULL
+          AND workspace_id <> ''
+          AND workspace_id <> 'platform'
           AND jsonb_array_length(evidence_refs) > 0
           AND provenance ->> 'verified_by' = 'server_business_outcome_verifier'
         )
