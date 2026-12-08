@@ -151,7 +151,10 @@ class CouncilActionKernelWorkerAuthorizer:
     @contextmanager
     def bind_execution_context(self, context: Mapping[str, Any], lease_check: Any):
         """Bind every action to one currently leased queue job on this worker thread."""
-        required = ("job_id", "plan_digest", "lease_token", "tenant_id", "workspace_id", "task_id")
+        required = (
+            "job_id", "plan_digest", "lease_token", "tenant_id", "workspace_id", "task_id",
+            "director_approval_id", "director_approved_by",
+        )
         if not isinstance(context, Mapping) or any(not _valid_text(context.get(k)) for k in required):
             raise GovernedWorkerAuthorizationError("complete_worker_execution_context_required")
         if not callable(lease_check):
@@ -174,6 +177,8 @@ class CouncilActionKernelWorkerAuthorizer:
         if not bound:
             return False
         context, lease_check = bound
+        if not _valid_text(context.get("director_approval_id")) or not _valid_text(context.get("director_approved_by")):
+            return False
         if any(str(task.get(key, "")) != str(context.get(key, "")) for key in scope_keys):
             return False
         try:
@@ -242,8 +247,57 @@ class CouncilActionKernelWorkerAuthorizer:
             except Exception:
                 return False
 
-        with self._lock:
-            try:
+        effective_idempotency_key = (
+            f"kdo-worker-auth:{safe_task['tenant_id']}:"
+            f"{safe_task['workspace_id']}:{safe_task['task_id']}:"
+            f"{safe_task['job_id']}:{safe_task['plan_digest']}:{lease_token_digest}:{action}:{request_id}"
+        )
+        decision_gate = getattr(self._kernel, "decision_gate", None)
+        if decision_gate is None:
+            return False
+        # The Director approval reference and reviewer are carried into this
+        # synchronous adapter only by run_claimed_build_job after it has
+        # re-read and validated the durable plan review record. A fresh
+        # one-intent DecisionGate decision is then bound to the exact worker
+        # authorization payload and request.
+        bridge_parameters = {
+            **parameters,
+            "tenant_id": safe_task["tenant_id"],
+            "workspace_id": safe_task["workspace_id"],
+            "task_id": safe_task["task_id"],
+            "agent_id": "kdo-engineering-worker",
+            "tool_name": "engineering-worker",
+        }
+        from core.decision_gate import DecisionGate, DecisionSource
+        from services.governed_decision_binding import resolve_or_mint_director_decision
+        try:
+            director_decision = resolve_or_mint_director_decision(
+                decision_gate,
+                director_approval_id=f"{context['director_approval_id']}:{request_id}",
+                workspace_id=safe_task["workspace_id"],
+                action_name=ACTION_TYPE,
+                approved=True,
+                approved_by=str(context["director_approved_by"]),
+                source=DecisionSource.DIRECTOR_AUTO,
+                risk_level="high",
+                reason=f"approved_engineering_plan:{safe_task['plan_digest']}",
+                parameter_digest=DecisionGate.canonical_parameter_digest(bridge_parameters),
+                correlation_id=(
+                    f"director-worker-authorization:{safe_task['tenant_id']}:"
+                    f"{safe_task['workspace_id']}:{safe_task['task_id']}:"
+                    f"{safe_task['job_id']}:{safe_task['plan_digest']}:{action}:{request_id}"
+                ),
+                metadata={
+                    "tenant_id": safe_task["tenant_id"],
+                    "task_id": safe_task["task_id"],
+                    "job_id": safe_task["job_id"],
+                    "plan_digest": safe_task["plan_digest"],
+                    "lease_token_digest": lease_token_digest,
+                    "authorization_request_id": request_id,
+                    "approval_record_source": "durable_engineering_plan_review",
+                },
+            )
+            with self._lock:
                 result = asyncio.run(execute_council_governed_engineering_action(
                     task=safe_task,
                     action_type=ACTION_TYPE,
@@ -253,19 +307,13 @@ class CouncilActionKernelWorkerAuthorizer:
                     objective=objective,
                     action_kernel=self._kernel,
                     event_store=self._event_store,
-                    # The worker runs under the Director-approved plan and active
-                    # lease; the Director orchestration authority is the approver.
-                    director_approved=True,
-                    director_approved_by="kdo-engineering-director",
+                    director_decision_id=director_decision.decision_id,
+                    director_approved_by=str(context["director_approved_by"]),
                     receipt_verifier=verify_bound_receipt,
-                    idempotency_key=(
-                        f"kdo-worker-auth:{safe_task['tenant_id']}:"
-                        f"{safe_task['workspace_id']}:{safe_task['task_id']}:"
-                        f"{safe_task['job_id']}:{safe_task['plan_digest']}:{lease_token_digest}:{action}:{request_id}"
-                    ),
+                    idempotency_key=effective_idempotency_key,
                 ))
-            except Exception:
-                return False
+        except Exception:
+            return False
         return (
             isinstance(result, Mapping)
             and result.get("status") == "succeeded"
