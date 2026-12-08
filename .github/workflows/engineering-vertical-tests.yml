@@ -4,7 +4,10 @@ on:
   pull_request:
     paths:
       - "services/kdo_engineering_*.py"
+      - "core/decision_gate.py"
       - "services/action_kernel.py"
+      - "migrations/208_decision_gate_atomic_action_consumption.sql"
+      - "tests/reliability/test_wp1_decision_consumption_postgres.py"
       - "services/receipt_protocol.py"
       - "services/operational_readiness.py"
       - "migrations/206_retire_legacy_unfenced_action_outbox_claim.sql"
@@ -685,6 +688,7 @@ jobs:
             tests/test_business_automation_event_bridge.py \
             tests/architecture/test_phase5_website_integration_boundary.py \
             tests/test_action_kernel_inline_decision_gate.py \
+            tests/reliability/test_wp1_decision_consumption_postgres.py \
             tests/reliability/test_outcome_receipt_lineage.py \
             tests/reliability/test_wp6_worker_heartbeat_isolation.py \
             tests/test_phase56_distributed_certification.py \
