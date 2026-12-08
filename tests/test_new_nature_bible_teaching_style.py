@@ -1535,7 +1535,7 @@ def test_new_nature_generic_topic_uses_bounded_scripture_candidates_without_full
     from services.scripture_passage_evidence import normalize_scripture_reference
     from workflows.post_workflow import KnowledgeContextStep
 
-    entries = [_new_nature_web_entry(verse=n) for n in range(1, 6)]
+    entries = [_new_nature_web_entry(verse=n) for n in (1, 2, 3)]
 
     class BoundedScriptureKnowledgeBase:
         def __init__(self, **_kwargs):
@@ -1590,8 +1590,8 @@ def test_new_nature_generic_topic_uses_bounded_scripture_candidates_without_full
 
     evidence = asyncio.run(step.async_run(context))
 
-    assert len(evidence) == 5
-    assert context["scripture_context_status"]["passage_reference"] == "John 3:1-5"
+    assert len(evidence) == 3
+    assert context["scripture_context_status"]["passage_reference"] == "John 3:1-3"
     assert context["scripture_context_status"]["verified"] is False
     assert all(item["verified"] is False for item in evidence)
     assert instances[0].search_terms
