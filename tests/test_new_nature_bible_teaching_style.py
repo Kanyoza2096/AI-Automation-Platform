@@ -1524,3 +1524,118 @@ def test_knowledge_base_exact_scripture_lookup_uses_repository_without_full_inde
         "workspace-new-nature",
         ["John 3:16", "John 3:14"],
     )
+
+
+
+def test_new_nature_generic_topic_uses_bounded_scripture_candidates_without_full_index(monkeypatch):
+    import asyncio
+    import services.knowledge_base as knowledge_base
+    from services.scripture_passage_evidence import normalize_scripture_reference
+    from workflows.post_workflow import KnowledgeContextStep
+
+    entries = [_new_nature_web_entry(verse=n) for n in range(1, 6)]
+
+    class BoundedScriptureKnowledgeBase:
+        def __init__(self, **_kwargs):
+            self.search_terms = None
+
+        async def initialize(self):
+            raise AssertionError(
+                "New Nature must not hydrate the full Scripture corpus into the local index"
+            )
+
+        async def search_scripture_passages(self, terms, top_k=250):
+            self.search_terms = list(terms)
+            assert top_k == 250
+            assert "encouragement" in terms
+            assert "hope" in terms or "comfort" in terms or "strength" in terms
+            return [(entries[1], 0.95)]
+
+        async def find_scripture_entries_by_references(self, references):
+            wanted = {
+                normalize_scripture_reference(reference)
+                for reference in references
+            }
+            return [
+                entry for entry in entries
+                if normalize_scripture_reference(
+                    entry.metadata["scripture_reference"]
+                ) in wanted
+            ]
+
+    instances = []
+
+    def factory(**kwargs):
+        instance = BoundedScriptureKnowledgeBase(**kwargs)
+        instances.append(instance)
+        return instance
+
+    monkeypatch.setattr(knowledge_base, "KnowledgeBase", factory)
+    brand = SimpleNamespace(
+        id="brand-new-nature-test",
+        name="New Nature in Christ Community",
+        slug="new-nature-in-christ-community",
+        workspace_id="workspace-new-nature",
+        style_category="devotional",
+    )
+    step = KnowledgeContextStep(brand, knowledge_repo=object())
+
+    async def no_recent_posts():
+        return []
+
+    monkeypatch.setattr(step, "_load_recent_posts", no_recent_posts)
+    context = {"topic": "morning encouragement"}
+
+    evidence = asyncio.run(step.async_run(context))
+
+    assert len(evidence) == 5
+    assert context["scripture_context_status"]["passage_reference"] == "John 3:1-5"
+    assert context["scripture_context_status"]["verified"] is False
+    assert all(item["verified"] is False for item in evidence)
+    assert instances[0].search_terms
+    assert ";verified=true]" not in context["knowledge_context"]
+
+
+def test_knowledge_base_bounded_scripture_search_does_not_initialize_full_index():
+    import asyncio
+    from services.knowledge_base import KnowledgeBase
+
+    entry = SimpleNamespace(
+        id="web-hope",
+        workspace_id="workspace-new-nature",
+        brand_id="brand-new-nature-test",
+        doc_type="bible_passage_text",
+        content="The Lord is our refuge and strength, a help in trouble.",
+        metadata={
+            "source_type": "bible_passage_text",
+            "scripture_reference": "Psalm 46:1",
+        },
+    )
+
+    class Repository:
+        def __init__(self):
+            self.arguments = None
+
+        def find_scripture_entries_by_terms(self, brand_id, workspace_id, terms, limit):
+            self.arguments = (brand_id, workspace_id, terms, limit)
+            return [entry]
+
+        def find_by_brand(self, *_args):
+            raise AssertionError("bounded Scripture search must not hydrate the full brand index")
+
+    repository = Repository()
+    kb = KnowledgeBase(
+        brand_id="brand-new-nature-test",
+        workspace_id="workspace-new-nature",
+        repository=repository,
+    )
+
+    results = asyncio.run(kb.search_scripture_passages(["strength", "hope"], top_k=40))
+
+    assert [item[0].id for item in results] == ["web-hope"]
+    assert repository.arguments == (
+        "brand-new-nature-test",
+        "workspace-new-nature",
+        ["strength", "hope"],
+        40,
+    )
