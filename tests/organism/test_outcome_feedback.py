@@ -151,3 +151,17 @@ def test_business_outcome_requires_server_verifier_provenance():
             evidence_refs=("crm:event-1",),
             provenance={"verified_by": "caller"},
         ))
+
+
+def test_business_outcome_requires_explicit_tenant_workspace():
+    import pytest
+
+    with pytest.raises(ValueError, match="explicit tenant workspace"):
+        asyncio.run(record_action_outcome(
+            outcome="success",
+            source="server_business_outcome_verifier",
+            verified=True,
+            outcome_kind="business_outcome",
+            evidence_refs=("crm:event-1",),
+            provenance={"verified_by": "server_business_outcome_verifier"},
+        ))
