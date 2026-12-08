@@ -96,7 +96,9 @@ class DistributedLock:
                     raise RuntimeError("Redis client is unavailable")
                 token = uuid.uuid4().hex
                 # Coordination must bypass RedisClient's normal in-memory fallback.
-                set_operation = getattr(self.redis, "set_distributed", self.redis.set)
+                set_operation = getattr(self.redis, "set_distributed", None)
+                if not callable(set_operation):
+                    set_operation = getattr(self.redis, "set")
                 result = set_operation(
                     f"lock:{self.name}",
                     token,
