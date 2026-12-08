@@ -73,6 +73,9 @@ class WorkerSpec:
     required_when_enabled: bool = True
     require_durable_heartbeat: bool = False
     remediation: str = ""
+    # Runtime probes may run less frequently than the process heartbeat.
+    # Keep their freshness budget explicit rather than weakening heartbeat freshness.
+    runtime_probe_freshness_threshold_seconds: float | None = None
 
     def enabled_from_env(self, environ: Mapping[str, str]) -> bool | None:
         if self.enable_flag is None:
@@ -180,6 +183,7 @@ def default_worker_specs(environ: Mapping[str, str] | None = None) -> tuple[Work
             expected_modes=("engineering-worker",),
             health_evidence_path=engineering_health_path,
             freshness_threshold_seconds=30.0,
+            runtime_probe_freshness_threshold_seconds=90.0,
             enable_flag="KDO_ENGINEERING_WORKER_ENABLED",
             default_enabled=False,
             required=False,
@@ -276,18 +280,23 @@ def _coerce_mapping_health_evidence(
 ) -> HealthEvidence:
     """Validate a mapping with the same rules as the typed health reader."""
     projection = dict(value)
+    health_max_age_seconds = (
+        spec.runtime_probe_freshness_threshold_seconds
+        if spec.runtime_probe_freshness_threshold_seconds is not None
+        else spec.freshness_threshold_seconds
+    )
     if not _HEALTH_REQUIRED_KEYS.issubset(projection):
         return HealthEvidence(
             status=HealthEvidenceStatus.INVALID,
             path=spec.health_evidence_path or "",
-            max_age_seconds=spec.freshness_threshold_seconds,
+            max_age_seconds=health_max_age_seconds,
             reason="health_evidence_missing_fields",
         )
     if projection.get("schema_version") != SCHEMA_VERSION:
         return HealthEvidence(
             status=HealthEvidenceStatus.INVALID,
             path=spec.health_evidence_path or "",
-            max_age_seconds=spec.freshness_threshold_seconds,
+            max_age_seconds=health_max_age_seconds,
             reason="health_evidence_schema_mismatch",
         )
     worker_id = str(projection.get("worker_id") or "").strip()
@@ -302,7 +311,7 @@ def _coerce_mapping_health_evidence(
             path=spec.health_evidence_path or "",
             worker_id=worker_id or None,
             mode=mode or None,
-            max_age_seconds=spec.freshness_threshold_seconds,
+            max_age_seconds=health_max_age_seconds,
             reason="health_evidence_invalid_values",
         )
     if worker_id != spec.worker_id:
@@ -312,7 +321,7 @@ def _coerce_mapping_health_evidence(
             worker_id=worker_id or None,
             mode=mode or None,
             reported_status=reported or None,
-            max_age_seconds=spec.freshness_threshold_seconds,
+            max_age_seconds=health_max_age_seconds,
             reason="health_evidence_worker_mismatch",
         )
     if mode not in set(spec.expected_modes):
@@ -322,7 +331,7 @@ def _coerce_mapping_health_evidence(
             worker_id=worker_id,
             mode=mode,
             reported_status=reported or None,
-            max_age_seconds=spec.freshness_threshold_seconds,
+            max_age_seconds=health_max_age_seconds,
             reason="health_evidence_mode_mismatch",
         )
     observed_at = datetime.fromtimestamp(timestamp, tz=timezone.utc)
@@ -336,10 +345,10 @@ def _coerce_mapping_health_evidence(
             reported_status=reported or None,
             observed_at=observed_at,
             age_seconds=age,
-            max_age_seconds=spec.freshness_threshold_seconds,
+            max_age_seconds=health_max_age_seconds,
             reason="health_evidence_timestamp_in_future",
         )
-    if age > spec.freshness_threshold_seconds:
+    if age > health_max_age_seconds:
         return HealthEvidence(
             status=HealthEvidenceStatus.STALE,
             path=spec.health_evidence_path or "",
@@ -348,7 +357,7 @@ def _coerce_mapping_health_evidence(
             reported_status=reported or None,
             observed_at=observed_at,
             age_seconds=age,
-            max_age_seconds=spec.freshness_threshold_seconds,
+            max_age_seconds=health_max_age_seconds,
             reason="health_evidence_stale",
         )
     alive: bool | None = None
@@ -367,7 +376,7 @@ def _coerce_mapping_health_evidence(
             pid=pid,
             observed_at=observed_at,
             age_seconds=age,
-            max_age_seconds=spec.freshness_threshold_seconds,
+            max_age_seconds=health_max_age_seconds,
             reason="health_evidence_pid_not_alive",
         )
     return HealthEvidence(
@@ -379,7 +388,7 @@ def _coerce_mapping_health_evidence(
         pid=pid,
         observed_at=observed_at,
         age_seconds=age,
-        max_age_seconds=spec.freshness_threshold_seconds,
+        max_age_seconds=health_max_age_seconds,
         reason="health_evidence_fresh",
     )
 
