@@ -35,6 +35,49 @@ def council_decision(*, approved=True, decision_id="council-decision-1"):
                            needs_escalation=False, decision_id=decision_id)
 
 
+def _mint_test_director_decision(
+    gate, *, task, action_type, parameters, agent_id, tool_name,
+    risk_level, approved_by, idempotency_key,
+):
+    from services.governed_decision_binding import resolve_or_mint_director_decision
+
+    scoped = dict(parameters or {})
+    scoped.pop("decision_id", None)
+    scoped.update({
+        "tenant_id": task["tenant_id"],
+        "workspace_id": task["workspace_id"],
+        "task_id": task["task_id"],
+        "agent_id": agent_id,
+        "tool_name": tool_name,
+    })
+    decision_action = action_type
+    effective_key = idempotency_key or (
+        f"engineering:{task['tenant_id']}:{task['workspace_id']}:"
+        f"{task['task_id']}:{decision_action}"
+    )
+    return resolve_or_mint_director_decision(
+        gate,
+        director_approval_id=effective_key,
+        workspace_id=task["workspace_id"],
+        action_name=decision_action,
+        approved=True,
+        approved_by=approved_by,
+        source=DecisionSource.DIRECTOR_AUTO,
+        risk_level=risk_level,
+        reason=f"test_durable_director_approval:{approved_by}",
+        parameter_digest=DecisionGate.canonical_parameter_digest(scoped),
+        correlation_id=(
+            f"director:{task['tenant_id']}:{task['workspace_id']}:"
+            f"{task['task_id']}:{decision_action}:{effective_key}"
+        ),
+        metadata={
+            "tenant_id": task["tenant_id"],
+            "task_id": task["task_id"],
+            "approval_record_source": "test_durable_plan_review",
+        },
+    )
+
+
 async def director_action(**overrides):
     kwargs = dict(
         task=TASK,
@@ -48,6 +91,23 @@ async def director_action(**overrides):
         receipt_verifier=lambda scope, receipt: True,
     )
     kwargs.update(overrides)
+    if not kwargs.get("director_decision_id"):
+        gate = getattr(kwargs.get("action_kernel"), "decision_gate", None)
+        approver = str(kwargs.get("director_approved_by") or "").strip()
+        if gate is not None and approver:
+            contract = kwargs["action_kernel"].get_contract_metadata(kwargs["action_type"])
+            bound = _mint_test_director_decision(
+                gate,
+                task=kwargs["task"],
+                action_type=kwargs["action_type"],
+                parameters=kwargs["parameters"],
+                agent_id=kwargs["agent_id"],
+                tool_name=kwargs["tool_name"],
+                risk_level=str(contract.get("risk_level") or "high"),
+                approved_by=approver,
+                idempotency_key=kwargs.get("idempotency_key"),
+            )
+            kwargs["director_decision_id"] = bound.decision_id
     return await execute_council_governed_engineering_action(**kwargs)
 
 
@@ -71,10 +131,10 @@ async def test_missing_director_authorization_fails_closed_before_council():
 
 
 @pytest.mark.asyncio
-async def test_director_approver_is_required_for_minting():
+async def test_caller_boolean_and_approver_string_do_not_mint_authority():
     kernel = FakeKernel(decision_gate=DecisionGate())
-    with pytest.raises(GovernedEngineeringActionError, match="director_approver_required"):
-        await director_action(action_kernel=kernel, director_approved_by="")
+    with pytest.raises(GovernedEngineeringActionError, match="director_decision_id_required"):
+        await director_action(action_kernel=kernel, director_approved=True, director_approved_by="director-1")
     assert kernel.calls == []
 
 
@@ -262,9 +322,8 @@ async def test_real_kernel_refuses_director_decision_for_another_workspace():
         approved=True,
         reason="wrong workspace",
     )
-    result = await director_action(action_kernel=kernel, director_decision_id=existing.decision_id)
-    assert result["status"] == "uncertain"
-    assert result["kernel_result"]["status"] in {"approval_required", "governance_required"}
+    with pytest.raises(GovernedEngineeringActionError, match="director_decision_not_authorized"):
+        await director_action(action_kernel=kernel, director_decision_id=existing.decision_id)
     assert called == []
 
 
@@ -280,9 +339,8 @@ async def test_real_kernel_refuses_revoked_director_decision():
         reason="revoked later",
         metadata={"revoked": True},
     )
-    result = await director_action(action_kernel=kernel, director_decision_id=existing.decision_id)
-    assert result["status"] == "uncertain"
-    assert result["kernel_result"]["status"] == "approval_required"
+    with pytest.raises(GovernedEngineeringActionError, match="director_decision_not_authorized"):
+        await director_action(action_kernel=kernel, director_decision_id=existing.decision_id)
     assert called == []
 
 
@@ -290,19 +348,16 @@ async def test_real_kernel_refuses_revoked_director_decision():
 async def test_director_decision_id_is_used_without_minting():
     called = []
     kernel, gate = _governed_kernel(called)
-    existing = gate.issue(
-        source=DecisionSource.DIRECTOR_AUTO,
-        workspace_id="workspace-a",
-        action_name="run_tests",
-        approved=True,
-        reason="pre-issued",
-        parameter_digest=DecisionGate.canonical_parameter_digest({
-            "tenant_id": "tenant-a",
-            "workspace_id": "workspace-a",
-            "task_id": "task-a",
-            "agent_id": "test-agent",
-            "tool_name": "pytest",
-        }),
+    existing = _mint_test_director_decision(
+        gate,
+        task=TASK,
+        action_type="run_tests",
+        parameters={},
+        agent_id="test-agent",
+        tool_name="pytest",
+        risk_level="high",
+        approved_by="director-1",
+        idempotency_key=None,
     )
     before = len(gate._decisions)
     result = await director_action(action_kernel=kernel, director_decision_id=existing.decision_id)
