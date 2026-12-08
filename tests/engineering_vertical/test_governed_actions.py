@@ -55,6 +55,10 @@ def _mint_test_director_decision(
         f"engineering:{task['tenant_id']}:{task['workspace_id']}:"
         f"{task['task_id']}:{decision_action}"
     )
+    import hashlib
+    consumption_key = "act_" + hashlib.sha256(
+        f"{task['workspace_id']}|{effective_key}".encode()
+    ).hexdigest()[:24]
     return resolve_or_mint_director_decision(
         gate,
         director_approval_id=effective_key,
@@ -66,6 +70,7 @@ def _mint_test_director_decision(
         risk_level=risk_level,
         reason=f"test_durable_director_approval:{approved_by}",
         parameter_digest=DecisionGate.canonical_parameter_digest(scoped),
+        consumption_key=consumption_key,
         correlation_id=(
             f"director:{task['tenant_id']}:{task['workspace_id']}:"
             f"{task['task_id']}:{decision_action}:{effective_key}"
@@ -406,6 +411,6 @@ async def test_configured_kernel_database_auto_wires_authoritative_receipt_verif
         decision_gate=DecisionGate(),
     )
     kernel.db = DB()
-    result = await director_action(action_kernel=kernel, director_decision_id="decision-1")
+    result = await director_action(action_kernel=kernel)
     assert result["status"] == "succeeded"
     assert result["receipt_verified"] is True
