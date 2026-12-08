@@ -252,6 +252,9 @@ class CouncilActionKernelWorkerAuthorizer:
             f"{safe_task['workspace_id']}:{safe_task['task_id']}:"
             f"{safe_task['job_id']}:{safe_task['plan_digest']}:{lease_token_digest}:{action}:{request_id}"
         )
+        consumption_key = "act_" + hashlib.sha256(
+            f"{safe_task['workspace_id']}|{effective_idempotency_key}".encode()
+        ).hexdigest()[:24]
         decision_gate = getattr(self._kernel, "decision_gate", None)
         if decision_gate is None:
             return False
@@ -282,6 +285,7 @@ class CouncilActionKernelWorkerAuthorizer:
                 risk_level="high",
                 reason=f"approved_engineering_plan:{safe_task['plan_digest']}",
                 parameter_digest=DecisionGate.canonical_parameter_digest(bridge_parameters),
+                consumption_key=consumption_key,
                 correlation_id=(
                     f"director-worker-authorization:{safe_task['tenant_id']}:"
                     f"{safe_task['workspace_id']}:{safe_task['task_id']}:"
