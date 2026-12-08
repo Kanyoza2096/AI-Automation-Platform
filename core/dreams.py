@@ -111,115 +111,100 @@ class DreamSystem:
         logger.info("💭 Dream #%d complete — %d insights generated", self._dream_count, len(insights))
     
     async def _collect_today_decisions(self) -> List[Dict[str, Any]]:
-        """Collect decisions from council memory, decision_gate, and bus outcomes."""
-        decisions = []
-        today = datetime.now(timezone.utc).date()
-        ws = getattr(self, "workspace_id", None)
+        """Load only durable, independently verified business outcomes for this workspace.
 
-        # 1. Council memory (classic path)
-        try:
-            if self._council and hasattr(self._council, "memory"):
-                records = self._council.memory.get_recent(limit=200)
-                for record in records:
-                    recorded_at = getattr(record, "measured_at", None) or getattr(record, "recorded_at", None)
-                    record_date = recorded_at.date() if hasattr(recorded_at, "date") else None
-                    evidence_refs = getattr(record, "evidence_refs", ()) or ()
-                    provenance = getattr(record, "provenance", {}) or {}
-                    if (
-                        not ws
-                        or getattr(record, "workspace_id", None) != ws
-                        or record_date != today
-                        or getattr(record, "verified", False) is not True
-                        or getattr(record, "outcome_kind", "") != "business_outcome"
-                        or not evidence_refs
-                        or not isinstance(provenance, dict)
-                        or provenance.get("verified_by") != "server_business_outcome_verifier"
-                    ):
-                        continue
-                    decisions.append({
-                        "proposal_id": getattr(record, "proposal_id", None),
-                        "decision": record.decision.value if hasattr(getattr(record, "decision", None), "value") else str(getattr(record, "decision", "")),
-                        "actual_outcome": getattr(record, "actual_outcome", None),
-                        "success_metric": getattr(record, "success_metric", None),
-                        "verified_business_outcome": True,
-                        "source": "verified_council_business_outcome",
-                    })
-        except Exception as exc:
-            logger.debug("Dream: council memory collect failed: %s", exc)
+        Council memory and the in-process event bus are useful live projections,
+        but they are not restart-safe and may duplicate the same outcome. The
+        append-only decision_outcomes table is the source of truth for learning.
+        """
+        ws = str(getattr(self, "workspace_id", "") or "").strip()
+        if not ws or ws in {"default", "platform"}:
+            return []
 
-        # 2. DecisionGate in-process decisions
         try:
             from core.decision_gate import decision_gate
-            for d in list(getattr(decision_gate, "_decisions", {}).values()):
-                created = getattr(d, "created_at", None)
-                if created and created.date() != today:
-                    continue
-                if ws and getattr(d, "workspace_id", None) not in (ws, "platform", None):
-                    continue
-                decisions.append({
-                    "proposal_id": d.decision_id,
-                    "decision": "approved" if d.approved else "rejected",
-                    "actual_outcome": None,  # filled from bus if available
-                    "success_metric": None,
-                    "source": d.source.value if hasattr(d.source, "value") else str(d.source),
-                    "action_name": d.action_name,
-                    "workspace_id": d.workspace_id,
-                })
-        except Exception as exc:
-            logger.debug("Dream: decision_gate collect failed: %s", exc)
 
-        # 3. Only independently verified business-outcome events may inform
-        # reliability learning. A provider publish/failure event is execution
-        # telemetry, not a measured business result.
+            db = getattr(decision_gate, "_get_db", lambda: None)()
+            if db is None:
+                return []
+
+            today = datetime.now(timezone.utc).date()
+            start = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc)
+            end = start + timedelta(days=1)
+            response = (
+                db.table("decision_outcomes")
+                .select(
+                    "decision_id,workspace_id,outcome,score,verified,outcome_kind,"
+                    "evidence_refs,provenance,created_at"
+                )
+                .eq("workspace_id", ws)
+                .eq("verified", True)
+                .eq("outcome_kind", "business_outcome")
+                .gte("created_at", start.isoformat())
+                .lt("created_at", end.isoformat())
+                .order("created_at", desc=True)
+                .limit(500)
+                .execute()
+            )
+            rows = getattr(response, "data", None) or []
+        except Exception as exc:
+            logger.warning(
+                "Dream: durable business-outcome read unavailable; learning withheld: %s",
+                exc,
+            )
+            return []
+
+        # Decision approval state is optional after a process restart. Never
+        # infer it from the outcome row or treat an unknown decision as approved.
+        decision_states: Dict[str, str] = {}
         try:
-            from core.unified_bus import get_bus_sync
-            bus = get_bus_sync()
-            if bus:
-                for entry in list(getattr(bus, "_event_store", []))[-500:]:
-                    name = getattr(entry, "event_name", "")
-                    if "outcome" not in name:
-                        continue
-                    payload = getattr(entry, "payload", {}) or {}
-                    pub_at = getattr(entry, "published_at", None)
-                    if pub_at and hasattr(pub_at, "date") and pub_at.date() != today:
-                        continue
-                    pws = payload.get("workspace_id") or (payload.get("_nerve") or {}).get("workspace_id")
-                    # A tenant learning cycle must be explicitly workspace-bound.
-                    # Platform-wide learning requires a separate, governed
-                    # aggregation policy and never happens by default.
-                    if not ws or not pws or pws != ws:
-                        continue
-                    provenance = payload.get("provenance")
-                    evidence_refs = payload.get("evidence_refs")
-                    if (
-                        payload.get("verified_outcome") is not True
-                        or payload.get("outcome_kind") != "business_outcome"
-                        or payload.get("business_outcome_verified") is not True
-                        or not isinstance(evidence_refs, (list, tuple))
-                        or not evidence_refs
-                        or not isinstance(provenance, dict)
-                        or provenance.get("verified_by") != "server_business_outcome_verifier"
-                    ):
-                        continue
-                    outcome = str(payload.get("outcome") or "").lower()
-                    if outcome not in {"success", "failure"}:
-                        continue
-                    decision_id = payload.get("decision_id")
-                    if not decision_id:
-                        continue
-                    decisions.append({
-                        "proposal_id": decision_id,
-                        "decision": "approved",
-                        "actual_outcome": outcome,
-                        "success_metric": payload.get("score"),
-                        "verified_business_outcome": True,
-                        "source": "verified_business_outcome_event",
-                    })
-        except Exception as exc:
-            logger.debug("Dream: bus collect failed: %s", exc)
+            for decision in list(getattr(decision_gate, "_decisions", {}).values()):
+                decision_workspace = getattr(decision, "workspace_id", None)
+                if decision_workspace != ws:
+                    continue
+                decision_states[str(getattr(decision, "decision_id", ""))] = (
+                    "approved" if bool(getattr(decision, "approved", False)) else "rejected"
+                )
+        except Exception:
+            pass
 
-        return decisions
-    
+        # Query is newest-first. Keep only the latest verified result per
+        # decision so duplicate writes/replays cannot inflate the denominator.
+        latest_by_decision: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get("workspace_id") != ws or row.get("verified") is not True:
+                continue
+            if row.get("outcome_kind") != "business_outcome":
+                continue
+            refs = row.get("evidence_refs")
+            provenance = row.get("provenance")
+            if (
+                not isinstance(refs, (list, tuple))
+                or not any(isinstance(ref, str) and ref.strip() for ref in refs)
+                or not isinstance(provenance, dict)
+                or provenance.get("verified_by") != "server_business_outcome_verifier"
+            ):
+                continue
+            outcome = str(row.get("outcome") or "").lower()
+            if outcome not in {"success", "failure"}:
+                continue
+            decision_id = str(row.get("decision_id") or "").strip()
+            if not decision_id or decision_id in latest_by_decision:
+                continue
+            latest_by_decision[decision_id] = {
+                "proposal_id": decision_id,
+                "decision": decision_states.get(decision_id, "unknown"),
+                "actual_outcome": outcome,
+                "success_metric": row.get("score"),
+                "verified_business_outcome": True,
+                "workspace_id": ws,
+                "source": "durable_verified_business_outcome",
+            }
+
+        return list(latest_by_decision.values())
+
     def _analyze_decisions(self, decisions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Analyze only independently verified business outcomes."""
         insights = []
