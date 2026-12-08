@@ -894,9 +894,13 @@ class MissionStateMachine:
             if not agent:
                 raise MissionTransitionRejected("agent_not_found")
             target = self._require_text(payload, "status")
+            # An unknown outcome can only be closed as a terminal failure. A
+            # success claim needs recorded contribution evidence, so
+            # ``completed`` is deliberately unreachable from ``outcome_unknown``.
             allowed = {
                 "spawned": {"running", "failed", "terminated", "outcome_unknown"},
                 "running": {"completed", "failed", "terminated", "outcome_unknown"},
+                "outcome_unknown": {"failed", "terminated"},
             }
             if target not in allowed.get(agent.get("status"), set()):
                 raise MissionTransitionRejected("agent_status_transition_invalid")

@@ -457,6 +457,85 @@ class MissionOrchestrationRuntime:
             ),
         )
 
+    async def reconcile_agent_outcome(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        agent_id: str,
+        outcome: str,
+        operator_id: str,
+        reason: str,
+        idempotency_key: str,
+        correlation_id: str,
+    ) -> MissionRuntimeSnapshot:
+        """Close an unresolved advisory agent outcome as a terminal failure.
+
+        A process restart can leave an agent ``running`` or ``outcome_unknown``
+        with no writer left to finish it. Those states make the mission health
+        projection ``UNESTABLISHED``, so the mission could never complete, fail
+        or be closed. This transition lets a trusted operator attest that the
+        attempt did not produce a result. It never dispatches an adapter,
+        retries provider work, records a contribution or grants execution
+        authority, and it can never mark an agent ``completed``.
+        """
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or idempotency_key != idempotency_key.strip()
+            or len(idempotency_key) > 128
+        ):
+            raise MissionTransitionRejected("agent_outcome_idempotency_key_invalid")
+        correlation_text = str(correlation_id or "").strip()
+        if not correlation_text or len(correlation_text) > 128:
+            raise MissionTransitionRejected("agent_outcome_correlation_id_invalid")
+        target = str(outcome or "").strip().lower()
+        if target not in {"failed", "terminated"}:
+            raise MissionTransitionRejected("agent_outcome_target_invalid")
+        operator_text = str(operator_id or "").strip()
+        if not operator_text:
+            raise MissionTransitionRejected("agent_outcome_reconciliation_operator_required")
+        reason_text = str(reason or "").strip()
+        if not reason_text:
+            raise MissionTransitionRejected("agent_outcome_reconciliation_reason_required")
+        if len(reason_text) > 1000:
+            raise MissionTransitionRejected("agent_outcome_reconciliation_reason_too_long")
+        if not str(workspace_id or "").strip():
+            raise MissionTransitionRejected("agent_outcome_reconciliation_requires_workspace_scope")
+
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        agent = dict((current.state_snapshot.get("agents") or {}).get(agent_id) or {})
+        if not agent:
+            raise MissionTransitionRejected("mission_agent_not_found")
+        prior_status = str(agent.get("status") or "")
+        if prior_status == target:
+            return current
+        if prior_status not in {"running", "outcome_unknown"}:
+            raise MissionTransitionRejected("agent_outcome_is_already_resolved")
+
+        return await self._commit(
+            current,
+            event_type="agent.status.changed",
+            idempotency_key=idempotency_key,
+            actor_type="director",
+            actor_id="director",
+            correlation_id=correlation_text,
+            payload={
+                "agent_id": agent_id,
+                "status": target,
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+                "reason": (
+                    f"Operator reconciled an unresolved advisory execution outcome "
+                    f"({prior_status} -> {target}): {reason_text}"
+                )[:1000],
+                "prior_status": prior_status,
+                "reconciliation_provenance": "operator_attested_outcome",
+                "reconciled_by": operator_text[:100],
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+            },
+        )
+
     async def ensure_task_dependencies_ready(
         self,
         *,
