@@ -303,3 +303,87 @@ def test_supabase_exact_scripture_lookup_uses_brand_workspace_and_reference_filt
     assert supabase.query.references == (
         "metadata->>scripture_reference", ["John 3:16", "John 3:17"]
     )
+
+
+
+def test_bounded_scripture_term_lookup_is_tenant_scoped_and_filters_untrusted_rows():
+    from types import SimpleNamespace
+
+    selected = {
+        "id": "web-hope",
+        "workspace_id": "workspace-a",
+        "brand_id": "brand-a",
+        "content": "The Lord is our refuge and strength.",
+        "doc_type": "bible_passage_text",
+        "metadata": {"source_type": "bible_passage_text", "scripture_reference": "Psalm 46:1"},
+    }
+    wrong_workspace = {
+        **selected, "id": "wrong-workspace", "workspace_id": "workspace-b"
+    }
+    excluded = {
+        **selected,
+        "id": "excluded",
+        "metadata": {
+            **selected["metadata"],
+            "retrieval_excluded": True,
+        },
+    }
+
+    class Query:
+        def __init__(self):
+            self.filters = []
+            self.search_filter = None
+            self.limit_value = None
+
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def or_(self, value):
+            self.search_filter = value
+            return self
+
+        def limit(self, value):
+            self.limit_value = value
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[selected, wrong_workspace, excluded])
+
+    class Supabase:
+        def __init__(self):
+            self.query = Query()
+
+        def table(self, _name):
+            return self.query
+
+    supabase = Supabase()
+    found = KnowledgeRepository(supabase_client=supabase).find_scripture_entries_by_terms(
+        "brand-a", "workspace-a", ["strength", "hope"], limit=250
+    )
+
+    assert [entry.id for entry in found] == ["web-hope"]
+    assert supabase.query.filters == [
+        ("brand_id", "brand-a"),
+        ("workspace_id", "workspace-a"),
+        ("doc_type", "bible_passage_text"),
+        ("metadata->>source_type", "bible_passage_text"),
+    ]
+    assert supabase.query.search_filter == (
+        "content.ilike.*strength*,content.ilike.*hope*"
+    )
+    assert supabase.query.limit_value == 250
+
+
+def test_bounded_scripture_term_lookup_rejects_empty_or_unscoped_requests():
+    import pytest
+
+    repo = KnowledgeRepository()
+    with pytest.raises(ValueError, match="brand_id is required"):
+        repo.find_scripture_entries_by_terms("", "workspace-a", ["hope"])
+    with pytest.raises(ValueError, match="workspace_id is required"):
+        repo.find_scripture_entries_by_terms("brand-a", "", ["hope"])
+    assert repo.find_scripture_entries_by_terms("brand-a", "workspace-a", []) == []
