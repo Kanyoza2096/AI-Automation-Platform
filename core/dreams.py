@@ -125,7 +125,9 @@ class DreamSystem:
                     evidence_refs = getattr(record, "evidence_refs", ()) or ()
                     provenance = getattr(record, "provenance", {}) or {}
                     if (
-                        record_date != today
+                        not ws
+                        or getattr(record, "workspace_id", None) != ws
+                        or record_date != today
                         or getattr(record, "verified", False) is not True
                         or getattr(record, "outcome_kind", "") != "business_outcome"
                         or not evidence_refs
@@ -181,7 +183,10 @@ class DreamSystem:
                     if pub_at and hasattr(pub_at, "date") and pub_at.date() != today:
                         continue
                     pws = payload.get("workspace_id") or (payload.get("_nerve") or {}).get("workspace_id")
-                    if ws and pws and pws not in (ws, "platform"):
+                    # A tenant learning cycle must be explicitly workspace-bound.
+                    # Platform-wide learning requires a separate, governed
+                    # aggregation policy and never happens by default.
+                    if not ws or not pws or pws != ws:
                         continue
                     provenance = payload.get("provenance")
                     evidence_refs = payload.get("evidence_refs")
