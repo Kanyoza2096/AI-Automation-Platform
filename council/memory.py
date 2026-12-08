@@ -24,6 +24,7 @@ class OutcomeMemory:
         *,
         verified: bool = False,
         outcome_kind: str = "operator_observation",
+        workspace_id: Optional[str] = None,
         evidence_refs=(),
         provenance=None,
     ) -> None:
@@ -32,6 +33,7 @@ class OutcomeMemory:
         trusted_provenance = dict(provenance or {})
         trusted = bool(
             verified is True
+            and bool(str(workspace_id or "").strip())
             and outcome_kind == "business_outcome"
             and refs
             and trusted_provenance.get("verified_by") == "server_business_outcome_verifier"
@@ -44,6 +46,7 @@ class OutcomeMemory:
             notes=notes,
             verified=trusted,
             outcome_kind=outcome_kind if trusted else "operator_observation",
+            workspace_id=str(workspace_id).strip() if trusted else None,
             evidence_refs=refs if trusted else (),
             provenance=trusted_provenance if trusted else {},
         ))
