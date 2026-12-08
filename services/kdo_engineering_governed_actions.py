@@ -112,25 +112,22 @@ async def execute_council_governed_engineering_action(
         )
 
     supplied_decision = str(director_decision_id or "").strip()
-    approver = str(director_approved_by or "").strip()
-    if not supplied_decision and director_approved is not True:
+    # A caller-provided boolean and approver string are not Director authority.
+    # The bridge now requires an already-issued, persisted DecisionGate decision
+    # bound to a durable Director approval reference.
+    if not supplied_decision:
+        reason = (
+            "director_decision_id_required"
+            if director_approved is True or str(director_approved_by or "").strip()
+            else "director_authorization_required"
+        )
         if event_store is not None:
             event_store.append(
                 task_id=task["task_id"], tenant_id=task["tenant_id"],
                 workspace_id=task["workspace_id"], event_type="governed_action_denied",
-                actor_id=agent_id, payload={"reason": "director_authorization_required",
-                                            "action_type": action_type},
+                actor_id=agent_id, payload={"reason": reason, "action_type": action_type},
             )
-        raise GovernedEngineeringActionError("director_authorization_required")
-    if not supplied_decision and not approver:
-        if event_store is not None:
-            event_store.append(
-                task_id=task["task_id"], tenant_id=task["tenant_id"],
-                workspace_id=task["workspace_id"], event_type="governed_action_denied",
-                actor_id=agent_id, payload={"reason": "director_approver_required",
-                                            "action_type": action_type},
-            )
-        raise GovernedEngineeringActionError("director_approver_required")
+        raise GovernedEngineeringActionError(reason)
 
     # Council deliberation is optional advisory input. A denial or failure is
     # recorded for audit but never blocks a Director-authorized action.
@@ -162,53 +159,57 @@ async def execute_council_governed_engineering_action(
         except Exception as exc:
             council_advisory = {"error": type(exc).__name__}
 
-    if supplied_decision:
-        decision_id = supplied_decision
-    else:
-        gate = getattr(action_kernel, "decision_gate", None)
-        if gate is None or not callable(getattr(gate, "issue", None)):
-            raise GovernedEngineeringActionError("decision_gate_required")
-        from core.decision_gate import DecisionGate, DecisionSource
-        from services.governed_decision_binding import resolve_or_mint_director_decision
-        effective_idempotency_key = idempotency_key or (
-            f"engineering:{task['tenant_id']}:{task['workspace_id']}:"
-            f"{task['task_id']}:{decision_action}"
+    gate = getattr(action_kernel, "decision_gate", None)
+    if gate is None or not callable(getattr(gate, "require_for_action", None)):
+        raise GovernedEngineeringActionError("decision_gate_required")
+
+    effective_idempotency_key = idempotency_key or (
+        f"engineering:{task['tenant_id']}:{task['workspace_id']}:"
+        f"{task['task_id']}:{action_type}"
+    )
+    # Match ActionKernel's stable ActionIntent identity so an exact retry can
+    # replay its own consumed approval, but no other intent can reuse it.
+    import hashlib
+    consumption_key = "act_" + hashlib.sha256(
+        f"{task['workspace_id']}|{effective_idempotency_key}".encode()
+    ).hexdigest()[:24]
+
+    try:
+        decision = gate.require_for_action(
+            supplied_decision,
+            action_name=decision_action,
+            workspace_id=task["workspace_id"],
+            fresh=True,
+            parameters=scoped_params,
+            consumption_key=consumption_key,
         )
-        try:
-            bound = resolve_or_mint_director_decision(
-                gate,
-                director_approval_id=effective_idempotency_key,
-                workspace_id=task["workspace_id"],
-                action_name=decision_action,
-                approved=True,
-                approved_by=approver,
-                source=DecisionSource.DIRECTOR_AUTO,
-                risk_level=str(contract.get("risk_level") or "high"),
-                reason=f"director_approved:{approver}",
-                parameter_digest=DecisionGate.canonical_parameter_digest(scoped_params),
-                correlation_id=(
-                    f"director:{task['tenant_id']}:{task['workspace_id']}:"
-                    f"{task['task_id']}:{decision_action}:{effective_idempotency_key}"
-                ),
-                metadata={
-                    "tenant_id": task["tenant_id"],
-                    "task_id": task["task_id"],
-                    "agent_id": agent_id,
-                    "tool_name": tool_name,
-                    "council_decision_id": council_decision_id or None,
-                    "council_advisory": council_advisory,
-                },
-            )
-        except Exception as exc:
-            if event_store is not None:
-                event_store.append(
-                    task_id=task["task_id"], tenant_id=task["tenant_id"],
-                    workspace_id=task["workspace_id"], event_type="governed_action_denied",
-                    actor_id=agent_id, payload={"reason": "director_decision_binding_failed",
-                                                "action_type": action_type},
-                )
-            raise GovernedEngineeringActionError("director_decision_binding_failed_closed") from exc
-        decision_id = bound.decision_id
+    except Exception as exc:
+        raise GovernedEngineeringActionError("director_decision_not_authorized") from exc
+
+    from core.decision_gate import DecisionSource
+    if getattr(decision, "source", None) is not DecisionSource.DIRECTOR_AUTO:
+        raise GovernedEngineeringActionError("director_decision_source_invalid")
+    decision_metadata = getattr(decision, "metadata", {}) or {}
+    binding = decision_metadata.get("decision_binding")
+    if not isinstance(binding, Mapping):
+        raise GovernedEngineeringActionError("durable_director_approval_binding_required")
+    bound_approver = str(binding.get("approved_by") or "").strip()
+    bound_approval_id = str(binding.get("director_approval_id") or "").strip()
+    if (
+        binding.get("kind") != "director_handoff"
+        or binding.get("action_name") != decision_action
+        or binding.get("workspace_id") != task["workspace_id"]
+        or not bound_approval_id
+        or not bound_approver
+        or str(decision_metadata.get("tenant_id") or "") != task["tenant_id"]
+        or str(decision_metadata.get("task_id") or "") != task["task_id"]
+    ):
+        raise GovernedEngineeringActionError("durable_director_approval_binding_mismatch")
+    supplied_approver = str(director_approved_by or "").strip()
+    if supplied_approver and supplied_approver != bound_approver:
+        raise GovernedEngineeringActionError("director_approver_identity_mismatch")
+    approver = bound_approver
+    decision_id = supplied_decision
 
     if event_store is not None:
         event_store.append(
@@ -231,7 +232,7 @@ async def execute_council_governed_engineering_action(
             parameters=scoped_params, risk_level=str(contract.get("risk_level") or "low"),
             decision_id=decision_id,
             correlation_id=f"engineering:{task['task_id']}:{action_type}",
-            idempotency_key=idempotency_key or f"engineering:{task['tenant_id']}:{task['workspace_id']}:{task['task_id']}:{action_type}",
+            idempotency_key=effective_idempotency_key,
             source="kdo_engineering_vertical",
             metadata={"tenant_id": task["tenant_id"], "task_id": task["task_id"],
                       "agent_id": agent_id, "tool_name": tool_name,
