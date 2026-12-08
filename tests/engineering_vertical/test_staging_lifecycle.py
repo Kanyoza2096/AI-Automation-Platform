@@ -63,6 +63,10 @@ def _director_decision(kernel, *, parameters, action_type, idempotency_key=None,
         f"engineering:{TASK['tenant_id']}:{TASK['workspace_id']}:"
         f"{TASK['task_id']}:{action_type}"
     )
+    import hashlib
+    consumption_key = "act_" + hashlib.sha256(
+        f"{TASK['workspace_id']}|{effective_key}".encode()
+    ).hexdigest()[:24]
     return resolve_or_mint_director_decision(
         kernel.decision_gate,
         director_approval_id=effective_key,
@@ -74,6 +78,7 @@ def _director_decision(kernel, *, parameters, action_type, idempotency_key=None,
         risk_level="low",
         reason="approved_staging_plan_review",
         parameter_digest=DecisionGate.canonical_parameter_digest(scoped),
+        consumption_key=consumption_key,
         correlation_id=(
             f"director:{TASK['tenant_id']}:{TASK['workspace_id']}:"
             f"{TASK['task_id']}:{action_type}:{effective_key}"
