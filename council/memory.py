@@ -46,7 +46,7 @@ class OutcomeMemory:
             notes=notes,
             verified=trusted,
             outcome_kind=outcome_kind if trusted else "operator_observation",
-            workspace_id=str(workspace_id).strip() if trusted else None,
+            workspace_id=str(workspace_id).strip() if workspace_id else None,
             evidence_refs=refs if trusted else (),
             provenance=trusted_provenance if trusted else {},
         ))
