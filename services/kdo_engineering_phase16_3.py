@@ -413,16 +413,64 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
             execution_id=str(receipt.get("execution_id", "")))
         return True
 
+    approver_id = str(approval.get("reviewer_id") or review.get("reviewed_by") or "").strip()
+    decision_gate = getattr(action_kernel, "decision_gate", None)
+    contract = (
+        action_kernel.get_contract_metadata(action_type)
+        if callable(getattr(action_kernel, "get_contract_metadata", None))
+        else None
+    )
+    if decision_gate is None or not isinstance(contract, Mapping) or not approver_id:
+        raise Phase163Error("authoritative_director_decision_binding_required")
+    from core.decision_gate import DecisionGate, DecisionSource
+    from services.governed_decision_binding import resolve_or_mint_director_decision
+
+    admission_idempotency_key = f"kdo-build-admission:{tenant_id}:{workspace_id}:{task_id}:{digest}"
+    director_approval_id = (
+        f"engineering-plan-review:{tenant_id}:{workspace_id}:{task_id}:{digest}:{approver_id}"
+    )
+    decision_parameters = {
+        "plan_digest": digest,
+        "job_idempotency_key": job_idempotency_key,
+        "tenant_id": tenant_id,
+        "workspace_id": workspace_id,
+        "task_id": task_id,
+        "agent_id": agent_id,
+        "tool_name": tool_name,
+    }
+    try:
+        director_decision = resolve_or_mint_director_decision(
+            decision_gate,
+            director_approval_id=director_approval_id,
+            workspace_id=workspace_id,
+            action_name=action_type,
+            approved=True,
+            approved_by=approver_id,
+            source=DecisionSource.DIRECTOR_AUTO,
+            risk_level=str(contract.get("risk_level") or "high"),
+            reason=f"approved_engineering_plan:{digest}",
+            parameter_digest=DecisionGate.canonical_parameter_digest(decision_parameters),
+            correlation_id=f"director-engineering-build:{tenant_id}:{workspace_id}:{task_id}:{digest}",
+            metadata={
+                "tenant_id": tenant_id,
+                "task_id": task_id,
+                "plan_digest": digest,
+                "approval_record_source": "durable_engineering_plan_review",
+            },
+        )
+    except Exception as exc:
+        raise Phase163Error("durable_director_plan_approval_binding_failed") from exc
+
     result = await execute_council_governed_engineering_action(
         task={"tenant_id": tenant_id, "workspace_id": workspace_id, "task_id": task_id},
         action_type=action_type,
         parameters={"plan_digest": digest, "job_idempotency_key": job_idempotency_key},
         agent_id=agent_id, tool_name=tool_name, objective=f"Queue approved engineering build for task {task_id}",
         action_kernel=action_kernel, event_store=event_store,
-        director_approved=True,
-        director_approved_by=str(approval.get("reviewer_id") or review.get("reviewed_by") or ""),
+        director_decision_id=director_decision.decision_id,
+        director_approved_by=approver_id,
         council_deliberate=council_deliberate, receipt_verifier=verify_and_persist_receipt,
-        idempotency_key=f"kdo-build-admission:{tenant_id}:{workspace_id}:{task_id}:{digest}")
+        idempotency_key=admission_idempotency_key)
     if result.get("status") != "succeeded" or result.get("ok") is not True:
         kernel_result = result.get("kernel_result") if isinstance(result, Mapping) else None
         kernel_status = kernel_result.get("status") if isinstance(kernel_result, Mapping) else None
