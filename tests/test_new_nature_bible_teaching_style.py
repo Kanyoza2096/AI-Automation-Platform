@@ -1793,3 +1793,29 @@ def test_scripture_topic_ranking_rewards_specific_final_concept_and_full_topic_c
     ranked = asyncio.run(run())
     assert ranked[0][0].id == "full-topic"
     assert ranked[0][1] > ranked[1][1]
+
+
+def test_new_nature_generation_prompt_requires_exact_retrieved_primary_passage():
+    from workflows.post_workflow import _new_nature_primary_passage_instruction
+
+    context = {
+        "scripture_context_status": {
+            "retrieval_gate": "lightweight_web",
+            "passage_reference": "Psalm 46:1-3",
+        },
+        "knowledge_evidence": [
+            {
+                "metadata": {"scripture_reference": f"Psalm 46:{verse}"}
+            }
+            for verse in range(1, 4)
+        ],
+    }
+
+    instruction = _new_nature_primary_passage_instruction(context)
+    assert "The retrieved primary passage for this post is exactly: Psalm 46:1-3." in instruction
+    assert "Include the exact citation ‘Psalm 46:1-3’ in the caption itself" in instruction
+
+    context["knowledge_evidence"] = [
+        {"metadata": {"scripture_reference": "Psalm 46:1"}}
+    ]
+    assert _new_nature_primary_passage_instruction(context) == ""
