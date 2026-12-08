@@ -457,6 +457,7 @@ class KnowledgeBase:
         self,
         terms: List[str],
         top_k: int = 250,
+        primary_term_groups: List[List[str]] | None = None,
     ) -> List[Tuple[KnowledgeEntry, float]]:
         """Rank a bounded DB-side Scripture candidate set without full indexing."""
         lookup = getattr(self.repo, "find_scripture_entries_by_terms", None)
@@ -485,6 +486,16 @@ class KnowledgeBase:
 
         ranked: List[Tuple[KnowledgeEntry, float]] = []
         term_count = max(1, len(search_terms))
+        normalized_groups = [
+            list(dict.fromkeys(
+                token
+                for value in group
+                for token in tokenize(str(value or ""))
+                if len(token) >= 3
+            ))
+            for group in (primary_term_groups or [])
+        ]
+        normalized_groups = [group for group in normalized_groups if group]
         for entry in entries or []:
             metadata = getattr(entry, "metadata", None)
             if (
@@ -497,8 +508,35 @@ class KnowledgeBase:
                 continue
             content_tokens = set(tokenize(str(getattr(entry, "content", "") or "")))
             matched = sum(1 for term in search_terms if term in content_tokens)
-            if matched:
-                ranked.append((entry, matched / term_count))
+            if not matched:
+                continue
+
+            expansion_score = matched / term_count
+            if normalized_groups:
+                # A passage should address the distinct concepts in the topic.
+                # This prevents a broad word such as "peace" from dominating
+                # a query like "peace in stillness" when another passage covers
+                # both peace/rest and the more specific stillness concept.
+                group_hits = [
+                    any(term in content_tokens for term in group)
+                    for group in normalized_groups
+                ]
+                # The final phrase concept is often the most discriminating
+                # part of an editorial topic ("peace in stillness"). Give it
+                # a modestly higher weight while still rewarding coverage of
+                # the complete topic.
+                group_weights = [
+                    float(index + 1)
+                    for index in range(len(normalized_groups))
+                ]
+                total_weight = sum(group_weights) or 1.0
+                primary_score = sum(
+                    weight for weight, hit in zip(group_weights, group_hits) if hit
+                ) / total_weight
+                score = (0.8 * primary_score) + (0.2 * expansion_score)
+            else:
+                score = expansion_score
+            ranked.append((entry, score))
 
         ranked.sort(key=lambda item: (
             -item[1],
