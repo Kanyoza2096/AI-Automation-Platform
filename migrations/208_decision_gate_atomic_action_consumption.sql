@@ -27,6 +27,10 @@ BEGIN
                  AND consumed_parameter_digest IS NULL)
                 OR
                 (consumed_at IS NOT NULL
+                 AND consumption_key IS NOT NULL
+                 AND consumed_action IS NOT NULL
+                 AND consumed_workspace_id IS NOT NULL
+                 AND consumed_parameter_digest IS NOT NULL
                  AND length(btrim(consumption_key)) > 0
                  AND length(btrim(consumed_action)) > 0
                  AND length(btrim(consumed_workspace_id)) > 0
@@ -103,9 +107,10 @@ BEGIN
 
         global_action := COALESCE((decision_metadata->>'platform_global_action')::BOOLEAN, FALSE);
         IF global_action THEN
-            IF decision_metadata->>'platform_authorization' NOT IN (
-                'authenticated_platform_principal', 'trusted_system'
-            ) THEN
+            IF decision_metadata->>'platform_authorization' IS NULL
+               OR decision_metadata->>'platform_authorization' NOT IN (
+                   'authenticated_platform_principal', 'trusted_system'
+               ) THEN
                 RETURN jsonb_build_object('allowed', FALSE, 'reason', 'platform_global_issuer_invalid');
             END IF;
         ELSE
