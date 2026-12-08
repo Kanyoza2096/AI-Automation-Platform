@@ -829,9 +829,14 @@ class IntelligenceEngine:
             guidance_mode=guidance_mode,
         )
 
+        decision_workspace_id = (
+            event.get("workspace_id") if isinstance(event, dict) else None
+        ) or context.get("workspace_id")
         self._decision_history.append({
+            "workspace_id": decision_workspace_id,
             "decision": {
                 "decision_id": decision.decision_id,
+                "workspace_id": decision_workspace_id,
                 "action": decision.action,
                 "rationale": decision.rationale,
                 "confidence": decision.confidence,
@@ -922,7 +927,13 @@ class IntelligenceEngine:
                 pattern.confidence = min(1.0, pattern.confidence + (0.1 if success else -0.05))
 
     def learn_by_decision_id(
-        self, decision_id: Optional[str], *, outcome: str, success: bool, score: Optional[float] = None
+        self,
+        decision_id: Optional[str],
+        *,
+        outcome: str,
+        success: bool,
+        score: Optional[float] = None,
+        workspace_id: Optional[str] = None,
     ) -> bool:
         if not decision_id:
             return False
@@ -933,6 +944,14 @@ class IntelligenceEngine:
             did = dec.get("decision_id") if isinstance(dec, dict) else getattr(dec, "decision_id", None)
             if did != decision_id:
                 continue
+            if workspace_id is not None:
+                entry_workspace = (
+                    entry.get("workspace_id")
+                    or (dec.get("workspace_id") if isinstance(dec, dict) else None)
+                    or (entry.get("context") or {}).get("workspace_id")
+                )
+                if entry_workspace != workspace_id:
+                    return False
             entry["outcome"] = outcome
             entry["success"] = success
             if score is not None:
@@ -2076,7 +2095,11 @@ class AutonomousLoop:
         success = outcome == "success" if score is None else score >= 0.6
         decision_id = payload.get("decision_id")
         updated = self.intelligence.learn_by_decision_id(
-            decision_id, outcome=outcome, success=success, score=score
+            decision_id,
+            outcome=outcome,
+            success=success,
+            score=score,
+            workspace_id=event_workspace,
         )
         if updated:
             self._metrics.verified_outcomes_learned += 1
