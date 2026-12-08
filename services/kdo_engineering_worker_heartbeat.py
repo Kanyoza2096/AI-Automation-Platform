@@ -164,6 +164,7 @@ def heartbeat_evidence_from_row(
     expected_workspace_id: str,
     expected_worker_id: str,
     max_age_seconds: float = 30.0,
+    runtime_max_age_seconds: float | None = None,
     now: datetime | None = None,
 ) -> Any:
     """Project a durable worker heartbeat row into readiness evidence.
@@ -218,6 +219,11 @@ def heartbeat_evidence_from_row(
         )
     age = (current - heartbeat_at).total_seconds()
     runtime_age = (current - runtime_at).total_seconds()
+    runtime_freshness_limit = (
+        max_age_seconds
+        if runtime_max_age_seconds is None
+        else max(0.0, float(runtime_max_age_seconds))
+    )
     if age < 0 or runtime_age < 0:
         return HeartbeatEvidence(
             status=HeartbeatStatus.INVALID,
@@ -237,7 +243,7 @@ def heartbeat_evidence_from_row(
             max_age_seconds=max_age_seconds,
             reason="durable_heartbeat_stale",
         )
-    if runtime_age > max_age_seconds:
+    if runtime_age > runtime_freshness_limit:
         return HeartbeatEvidence(
             status=HeartbeatStatus.STALE,
             path="postgres:kdo_engineering_worker_heartbeats",
@@ -377,6 +383,7 @@ def durable_engineering_heartbeat_source(
             expected_workspace_id=workspace_id,
             expected_worker_id=spec.worker_id,
             max_age_seconds=spec.freshness_threshold_seconds,
+            runtime_max_age_seconds=spec.runtime_probe_freshness_threshold_seconds,
             now=now,
         )
 
