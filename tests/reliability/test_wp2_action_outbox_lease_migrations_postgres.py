@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -59,7 +58,10 @@ def test_action_outbox_migrations_drop_unfenced_claim_and_issue_per_intent_token
             "207_action_outbox_per_intent_lease_tokens.sql",
         ):
             sql = (ROOT / "migrations" / name).read_text(encoding="utf-8")
-            sql = re.sub(r"(?im)^\\s*(?:BEGIN|COMMIT)\\s*;\\s*$", "", sql)
+            sql = "\n".join(
+                line for line in sql.splitlines()
+                if line.strip().upper() not in {"BEGIN;", "COMMIT;"}
+            )
             connection.execute(sql, prepare=False)
 
         old_signature = connection.execute(
