@@ -56,6 +56,10 @@ def test_decision_outcomes_schema_classifies_execution_receipts_separately():
                 )
                 """
             )
+            conn.execute(
+                "ALTER TABLE public.workspace_members "
+                "ADD COLUMN IF NOT EXISTS accepted_at TIMESTAMPTZ"
+            )
             for name in MIGRATIONS:
                 sql = (ROOT / "migrations" / name).read_text(encoding="utf-8")
                 conn.execute(sql, prepare=False)
