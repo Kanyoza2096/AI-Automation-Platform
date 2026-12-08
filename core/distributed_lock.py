@@ -51,6 +51,8 @@ class DistributedLock:
         timeout_seconds: float = 300.0,
         *,
         allow_local_fallback: bool = True,
+        auto_renew: bool = False,
+        renew_interval_seconds: Optional[float] = None,
     ):
         self.name = name
         self.redis = redis_client
@@ -62,6 +64,15 @@ class DistributedLock:
         self._lock_expires: float = 0.0
         self.mode: LockMode = LockMode.UNAVAILABLE
         self._redis_healthy: Optional[bool] = None
+        self.auto_renew = bool(auto_renew)
+        self.renew_interval_seconds = (
+            max(1.0, float(renew_interval_seconds))
+            if renew_interval_seconds is not None
+            else max(1.0, min(30.0, self.timeout_seconds / 3.0))
+        )
+        self._heartbeat_stop = threading.Event()
+        self._heartbeat_thread: Optional[threading.Thread] = None
+        self._lease_lost = False
 
     @property
     def is_distributed(self) -> bool:
@@ -98,6 +109,10 @@ class DistributedLock:
                     self._lock_expires = time.monotonic() + self.timeout_seconds
                     self.mode = LockMode.DISTRIBUTED
                     self._redis_healthy = True
+                    self._lease_lost = False
+                    self._heartbeat_stop.clear()
+                    if self.auto_renew:
+                        self._start_heartbeat()
                     logger.info(
                         "DistributedLock '%s': outcome=acquired owner_fingerprint=%s "
                         "lease_seconds=%s pid=%s thread=%s",
@@ -161,6 +176,42 @@ class DistributedLock:
         self.mode = LockMode.UNAVAILABLE
         return False
 
+    def _start_heartbeat(self) -> None:
+        """Renew an owned Redis lease while its worker process is alive."""
+        if not self.auto_renew or not self.is_distributed or not self._lock_holder:
+            return
+        existing = self._heartbeat_thread
+        if existing and existing.is_alive():
+            return
+        self._heartbeat_stop.clear()
+
+        def _heartbeat() -> None:
+            while not self._heartbeat_stop.wait(self.renew_interval_seconds):
+                if not self.renew():
+                    self._lease_lost = True
+                    logger.error(
+                        "DistributedLock '%s': lease heartbeat lost; critical action must fail closed",
+                        self.name,
+                    )
+                    return
+
+        self._heartbeat_thread = threading.Thread(
+            target=_heartbeat,
+            name=f"lock-heartbeat:{self.name}",
+            daemon=True,
+        )
+        self._heartbeat_thread.start()
+
+    @property
+    def is_lease_valid(self) -> bool:
+        """True only while this process still owns an unexpired Redis lease."""
+        return (
+            self.is_distributed
+            and not self._lease_lost
+            and bool(self._lock_holder)
+            and not self.is_expired
+        )
+
     def renew(self, timeout_seconds: Optional[float] = None) -> bool:
         """Renew a distributed lease without allowing a stale owner to extend it."""
         if not self.is_distributed or not self._lock_holder or self.redis is None:
@@ -173,10 +224,12 @@ class DistributedLock:
             if ok:
                 self._lock_expires = time.monotonic() + seconds
             else:
+                self._lease_lost = True
                 self.mode = LockMode.UNAVAILABLE
             return bool(ok)
         except Exception as exc:
             logger.warning("DistributedLock '%s': lease renewal failed: %s", self.name, exc)
+            self._lease_lost = True
             self.mode = LockMode.UNAVAILABLE
             return False
 
@@ -248,6 +301,12 @@ class DistributedLock:
             return False
 
     def release(self) -> None:
+        self._heartbeat_stop.set()
+        heartbeat = self._heartbeat_thread
+        if heartbeat and heartbeat is not threading.current_thread():
+            heartbeat.join(timeout=1.0)
+        self._heartbeat_thread = None
+
         if self.redis is not None and self._lock_holder and self._lock_holder != "thread":
             try:
                 if hasattr(self.redis, "compare_and_delete"):
