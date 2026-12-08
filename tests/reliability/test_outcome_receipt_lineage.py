@@ -205,12 +205,18 @@ async def test_real_executor_evidence_is_accepted_by_verifier(recorded):
 
     db.outbox_rows["intent-1"] = _outbox(result["execution_id"])
     verified = await verification.verify_and_record_outcome(
-        db=db, workspace_id=WORKSPACE, intent_id="intent-1", outcome="success"
+        db=db, workspace_id=WORKSPACE, intent_id="intent-1"
     )
 
     assert verified["verified"] is True
+    assert recorded[0]["outcome"] == "success"
+    assert recorded[0]["score"] is None
+    assert recorded[0]["outcome_kind"] == "execution_receipt"
+    assert recorded[0]["metadata"]["business_outcome_verified"] is False
     assert recorded[0]["provenance"]["provider_object_id"] == "provider-obj-1"
     assert verified["trusted_record"].execution_id == result["execution_id"]
+    assert verified["trusted_record"].outcome_kind == "execution_receipt"
+    assert verified["trusted_record"].business_outcome_verified is False
 
 
 @pytest.mark.asyncio
@@ -515,3 +521,33 @@ def test_explicit_partial_provider_outcome_is_not_promoted_to_success():
     assert receipt.observed_object_id == "provider-object-partial"
     assert receipt.authoritative is False
     assert receipt.metadata["partial_delivery"] is True
+
+
+@pytest.mark.asyncio
+async def test_caller_cannot_relabel_execution_receipt_or_supply_business_score(recorded):
+    db = FakeDurableDB()
+    result = await _execute(
+        db,
+        metadata={
+            "intent_id": "intent-1",
+            "decision_id": "dec-1",
+            "correlation_id": "corr-1",
+        },
+    )
+    db.outbox_rows["intent-1"] = _outbox(result["execution_id"])
+
+    with pytest.raises(
+        verification.OutcomeVerificationError, match="caller_outcome_mismatch"
+    ):
+        await verification.verify_and_record_outcome(
+            db=db, workspace_id=WORKSPACE, intent_id="intent-1", outcome="failure"
+        )
+    with pytest.raises(
+        verification.OutcomeVerificationError,
+        match="execution_receipt_cannot_set_business_score",
+    ):
+        await verification.verify_and_record_outcome(
+            db=db, workspace_id=WORKSPACE, intent_id="intent-1", score=0.99
+        )
+
+    assert recorded == []
