@@ -10,7 +10,7 @@ import hashlib
 import os
 from pathlib import Path
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import psycopg
@@ -266,6 +266,11 @@ class _PostgresDirectorStore:
         return fn()
 
 
+class _InterruptedAdapter(_RecordingReadOnlyAdapter):
+    async def invoke(self, context: Any) -> EngineContribution:
+        self.calls.append(context)
+        raise RuntimeError("simulated_worker_process_loss")
+
 class _RecordingReadOnlyAdapter:
     engine_id = "wp5-postgres-adapter"
     capabilities = frozenset({"research.analyze"})
@@ -489,3 +494,64 @@ async def test_wp5_mission_runtime_persists_and_replays_after_runtime_reconstruc
     assert all(row["workspace_id"] == workspace_id for row in events)
     assert all(row["task_id"] == task_id for row in events[1:])
     assert events[4]["evidence_refs"] == [{"ref": f"wp5-postgres-evidence:{task_id}"}]
+
+    # Simulate process loss after the durable task.started claim. A reconstructed
+    # runtime must hold the attempt as outcome_unknown and never redispatch it.
+    interrupted_suffix = uuid.uuid4().hex
+    interrupted_workspace = f"wp5-ws-{interrupted_suffix}"
+    interrupted_mission = f"wp5-mission-{interrupted_suffix}"
+    interrupted_task = f"wp5-task-{interrupted_suffix}"
+    interrupted_plan = f"wp5-plan-{interrupted_suffix}"
+    interrupted_fingerprint = hashlib.sha256(interrupted_suffix.encode("utf-8")).hexdigest()
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO public.director_strategic_plans (plan_id, objective_id, source_context_fingerprint, payload) VALUES (%s, %s, %s, %s::jsonb)",
+            (interrupted_plan, f"objective-{interrupted_suffix}", interrupted_fingerprint, Jsonb({"objective": "interrupted recovery"})),
+        )
+    task_record = {
+        "id": interrupted_task, "workspace_id": interrupted_workspace, "status": "approval_required",
+        "payload": {"id": interrupted_task, "workspace_id": interrupted_workspace, "scope_type": "workspace", "mission_id": interrupted_mission, "status": "approval_required", "depends_on": []},
+    }
+    failing_adapter = _InterruptedAdapter()
+    first_runtime = _runtime(failing_adapter)
+    admitted = await first_runtime.store.admit_workspace_mission(
+        workspace_id=interrupted_workspace, idempotency_key=f"wp5-admission-{interrupted_suffix}",
+        plan_id=interrupted_plan, mission_id=interrupted_mission, request_fingerprint=interrupted_fingerprint, tasks=[task_record],
+    )
+    assert admitted and admitted["mission_id"] == interrupted_mission
+    await first_runtime.assign_task(
+        mission_id=interrupted_mission, workspace_id=interrupted_workspace, task_id=interrupted_task,
+        engine_id=failing_adapter.engine_id, capability="research.analyze",
+        idempotency_key=f"{interrupted_suffix}:assigned", correlation_id=f"{interrupted_suffix}:correlation",
+    )
+    await first_runtime.approve_task(
+        mission_id=interrupted_mission, workspace_id=interrupted_workspace, task_id=interrupted_task,
+        operator_id=f"operator-{interrupted_suffix}", approved_at=datetime.now(timezone.utc),
+        idempotency_key=f"{interrupted_suffix}:approved", correlation_id=f"{interrupted_suffix}:correlation",
+    )
+    attempt_prefix = f"{interrupted_suffix}:attempt"
+    with pytest.raises(RuntimeError, match="simulated_worker_process_loss"):
+        await first_runtime.execute_approved_task(
+            mission_id=interrupted_mission, workspace_id=interrupted_workspace, task_id=interrupted_task,
+            engine_id=failing_adapter.engine_id, objective="Simulate process loss after claim.", inputs={"test": "wp5-interrupted"},
+            idempotency_prefix=attempt_prefix, correlation_id=f"{interrupted_suffix}:correlation",
+            operator_id=f"operator-{interrupted_suffix}",
+        )
+    assert len(failing_adapter.calls) == 1
+    after_restart_adapter = _RecordingReadOnlyAdapter()
+    after_restart = _runtime(after_restart_adapter)
+    with pytest.raises(Exception, match="canonical_director_approval_not_persisted"):
+        await after_restart.execute_approved_task(
+            mission_id=interrupted_mission, workspace_id=interrupted_workspace, task_id=interrupted_task,
+            engine_id=after_restart_adapter.engine_id, objective="Must not redispatch unresolved attempt.", inputs={"test": "wp5-interrupted"},
+            idempotency_prefix=attempt_prefix, correlation_id=f"{interrupted_suffix}:correlation",
+            operator_id=f"operator-{interrupted_suffix}",
+        )
+    assert after_restart_adapter.calls == []
+    recovery = await after_restart.assess_task_recovery(
+        mission_id=interrupted_mission, workspace_id=interrupted_workspace, task_id=interrupted_task,
+        stale_after_seconds=300, now=datetime.now(timezone.utc) + timedelta(minutes=10),
+    )
+    assert recovery.classification == "outcome_unknown"
+    assert recovery.reason == "stale_execution_has_no_authoritative_terminal_outcome_hold_and_reconcile"
+    assert recovery.attempt_key == attempt_prefix
