@@ -221,3 +221,36 @@ def test_verified_outcome_persistence_fails_before_decision_mutation(monkeypatch
 
     assert decision.outcome is None
     assert decision.metadata.get("verified_execution") is not True
+
+
+def test_verified_decision_outcome_without_evidence_class_is_rejected():
+    import pytest
+
+    with pytest.raises(ValueError, match="classified as execution_receipt or business_outcome"):
+        asyncio.run(record_action_outcome(
+            outcome="success",
+            decision_id="decision-1",
+            workspace_id="ws-1",
+            source="internal",
+            verified=True,
+            evidence_refs=("ledger:receipt-1",),
+        ))
+
+
+def test_verified_execution_receipt_requires_existing_governed_decision(monkeypatch):
+    import pytest
+    import core.decision_gate as decision_gate_module
+
+    gate = DecisionGate()
+    monkeypatch.setattr(decision_gate_module, "decision_gate", gate)
+
+    with pytest.raises(ValueError, match="existing governed decision"):
+        asyncio.run(record_action_outcome(
+            outcome="success",
+            decision_id="missing-decision",
+            workspace_id="ws-1",
+            source="server_execution_receipt_verifier",
+            verified=True,
+            outcome_kind="execution_receipt",
+            evidence_refs=("execution_ledger:exec-1",),
+        ))
