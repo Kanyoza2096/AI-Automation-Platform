@@ -585,8 +585,11 @@ async def load_new_nature_scripture_context(
                     top_k=250,
                     primary_term_groups=primary_term_groups,
                 )
-            except TypeError:
-                # Compatibility for older adapters and focused test doubles.
+            except TypeError as exc:
+                # Compatibility for older adapters and focused test doubles,
+                # without masking TypeErrors raised inside the retrieval call.
+                if "primary_term_groups" not in str(exc):
+                    raise
                 results = await bounded_search(search_terms, top_k=250)
         else:
             # Compatibility for focused test doubles and older adapters only.
