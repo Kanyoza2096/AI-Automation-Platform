@@ -136,3 +136,18 @@ def test_autonomous_loop_rejects_execution_receipt_as_business_outcome_learning(
 
     assert learner.calls == []
     assert loop._metrics.verified_outcomes_learned == 0
+
+
+def test_business_outcome_requires_server_verifier_provenance():
+    import pytest
+
+    with pytest.raises(ValueError, match="server business-outcome verifier"):
+        asyncio.run(record_action_outcome(
+            outcome="success",
+            workspace_id="ws",
+            source="caller",
+            verified=True,
+            outcome_kind="business_outcome",
+            evidence_refs=("crm:event-1",),
+            provenance={"verified_by": "caller"},
+        ))
