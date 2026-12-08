@@ -64,6 +64,7 @@ def test_council_memory_trusts_only_server_verified_business_evidence():
     forged, verified, unbound = memory.get_recent(limit=3)
     assert forged.verified is False
     assert forged.outcome_kind == "operator_observation"
+    assert forged.workspace_id == "ws-1"
     assert verified.verified is True
     assert verified.outcome_kind == "business_outcome"
     assert verified.evidence_refs == ("crm:event-2",)
