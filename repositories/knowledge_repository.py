@@ -1,5 +1,6 @@
 from typing import List, Optional
 import logging
+import re
 from repositories.base import Repository
 from models.knowledge_entry import KnowledgeEntry
 
@@ -176,6 +177,79 @@ class KnowledgeRepository(Repository[KnowledgeEntry]):
             )
             raise RuntimeError(
                 f"Scripture entries for brand {brand_id} in workspace {workspace_id} could not be loaded"
+            ) from exc
+
+
+    def find_scripture_entries_by_terms(
+        self,
+        brand_id: str,
+        workspace_id: str,
+        terms: List[str],
+        limit: int = 250,
+    ) -> List[KnowledgeEntry]:
+        """Return bounded, tenant-scoped WEB verse candidates.
+
+        Search is pushed into Postgres instead of hydrating the complete
+        31k+ verse corpus into the process-local TF-IDF index. The caller
+        ranks this small candidate set and applies the exact WEB integrity
+        gate before using any passage as context.
+        """
+        if not brand_id or not str(brand_id).strip():
+            raise ValueError("brand_id is required for Scripture retrieval")
+        if not workspace_id or not str(workspace_id).strip():
+            raise ValueError("workspace_id is required for scoped Scripture retrieval")
+
+        clean_terms = []
+        for value in terms or []:
+            term = re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+            if len(term) >= 3 and term not in clean_terms:
+                clean_terms.append(term)
+        clean_terms = clean_terms[:12]
+        if not clean_terms:
+            return []
+        bounded_limit = min(500, max(1, int(limit)))
+
+        def eligible(entry: KnowledgeEntry) -> bool:
+            metadata = getattr(entry, "metadata", None)
+            return (
+                str(getattr(entry, "brand_id", "") or "") == str(brand_id)
+                and str(getattr(entry, "workspace_id", "") or "") == str(workspace_id)
+                and str(getattr(entry, "doc_type", "") or "").casefold()
+                == "bible_passage_text"
+                and isinstance(metadata, dict)
+                and metadata.get("source_type") == "bible_passage_text"
+                and metadata.get("retrieval_excluded") is not True
+                and any(term in str(getattr(entry, "content", "") or "").casefold() for term in clean_terms)
+            )
+
+        if not self.supabase:
+            return [entry for entry in self._in_memory.values() if eligible(entry)][:bounded_limit]
+
+        try:
+            # Terms are alphanumeric, so they cannot inject PostgREST filter syntax.
+            filters = ",".join(f"content.ilike.*{term}*" for term in clean_terms)
+            result = (
+                self.supabase.table("knowledge_entries")
+                .select("*")
+                .eq("brand_id", brand_id)
+                .eq("workspace_id", workspace_id)
+                .eq("doc_type", "bible_passage_text")
+                .eq("metadata->>source_type", "bible_passage_text")
+                .or_(filters)
+                .limit(bounded_limit)
+                .execute()
+            )
+            return [
+                entry for entry in (KnowledgeEntry(**row) for row in (result.data or []))
+                if eligible(entry)
+            ]
+        except Exception as exc:
+            logger.error(
+                "Failed bounded Scripture search for brand %s in workspace %s: %s",
+                brand_id, workspace_id, exc,
+            )
+            raise RuntimeError(
+                f"Scripture candidates for brand {brand_id} in workspace {workspace_id} could not be loaded"
             ) from exc
 
     def find_by_workspace(self, workspace_id: str) -> List[KnowledgeEntry]:
