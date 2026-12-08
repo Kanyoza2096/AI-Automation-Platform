@@ -21,3 +21,7 @@ def test_terminal_finalization_requires_lease_token():
 def test_production_workers_include_action_outbox_worker():
     src = (ROOT / "workers/runtime.py").read_text()
     assert "run_action_outbox" in src
+
+def test_legacy_unfenced_action_outbox_claim_overload_is_retired():
+    sql = (ROOT / "migrations/206_retire_legacy_unfenced_action_outbox_claim.sql").read_text()
+    assert "DROP FUNCTION IF EXISTS public.claim_action_outbox(INTEGER, INTEGER)" in sql
