@@ -66,7 +66,7 @@ class DistributedLock:
         self._redis_healthy: Optional[bool] = None
         self.auto_renew = bool(auto_renew)
         self.renew_interval_seconds = (
-            max(1.0, float(renew_interval_seconds))
+            max(0.01, float(renew_interval_seconds))
             if renew_interval_seconds is not None
             else max(1.0, min(30.0, self.timeout_seconds / 3.0))
         )
