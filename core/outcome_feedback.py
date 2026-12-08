@@ -51,6 +51,10 @@ async def record_action_outcome(
             raise ValueError("Outcome score must be between 0 and 1")
     if verified and outcome_kind == "execution_receipt" and (outcome != "success" or score is not None):
         raise ValueError("Execution receipt may verify success only and cannot set a business score")
+    if verified and outcome_kind == "business_outcome":
+        verifier = str((provenance or {}).get("verified_by") or "")
+        if verifier != "server_business_outcome_verifier":
+            raise ValueError("Business outcomes require the server business-outcome verifier")
 
     # Validate workspace ownership BEFORE mutating the decision.
     # Otherwise a cross-workspace feedback request could mutate the decision
@@ -159,9 +163,11 @@ async def record_action_outcome(
                     "platform_post_id": platform_post_id,
                     **(metadata or {}),
                     "outcome_kind": outcome_kind,
-                    "verified_outcome": bool(verified and outcome_kind != "execution_receipt"),
+                    "verified_outcome": bool(verified and outcome_kind == "business_outcome"),
                     "verified_execution": bool(verified and outcome_kind == "execution_receipt"),
                     "business_outcome_verified": bool(verified and outcome_kind == "business_outcome"),
+                    "evidence_refs": list(clean_refs),
+                    "provenance": dict(provenance or {}),
                 },
                 source="outcome_feedback",
                 workspace_id=ws,
@@ -174,11 +180,11 @@ async def record_action_outcome(
     # A provider receipt proves execution, not whether a Director/Council
     # decision advanced its business objective. Keep that signal out of
     # Council reliability and business-outcome aggregates.
-    if outcome_kind != "execution_receipt":
+    if outcome_kind == "business_outcome":
         await _nudge_council(ws, outcome, score, decision)
 
-        # Organism outcome counters represent decision/business outcomes, not
-        # provider transport receipts.
+        # Organism outcome counters represent measured business outcomes, not
+        # generic decision annotations or provider execution receipts.
         try:
             from core.organism import organism_registry
             org = organism_registry.get(ws)
