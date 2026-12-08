@@ -1668,7 +1668,7 @@ class PublishStep(Step):
         lease_check = getattr(publish_lock, "is_lease_valid", None)
         if callable(lease_check) and not lease_check():
             raise StepFailure(
-                message="Publishing blocked because the brand-scoped Redis lease is no longer owned",
+                message="Publishing blocked because the global Redis publishing lease is no longer owned",
                 code="publish_lock_lost",
                 detail={
                     "brand_id": getattr(self._brand, "id", None),
