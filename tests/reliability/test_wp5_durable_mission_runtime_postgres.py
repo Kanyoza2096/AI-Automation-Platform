@@ -547,6 +547,7 @@ async def test_wp5_mission_runtime_persists_and_replays_after_runtime_reconstruc
         )
     assert len(failing_adapter.calls) == 1
     after_restart_adapter = _RecordingReadOnlyAdapter()
+    after_restart_adapter.engine_id = failing_adapter.engine_id
     after_restart = _runtime(after_restart_adapter)
     with pytest.raises(Exception, match="canonical_director_approval_not_persisted"):
         await after_restart.execute_approved_task(
