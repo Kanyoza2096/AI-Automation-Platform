@@ -265,6 +265,7 @@ async def _nudge_council(
                     success_metric=success_rate,
                     verified=True,
                     outcome_kind="business_outcome",
+                    workspace_id=workspace_id,
                     evidence_refs=evidence_refs,
                     provenance={
                         **dict(provenance or {}),
