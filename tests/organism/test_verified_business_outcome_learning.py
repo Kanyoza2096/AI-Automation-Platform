@@ -306,3 +306,36 @@ def test_intelligence_decision_history_rejects_cross_workspace_learning():
         success=True,
         workspace_id="ws-2",
     ) is True
+
+
+def test_council_persona_reliability_ignores_unverified_operator_report():
+    from council.engine import DemocracyEngine
+    from types import SimpleNamespace
+
+    engine = DemocracyEngine()
+    calls = []
+    engine.reliability.record_outcome = lambda *args: calls.append(args)
+    engine._cache["proposal-1"] = {
+        "votes": [SimpleNamespace(member="persona-a", vote="approve")]
+    }
+
+    engine.record_outcome(
+        "proposal-1",
+        DecisionState.APPROVED,
+        "success",
+        success_metric=1.0,
+    )
+    assert calls == []
+
+    engine.record_outcome(
+        "proposal-1",
+        DecisionState.APPROVED,
+        "success",
+        success_metric=0.9,
+        verified=True,
+        outcome_kind="business_outcome",
+        workspace_id="ws-1",
+        evidence_refs=("analytics:business-result-1",),
+        provenance=_trusted_provenance(),
+    )
+    assert calls == [("persona-a", "approve", "success")]
