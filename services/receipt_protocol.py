@@ -118,10 +118,12 @@ def normalize_provider_status(raw: Any, *, object_id: Optional[str], ok: bool = 
         return "uncertain"
     if explicit == "failed":
         return "failed"
+    # Partial delivery is not terminal success. Keep it uncertain until a
+    # provider-specific reconciliation establishes the complete outcome.
+    if explicit == "partial" or partial:
+        return "uncertain"
     if explicit == "succeeded":
         return "succeeded" if object_id else "uncertain"
-    if partial:
-        return "uncertain"
     value = str(raw or "").strip().lower()
     if value in SUCCESS:
         return "succeeded" if object_id else "uncertain"
@@ -145,7 +147,7 @@ def receipt_from_result(result: Any, *, provider: Optional[str] = None) -> Provi
         object_id=object_id,
         ok=ok,
         explicit_outcome=explicit,
-        partial=execution_status == "partial",
+        partial=execution_status == "partial" or explicit == "partial",
     )
     error = _error_text(_value(result, "error"))
     if status == "uncertain" and ok and not error and not object_id:
@@ -161,7 +163,7 @@ def receipt_from_result(result: Any, *, provider: Optional[str] = None) -> Provi
         metadata={
             "result_type": type(result).__name__,
             "raw_outcome": explicit or None,
-            "partial_delivery": execution_status == "partial",
+            "partial_delivery": execution_status == "partial" or explicit == "partial",
             "had_object_id": bool(object_id),
         },
     )
