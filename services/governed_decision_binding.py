@@ -47,13 +47,18 @@ def _correlation_id(
 
 
 def _validate_existing(
-    existing: Decision, *, workspace_id: str, action_name: str
+    existing: Decision,
+    *,
+    workspace_id: str,
+    action_name: str,
+    consumption_key: str | None = None,
+    parameter_digest: str | None = None,
 ) -> Decision:
-    """Reuse an existing decision only when it still authorizes this action.
+    """Reuse an existing decision only for its exact original intent replay.
 
-    A decision that exists but is unapproved, bound to another action or
-    workspace, revoked, consumed, or expired fails closed. It is never replaced
-    by a freshly minted decision, which could bypass the earlier denial.
+    Consumed decisions remain reusable only when the caller proves the same
+    ActionIntent key, action, workspace and canonical parameter digest. A
+    different intent never receives a replacement approval.
     """
     if not existing.approved:
         raise DecisionBindingError("existing_decision_not_approved")
@@ -61,7 +66,16 @@ def _validate_existing(
         raise DecisionBindingError("existing_decision_action_mismatch")
     if existing.workspace_id not in (workspace_id, "platform"):
         raise DecisionBindingError("existing_decision_workspace_mismatch")
-    DecisionGate._assert_active(existing)
+    meta = existing.metadata or {}
+    allow_consumed_replay = bool(
+        consumption_key
+        and parameter_digest
+        and meta.get("consumption_key") == consumption_key
+        and meta.get("consumed_action") == action_name
+        and meta.get("consumed_workspace_id") == workspace_id
+        and meta.get("consumed_parameter_digest") == parameter_digest
+    )
+    DecisionGate._assert_active(existing, allow_consumed_replay=allow_consumed_replay)
     return existing
 
 
@@ -129,7 +143,13 @@ def resolve_or_mint_proposal_decision(
     )
     existing = gate.find_by_correlation(corr, workspace_id=ws)
     if existing is not None:
-        return _validate_existing(existing, workspace_id=ws, action_name=action)
+        return _validate_existing(
+            existing,
+            workspace_id=ws,
+            action_name=action,
+            consumption_key=consumption_key,
+            parameter_digest=parameter_digest,
+        )
 
     binding = {
         "kind": "proposal_handoff",
@@ -175,6 +195,7 @@ def resolve_or_mint_director_decision(
     correlation_id: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
     parameter_digest: str | None = None,
+    consumption_key: str | None = None,
 ) -> Decision:
     """Resolve the DecisionGate decision for a Director-approved action.
 
