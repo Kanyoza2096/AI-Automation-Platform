@@ -259,3 +259,108 @@ async def test_tampered_inline_payload_is_refused_before_handler():
     assert result["output"]["code"] == "decision_authorization_invalid"
     assert executor.calls == 0
     assert handler_calls == []
+
+
+class _DecisionResult:
+    def __init__(self, data):
+        self.data = data
+
+    def execute(self):
+        return self
+
+
+class _DecisionQuery:
+    def __init__(self, store):
+        self.store = store
+        self.filters = {}
+        self.limit_value = None
+        self.upsert_row = None
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def limit(self, value):
+        self.limit_value = value
+        return self
+
+    def upsert(self, row, **_kwargs):
+        self.upsert_row = dict(row)
+        return self
+
+    def execute(self):
+        if self.upsert_row is not None:
+            row = self.upsert_row
+            self.store.rows[row["decision_id"]] = row
+            return _DecisionResult([row])
+        rows = [
+            row for row in self.store.rows.values()
+            if all(row.get(key) == value for key, value in self.filters.items())
+        ]
+        if self.limit_value is not None:
+            rows = rows[:self.limit_value]
+        return _DecisionResult(rows)
+
+
+class _DecisionStore:
+    def __init__(self):
+        self.rows = {}
+
+    def table(self, name):
+        assert name == "decisions"
+        return _DecisionQuery(self)
+
+
+@pytest.mark.asyncio
+async def test_inline_execution_rechecks_persisted_revocation_not_stale_cache():
+    store = _DecisionStore()
+    gate = DecisionGate(supabase_client=store)
+    kernel = ActionKernel(allow_in_memory=True, decision_gate=gate)
+    executor = RecordingExecutor()
+    kernel.executor = executor
+    handler_calls = []
+
+    async def handler(parameters, intent):
+        handler_calls.append((parameters, intent))
+        return {"ok": True}
+
+    kernel.register(
+        ActionContract(
+            action_type="publish_test",
+            risk_level="high",
+            required_parameters=("decision_id",),
+            requires_approval=True,
+            inline_with_decision=True,
+            decision_action="publish",
+            handler=handler,
+        )
+    )
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="workspace-a",
+        action_name="publish",
+        approved=True,
+        parameter_digest=gate.canonical_parameter_digest({}),
+    )
+    # The process cache still has the approved object; another process has
+    # already persisted a revocation in the authoritative decision row.
+    store.rows[decision.decision_id]["metadata"]["revoked"] = True
+
+    result = await kernel.execute(
+        workspace_id="workspace-a",
+        action_type="publish_test",
+        parameters={"decision_id": decision.decision_id},
+        risk_level="high",
+        decision_id=decision.decision_id,
+        idempotency_key="revoked-inline-decision",
+        source="director-test",
+    )
+
+    assert result["status"] == "approval_required"
+    assert result["output"]["code"] == "decision_authorization_invalid"
+    assert executor.calls == 0
+    assert handler_calls == []
+    assert kernel._memory_intents == {}
