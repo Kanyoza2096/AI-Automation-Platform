@@ -124,14 +124,27 @@ def test_autonomous_loop_rejects_execution_receipt_as_business_outcome_learning(
 
     loop = object.__new__(AutonomousLoop)
     learner = _Learning()
+    loop.workspace_id = "ws-1"
     loop.intelligence = learner
     loop._metrics = SimpleNamespace(verified_outcomes_learned=0)
 
     asyncio.run(loop._handle_outcome_recorded({
+        "workspace_id": "ws-1",
         "decision_id": "decision-1",
         "outcome": "success",
         "verified_outcome": True,
+        "business_outcome_verified": False,
         "outcome_kind": "execution_receipt",
+    }))
+    asyncio.run(loop._handle_outcome_recorded({
+        "workspace_id": "ws-2",
+        "decision_id": "decision-2",
+        "outcome": "success",
+        "verified_outcome": True,
+        "business_outcome_verified": True,
+        "outcome_kind": "business_outcome",
+        "evidence_refs": ["crm:event-2"],
+        "provenance": {"verified_by": "server_business_outcome_verifier"},
     }))
 
     assert learner.calls == []
