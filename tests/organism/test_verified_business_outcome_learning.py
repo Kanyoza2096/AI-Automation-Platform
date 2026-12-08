@@ -244,6 +244,7 @@ def test_workspace_bound_autonomous_loop_learns_verified_business_outcome_only()
     assert len(loop.intelligence.calls) == 1
     assert loop.intelligence.calls[0][0] == ("decision-business-1",)
     assert loop.intelligence.calls[0][1]["outcome"] == "success"
+    assert loop.intelligence.calls[0][1]["workspace_id"] == "ws-1"
     assert loop._metrics.verified_outcomes_learned == 1
 
 
@@ -274,3 +275,33 @@ def test_unscoped_dream_system_never_aggregates_tenant_outcomes(monkeypatch):
     decisions = asyncio.run(DreamSystem()._collect_today_decisions())
 
     assert decisions == []
+
+
+def test_intelligence_decision_history_rejects_cross_workspace_learning():
+    from core.autonomous_loop import IntelligenceEngine
+
+    engine = IntelligenceEngine()
+    engine._decision_history.append({
+        "workspace_id": "ws-2",
+        "decision": {
+            "decision_id": "decision-cross-tenant",
+            "workspace_id": "ws-2",
+            "action": "monitor",
+            "state": "state-2",
+        },
+    })
+    initial_confidence = engine._confidence
+
+    assert engine.learn_by_decision_id(
+        "decision-cross-tenant",
+        outcome="success",
+        success=True,
+        workspace_id="ws-1",
+    ) is False
+    assert engine._confidence == initial_confidence
+    assert engine.learn_by_decision_id(
+        "decision-cross-tenant",
+        outcome="success",
+        success=True,
+        workspace_id="ws-2",
+    ) is True
