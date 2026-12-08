@@ -4,6 +4,15 @@ on:
   pull_request:
     paths:
       - "services/kdo_engineering_*.py"
+      - "services/action_kernel.py"
+      - "services/receipt_protocol.py"
+      - "services/operational_readiness.py"
+      - "migrations/206_retire_legacy_unfenced_action_outbox_claim.sql"
+      - "migrations/207_action_outbox_per_intent_lease_tokens.sql"
+      - "tests/test_action_kernel_inline_decision_gate.py"
+      - "tests/reliability/test_outcome_receipt_lineage.py"
+      - "tests/reliability/test_wp6_worker_heartbeat_isolation.py"
+      - "tests/test_phase56_distributed_certification.py"
       - "services/kdo_engineering_remote_test_runner.py"
       - "routes/kdo_engineering_console.py"
       - "services/director/plan_verifier.py"
@@ -673,7 +682,11 @@ jobs:
             tests/test_platform_state_migration_postgres.py \
             tests/test_website_nextjs_integration.py \
             tests/test_business_automation_event_bridge.py \
-            tests/architecture/test_phase5_website_integration_boundary.py
+            tests/architecture/test_phase5_website_integration_boundary.py \
+            tests/test_action_kernel_inline_decision_gate.py \
+            tests/reliability/test_outcome_receipt_lineage.py \
+            tests/reliability/test_wp6_worker_heartbeat_isolation.py \
+            tests/test_phase56_distributed_certification.py
 
 # Keep U2 goal bootstrap and signed-event integration tests in the focused CI gate.
 
