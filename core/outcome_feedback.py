@@ -181,7 +181,14 @@ async def record_action_outcome(
     # decision advanced its business objective. Keep that signal out of
     # Council reliability and business-outcome aggregates.
     if outcome_kind == "business_outcome":
-        await _nudge_council(ws, outcome, score, decision)
+        await _nudge_council(
+            ws,
+            outcome,
+            score,
+            decision,
+            evidence_refs=clean_refs,
+            provenance=provenance,
+        )
 
         # Organism outcome counters represent measured business outcomes, not
         # generic decision annotations or provider execution receipts.
@@ -211,7 +218,15 @@ async def record_action_outcome(
     }
 
 
-async def _nudge_council(workspace_id: str, outcome: str, score: Optional[float], decision) -> None:
+async def _nudge_council(
+    workspace_id: str,
+    outcome: str,
+    score: Optional[float],
+    decision,
+    *,
+    evidence_refs: Sequence[str] = (),
+    provenance: Optional[Mapping[str, Any]] = None,
+) -> None:
     try:
         from core.organism import organism_registry
         org = organism_registry.get_or_create(workspace_id)
@@ -235,15 +250,29 @@ async def _nudge_council(workspace_id: str, outcome: str, score: Optional[float]
 
         # Store outcome in council memory if available
         mem = getattr(council, "memory", None)
-        if mem and hasattr(mem, "record"):
+        if mem and hasattr(mem, "record") and decision is not None:
             try:
-                mem.record({
-                    "decision_id": decision.decision_id if decision else None,
-                    "actual_outcome": "success" if success_rate >= 0.6 else "failure",
-                    "success_metric": success_rate,
-                })
-            except Exception:
-                pass
+                from council.models import DecisionState
+                decision_state = (
+                    DecisionState.APPROVED
+                    if bool(getattr(decision, "approved", False))
+                    else DecisionState.REJECTED
+                )
+                mem.record(
+                    proposal_id=str(getattr(decision, "decision_id", "")),
+                    decision=decision_state,
+                    actual_outcome=outcome,
+                    success_metric=success_rate,
+                    verified=True,
+                    outcome_kind="business_outcome",
+                    evidence_refs=evidence_refs,
+                    provenance={
+                        **dict(provenance or {}),
+                        "verified_by": "server_business_outcome_verifier",
+                    },
+                )
+            except Exception as exc:
+                logger.debug("Council verified outcome memory write failed: %s", exc)
         elif mem and hasattr(mem, "add"):
             try:
                 mem.add(decision_id=getattr(decision, "decision_id", None), outcome=outcome, score=success_rate)
