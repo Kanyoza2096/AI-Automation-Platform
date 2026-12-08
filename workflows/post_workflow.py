@@ -1668,6 +1668,18 @@ class PublishStep(Step):
                 },
             )
 
+        publish_lock = context.get("publish_lock")
+        lease_check = getattr(publish_lock, "is_lease_valid", None)
+        if callable(lease_check) and not lease_check():
+            raise StepFailure(
+                message="Publishing blocked because the brand-scoped Redis lease is no longer owned",
+                code="publish_lock_lost",
+                detail={
+                    "brand_id": getattr(self._brand, "id", None),
+                    "topic": context.get("topic", ""),
+                },
+            )
+
         from services.publish_orchestration import execute_governed_publish
         from core.publish_authorization import issue_internal_publish_decision
 
@@ -1694,8 +1706,11 @@ class PublishStep(Step):
             image_bytes=image_bytes, scheduled_post_id=context.get("scheduled_post_id"),
             correlation_id=context.get("correlation_id"),
             idempotency_key=(
-                f"scheduled:{context.get('scheduled_post_id')}"
-                if context.get("scheduled_post_id") else None
+                context.get("publish_idempotency_key")
+                or (
+                    f"scheduled:{context.get('scheduled_post_id')}"
+                    if context.get("scheduled_post_id") else None
+                )
             ),
         )
 
