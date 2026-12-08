@@ -1163,7 +1163,9 @@ def test_new_nature_lightweight_context_step_uses_unverified_web_records(monkeyp
             pass
 
         async def initialize(self):
-            return None
+            raise AssertionError(
+                "New Nature explicit-reference retrieval must not build the full KB index"
+            )
 
         async def search(
             self, _topic, top_k=40, doc_type=None,
