@@ -58,6 +58,7 @@ _ALLOWED_TABLES = {
     "director_mission_admissions",
 }
 _ALLOWED_COLUMNS = {
+    "id",
     "mission_id",
     "scope_type",
     "workspace_id",
