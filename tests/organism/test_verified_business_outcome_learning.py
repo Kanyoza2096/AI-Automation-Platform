@@ -51,13 +51,24 @@ def test_council_memory_trusts_only_server_verified_business_evidence():
         evidence_refs=("crm:event-2",),
         provenance=_trusted_provenance(),
     )
+    memory.record(
+        "decision-unbound",
+        DecisionState.APPROVED,
+        "success",
+        verified=True,
+        outcome_kind="business_outcome",
+        evidence_refs=("crm:event-3",),
+        provenance=_trusted_provenance(),
+    )
 
-    forged, verified = memory.get_recent(limit=2)
+    forged, verified, unbound = memory.get_recent(limit=3)
     assert forged.verified is False
     assert forged.outcome_kind == "operator_observation"
     assert verified.verified is True
     assert verified.outcome_kind == "business_outcome"
     assert verified.evidence_refs == ("crm:event-2",)
+    assert unbound.verified is False
+    assert unbound.workspace_id is None
 
 
 def test_dream_system_ignores_execution_events_and_operator_reports(monkeypatch):
@@ -115,6 +126,16 @@ def test_dream_system_ignores_execution_events_and_operator_reports(monkeypatch)
             "outcome": "success",
             "outcome_kind": "decision_outcome",
             "verified_outcome": True,
+        }),
+        event("outcome.recorded", {
+            "workspace_id": "ws-2",
+            "decision_id": "cross-tenant-business",
+            "outcome": "success",
+            "outcome_kind": "business_outcome",
+            "verified_outcome": True,
+            "business_outcome_verified": True,
+            "evidence_refs": ["crm:verified-event-cross-tenant"],
+            "provenance": _trusted_provenance(),
         }),
         event("outcome.recorded", {
             "workspace_id": "ws-1",
