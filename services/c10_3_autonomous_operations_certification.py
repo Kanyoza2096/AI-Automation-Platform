@@ -42,7 +42,7 @@ def certify_repository_convergence(root: str | Path) -> tuple[CertificationCheck
         _check("revocation_is_rechecked_at_execution", "envelope.is_active" in envelope and "reconciliation_required" in execution, "envelope validity is evaluated and stale worker state is fenced for reconciliation"),
         _check("failure_recovery_is_explicit", "mark_stale_for_reconciliation" in execution and "reconcile_stale" in execution, "expired autonomous work is reconciled rather than blindly retried"),
         _check("outcome_evaluation_exists", "outcome_evidence" in evaluation and "outcome_alignment" in evaluation, "agent evaluation consumes outcome evidence"),
-        _check("verified_workforce_outcomes_feed_learning", "workforce.execution.result" in loop and "verified_outcome" in loop and "outcome_evidence" in loop and "_handle_outcome_recorded" in loop, "workforce execution results can enter learning only through an explicit verified-outcome evidence boundary"),
+        _check("workforce_results_are_not_business_outcomes", "workforce.execution.result" in loop and "retained as telemetry only" in loop and "server_business_outcome_verifier" in loop and "_handle_outcome_recorded" in loop, "worker execution results remain telemetry; only separately persisted, server-verified business outcomes enter tenant-scoped decision learning"),
         _check("no_parallel_provider_plane", '"provider_execution_here": False' in execution, "V71.17 declares provider_execution_here=False and Action Kernel as execution authority"),
     )
 
