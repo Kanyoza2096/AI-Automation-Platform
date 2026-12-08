@@ -162,4 +162,31 @@ def test_decision_outcomes_schema_classifies_execution_receipts_separately():
                         """,
                         (f"decision-no-evidence-{receipt_id}", f"workspace-{receipt_id}"),
                     )
+
+            business_id = str(uuid.uuid4())
+            conn.execute(
+                """
+                INSERT INTO public.decision_outcomes
+                    (decision_id, workspace_id, outcome, source, verified,
+                     outcome_kind, evidence_refs, provenance)
+                VALUES (%s, %s, 'success', 'server-business-verifier', TRUE,
+                        'business_outcome', '["analytics:outcome-1"]'::jsonb,
+                        '{"verified_by":"server_business_outcome_verifier"}'::jsonb)
+                """,
+                (f"decision-business-{business_id}", f"workspace-{business_id}"),
+            )
+
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with conn.transaction():
+                    conn.execute(
+                        """
+                        INSERT INTO public.decision_outcomes
+                            (decision_id, workspace_id, outcome, source, verified,
+                             outcome_kind, evidence_refs, provenance)
+                        VALUES (%s, %s, 'success', 'caller-claimed', TRUE,
+                                'business_outcome', '["caller:outcome"]'::jsonb,
+                                '{"verified_by":"caller"}'::jsonb)
+                        """,
+                        (f"decision-forged-business-{business_id}", f"workspace-{business_id}"),
+                    )
             # This test targets an ephemeral, loopback-only CI database.
