@@ -80,12 +80,15 @@ class MissionRuntimeStore:
         self._store = director_store
 
     def authority_store(self):
-        """Return a durable execution-authority store, or None for test/local stores."""
+        """Build the execution-authority gate over the durable admission store."""
         if getattr(self._store, "supabase", None) is None:
             return None
-        from ..execution_authority import SupabaseMissionAuthorityStore
+        from ..execution_authority import (
+            MissionExecutionAuthority,
+            SupabaseMissionAuthorityStore,
+        )
 
-        return SupabaseMissionAuthorityStore(self._store)
+        return MissionExecutionAuthority(SupabaseMissionAuthorityStore(self._store))
 
     async def _execute(self, operation: str, fn):
         result = await self._store._execute_with_retry(operation, fn)
