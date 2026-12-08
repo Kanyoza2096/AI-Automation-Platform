@@ -31,14 +31,26 @@ async def record_action_outcome(
     verified: bool = False,
     evidence_refs: Sequence[str] = (),
     provenance: Optional[Mapping[str, Any]] = None,
+    outcome_kind: str = "decision_outcome",
 ) -> Dict[str, Any]:
     """Record an outcome.
 
-    Only a verified outcome may mutate a decision or feed verified OODA
-    learning. Unverified human/client reports are stored separately as
-    observations and never publish ``outcome.recorded``.
+    Only a verified outcome may mutate a decision. An execution receipt is
+    recorded as execution evidence only: it cannot be used as business outcome
+    evidence and does not nudge Council or the business-outcome learning loop.
+    Unverified human/client reports remain observations only.
     """
     from core.decision_gate import decision_gate
+
+    if outcome not in {"success", "failure", "partial"}:
+        raise ValueError("Invalid outcome")
+    if outcome_kind not in {"decision_outcome", "execution_receipt", "business_outcome"}:
+        raise ValueError("Invalid outcome_kind")
+    if score is not None:
+        if isinstance(score, bool) or not 0.0 <= float(score) <= 1.0:
+            raise ValueError("Outcome score must be between 0 and 1")
+    if verified and outcome_kind == "execution_receipt" and (outcome != "success" or score is not None):
+        raise ValueError("Execution receipt may verify success only and cannot set a business score")
 
     # Validate workspace ownership BEFORE mutating the decision.
     # Otherwise a cross-workspace feedback request could mutate the decision
@@ -100,6 +112,9 @@ async def record_action_outcome(
         metadata={
             **(metadata or {}),
             "verified": True,
+            "outcome_kind": outcome_kind,
+            "verified_execution": outcome_kind == "execution_receipt",
+            "business_outcome_verified": outcome_kind == "business_outcome",
             "evidence_refs": list(clean_refs),
             "provenance": dict(provenance or {}),
         },
@@ -117,6 +132,7 @@ async def record_action_outcome(
                 "source": source,
                 "platform_post_id": platform_post_id,
                 "verified": True,
+                "outcome_kind": outcome_kind,
                 "evidence_refs": list(clean_refs),
                 "provenance": dict(provenance or {}),
                 "metadata": metadata or {},
@@ -142,6 +158,10 @@ async def record_action_outcome(
                     "source": source,
                     "platform_post_id": platform_post_id,
                     **(metadata or {}),
+                    "outcome_kind": outcome_kind,
+                    "verified_outcome": bool(verified and outcome_kind != "execution_receipt"),
+                    "verified_execution": bool(verified and outcome_kind == "execution_receipt"),
+                    "business_outcome_verified": bool(verified and outcome_kind == "business_outcome"),
                 },
                 source="outcome_feedback",
                 workspace_id=ws,
@@ -151,25 +171,32 @@ async def record_action_outcome(
     except Exception as exc:
         logger.debug("outcome bus soft: %s", exc)
 
-    # Council reliability nudge
-    await _nudge_council(ws, outcome, score, decision)
+    # A provider receipt proves execution, not whether a Director/Council
+    # decision advanced its business objective. Keep that signal out of
+    # Council reliability and business-outcome aggregates.
+    if outcome_kind != "execution_receipt":
+        await _nudge_council(ws, outcome, score, decision)
 
-    # Organism stats
-    try:
-        from core.organism import organism_registry
-        org = organism_registry.get(ws)
-        if org:
-            key = "outcomes_success" if outcome == "success" else "outcomes_failure"
-            if outcome == "partial":
-                key = "outcomes_partial"
-            org.stats[key] = org.stats.get(key, 0) + 1
-    except Exception:
-        pass
+        # Organism outcome counters represent decision/business outcomes, not
+        # provider transport receipts.
+        try:
+            from core.organism import organism_registry
+            org = organism_registry.get(ws)
+            if org:
+                key = "outcomes_success" if outcome == "success" else "outcomes_failure"
+                if outcome == "partial":
+                    key = "outcomes_partial"
+                org.stats[key] = org.stats.get(key, 0) + 1
+        except Exception:
+            pass
 
     return {
         "ok": decision is not None,
         "recorded": True,
         "verified": True,
+        "outcome_kind": outcome_kind,
+        "verified_execution": outcome_kind == "execution_receipt",
+        "business_outcome_verified": outcome_kind == "business_outcome",
         "decision_id": dec_id,
         "correlation_id": corr,
         "outcome": outcome,
