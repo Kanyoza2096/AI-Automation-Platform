@@ -28,6 +28,7 @@ from .mission_health import (
 )
 from .recovery import RecoveryAssessment, assess_execution_recovery
 from .state_machine import (
+    TERMINAL_STATUSES,
     MissionEventCommand,
     MissionRuntimeSnapshot,
     MissionRuntimeConflict,
@@ -2959,6 +2960,105 @@ class MissionOrchestrationRuntime:
             swallow_version_conflict=True,
         )
         return completed or verified_snapshot
+
+    async def awaiting_review_mission(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+        reason: str = "",
+    ) -> MissionRuntimeSnapshot:
+        """Record that execution finished and operator verification is pending.
+
+        The transition is committed only when every canonical mission task has
+        stopped executing (``completed`` or ``verified``), at least one task is
+        still awaiting verification, no task failed or was cancelled, the
+        persisted journal agrees with the canonical rows, and no agent or
+        collaboration item is active. Any ``blocked``, ``approval_required``,
+        ``approved`` or ``executing`` task means work remains, so the request is
+        refused; an all-verified mission is left to completion.
+
+        This records the status only. It does not verify tasks, synthesise
+        results, retry work, invoke an adapter or grant execution authority.
+        """
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or idempotency_key != idempotency_key.strip()
+            or len(idempotency_key) > 128
+        ):
+            raise MissionTransitionRejected("mission_awaiting_review_idempotency_key_invalid")
+        correlation_text = str(correlation_id or "").strip()
+        if not correlation_text or len(correlation_text) > 128:
+            raise MissionTransitionRejected("mission_awaiting_review_correlation_id_invalid")
+        operator_reason = str(reason or "").strip()
+        if len(operator_reason) > 1000:
+            raise MissionTransitionRejected("mission_awaiting_review_reason_too_long")
+        if not str(workspace_id or "").strip():
+            raise MissionTransitionRejected("mission_awaiting_review_requires_workspace_scope")
+
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        if current.status == "awaiting_review":
+            return current
+        if current.status in TERMINAL_STATUSES:
+            raise MissionTransitionRejected("mission_is_terminal")
+        if current.status not in {"admitted", "running"}:
+            raise MissionTransitionRejected("mission_not_accepting_review_transition")
+        if current.scope_type != "workspace" or not current.task_ids:
+            raise MissionTaskNotReady("mission_awaiting_review_requires_workspace_tasks")
+
+        task_status = dict((current.state_snapshot or {}).get("task_status") or {})
+        outcomes: dict[str, str] = {}
+        for task_id in current.task_ids:
+            row = await self.store.get_workspace_task(
+                task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            if not row:
+                raise MissionTaskNotReady("mission_task_not_found")
+            status = str(row.get("status") or "")
+            if status not in {"completed", "verified"}:
+                raise MissionTransitionRejected("mission_has_pending_or_failed_task_outcomes")
+            if task_status.get(task_id) != status:
+                raise MissionTaskNotReady("mission_task_state_not_reconciled")
+            outcomes[task_id] = status
+
+        pending_verification = [
+            task_id for task_id, status in outcomes.items() if status == "completed"
+        ]
+        if not pending_verification:
+            raise MissionTransitionRejected("mission_has_no_task_awaiting_verification")
+
+        state = dict(current.state_snapshot or {})
+        if any(
+            str((agent or {}).get("status") or "") in {"spawned", "running", "outcome_unknown"}
+            for agent in dict(state.get("agents") or {}).values()
+        ):
+            raise MissionTransitionRejected("mission_has_active_agents")
+        if (
+            state.get("pending_questions")
+            or state.get("pending_handoffs")
+            or state.get("unresolved_disagreements")
+        ):
+            raise MissionTransitionRejected("mission_has_unresolved_collaboration")
+
+        derived = ", ".join(f"{task_id}={status}" for task_id, status in outcomes.items())
+        summary = (
+            "Mission execution is complete and awaiting operator verification "
+            f"({len(pending_verification)} of {len(outcomes)} tasks pending): {derived}"
+        )
+        if operator_reason:
+            summary = f"{summary}. {operator_reason}"
+        return await self._commit(
+            current,
+            event_type="mission.awaiting_review",
+            idempotency_key=idempotency_key,
+            actor_type="director",
+            actor_id="director",
+            correlation_id=correlation_text,
+            payload={"reason": summary[:1000]},
+        )
 
     async def timeline(
         self, *, mission_id: str, workspace_id: str, limit: int = 100
