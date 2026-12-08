@@ -406,7 +406,7 @@ async def record_outcome(
     request: Request,
     _auth=Depends(_require_auth),
 ):
-    """Record real-world outcome for learning."""
+    """Accept an operator observation; do not treat it as verified learning evidence."""
     async with _decision_lock:
         stored = _decision_store.get(req.decision_id)
     
@@ -419,9 +419,17 @@ async def record_outcome(
         decision=result.decision,
         actual_outcome=req.actual_outcome,
         success_metric=req.success_metric,
+        verified=False,
+        outcome_kind="operator_observation",
     )
-    
-    return {"ok": True, "message": "Outcome recorded"}
+
+    return {
+        "ok": True,
+        "recorded": True,
+        "verified": False,
+        "learning_eligible": False,
+        "message": "Outcome observation recorded; independent business evidence is required before reliability learning.",
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════
