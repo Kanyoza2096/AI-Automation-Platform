@@ -71,18 +71,18 @@ async def record_action_outcome(
 
     clean_refs = tuple(str(ref).strip() for ref in evidence_refs if str(ref).strip())
     ws = workspace_id or (candidate.workspace_id if candidate else None) or "default"
+    corr = correlation_id or (candidate.correlation_id if candidate else None)
+    dec_id = candidate.decision_id if candidate else decision_id
+    if verified and outcome_kind == "business_outcome":
+        if ws in {"", "default", "platform"}:
+            raise ValueError("Verified business outcomes require an explicit tenant workspace")
+        if candidate is None or candidate.workspace_id != ws:
+            raise PermissionError("Business outcome workspace must exactly match an existing governed decision")
     if verified:
         if candidate is None or not dec_id:
             raise ValueError("Verified outcomes require an existing governed decision")
         if candidate.workspace_id not in (ws, "platform"):
             raise PermissionError("Verified outcome workspace must match its decision")
-    if verified and outcome_kind == "business_outcome":
-        if ws in {"", "default", "platform"}:
-            raise ValueError("Verified business outcomes require an explicit tenant workspace")
-        if candidate.workspace_id != ws:
-            raise PermissionError("Business outcome workspace must exactly match its decision")
-    corr = correlation_id or (candidate.correlation_id if candidate else None)
-    dec_id = candidate.decision_id if candidate else decision_id
     db = getattr(decision_gate, "_get_db", lambda: None)()
 
     if not verified:
