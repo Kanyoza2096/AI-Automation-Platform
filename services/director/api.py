@@ -150,6 +150,14 @@ class MissionTaskAssignBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionTaskReassignBody(BaseModel):
+    engine_id: str = Field(..., min_length=1, max_length=100)
+    capability: str = Field(..., min_length=1, max_length=120)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+    reason: Optional[str] = Field(default=None, max_length=1000)
+
+
 class MissionTaskExecuteBody(BaseModel):
     engine_id: str = Field(..., min_length=1, max_length=100)
     objective: str = Field(..., min_length=1, max_length=4000)
@@ -1556,6 +1564,62 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission task assignment failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task assignment could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/reassign")
+    async def reassign_mission_task(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskReassignBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Move an unstarted task to a different registered owner.
+
+        The prior approval is invalidated, so the canonical task returns to
+        approval_required. Tasks that may have executed must use recovery or
+        handoff instead; this route never invokes an adapter.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionTaskNotReady
+        try:
+            await _load_canonical_workspace_task(
+                runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            previous = dict(
+                (current.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
+            )
+            snapshot = await runtime.reassign_task(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                engine_id=body.engine_id,
+                capability=body.capability,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                reason=body.reason,
+                director_id=_trusted_actor(request),
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "status": "approval_required",
+                "previous_engine_id": previous.get("engine_id"),
+                "engine_id": body.engine_id,
+            }
+        except HTTPException:
+            raise
+        except (MissionTaskNotReady, ValueError, LookupError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task reassignment failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task reassignment could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/swarm/plan")
     async def plan_mission_swarm(

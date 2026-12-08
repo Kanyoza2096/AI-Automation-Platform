@@ -579,3 +579,13 @@ These values are owner-reported; they were not independently read from Render by
 - **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. The projection remains read-only and never grants retry authority.
 - **Evidence:** focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. Required staging checks green on merge `fb50ebb7`.
 - **Remaining:** no live failure-injection or recovery acceptance run. Phase 4 acceptance remains deferred while Phase 1 is open; Phase 1 remains **NOT PASSED**.
+
+
+## 27. Phase 1 operator-reachable mission task reassignment — 2026-12-08
+
+- **Task:** `KDO-P1-REASSIGN-001`; branch `automation/roadmap-20261208-1301`.
+- **Defect:** the mission state machine and health projection implemented `task.reassigned`, but no runtime method or route emitted it. A task assigned to an engine that became unavailable before execution had no durable path to a new owner; only already-executing tasks could move, through handoff.
+- **Change:** added `MissionOrchestrationRuntime.reassign_task()` and `POST /missions/{mission_id}/orchestration/tasks/{task_id}/reassign`. The runtime requires a registered target engine and capability, an existing assignment, and a canonical task in `approval_required` or `approved`. It records the previous owner in the `task.reassigned` payload; the state machine increments the durable attempt and returns the task to `approval_required`, so prior approval cannot carry over. Reassigning to the same owner is a no-op that writes no event.
+- **Boundary:** no adapter invocation, approval, admission, verification or execution authority. Tasks that may have executed are refused; recovery and handoff remain the paths for those. No migration, schema, feature flag, deployment, secret, production data or external action.
+- **Evidence:** `tests/test_director_mission_reassignment.py` 7 passed locally. Mission runtime, state machine, graph, health, lifecycle, approval, control-plane and swarm integration suites 257 passed. `tests/test_director_auth_boundary.py` plus `tests/director` 219 passed, 12 skipped, 6 subtests. The new test is wired into the `swarm-focused` CI job.
+- **Remaining:** no live route call against staging and no deployed rollout. Reassignment is operator-initiated only; automatic reassignment on engine failure is not implemented and would need a separate bounded decision. Phase 1 remains **NOT PASSED**.

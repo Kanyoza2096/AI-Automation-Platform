@@ -767,6 +767,63 @@ class MissionOrchestrationRuntime:
             payload={"engine_id": engine_id, "capability": capability},
         )
 
+    async def reassign_task(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        engine_id: str,
+        capability: str,
+        idempotency_key: str,
+        correlation_id: str,
+        reason: str | None = None,
+        director_id: str = "director",
+    ) -> MissionRuntimeSnapshot:
+        """Move an unstarted task to another registered owner without executing it.
+
+        Reassignment invalidates the prior approval, so the canonical task returns
+        to ``approval_required`` and the durable attempt counter advances. Tasks that
+        may have crossed an execution boundary must use recovery or handoff instead.
+        """
+        adapter = self.adapters.get(engine_id)
+        if capability not in adapter.capabilities:
+            raise MissionTransitionRejected("engine_capability_not_registered")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        task_row = await self.store.get_workspace_task(
+            task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+        )
+        if not task_row:
+            raise MissionTaskNotReady("canonical_workspace_task_not_found")
+        if task_row.get("status") not in {"approval_required", "approved"}:
+            raise MissionTaskNotReady("canonical_task_not_reassignable")
+        previous = dict(
+            (current.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
+        )
+        if not previous:
+            raise MissionTaskNotReady("canonical_task_not_assigned")
+        if previous.get("engine_id") == engine_id and previous.get("capability") == capability:
+            return current
+        payload: dict[str, Any] = {
+            "task_id": task_id,
+            "engine_id": engine_id,
+            "capability": capability,
+            "previous_engine_id": str(previous.get("engine_id") or ""),
+            "previous_capability": str(previous.get("capability") or ""),
+        }
+        if reason is not None:
+            payload["reason"] = str(reason)[:1000]
+        return await self._commit(
+            current,
+            event_type="task.reassigned",
+            idempotency_key=idempotency_key,
+            actor_type="director",
+            actor_id=director_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            payload=payload,
+        )
+
     async def approve_task(
         self,
         *,
