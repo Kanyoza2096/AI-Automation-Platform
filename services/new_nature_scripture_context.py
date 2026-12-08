@@ -419,6 +419,7 @@ _SCRIPTURE_TOPIC_EXPANSIONS = {
     "faith": ("faith", "trust", "believe", "faithful", "rely"),
     "trust": ("trust", "faith", "believe", "faithful", "rely"),
     "peace": ("peace", "rest", "still", "quiet", "calm", "fear"),
+    "stillness": ("still", "quiet", "calm", "peace", "rest"),
     "rest": ("rest", "peace", "still", "quiet", "sleep", "weary"),
     "alone": ("forsake", "presence", "with", "help", "comfort", "near"),
     "strength": ("strength", "strengthen", "mighty", "help", "uphold", "weary"),
@@ -430,6 +431,31 @@ _SCRIPTURE_SEARCH_STOPWORDS = {
     "are", "not", "our", "into", "about", "week", "day", "daily", "new",
     "morning", "evening", "reflection", "general", "christ", "community",
 }
+
+
+def _scripture_primary_term_groups_for_topic(topic: str) -> list[list[str]]:
+    """Keep each original topic concept intact during Scripture ranking.
+
+    Synonyms broaden candidate recall, while these groups reward passages
+    that cover the topic's distinct concepts rather than one generic keyword.
+    """
+    query = _scripture_search_query_for_topic(topic)
+    source_tokens = [
+        token for token in re.findall(r"[a-z0-9]+", query.casefold())
+        if len(token) >= 3 and token not in _SCRIPTURE_SEARCH_STOPWORDS
+    ]
+    groups: list[list[str]] = []
+    for token in source_tokens:
+        group = [token, *_SCRIPTURE_TOPIC_EXPANSIONS.get(token, ())]
+        if token == "stillness" and "still" not in group:
+            group.append("still")
+        normalized = list(dict.fromkeys(
+            item for value in group for item in re.findall(r"[a-z0-9]+", value.casefold())
+            if len(item) >= 3
+        ))
+        if normalized:
+            groups.append(normalized)
+    return groups[:5]
 
 
 def _scripture_search_terms_for_topic(topic: str) -> list[str]:
@@ -552,7 +578,16 @@ async def load_new_nature_scripture_context(
         if callable(bounded_search):
             # Production uses a tenant-scoped Postgres candidate query. It does
             # not initialise a Python index over the full WEB verse corpus.
-            results = await bounded_search(search_terms, top_k=250)
+            primary_term_groups = _scripture_primary_term_groups_for_topic(search_query)
+            try:
+                results = await bounded_search(
+                    search_terms,
+                    top_k=250,
+                    primary_term_groups=primary_term_groups,
+                )
+            except TypeError:
+                # Compatibility for older adapters and focused test doubles.
+                results = await bounded_search(search_terms, top_k=250)
         else:
             # Compatibility for focused test doubles and older adapters only.
             try:
