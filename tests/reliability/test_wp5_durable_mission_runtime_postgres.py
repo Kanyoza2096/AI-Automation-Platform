@@ -266,7 +266,15 @@ class _PostgresDirectorStore:
         return fn()
 
 
-class _InterruptedAdapter(_RecordingReadOnlyAdapter):
+class _InterruptedAdapter:
+    engine_id = "wp5-interrupted-adapter"
+    capabilities = frozenset({"research.analyze"})
+    max_concurrency = 1
+    timeout_seconds = 5.0
+
+    def __init__(self):
+        self.calls: list[Any] = []
+
     async def invoke(self, context: Any) -> EngineContribution:
         self.calls.append(context)
         raise RuntimeError("simulated_worker_process_loss")
