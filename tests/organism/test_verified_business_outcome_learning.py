@@ -77,17 +77,6 @@ def test_dreams_learns_only_durable_workspace_business_outcomes_and_dedupes(monk
 
     now = datetime.now(timezone.utc)
     rows = [
-        {
-            "decision_id": "decision-1",
-            "workspace_id": "ws-1",
-            "outcome": "failure",
-            "score": 0.2,
-            "verified": True,
-            "outcome_kind": "business_outcome",
-            "evidence_refs": ["analytics:decision-1"],
-            "provenance": _trusted_provenance(),
-            "created_at": now.isoformat(),
-        },
         # Newest record for the same decision wins; duplicated events or
         # retries cannot inflate the learning denominator.
         {
@@ -98,6 +87,17 @@ def test_dreams_learns_only_durable_workspace_business_outcomes_and_dedupes(monk
             "verified": True,
             "outcome_kind": "business_outcome",
             "evidence_refs": ["analytics:decision-1-latest"],
+            "provenance": _trusted_provenance(),
+            "created_at": now.isoformat(),
+        },
+        {
+            "decision_id": "decision-1",
+            "workspace_id": "ws-1",
+            "outcome": "failure",
+            "score": 0.2,
+            "verified": True,
+            "outcome_kind": "business_outcome",
+            "evidence_refs": ["analytics:decision-1"],
             "provenance": _trusted_provenance(),
             "created_at": now.isoformat(),
         },
