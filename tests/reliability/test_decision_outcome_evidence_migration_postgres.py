@@ -158,9 +158,4 @@ def test_decision_outcomes_schema_classifies_execution_receipts_separately():
                         """,
                         (f"decision-no-evidence-{receipt_id}", f"workspace-{receipt_id}"),
                     )
-            # The surrounding transaction rolls back every schema/data change.
-            raise _RollbackContractTransaction()
-
-
-class _RollbackContractTransaction(Exception):
-    """Rollback disposable schema changes after assertions complete."""
+            # This test targets an ephemeral, loopback-only CI database.
