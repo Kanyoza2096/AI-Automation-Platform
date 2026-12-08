@@ -61,6 +61,23 @@ BEGIN
         OR (verified AND outcome = 'success' AND score IS NULL)
       );
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conrelid = 'public.decision_outcomes'::regclass
+       AND conname = 'decision_outcomes_business_verifier_check'
+  ) THEN
+    ALTER TABLE public.decision_outcomes
+      ADD CONSTRAINT decision_outcomes_business_verifier_check
+      CHECK (
+        outcome_kind <> 'business_outcome'
+        OR (
+          verified
+          AND jsonb_array_length(evidence_refs) > 0
+          AND provenance ->> 'verified_by' = 'server_business_outcome_verifier'
+        )
+      );
+  END IF;
 END
 $$;
 
