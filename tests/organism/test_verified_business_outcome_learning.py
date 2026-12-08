@@ -211,3 +211,66 @@ def test_dream_does_not_recalibrate_council_without_verified_business_outcomes()
     assert insights[0]["type"] == "no_verified_outcome_data"
     assert calls == []
     assert council.config.approval_threshold == 0.6
+
+
+def test_workspace_bound_autonomous_loop_learns_verified_business_outcome_only():
+    from core.autonomous_loop import AutonomousLoop
+
+    class Learner:
+        def __init__(self):
+            self.calls = []
+
+        def learn_by_decision_id(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+            return True
+
+    loop = object.__new__(AutonomousLoop)
+    loop.workspace_id = "ws-1"
+    loop.intelligence = Learner()
+    loop._metrics = SimpleNamespace(verified_outcomes_learned=0)
+
+    asyncio.run(loop._handle_outcome_recorded({
+        "workspace_id": "ws-1",
+        "decision_id": "decision-business-1",
+        "outcome": "success",
+        "score": 0.9,
+        "outcome_kind": "business_outcome",
+        "verified_outcome": True,
+        "business_outcome_verified": True,
+        "evidence_refs": ["analytics:business-result-1"],
+        "provenance": _trusted_provenance(),
+    }))
+
+    assert len(loop.intelligence.calls) == 1
+    assert loop.intelligence.calls[0][0] == ("decision-business-1",)
+    assert loop.intelligence.calls[0][1]["outcome"] == "success"
+    assert loop._metrics.verified_outcomes_learned == 1
+
+
+def test_unscoped_dream_system_never_aggregates_tenant_outcomes(monkeypatch):
+    import core.decision_gate as decision_gate_module
+    import core.unified_bus as unified_bus_module
+
+    now = datetime.now(timezone.utc)
+    bus = SimpleNamespace(_event_store=[
+        SimpleNamespace(
+            event_name="outcome.recorded",
+            published_at=now,
+            payload={
+                "workspace_id": "tenant-a",
+                "decision_id": "tenant-a-decision",
+                "outcome": "success",
+                "outcome_kind": "business_outcome",
+                "verified_outcome": True,
+                "business_outcome_verified": True,
+                "evidence_refs": ["crm:tenant-a-event"],
+                "provenance": _trusted_provenance(),
+            },
+        )
+    ])
+    monkeypatch.setattr(decision_gate_module, "decision_gate", SimpleNamespace(_decisions={}))
+    monkeypatch.setattr(unified_bus_module, "get_bus_sync", lambda: bus)
+
+    decisions = asyncio.run(DreamSystem()._collect_today_decisions())
+
+    assert decisions == []
