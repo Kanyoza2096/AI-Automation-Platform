@@ -312,7 +312,7 @@ def test_council_persona_reliability_ignores_unverified_operator_report():
     from council.engine import DemocracyEngine
     from types import SimpleNamespace
 
-    engine = DemocracyEngine()
+    engine = DemocracyEngine(workspace_id="ws-1")
     calls = []
     engine.reliability.record_outcome = lambda *args: calls.append(args)
     engine._cache["proposal-1"] = {
