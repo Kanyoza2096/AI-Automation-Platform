@@ -20,6 +20,7 @@ class RecordingEventBus:
 class FakeQuery:
     def __init__(self, row):
         self.row = row
+        self.filters = []
 
     def insert(self, _data):
         return self
@@ -27,10 +28,14 @@ class FakeQuery:
     def update(self, _data):
         return self
 
-    def eq(self, *_args):
+    def eq(self, key, value):
+        self.filters.append((key, value))
         return self
 
     def execute(self):
+        for key, value in self.filters:
+            if key == "status" and str(self.row.get("status")) != str(value):
+                return SimpleNamespace(data=[])
         return SimpleNamespace(data=[self.row])
 
 
@@ -105,5 +110,37 @@ def test_job_status_changed_event_includes_workspace_id():
         assert payload["workspace_id"] == "workspace-42"
         assert payload["old_status"] == "QUEUED"
         assert payload["new_status"] == "RUNNING"
+
+    asyncio.run(run())
+
+
+def test_scheduled_slot_converts_brand_wall_clock_to_utc():
+    job = AutomationJob.for_scheduled_slot(
+        brand_id="brand-1",
+        workspace_id="workspace-42",
+        slot_date="2026-11-13",
+        slot_hour=9,
+        job_id="job-blantyre",
+        timezone_name="Africa/Blantyre",
+    )
+
+    assert job.scheduled_for.isoformat() == "2026-11-13T07:00:00+00:00"
+
+
+def test_job_transition_does_not_overwrite_a_concurrent_state_change():
+    from core.errors import DatabaseQueryError
+
+    async def run():
+        job = AutomationJob.for_manual_trigger(
+            brand_id="brand-1",
+            workspace_id="workspace-42",
+            job_id="job-raced-claim",
+        )
+        job.status = JobStatus.QUEUED
+        database_row = job.model_copy(update={"status": JobStatus.RUNNING}).to_db_dict()
+        service = JobService(supabase_client=FakeClient(database_row))
+
+        with pytest.raises(DatabaseQueryError, match="Failed to transition job"):
+            await service.transition(job, JobStatus.RUNNING)
 
     asyncio.run(run())
