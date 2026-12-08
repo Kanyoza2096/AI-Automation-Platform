@@ -120,7 +120,8 @@ class DreamSystem:
             if self._council and hasattr(self._council, "memory"):
                 records = self._council.memory.get_recent(limit=200)
                 for record in records:
-                    record_date = record.measured_at.date() if hasattr(record, "measured_at") else None
+                    recorded_at = getattr(record, "measured_at", None) or getattr(record, "recorded_at", None)
+                    record_date = recorded_at.date() if hasattr(recorded_at, "date") else None
                     evidence_refs = getattr(record, "evidence_refs", ()) or ()
                     provenance = getattr(record, "provenance", {}) or {}
                     if (
