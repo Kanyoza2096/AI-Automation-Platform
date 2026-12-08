@@ -14,6 +14,7 @@ for emergency publish.
 from __future__ import annotations
 
 import logging
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -135,6 +136,8 @@ class DecisionGate:
     def __init__(self, supabase_client=None) -> None:
         self._decisions: Dict[str, Decision] = {}
         self._db = supabase_client
+        # Development/test fallback only; production uses the database row lock.
+        self._consumption_lock = threading.RLock()
 
     def set_supabase(self, client) -> None:
         self._db = client
@@ -194,12 +197,25 @@ class DecisionGate:
                 return v
             return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
         source = DecisionSource(row.get("source", DecisionSource.LEGACY.value))
+        metadata = dict(row.get("metadata") or {})
+        # Dedicated columns are the authoritative, concurrency-safe ledger.
+        # Mirror them into metadata for existing consumers of consumed_at.
+        if row.get("consumed_at"):
+            consumed_at = dt(row.get("consumed_at"))
+            metadata.update({
+                "consumed": True,
+                "consumed_at": consumed_at.isoformat() if consumed_at else str(row.get("consumed_at")),
+                "consumption_key": row.get("consumption_key"),
+                "consumed_action": row.get("consumed_action"),
+                "consumed_workspace_id": row.get("consumed_workspace_id"),
+                "consumed_parameter_digest": row.get("consumed_parameter_digest"),
+            })
         return Decision(
             decision_id=row["decision_id"], source=source, workspace_id=row.get("workspace_id") or "",
             action_name=row.get("action_name") or "", approved=bool(row.get("approved")),
             correlation_id=row.get("correlation_id") or uuid.uuid4().hex, risk_level=row.get("risk_level") or "unknown",
             reason=row.get("reason") or "", votes=row.get("votes") or [], created_at=dt(row.get("created_at")) or datetime.now(timezone.utc),
-            metadata=row.get("metadata") or {}, outcome=row.get("outcome"), outcome_at=dt(row.get("outcome_at")),
+            metadata=metadata, outcome=row.get("outcome"), outcome_at=dt(row.get("outcome_at")),
             outcome_score=row.get("outcome_score"), outcome_source=row.get("outcome_source"), platform_post_id=row.get("platform_post_id"),
         )
 
@@ -448,7 +464,7 @@ class DecisionGate:
         )
 
     @staticmethod
-    def _assert_active(decision: Decision) -> None:
+    def _assert_active(decision: Decision, *, allow_consumed_replay: bool = False) -> None:
         """Refuse decisions that have been revoked, consumed, or have expired.
 
         Revocation/consumption/expiry are carried in decision metadata so the
@@ -458,7 +474,7 @@ class DecisionGate:
         meta = decision.metadata or {}
         if meta.get("revoked") is True or meta.get("revoked_at"):
             raise DecisionGateError("Decision has been revoked")
-        if meta.get("consumed") is True or meta.get("consumed_at"):
+        if (meta.get("consumed") is True or meta.get("consumed_at")) and not allow_consumed_replay:
             raise DecisionGateError("Decision has already been consumed")
         expires_raw = meta.get("expires_at")
         if expires_raw:
@@ -511,6 +527,7 @@ class DecisionGate:
         fresh: bool = False,
         platform_principal: Any | None = None,
         parameters: Mapping[str, Any] | None = None,
+        consumption_key: str | None = None,
     ) -> Decision:
         """Require an existing, approved, action- and workspace-bound decision.
 
@@ -528,7 +545,16 @@ class DecisionGate:
             raise DecisionGateError("Unknown or unavailable decision")
         if not decision.approved:
             raise DecisionGateError("Decision is not approved")
-        self._assert_active(decision)
+        decision_meta = decision.metadata or {}
+        actual_parameter_digest = self.canonical_parameter_digest(parameters)
+        allow_consumed_replay = bool(
+            consumption_key
+            and decision_meta.get("consumption_key") == consumption_key
+            and decision_meta.get("consumed_action") == requested_action
+            and decision_meta.get("consumed_workspace_id") == requested_workspace
+            and decision_meta.get("consumed_parameter_digest") == actual_parameter_digest
+        )
+        self._assert_active(decision, allow_consumed_replay=allow_consumed_replay)
         if decision.source not in {
             DecisionSource.DIRECTOR_AUTO,
             DecisionSource.SPECIES_OVERRIDE,
@@ -590,6 +616,122 @@ class DecisionGate:
                             "Platform-scope decision does not authorize this workspace"
                         )
         return decision
+
+    def consume_for_action(
+        self,
+        decision_id: Optional[str],
+        *,
+        action_name: str,
+        workspace_id: str,
+        parameters: Mapping[str, Any] | None,
+        consumption_key: str,
+    ) -> Dict[str, Any]:
+        """Consume a decision for one stable ActionIntent, atomically in production.
+
+        Replays by the exact same intent key are idempotent. A different intent
+        cannot reuse the approval. The in-memory fallback is development/test
+        only; production requires the row-locking database RPC.
+        """
+        decision_key = str(decision_id or "").strip()
+        requested_action = str(action_name or "").strip()
+        requested_workspace = str(workspace_id or "").strip()
+        consumer_key = str(consumption_key or "").strip()
+        if not all((decision_key, requested_action, requested_workspace, consumer_key)):
+            raise DecisionGateError("Decision consumption scope is incomplete")
+
+        parameter_digest = self.canonical_parameter_digest(parameters)
+        self.require_for_action(
+            decision_key,
+            action_name=requested_action,
+            workspace_id=requested_workspace,
+            fresh=True,
+            parameters=parameters,
+            consumption_key=consumer_key,
+        )
+
+        db = self._get_db()
+        if db is None:
+            if self._is_production():
+                raise DecisionGateError("Durable DecisionGate consumption unavailable")
+            with self._consumption_lock:
+                decision = self._decisions.get(decision_key)
+                if decision is None:
+                    raise DecisionGateError("Decision unavailable during consumption")
+                meta = decision.metadata
+                consumed_at = meta.get("consumed_at")
+                if consumed_at:
+                    same_intent = (
+                        meta.get("consumption_key") == consumer_key
+                        and meta.get("consumed_action") == requested_action
+                        and meta.get("consumed_workspace_id") == requested_workspace
+                        and meta.get("consumed_parameter_digest") == parameter_digest
+                    )
+                    if same_intent:
+                        return {
+                            "allowed": True,
+                            "replayed": True,
+                            "reason": "same_action_intent_already_consumed",
+                            "decision_id": decision_key,
+                            "consumed_at": consumed_at,
+                        }
+                    raise DecisionGateError("Decision has already been consumed")
+                consumed_at = datetime.now(timezone.utc).isoformat()
+                meta.update({
+                    "consumed": True,
+                    "consumed_at": consumed_at,
+                    "consumption_key": consumer_key,
+                    "consumed_action": requested_action,
+                    "consumed_workspace_id": requested_workspace,
+                    "consumed_parameter_digest": parameter_digest,
+                })
+                return {
+                    "allowed": True,
+                    "replayed": False,
+                    "reason": "decision_consumed",
+                    "decision_id": decision_key,
+                    "consumed_at": consumed_at,
+                }
+
+        try:
+            response = db.rpc(
+                "consume_decision_for_action",
+                {
+                    "p_decision_id": decision_key,
+                    "p_workspace_id": requested_workspace,
+                    "p_action_name": requested_action,
+                    "p_parameter_digest": parameter_digest,
+                    "p_consumption_key": consumer_key,
+                },
+            ).execute()
+            data = getattr(response, "data", None)
+            if isinstance(data, list):
+                data = data[0] if data else None
+            if isinstance(data, str):
+                import json
+                data = json.loads(data)
+        except Exception as exc:
+            logger.warning(
+                "Decision consumption RPC failed id=%s error=%s",
+                decision_key,
+                type(exc).__name__,
+            )
+            raise DecisionGateError("Atomic decision consumption unavailable") from exc
+
+        if not isinstance(data, Mapping) or data.get("allowed") is not True:
+            reason = data.get("reason") if isinstance(data, Mapping) else "invalid_rpc_response"
+            raise DecisionGateError(f"Decision consumption denied: {reason}")
+
+        cached = self._decisions.get(decision_key)
+        if cached is not None:
+            cached.metadata.update({
+                "consumed": True,
+                "consumed_at": data.get("consumed_at") or datetime.now(timezone.utc).isoformat(),
+                "consumption_key": consumer_key,
+                "consumed_action": requested_action,
+                "consumed_workspace_id": requested_workspace,
+                "consumed_parameter_digest": parameter_digest,
+            })
+        return dict(data)
 
     @staticmethod
     def _assert_legacy_publish_enabled() -> None:
