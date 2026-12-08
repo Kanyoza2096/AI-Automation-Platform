@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
-import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
