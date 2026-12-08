@@ -409,3 +409,68 @@ async def test_system_readiness_uses_durable_worker_reader(monkeypatch):
     )
     assert worker["state"] == "healthy"
     assert worker["heartbeat"]["path"] == "postgres:kdo_engineering_worker_heartbeats"
+
+
+def test_fresh_heartbeat_does_not_mask_stale_engineering_runtime_probe():
+    from datetime import datetime, timedelta, timezone
+
+    from services.kdo_engineering_worker_heartbeat import (
+        health_evidence_from_row,
+        heartbeat_evidence_from_row,
+    )
+    from services.operational_readiness import WorkerSpec, WorkerState, evaluate_worker
+
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+    runtime_checked_at = now - timedelta(minutes=2)
+    row = {
+        "tenant_id": "tenant-a",
+        "workspace_id": "ws-a",
+        "worker_id": "engineering-worker",
+        "worker_status": "running",
+        "runtime_provider": "docker",
+        "runtime_status": "ready",
+        "execution_mode": "docker",
+        "last_heartbeat_at": now.isoformat(),
+        "runtime_checked_at": runtime_checked_at.isoformat(),
+        "runtime_metadata": {},
+    }
+
+    heartbeat = heartbeat_evidence_from_row(
+        row,
+        expected_tenant_id="tenant-a",
+        expected_workspace_id="ws-a",
+        expected_worker_id="engineering-worker",
+        max_age_seconds=30.0,
+        now=now,
+    )
+    health = health_evidence_from_row(
+        row,
+        expected_tenant_id="tenant-a",
+        expected_workspace_id="ws-a",
+        expected_worker_id="engineering-worker",
+        now=now,
+    )
+
+    assert heartbeat.status is HeartbeatStatus.STALE
+    assert heartbeat.reason == "durable_runtime_probe_stale"
+    assert health is not None
+    assert health["timestamp"] == runtime_checked_at.timestamp()
+
+    spec = WorkerSpec(
+        worker_id="engineering-worker",
+        display_name="Engineering Worker",
+        heartbeat_path="/tmp/unused-engineering.json",
+        expected_modes=("engineering-worker",),
+        freshness_threshold_seconds=30.0,
+        enable_flag="KDO_ENGINEERING_WORKER_ENABLED",
+        default_enabled=True,
+    )
+    result = evaluate_worker(
+        spec,
+        environ={"KDO_ENGINEERING_WORKER_ENABLED": "true"},
+        now=now,
+        heartbeat=heartbeat,
+        health_evidence=health,
+    )
+    assert result.state is WorkerState.STALE
+    assert result.healthy is None
