@@ -2106,49 +2106,17 @@ class AutonomousLoop:
             logger.info("🧠 LEARNED verified outcome decision=%s outcome=%s", decision_id, outcome)
 
     async def _handle_workforce_execution_result(self, payload: Dict[str, Any]) -> None:
-        """Accept only explicitly verified workforce outcomes into learning.
+        """Treat worker results as execution telemetry, never business outcomes.
 
-        A transport/execution result is not itself business-outcome evidence.
-        The verifier must mark the result as verified and provide an outcome
-        before the learning system is allowed to update decision intelligence.
+        The workforce coordinator publishes this payload after execute_run.
+        A boolean or provenance-shaped field supplied in that result is not an
+        independent business verifier. Learning is entered only through the
+        separately persisted server-side outcome.recorded evidence path.
         """
-        if payload.get("verified_outcome") is not True:
-            logger.debug("Workforce result withheld from learning: outcome not verified")
-            return
-        evidence = payload.get("outcome_evidence")
-        if not isinstance(evidence, dict):
-            logger.warning("Verified workforce result missing outcome_evidence")
-            return
-        event_workspace = str(payload.get("workspace_id") or "").strip()
-        evidence_workspace = str(evidence.get("workspace_id") or "").strip()
-        if (
-            not event_workspace
-            or evidence_workspace != event_workspace
-            or evidence.get("outcome_kind") != "business_outcome"
-            or evidence.get("business_outcome_verified") is not True
-            or evidence.get("verified_by") != "server_business_outcome_verifier"
-        ):
-            logger.debug("Workforce execution receipt or unverified observation withheld from business learning")
-            return
-        outcome = str(evidence.get("outcome") or "").lower()
-        decision_id = evidence.get("decision_id") or payload.get("decision_id")
-        if outcome not in {"success", "failure", "partial"} or not decision_id:
-            logger.warning("Verified workforce result missing valid outcome/decision identity")
-            return
-        await self._handle_outcome_recorded({
-            "outcome": outcome,
-            "score": evidence.get("score"),
-            "decision_id": decision_id,
-            "correlation_id": payload.get("correlation_id"),
-            "workspace_id": event_workspace,
-            "source": "verified_workforce_business_outcome",
-            "outcome_kind": "business_outcome",
-            "verified_outcome": True,
-            "business_outcome_verified": True,
-            "evidence_refs": evidence.get("evidence_refs"),
-            "provenance": {"verified_by": evidence.get("verified_by")},
-            "outcome_evidence": evidence,
-        })
+        logger.debug(
+            "Workforce execution result retained as telemetry only; business learning requires a separately verified outcome.recorded event"
+        )
+        return
 
     async def _handle_intelligent_decision(self, payload: Dict[str, Any]) -> None:
         """Consume only schema-valid decision events.
