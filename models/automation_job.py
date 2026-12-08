@@ -388,13 +388,22 @@ class AutomationJob(BaseModel):
         slot_hour: int,
         job_id: str,
         platform: str = "facebook",
+        timezone_name: str = "UTC",
     ) -> "AutomationJob":
+        """Build a slot from the brand's local wall-clock schedule and store UTC."""
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
         idempotency_key = (
             f"{brand_id}-{slot_date}-{slot_hour:02d}-content"
         )
-        scheduled_for = datetime.fromisoformat(
-            f"{slot_date}T{slot_hour:02d}:00:00+00:00"
-        )
+        try:
+            schedule_timezone = ZoneInfo(str(timezone_name or "UTC"))
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Invalid schedule timezone: {timezone_name}") from exc
+        scheduled_local = datetime.fromisoformat(
+            f"{slot_date}T{slot_hour:02d}:00:00"
+        ).replace(tzinfo=schedule_timezone)
+        scheduled_for = scheduled_local.astimezone(timezone.utc)
         return cls(
             job_id=job_id,
             idempotency_key=idempotency_key,
