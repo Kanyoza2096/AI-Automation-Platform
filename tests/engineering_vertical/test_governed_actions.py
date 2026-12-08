@@ -144,6 +144,54 @@ async def test_caller_boolean_and_approver_string_do_not_mint_authority():
 
 
 @pytest.mark.asyncio
+async def test_unbound_director_auto_decision_is_not_engineering_authority():
+    gate = DecisionGate()
+    kernel = FakeKernel(decision_gate=gate)
+    unbound = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id=TASK["workspace_id"],
+        action_name="run_tests",
+        approved=True,
+        reason="unbound decision",
+        metadata={"tenant_id": TASK["tenant_id"], "task_id": TASK["task_id"]},
+        parameter_digest=DecisionGate.canonical_parameter_digest({
+            "tenant_id": "tenant-a",
+            "workspace_id": "workspace-a",
+            "task_id": "task-a",
+            "agent_id": "test-agent",
+            "tool_name": "pytest",
+        }),
+    )
+    with pytest.raises(GovernedEngineeringActionError, match="durable_director_approval_binding_required"):
+        await director_action(action_kernel=kernel, director_decision_id=unbound.decision_id)
+    assert kernel.calls == []
+
+
+@pytest.mark.asyncio
+async def test_caller_cannot_substitute_a_different_director_approver():
+    gate = DecisionGate()
+    kernel = FakeKernel(decision_gate=gate)
+    decision = _mint_test_director_decision(
+        gate,
+        task=TASK,
+        action_type="run_tests",
+        parameters={},
+        agent_id="test-agent",
+        tool_name="pytest",
+        risk_level="low",
+        approved_by="director-1",
+        idempotency_key=None,
+    )
+    with pytest.raises(GovernedEngineeringActionError, match="director_approver_identity_mismatch"):
+        await director_action(
+            action_kernel=kernel,
+            director_decision_id=decision.decision_id,
+            director_approved_by="spoofed-reviewer",
+        )
+    assert kernel.calls == []
+
+
+@pytest.mark.asyncio
 async def test_caller_supplied_decision_id_is_not_used_as_authority():
     kernel = FakeKernel(decision_gate=DecisionGate())
     result = await director_action(action_kernel=kernel, parameters={"decision_id": "forged"})
