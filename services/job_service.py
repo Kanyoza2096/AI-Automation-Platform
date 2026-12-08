@@ -125,6 +125,7 @@ class JobService:
         self, brand_id: str, workspace_id: str,
         slot_date: str, slot_hour: int, job_id: str,
         platform: str = "facebook",
+        timezone_name: str = "UTC",
     ) -> AutomationJob:
         """Create a scheduled job for a specific time slot (async)."""
         if slot_hour < 0 or slot_hour > 23:
@@ -133,7 +134,7 @@ class JobService:
         job = AutomationJob.for_scheduled_slot(
             brand_id=brand_id, workspace_id=workspace_id,
             slot_date=slot_date, slot_hour=slot_hour,
-            job_id=job_id, platform=platform,
+            job_id=job_id, platform=platform, timezone_name=timezone_name,
         )
         client = self._require_client()
         data = job.to_db_dict()
@@ -580,7 +581,16 @@ class JobService:
 
             loop = asyncio.get_event_loop()
             result = await loop.run_in_executor(
-                None, lambda: client.table(self._table).update(update_data).eq("id", job.id).execute()
+                None,
+                lambda: (
+                    client.table(self._table)
+                    .update(update_data)
+                    .eq("id", job.id)
+                    .eq("brand_id", job.brand_id)
+                    .eq("workspace_id", job.workspace_id)
+                    .eq("status", old_status.value)
+                    .execute()
+                ),
             )
             if result.data:
                 updated = AutomationJob(**result.data[0])
@@ -971,25 +981,48 @@ class JobService:
                 changed = True
             # Repair legacy PUBLISHED rows whose transition persisted status
             # but dropped the provider receipt fields.
-            return await self._persist_job(current) if changed else current
+            return await self._persist_job(
+                current, expected_status=JobStatus.PUBLISHED
+            ) if changed else current
         raise ValueError(f"Cannot mark job {job.job_id} published from {current.status.value}")
 
     async def mark_failed(self, job: AutomationJob, *, error: str, error_code: Optional[str] = None, retryable: bool = False) -> AutomationJob:
         if job.status in TERMINAL_STATES and job.status != JobStatus.FAILED:
             raise ValueError(f"Cannot fail terminal job {job.job_id} from {job.status.value}")
-        target = JobStatus.RETRY_PENDING if retryable and job.attempt_count + 1 < job.max_attempts else JobStatus.FAILED
+        expected_status = job.status
         if not job.mark_failed(error=error, error_code=error_code, retryable=retryable):
             raise ValueError(f"Cannot fail job {job.job_id} from {job.status.value}")
-        return await self._persist_job(job)
+        return await self._persist_job(job, expected_status=expected_status)
 
-    async def _persist_job(self, job: AutomationJob) -> AutomationJob:
+    async def _persist_job(
+        self,
+        job: AutomationJob,
+        *,
+        expected_status: Optional[JobStatus] = None,
+    ) -> AutomationJob:
+        """Persist a job snapshot only while its observed lifecycle state still matches."""
         client = self._require_client()
         data = job.to_db_dict()
-        loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(None, lambda: client.table(self._table).update(data).eq("id", job.id).execute())
+
+        def _update():
+            query = (
+                client.table(self._table)
+                .update(data)
+                .eq("id", job.id)
+                .eq("brand_id", job.brand_id)
+                .eq("workspace_id", job.workspace_id)
+            )
+            if expected_status is not None:
+                query = query.eq("status", expected_status.value)
+            return query.execute()
+
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, _update)
         if result.data:
             return AutomationJob(**result.data[0])
-        raise DatabaseQueryError(message=f"Failed to persist job {job.job_id}")
+        raise DatabaseQueryError(
+            message=f"Job {job.job_id} changed state before persistence; refusing stale overwrite"
+        )
 
     async def get_today_stats(self, brand_id: Optional[str] = None) -> dict:
         from services.job_stats_service import get_job_stats_service

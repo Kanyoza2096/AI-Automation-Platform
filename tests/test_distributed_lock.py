@@ -141,3 +141,95 @@ def test_lock_inspection_reports_missing_key_with_redis_ttl_sentinel(monkeypatch
         "ttl_seconds": -2,
         "owner_fingerprint": None,
     }
+
+
+
+def test_distributed_lock_auto_renews_owned_lease_and_stops_on_release():
+    import time
+
+    class HeartbeatRedis:
+        is_available = True
+
+        def __init__(self):
+            self.value = None
+            self.renewals = 0
+
+        def set_distributed(self, _key, value, *, ex, nx):
+            if nx and self.value is not None:
+                return False
+            self.value = value
+            return True
+
+        def compare_and_expire(self, _key, expected, _seconds):
+            if self.value != expected:
+                return False
+            self.renewals += 1
+            return True
+
+        def compare_and_delete(self, _key, expected):
+            if self.value != expected:
+                return False
+            self.value = None
+            return True
+
+    redis = HeartbeatRedis()
+    lock = DistributedLock(
+        "brand:workspace-a:brand-a",
+        redis,
+        timeout_seconds=3,
+        allow_local_fallback=False,
+        auto_renew=True,
+        renew_interval_seconds=0.01,
+    )
+
+    assert lock.acquire(require_distributed=True)
+    time.sleep(0.06)
+    assert redis.renewals >= 2
+    assert lock.is_lease_valid
+
+    lock.release()
+    assert redis.value is None
+    assert lock.is_lease_valid is False
+
+
+def test_distributed_lock_fails_closed_when_heartbeat_loses_ownership():
+    import time
+
+    class ReplacedLeaseRedis:
+        is_available = True
+
+        def __init__(self):
+            self.value = None
+
+        def set_distributed(self, _key, value, *, ex, nx):
+            if nx and self.value is not None:
+                return False
+            self.value = value
+            return True
+
+        def compare_and_expire(self, _key, expected, _seconds):
+            return self.value == expected
+
+        def compare_and_delete(self, _key, expected):
+            if self.value != expected:
+                return False
+            self.value = None
+            return True
+
+    redis = ReplacedLeaseRedis()
+    lock = DistributedLock(
+        "brand:workspace-a:brand-a",
+        redis,
+        timeout_seconds=3,
+        allow_local_fallback=False,
+        auto_renew=True,
+        renew_interval_seconds=0.01,
+    )
+
+    assert lock.acquire(require_distributed=True)
+    redis.value = "new-owner-token"
+    time.sleep(0.04)
+
+    assert lock.is_lease_valid is False
+    lock.release()
+    assert redis.value == "new-owner-token"

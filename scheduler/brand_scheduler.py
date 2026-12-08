@@ -1012,14 +1012,16 @@ class BrandScheduler:
 
         self._supabase_circuit = SupabaseCircuitBreaker()
 
-        # One Redis key shared by every brand scheduler. This is the
-        # cross-brand publication mutex: only one publish pipeline may run
-        # at a time across all brands and service instances.
+        # Preserve the global publishing mutex and its cross-brand backpressure
+        # policy. An owner-token heartbeat renews a live lease; the short TTL
+        # bounds crash recovery instead of leaving the mutex held for 30 minutes.
         self._distributed_lock = DistributedLock(
             name="global:publish",
             redis_client=redis_client,
-            timeout_seconds=1800,
+            timeout_seconds=60,
             allow_local_fallback=False,
+            auto_renew=True,
+            renew_interval_seconds=15,
         )
 
         self._publish_semaphore = threading.Semaphore(
@@ -1851,6 +1853,7 @@ class BrandScheduler:
                 self._job_service, "create_scheduled_job",
                 brand_id=brand_id, workspace_id=workspace_id,
                 slot_date=slot_date, slot_hour=slot_hour, job_id=job_id,
+                timezone_name=getattr(self.timezone, "key", "UTC"),
             )
             return automation_job, idempotency_key
         except Exception as e:
@@ -2162,10 +2165,13 @@ class BrandScheduler:
                 scheduled_post_id=scheduled_post_id,
                 scheduled_caption=scheduled_caption,
             )
-            # The PublishStep invokes these callbacks immediately after a
-            # confirmed provider receipt. This prevents slow analytics/event
-            # delivery from retaining the global cross-brand publish lock or
-            # leaving a successfully published job stuck in RUNNING.
+            # The PublishStep validates ownership immediately before the
+            # external side effect. The automation-job idempotency key is also
+            # carried to the governed publish boundary for duplicate protection.
+            wf_kwargs["publish_lock"] = self._distributed_lock
+            wf_kwargs["publish_idempotency_key"] = idempotency_key
+            # Release the brand-scoped lease immediately after a confirmed
+            # provider receipt, before non-critical history/event work.
             wf_kwargs["_release_publish_lock"] = _release_publish_resources
 
             async def _mark_job_published_early(post_id: str, publish_result: dict) -> None:

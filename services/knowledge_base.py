@@ -453,6 +453,59 @@ class KnowledgeBase:
             results.sort(key=lambda x: x[1], reverse=True)
             return results[:top_k]
 
+    async def search_scripture_passages(
+        self,
+        terms: List[str],
+        top_k: int = 250,
+    ) -> List[Tuple[KnowledgeEntry, float]]:
+        """Rank a bounded DB-side Scripture candidate set without full indexing."""
+        lookup = getattr(self.repo, "find_scripture_entries_by_terms", None)
+        if not callable(lookup):
+            return []
+
+        search_terms = list(dict.fromkeys(
+            token
+            for value in (terms or [])
+            for token in tokenize(str(value or ""))
+            if len(token) >= 3
+        ))[:12]
+        if not search_terms:
+            return []
+
+        bounded_top_k = min(500, max(1, int(top_k)))
+        loop = asyncio.get_running_loop()
+        entries = await loop.run_in_executor(
+            None,
+            lookup,
+            self.brand_id,
+            self.workspace_id,
+            search_terms,
+            bounded_top_k,
+        )
+
+        ranked: List[Tuple[KnowledgeEntry, float]] = []
+        term_count = max(1, len(search_terms))
+        for entry in entries or []:
+            metadata = getattr(entry, "metadata", None)
+            if (
+                str(getattr(entry, "brand_id", "") or "") != str(self.brand_id)
+                or str(getattr(entry, "workspace_id", "") or "") != str(self.workspace_id)
+                or str(getattr(entry, "doc_type", "") or "").casefold() != "bible_passage_text"
+                or not isinstance(metadata, dict)
+                or metadata.get("source_type") != "bible_passage_text"
+            ):
+                continue
+            content_tokens = set(tokenize(str(getattr(entry, "content", "") or "")))
+            matched = sum(1 for term in search_terms if term in content_tokens)
+            if matched:
+                ranked.append((entry, matched / term_count))
+
+        ranked.sort(key=lambda item: (
+            -item[1],
+            str((getattr(item[0], "metadata", None) or {}).get("source_id") or ""),
+        ))
+        return ranked[:bounded_top_k]
+
     async def find_scripture_entries_by_references(
         self, references: List[str]
     ) -> List[KnowledgeEntry]:
