@@ -190,6 +190,22 @@ async def create_post(
             if not body.brand_id:
                 return _err("brand_id is required for publishing a post", 400)
 
+            # A scheduled post is a durable intent. The caller must not be able
+            # to queue a post for a brand owned by another workspace.
+            try:
+                from repositories.brand_repository import BrandRepository
+                from services.scheduled_post_scope import brand_belongs_to_workspace
+
+                _scope_repo = container.try_resolve(BrandRepository) if hasattr(container, "try_resolve") else None
+                if _scope_repo is None:
+                    return _err("brand workspace validation unavailable", 503)
+                _scoped_brand = await _async_wrap(_scope_repo.find_by_id, body.brand_id)
+                if not brand_belongs_to_workspace(_scoped_brand, workspace_id):
+                    return _err("brand_id does not belong to the authenticated workspace", 403)
+            except Exception as _scope_exc:
+                logger.error("Brand workspace validation failed: %s", _scope_exc)
+                return _err("brand workspace validation unavailable", 503)
+
             # ✅ V1.6 — Auto-generate caption via ContentEngine when:
             #   (a) caller sets ai_generate=True, OR
             #   (b) caption is empty and a topic was supplied.
