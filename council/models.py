@@ -102,5 +102,6 @@ class OutcomeRecord:
     # business-outcome verifier supplies a scoped evidence envelope.
     verified: bool = False
     outcome_kind: str = "operator_observation"
+    workspace_id: Optional[str] = None
     evidence_refs: tuple[str, ...] = ()
     provenance: Dict[str, Any] = field(default_factory=dict)
