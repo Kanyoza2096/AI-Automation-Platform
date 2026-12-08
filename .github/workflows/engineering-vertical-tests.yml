@@ -15,6 +15,13 @@ on:
       - "migrations/211_decision_outcome_evidence_classification.sql"
       - "tests/reliability/test_decision_outcome_evidence_migration_postgres.py"
       - "tests/organism/test_outcome_feedback.py"
+      - "core/dreams.py"
+      - "council/models.py"
+      - "council/memory.py"
+      - "council/engine.py"
+      - "council/orchestration/council_orchestrator.py"
+      - "council/routes.py"
+      - "tests/organism/test_verified_business_outcome_learning.py"
       - "services/receipt_protocol.py"
       - "services/operational_readiness.py"
       - "migrations/206_retire_legacy_unfenced_action_outbox_claim.sql"
@@ -702,7 +709,8 @@ jobs:
             tests/reliability/test_wp2_action_outbox_lease_migrations_postgres.py \
             tests/reliability/test_wp5_durable_mission_runtime_postgres.py \
             tests/reliability/test_decision_outcome_evidence_migration_postgres.py \
-            tests/organism/test_outcome_feedback.py
+            tests/organism/test_outcome_feedback.py \
+            tests/organism/test_verified_business_outcome_learning.py
 
 # Keep U2 goal bootstrap and signed-event integration tests in the focused CI gate.
 
