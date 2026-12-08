@@ -1247,7 +1247,10 @@ class ActionKernel:
                     workspace_id=intent.workspace_id,
                     parameters=intent.parameters,
                     risk_level=intent.risk_level,
-                    fresh=False,
+                    # Inline execution is still an authorization boundary.
+                    # Bypass the process cache so a revocation/expiry/consumption
+                    # written by another process is observed before the side effect.
+                    fresh=True,
                 )
             except Exception as exc:
                 logger.warning(
