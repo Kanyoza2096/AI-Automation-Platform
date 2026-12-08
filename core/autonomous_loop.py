@@ -2038,11 +2038,22 @@ class AutonomousLoop:
         await self._record_learning(payload, success=False)
 
     async def _handle_outcome_recorded(self, payload: Dict[str, Any]) -> None:
-        if payload.get("outcome_kind") == "execution_receipt":
-            logger.debug("Execution receipt withheld from business-outcome learning")
+        if (
+            payload.get("outcome_kind") != "business_outcome"
+            or payload.get("verified_outcome") is not True
+            or payload.get("business_outcome_verified") is not True
+        ):
+            logger.debug("Outcome withheld from learning: not a verified business outcome")
             return
-        if payload.get("verified_outcome") is not True:
-            logger.debug("Outcome withheld from learning: not verified")
+        evidence_refs = payload.get("evidence_refs")
+        provenance = payload.get("provenance")
+        if (
+            not isinstance(evidence_refs, (list, tuple))
+            or not evidence_refs
+            or not isinstance(provenance, dict)
+            or provenance.get("verified_by") != "server_business_outcome_verifier"
+        ):
+            logger.warning("Business outcome withheld from learning: authoritative evidence envelope missing")
             return
         outcome = str(payload.get("outcome", "")).lower()
         if outcome not in {"success", "failure", "partial"}:
@@ -2078,6 +2089,13 @@ class AutonomousLoop:
         if not isinstance(evidence, dict):
             logger.warning("Verified workforce result missing outcome_evidence")
             return
+        if (
+            evidence.get("outcome_kind") != "business_outcome"
+            or evidence.get("business_outcome_verified") is not True
+            or evidence.get("verified_by") != "server_business_outcome_verifier"
+        ):
+            logger.debug("Workforce execution receipt or unverified observation withheld from business learning")
+            return
         outcome = str(evidence.get("outcome") or "").lower()
         decision_id = evidence.get("decision_id") or payload.get("decision_id")
         if outcome not in {"success", "failure", "partial"} or not decision_id:
@@ -2088,8 +2106,12 @@ class AutonomousLoop:
             "score": evidence.get("score"),
             "decision_id": decision_id,
             "correlation_id": payload.get("correlation_id"),
-            "source": "verified_workforce_outcome",
+            "source": "verified_workforce_business_outcome",
+            "outcome_kind": "business_outcome",
             "verified_outcome": True,
+            "business_outcome_verified": True,
+            "evidence_refs": evidence.get("evidence_refs"),
+            "provenance": {"verified_by": evidence.get("verified_by")},
             "outcome_evidence": evidence,
         })
 
