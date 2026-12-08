@@ -13,6 +13,7 @@ from core.decision_gate import DecisionGate, DecisionSource
 from services.action_kernel import ActionContract, ActionKernel
 from services.execution_ledger import ExecutionLedger
 from services.external_action_executor import ExternalActionExecutor
+from services.receipt_protocol import receipt_from_result
 import services.outcome_verification as verification
 
 
@@ -497,3 +498,20 @@ async def test_action_kernel_metadata_cannot_override_authoritative_receipt_line
     assert evidence["decision_id"] == decision.decision_id
     assert evidence["correlation_id"] == intent["correlation_id"]
     assert evidence["correlation_id"] == "corr-kernel-authoritative"
+
+
+def test_explicit_partial_provider_outcome_is_not_promoted_to_success():
+    receipt = receipt_from_result(
+        {
+            "ok": True,
+            "outcome": "partial",
+            "post_id": "provider-object-partial",
+        },
+        provider="test-provider",
+    )
+
+    assert receipt.status == "uncertain"
+    assert receipt.provider_object_id is None
+    assert receipt.observed_object_id == "provider-object-partial"
+    assert receipt.authoritative is False
+    assert receipt.metadata["partial_delivery"] is True
