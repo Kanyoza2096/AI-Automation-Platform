@@ -349,13 +349,8 @@ class KnowledgeContextStep(Step):
                 workspace_id=self._brand.workspace_id,
                 repository=self._repo,
             )
-            # Exact-reference Scripture queries use a tenant-scoped database
-            # lookup and do not need the full local TF-IDF index. Build the
-            # index only for broad semantic discovery or non-New-Nature brands.
-            from services.scripture_passage_evidence import scripture_reference_from_topic
-            topic_has_scripture_reference = bool(
-                scripture_reference_from_topic(topic)
-            )
+            # Other brands retain their existing full-index semantic retrieval.
+            # New Nature uses bounded DB-side Scripture candidate retrieval.
             if not is_new_nature:
                 # New Nature uses bounded exact-reference or DB-side lexical
                 # Scripture retrieval. Never hydrate its 31k+ verse corpus into
