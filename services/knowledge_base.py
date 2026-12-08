@@ -517,11 +517,22 @@ class KnowledgeBase:
                 # This prevents a broad word such as "peace" from dominating
                 # a query like "peace in stillness" when another passage covers
                 # both peace/rest and the more specific stillness concept.
-                covered_groups = sum(
-                    1 for group in normalized_groups
-                    if any(term in content_tokens for term in group)
-                )
-                primary_score = covered_groups / len(normalized_groups)
+                group_hits = [
+                    any(term in content_tokens for term in group)
+                    for group in normalized_groups
+                ]
+                # The final phrase concept is often the most discriminating
+                # part of an editorial topic ("peace in stillness"). Give it
+                # a modestly higher weight while still rewarding coverage of
+                # the complete topic.
+                group_weights = [
+                    float(index + 1)
+                    for index in range(len(normalized_groups))
+                ]
+                total_weight = sum(group_weights) or 1.0
+                primary_score = sum(
+                    weight for weight, hit in zip(group_weights, group_hits) if hit
+                ) / total_weight
                 score = (0.8 * primary_score) + (0.2 * expansion_score)
             else:
                 score = expansion_score
