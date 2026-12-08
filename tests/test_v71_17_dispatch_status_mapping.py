@@ -72,17 +72,17 @@ async def _dispatch(result):
         (None, "uncertain"),
         ("completed", "uncertain"),
         ([], "uncertain"),
-        ([{"status": "completed"}], "completed"),
-        ([{"status": "completed"}, {"status": "succeeded"}], "completed"),
-        ([{"status": "completed"}, {"status": "failed"}], "failed"),
-        ([{"status": "completed"}, {"status": "blocked"}], "blocked"),
+        ([{"status": "completed"}], "uncertain"),
+        ([{"status": "completed"}, {"status": "succeeded"}], "uncertain"),
+        ([{"status": "completed"}, {"status": "failed"}], "uncertain"),
+        ([{"status": "completed"}, {"status": "blocked"}], "uncertain"),
         ([{"status": "completed"}, {"status": "uncertain"}], "uncertain"),
-        ([{"status": "completed"}, {"status": "pending"}], "awaiting_execution"),
+        ([{"status": "completed"}, {"status": "pending"}], "uncertain"),
         ([{"status": "completed"}, {}], "uncertain"),
         ([{"status": "completed"}, None], "uncertain"),
     ],
 )
-def test_classify_dispatch_result_is_an_explicit_allowlist(result, expected):
+def test_classify_dispatch_result_requires_one_mapping_with_explicit_status(result, expected):
     assert _convergence()._classify_dispatch_result(result) == expected
 
 
@@ -98,8 +98,8 @@ def test_classify_dispatch_result_is_an_explicit_allowlist(result, expected):
         ({"status": None}, "uncertain"),
         (None, "uncertain"),
         ("completed", "uncertain"),
-        ([{"status": "completed"}], "completed"),
-        ([{"status": "completed"}, {"status": "failed"}], "failed"),
+        ([{"status": "completed"}], "uncertain"),
+        ([{"status": "completed"}, {"status": "failed"}], "uncertain"),
     ],
 )
 def test_dispatch_claimed_finalizes_with_truthful_status(result, expected):

@@ -217,26 +217,14 @@ class DurableWorkforceExecutionConvergence:
 
     @classmethod
     def _classify_dispatch_result(cls, result: Any) -> str:
-        """Classify the workflow result returned by ``execute_claimed``.
+        """Classify one authoritative mapping returned by ``execute_claimed``.
 
-        Only an explicit successful terminal status may map to ``completed``.
-        A list must be non-empty and entirely successful; a non-Mapping scalar
-        carries no authoritative status and is uncertain.
+        A non-Mapping result (including lists and tuples) has no single
+        authoritative terminal status and therefore remains uncertain.
         """
-        rows = result if isinstance(result, (list, tuple)) else [result]
-        if not rows:
+        if not isinstance(result, Mapping):
             return "uncertain"
-        statuses: list[str] = []
-        for row in rows:
-            if isinstance(row, Mapping):
-                statuses.append(cls._classify_result_status(row.get("status")))
-            else:
-                # Non-Mapping rows carry no authoritative status.
-                statuses.append("uncertain")
-        for candidate in ("failed", "blocked", "uncertain", "awaiting_execution"):
-            if candidate in statuses:
-                return candidate
-        return "completed"
+        return cls._classify_result_status(result.get("status"))
 
     async def dispatch_claimed(self, handoff: ExecutionHandoff, *, durable_runtime: Any,
                                envelope: Any, workflow: Mapping[str, Any], engine: Any,

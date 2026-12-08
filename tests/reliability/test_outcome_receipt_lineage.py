@@ -444,3 +444,56 @@ async def test_replayed_uncertain_receipt_is_not_a_new_success(recorded):
             db=db, workspace_id=WORKSPACE, intent_id="intent-1", outcome="success"
         )
     assert recorded == []
+
+
+@pytest.mark.asyncio
+async def test_action_kernel_metadata_cannot_override_authoritative_receipt_lineage(recorded):
+    db = FakeDurableDB()
+    gate = DecisionGate()
+    parameters = {"to": "a@example.com"}
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id=WORKSPACE,
+        action_name="send_email",
+        approved=True,
+        parameter_digest=gate.canonical_parameter_digest(parameters),
+    )
+    kernel = ActionKernel(db=None, allow_in_memory=True, decision_gate=gate)
+    kernel.register(
+        ActionContract(
+            "send_email",
+            risk_level="high",
+            requires_approval=True,
+            inline_with_decision=True,
+            decision_action="send_email",
+            handler=lambda _parameters, _intent: {
+                "ok": True,
+                "object_id": "provider-obj-kernel",
+            },
+        )
+    )
+    kernel.executor = ExternalActionExecutor(ExecutionLedger(db=db))
+
+    result = await kernel.execute(
+        workspace_id=WORKSPACE,
+        action_type="send_email",
+        parameters=parameters,
+        risk_level="high",
+        decision_id=decision.decision_id,
+        correlation_id="corr-kernel-authoritative",
+        idempotency_key="idem-kernel-authoritative",
+        metadata={
+            "intent_id": "forged-intent",
+            "decision_id": "forged-decision",
+            "correlation_id": "forged-correlation",
+            "source": "forged-source",
+        },
+    )
+
+    assert result["status"] == "succeeded"
+    evidence = db.ledger_rows["idem-kernel-authoritative"]["evidence"]
+    intent = kernel._memory_intents[result["intent_id"]]
+    assert evidence["intent_id"] == result["intent_id"]
+    assert evidence["decision_id"] == decision.decision_id
+    assert evidence["correlation_id"] == intent["correlation_id"]
+    assert evidence["correlation_id"] == "corr-kernel-authoritative"

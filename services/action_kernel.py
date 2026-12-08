@@ -1281,13 +1281,16 @@ class ActionKernel:
                 provider=f"action:{intent.action_type.split('_', 1)[0]}",
                 operation=operation,
                 metadata={
+                    # Caller metadata is descriptive only. Canonical lineage is
+                    # written last so callers cannot forge the receipt's intent,
+                    # DecisionGate decision, or correlation identity.
+                    **(metadata or {}),
+                    **({"intelligence_provenance": intent.parameters.get("_kdo_intelligence")}
+                       if isinstance(intent.parameters.get("_kdo_intelligence"), dict) else {}),
                     "intent_id": intent_id,
                     "decision_id": intent.decision_id,
                     "correlation_id": intent.correlation_id,
                     "source": intent.source,
-                    **({"intelligence_provenance": intent.parameters.get("_kdo_intelligence")}
-                       if isinstance(intent.parameters.get("_kdo_intelligence"), dict) else {}),
-                    **(metadata or {}),
                 },
             )
         except Exception as exc:
