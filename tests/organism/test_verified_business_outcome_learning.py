@@ -72,97 +72,135 @@ def test_council_memory_trusts_only_server_verified_business_evidence():
     assert unbound.workspace_id is None
 
 
-def test_dream_system_ignores_execution_events_and_operator_reports(monkeypatch):
+def test_dreams_learns_only_durable_workspace_business_outcomes_and_dedupes(monkeypatch):
     import core.decision_gate as decision_gate_module
-    import core.unified_bus as unified_bus_module
 
     now = datetime.now(timezone.utc)
-    memory = OutcomeMemory()
-    memory.record(
-        "operator-report",
-        DecisionState.APPROVED,
-        "success",
-        success_metric=1.0,
-    )
-    memory.record(
-        "verified-business",
-        DecisionState.APPROVED,
-        "success",
-        success_metric=0.85,
-        verified=True,
-        outcome_kind="business_outcome",
-        workspace_id="ws-1",
-        evidence_refs=("analytics:conversion-7",),
-        provenance=_trusted_provenance(),
-    )
-
-    def event(name, payload):
-        return SimpleNamespace(
-            event_name=name,
-            payload=payload,
-            published_at=now,
-        )
-
-    bus = SimpleNamespace(_event_store=[
-        event("post.published", {
-            "workspace_id": "ws-1", "decision_id": "publish-1",
-        }),
-        event("content.failed", {
-            "workspace_id": "ws-1", "decision_id": "publish-2",
-        }),
-        event("outcome.recorded", {
+    rows = [
+        {
+            "decision_id": "decision-1",
             "workspace_id": "ws-1",
-            "decision_id": "execution-1",
+            "outcome": "failure",
+            "score": 0.2,
+            "verified": True,
+            "outcome_kind": "business_outcome",
+            "evidence_refs": ["analytics:decision-1"],
+            "provenance": _trusted_provenance(),
+            "created_at": now.isoformat(),
+        },
+        # Newest record for the same decision wins; duplicated events or
+        # retries cannot inflate the learning denominator.
+        {
+            "decision_id": "decision-1",
+            "workspace_id": "ws-1",
             "outcome": "success",
+            "score": 0.9,
+            "verified": True,
+            "outcome_kind": "business_outcome",
+            "evidence_refs": ["analytics:decision-1-latest"],
+            "provenance": _trusted_provenance(),
+            "created_at": now.isoformat(),
+        },
+        {
+            "decision_id": "execution-only",
+            "workspace_id": "ws-1",
+            "outcome": "success",
+            "verified": True,
             "outcome_kind": "execution_receipt",
-            "verified_execution": True,
-            "verified_outcome": False,
-            "business_outcome_verified": False,
             "evidence_refs": ["execution_ledger:exec-1"],
             "provenance": {"verified_by": "server_execution_receipt_verifier"},
-        }),
-        event("outcome.recorded", {
+            "created_at": now.isoformat(),
+        },
+        {
+            "decision_id": "unverified",
             "workspace_id": "ws-1",
-            "decision_id": "operator-1",
             "outcome": "success",
-            "outcome_kind": "decision_outcome",
-            "verified_outcome": True,
-        }),
-        event("outcome.recorded", {
+            "verified": False,
+            "outcome_kind": "business_outcome",
+            "evidence_refs": ["analytics:unverified"],
+            "provenance": _trusted_provenance(),
+            "created_at": now.isoformat(),
+        },
+        {
+            "decision_id": "wrong-workspace",
             "workspace_id": "ws-2",
-            "decision_id": "cross-tenant-business",
             "outcome": "success",
+            "verified": True,
             "outcome_kind": "business_outcome",
-            "verified_outcome": True,
-            "business_outcome_verified": True,
-            "evidence_refs": ["crm:verified-event-cross-tenant"],
+            "evidence_refs": ["analytics:ws-2"],
             "provenance": _trusted_provenance(),
-        }),
-        event("outcome.recorded", {
+            "created_at": now.isoformat(),
+        },
+        {
+            "decision_id": "forged",
             "workspace_id": "ws-1",
-            "decision_id": "business-1",
-            "outcome": "failure",
-            "score": 0.1,
+            "outcome": "success",
+            "verified": True,
             "outcome_kind": "business_outcome",
-            "verified_outcome": True,
-            "business_outcome_verified": True,
-            "evidence_refs": ["crm:verified-event-9"],
-            "provenance": _trusted_provenance(),
-        }),
-    ])
+            "evidence_refs": ["analytics:forged"],
+            "provenance": {"verified_by": "caller"},
+            "created_at": now.isoformat(),
+        },
+    ]
 
-    monkeypatch.setattr(decision_gate_module, "decision_gate", SimpleNamespace(_decisions={}))
-    monkeypatch.setattr(unified_bus_module, "get_bus_sync", lambda: bus)
-    dreams = DreamSystem(council=SimpleNamespace(memory=memory))
-    dreams.workspace_id = "ws-1"
+    class _Query:
+        def __init__(self):
+            self.filters = []
+            self.ordering = None
+            self.row_limit = None
 
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def eq(self, key, value):
+            self.filters.append(("eq", key, value))
+            return self
+
+        def gte(self, key, value):
+            self.filters.append(("gte", key, value))
+            return self
+
+        def lt(self, key, value):
+            self.filters.append(("lt", key, value))
+            return self
+
+        def order(self, key, *, desc=False):
+            self.ordering = (key, desc)
+            return self
+
+        def limit(self, value):
+            self.row_limit = value
+            return self
+
+        def execute(self):
+            assert ("eq", "workspace_id", "ws-1") in self.filters
+            assert ("eq", "verified", True) in self.filters
+            assert ("eq", "outcome_kind", "business_outcome") in self.filters
+            assert self.ordering == ("created_at", True)
+            assert self.row_limit == 500
+            return SimpleNamespace(data=rows)
+
+    query = _Query()
+    db = SimpleNamespace(table=lambda name: query if name == "decision_outcomes" else None)
+    gate = SimpleNamespace(
+        _get_db=lambda: db,
+        _decisions={
+            "decision-1": SimpleNamespace(
+                decision_id="decision-1", workspace_id="ws-1", approved=True,
+            )
+        },
+    )
+    monkeypatch.setattr(decision_gate_module, "decision_gate", gate)
+
+    dreams = DreamSystem(council=SimpleNamespace(memory=OutcomeMemory()), workspace_id="ws-1")
     decisions = asyncio.run(dreams._collect_today_decisions())
 
-    assert [item["proposal_id"] for item in decisions] == [
-        "verified-business",
-        "business-1",
-    ]
-    assert all(item["verified_business_outcome"] is True for item in decisions)
+    assert len(decisions) == 1
+    assert decisions[0]["proposal_id"] == "decision-1"
+    assert decisions[0]["actual_outcome"] == "success"
+    assert decisions[0]["decision"] == "approved"
+    assert decisions[0]["workspace_id"] == "ws-1"
+    assert decisions[0]["source"] == "durable_verified_business_outcome"
 
 
 def test_dream_reliability_uses_only_verified_business_outcome_denominator():
