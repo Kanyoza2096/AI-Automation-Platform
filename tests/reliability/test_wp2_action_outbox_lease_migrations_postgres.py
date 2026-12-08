@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,8 @@ def test_action_outbox_migrations_drop_unfenced_claim_and_issue_per_intent_token
     with psycopg.connect(dsn) as connection:
         # This contract applies the historical and remediation migrations as a
         # single rollback-only transaction; never run it against a shared DB.
+        # Migration files may include their own BEGIN/COMMIT wrappers, so strip
+        # only those standalone transaction-control lines in this test harness.
         existing = connection.execute(
             "SELECT to_regclass('public.action_outbox')"
         ).fetchone()[0]
@@ -56,6 +59,7 @@ def test_action_outbox_migrations_drop_unfenced_claim_and_issue_per_intent_token
             "207_action_outbox_per_intent_lease_tokens.sql",
         ):
             sql = (ROOT / "migrations" / name).read_text(encoding="utf-8")
+            sql = re.sub(r"(?im)^\\s*(?:BEGIN|COMMIT)\\s*;\\s*$", "", sql)
             connection.execute(sql, prepare=False)
 
         old_signature = connection.execute(
