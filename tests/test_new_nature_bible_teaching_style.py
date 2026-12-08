@@ -1738,3 +1738,58 @@ def test_new_nature_caption_repair_revalidates_scripture_after_each_attempt(monk
     assert context["scripture_reference_alignment"]["caption_references"] == [
         "John 3:1-3"
     ]
+
+
+def test_scripture_topic_ranking_rewards_specific_final_concept_and_full_topic_coverage():
+    import asyncio
+    from services.knowledge_base import KnowledgeBase
+    from services.new_nature_scripture_context import (
+        _scripture_primary_term_groups_for_topic,
+        _scripture_search_terms_for_topic,
+    )
+
+    peace_only = SimpleNamespace(
+        id="peace-only",
+        brand_id="brand-new-nature-test",
+        workspace_id="workspace-new-nature",
+        doc_type="bible_passage_text",
+        content="The Lord gave Solomon peace from all his enemies.",
+        metadata={"source_type": "bible_passage_text", "source_id": "web:peace"},
+    )
+    stillness_only = SimpleNamespace(
+        id="stillness-only",
+        brand_id="brand-new-nature-test",
+        workspace_id="workspace-new-nature",
+        doc_type="bible_passage_text",
+        content="Be still, and know that I am God.",
+        metadata={"source_type": "bible_passage_text", "source_id": "web:still"},
+    )
+    full_topic = SimpleNamespace(
+        id="full-topic",
+        brand_id="brand-new-nature-test",
+        workspace_id="workspace-new-nature",
+        doc_type="bible_passage_text",
+        content="In quietness and trust is your strength; the Lord gives peace.",
+        metadata={"source_type": "bible_passage_text", "source_id": "web:full"},
+    )
+
+    class Repository:
+        def find_scripture_entries_by_terms(self, *_args):
+            return [peace_only, stillness_only, full_topic]
+
+    async def run():
+        kb = KnowledgeBase(
+            brand_id="brand-new-nature-test",
+            workspace_id="workspace-new-nature",
+            repository=Repository(),
+        )
+        topic = "peace in stillness"
+        return await kb.search_scripture_passages(
+            _scripture_search_terms_for_topic(topic),
+            top_k=10,
+            primary_term_groups=_scripture_primary_term_groups_for_topic(topic),
+        )
+
+    ranked = asyncio.run(run())
+    assert ranked[0][0].id == "full-topic"
+    assert ranked[0][1] > ranked[1][1]
