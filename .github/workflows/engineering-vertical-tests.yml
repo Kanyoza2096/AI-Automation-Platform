@@ -8,6 +8,7 @@ on:
       - "services/action_kernel.py"
       - "migrations/208_decision_gate_atomic_action_consumption.sql"
       - "tests/reliability/test_wp1_decision_consumption_postgres.py"
+      - "tests/reliability/test_wp5_durable_mission_runtime_postgres.py"
       - "services/receipt_protocol.py"
       - "services/operational_readiness.py"
       - "migrations/206_retire_legacy_unfenced_action_outbox_claim.sql"
@@ -691,7 +692,8 @@ jobs:
             tests/reliability/test_wp1_decision_consumption_postgres.py \
             tests/reliability/test_outcome_receipt_lineage.py \
             tests/reliability/test_wp6_worker_heartbeat_isolation.py \
-            tests/test_phase56_distributed_certification.py \
+            tests/test_phase56_distributed_certification.py \ \
+             tests/reliability/test_wp5_durable_mission_runtime_postgres.py
             tests/reliability/test_wp2_action_outbox_lease_migrations_postgres.py
 
 # Keep U2 goal bootstrap and signed-event integration tests in the focused CI gate.
