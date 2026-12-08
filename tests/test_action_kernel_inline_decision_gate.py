@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import inspect
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from core.decision_gate import DecisionGate, DecisionSource, PlatformSystemIssuer
+from core.decision_gate import DecisionGate, DecisionGateError, DecisionSource, PlatformSystemIssuer
 from services.action_kernel import ActionContract, ActionKernel
 
 
@@ -364,3 +365,60 @@ async def test_inline_execution_rechecks_persisted_revocation_not_stale_cache():
     assert executor.calls == 0
     assert handler_calls == []
     assert kernel._memory_intents == {}
+
+
+def test_decision_consumption_is_idempotent_only_for_the_same_action_intent():
+    gate = DecisionGate()
+    decision = issue(gate, parameters={"caption": "hello"})
+
+    first = gate.consume_for_action(
+        decision.decision_id,
+        action_name="publish",
+        workspace_id="workspace-a",
+        parameters={"caption": "hello"},
+        consumption_key="intent-a",
+    )
+    replay = gate.consume_for_action(
+        decision.decision_id,
+        action_name="publish",
+        workspace_id="workspace-a",
+        parameters={"caption": "hello"},
+        consumption_key="intent-a",
+    )
+
+    assert first["allowed"] is True
+    assert first["replayed"] is False
+    assert replay["allowed"] is True
+    assert replay["replayed"] is True
+
+    with pytest.raises(DecisionGateError, match="already been consumed"):
+        gate.consume_for_action(
+            decision.decision_id,
+            action_name="publish",
+            workspace_id="workspace-a",
+            parameters={"caption": "hello"},
+            consumption_key="intent-b",
+        )
+
+
+def test_concurrent_decision_consumers_for_different_intents_have_one_winner():
+    gate = DecisionGate()
+    decision = issue(gate, parameters={"caption": "one operation"})
+
+    def attempt(consumer_key):
+        try:
+            result = gate.consume_for_action(
+                decision.decision_id,
+                action_name="publish",
+                workspace_id="workspace-a",
+                parameters={"caption": "one operation"},
+                consumption_key=consumer_key,
+            )
+            return result["allowed"] is True
+        except DecisionGateError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, ("intent-left", "intent-right")))
+
+    assert sorted(results) == [False, True]
