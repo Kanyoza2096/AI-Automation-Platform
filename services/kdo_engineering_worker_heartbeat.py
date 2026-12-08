@@ -237,6 +237,17 @@ def heartbeat_evidence_from_row(
             max_age_seconds=max_age_seconds,
             reason="durable_heartbeat_stale",
         )
+    if runtime_age > max_age_seconds:
+        return HeartbeatEvidence(
+            status=HeartbeatStatus.STALE,
+            path="postgres:kdo_engineering_worker_heartbeats",
+            mode="engineering-worker",
+            timestamp=runtime_at.timestamp(),
+            observed_at=runtime_at,
+            age_seconds=runtime_age,
+            max_age_seconds=max_age_seconds,
+            reason="durable_runtime_probe_stale",
+        )
     if str(row.get("worker_status") or "") not in {"running", "starting"}:
         return HeartbeatEvidence(
             status=HeartbeatStatus.INVALID,
@@ -284,13 +295,16 @@ def health_evidence_from_row(
     ):
         return None
     current = now or datetime.now(timezone.utc)
-    raw_heartbeat = row.get("last_heartbeat_at")
+    raw_runtime_check = row.get("runtime_checked_at")
     try:
-        timestamp = (
-            raw_heartbeat.timestamp()
-            if isinstance(raw_heartbeat, datetime)
-            else datetime.fromisoformat(str(raw_heartbeat).replace("Z", "+00:00")).timestamp()
+        runtime_checked_at = (
+            raw_runtime_check
+            if isinstance(raw_runtime_check, datetime)
+            else datetime.fromisoformat(str(raw_runtime_check).replace("Z", "+00:00"))
         )
+        if runtime_checked_at.tzinfo is None:
+            runtime_checked_at = runtime_checked_at.replace(tzinfo=timezone.utc)
+        timestamp = runtime_checked_at.timestamp()
     except (TypeError, ValueError):
         return None
     runtime_status = str(row.get("runtime_status") or "").strip().lower()
@@ -308,7 +322,7 @@ def health_evidence_from_row(
         "status": "ready" if runtime_status == "ready" else "degraded",
         "pid": pid,
         "timestamp": timestamp,
-        "observed_at": current.isoformat(),
+        "observed_at": runtime_checked_at.astimezone(timezone.utc).isoformat(),
         "reason": f"durable_runtime_{runtime_status or 'unknown'}",
     }
 
