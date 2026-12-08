@@ -13,6 +13,7 @@ on:
       - "tests/reliability/test_outcome_receipt_lineage.py"
       - "tests/reliability/test_wp6_worker_heartbeat_isolation.py"
       - "tests/test_phase56_distributed_certification.py"
+      - "tests/reliability/test_wp2_action_outbox_lease_migrations_postgres.py"
       - "services/kdo_engineering_remote_test_runner.py"
       - "routes/kdo_engineering_console.py"
       - "services/director/plan_verifier.py"
@@ -686,7 +687,8 @@ jobs:
             tests/test_action_kernel_inline_decision_gate.py \
             tests/reliability/test_outcome_receipt_lineage.py \
             tests/reliability/test_wp6_worker_heartbeat_isolation.py \
-            tests/test_phase56_distributed_certification.py
+            tests/test_phase56_distributed_certification.py \
+            tests/reliability/test_wp2_action_outbox_lease_migrations_postgres.py
 
 # Keep U2 goal bootstrap and signed-event integration tests in the focused CI gate.
 
