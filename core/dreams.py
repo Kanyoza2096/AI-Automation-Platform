@@ -121,14 +121,25 @@ class DreamSystem:
                 records = self._council.memory.get_recent(limit=200)
                 for record in records:
                     record_date = record.measured_at.date() if hasattr(record, "measured_at") else None
-                    if record_date and record_date == today:
-                        decisions.append({
-                            "proposal_id": getattr(record, "proposal_id", None),
-                            "decision": record.decision.value if hasattr(getattr(record, "decision", None), "value") else str(getattr(record, "decision", "")),
-                            "actual_outcome": getattr(record, "actual_outcome", None),
-                            "success_metric": getattr(record, "success_metric", None),
-                            "source": "council_memory",
-                        })
+                    evidence_refs = getattr(record, "evidence_refs", ()) or ()
+                    provenance = getattr(record, "provenance", {}) or {}
+                    if (
+                        record_date != today
+                        or getattr(record, "verified", False) is not True
+                        or getattr(record, "outcome_kind", "") != "business_outcome"
+                        or not evidence_refs
+                        or not isinstance(provenance, dict)
+                        or provenance.get("verified_by") != "server_business_outcome_verifier"
+                    ):
+                        continue
+                    decisions.append({
+                        "proposal_id": getattr(record, "proposal_id", None),
+                        "decision": record.decision.value if hasattr(getattr(record, "decision", None), "value") else str(getattr(record, "decision", "")),
+                        "actual_outcome": getattr(record, "actual_outcome", None),
+                        "success_metric": getattr(record, "success_metric", None),
+                        "verified_business_outcome": True,
+                        "source": "verified_council_business_outcome",
+                    })
         except Exception as exc:
             logger.debug("Dream: council memory collect failed: %s", exc)
 
@@ -153,15 +164,17 @@ class DreamSystem:
         except Exception as exc:
             logger.debug("Dream: decision_gate collect failed: %s", exc)
 
-        # 3. Bus outcomes (post.published / content.failed) → attach outcomes
+        # 3. Only independently verified business-outcome events may inform
+        # reliability learning. A provider publish/failure event is execution
+        # telemetry, not a measured business result.
         try:
             from core.unified_bus import get_bus_sync
             bus = get_bus_sync()
             if bus:
-                published_corr = set()
-                failed_corr = set()
                 for entry in list(getattr(bus, "_event_store", []))[-500:]:
                     name = getattr(entry, "event_name", "")
+                    if "outcome" not in name:
+                        continue
                     payload = getattr(entry, "payload", {}) or {}
                     pub_at = getattr(entry, "published_at", None)
                     if pub_at and hasattr(pub_at, "date") and pub_at.date() != today:
@@ -169,65 +182,59 @@ class DreamSystem:
                     pws = payload.get("workspace_id") or (payload.get("_nerve") or {}).get("workspace_id")
                     if ws and pws and pws not in (ws, "platform"):
                         continue
-                    corr = payload.get("correlation_id") or payload.get("decision_id")
-                    if "published" in name:
-                        if corr:
-                            published_corr.add(corr)
-                        decisions.append({
-                            "proposal_id": payload.get("decision_id") or corr,
-                            "decision": "approved",
-                            "actual_outcome": "success",
-                            "success_metric": 1.0,
-                            "source": "bus_post_published",
-                        })
-                    elif "failed" in name or "fail" in name:
-                        if corr:
-                            failed_corr.add(corr)
-                        decisions.append({
-                            "proposal_id": payload.get("decision_id") or corr,
-                            "decision": "approved",
-                            "actual_outcome": "failure",
-                            "success_metric": 0.0,
-                            "source": "bus_content_failed",
-                        })
-                    elif "outcome" in name:
-                        oc = payload.get("outcome") or "unknown"
-                        sc = payload.get("score")
-                        decisions.append({
-                            "proposal_id": payload.get("decision_id") or corr,
-                            "decision": "approved",
-                            "actual_outcome": "success" if oc == "success" else ("failure" if oc == "failure" else "partial"),
-                            "success_metric": sc,
-                            "source": "bus_outcome_recorded",
-                        })
-                # Backfill outcomes onto gate decisions
-                for d in decisions:
-                    pid = d.get("proposal_id")
-                    if d.get("actual_outcome") is None and pid:
-                        if pid in published_corr:
-                            d["actual_outcome"] = "success"
-                        elif pid in failed_corr:
-                            d["actual_outcome"] = "failure"
+                    provenance = payload.get("provenance")
+                    evidence_refs = payload.get("evidence_refs")
+                    if (
+                        payload.get("verified_outcome") is not True
+                        or payload.get("outcome_kind") != "business_outcome"
+                        or payload.get("business_outcome_verified") is not True
+                        or not isinstance(evidence_refs, (list, tuple))
+                        or not evidence_refs
+                        or not isinstance(provenance, dict)
+                        or provenance.get("verified_by") != "server_business_outcome_verifier"
+                    ):
+                        continue
+                    outcome = str(payload.get("outcome") or "").lower()
+                    if outcome not in {"success", "failure"}:
+                        continue
+                    decision_id = payload.get("decision_id")
+                    if not decision_id:
+                        continue
+                    decisions.append({
+                        "proposal_id": decision_id,
+                        "decision": "approved",
+                        "actual_outcome": outcome,
+                        "success_metric": payload.get("score"),
+                        "verified_business_outcome": True,
+                        "source": "verified_business_outcome_event",
+                    })
         except Exception as exc:
             logger.debug("Dream: bus collect failed: %s", exc)
 
         return decisions
     
     def _analyze_decisions(self, decisions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Analyze decisions and generate insights."""
+        """Analyze only independently verified business outcomes."""
         insights = []
-        
-        if not decisions:
+        measured = [
+            d for d in decisions
+            if d.get("verified_business_outcome") is True
+            and d.get("actual_outcome") in {"success", "failure"}
+        ]
+
+        if not measured:
             insights.append({
-                "type": "no_data",
-                "message": "No decisions to analyze today",
+                "type": "no_verified_outcome_data",
+                "message": "No independently verified business outcomes are available; reliability was not recalibrated.",
+                "observed_decision_count": len(decisions),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
             return insights
-        
-        # Calculate overall success rate
-        successes = sum(1 for d in decisions if d.get("actual_outcome") == "success")
-        total = len(decisions)
+
+        # Unmeasured decisions and execution receipts are not failures and
+        # must never dilute the measured business-outcome denominator.
+        successes = sum(1 for d in measured if d.get("actual_outcome") == "success")
+        total = len(measured)
         success_rate = successes / total if total > 0 else 0
         
         insights.append({
