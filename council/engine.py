@@ -27,7 +27,12 @@ class DemocracyEngine:
     
     VERSION = "1.0.0"
     
-    def __init__(self, config: Optional[DemocracyConfig] = None):
+    def __init__(
+        self,
+        config: Optional[DemocracyConfig] = None,
+        workspace_id: Optional[str] = None,
+    ):
+        self.workspace_id = str(workspace_id).strip() if workspace_id else None
         self.config = config or DemocracyConfig()
         self.router = DecisionRouter(self.config)
         self.consensus = ConsensusEngine(self.config)
@@ -228,7 +233,12 @@ class DemocracyEngine:
             provenance=provenance,
         )
         record = self.memory.get_recent(limit=1)
-        if not record or record[-1].verified is not True:
+        if (
+            not self.workspace_id
+            or not record
+            or record[-1].verified is not True
+            or record[-1].workspace_id != self.workspace_id
+        ):
             return
 
         # An authenticated operator report is still an observation, not a
