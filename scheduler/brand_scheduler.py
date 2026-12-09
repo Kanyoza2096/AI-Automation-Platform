@@ -2117,7 +2117,7 @@ class BrandScheduler:
                                 workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
                                 brand_id=str(getattr(self.brand, "id", "") or ""),
                                 automation_job_id=str(getattr(automation_job, "id", "") or ""),
-                                job_id=job_id,
+                                job_id=str(getattr(automation_job, "job_id", "") or job_id),
                                 automation_job_idempotency_key=str(idempotency_key),
                                 slot_date=today,
                                 slot_hour=int(hour),
