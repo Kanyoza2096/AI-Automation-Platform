@@ -1424,13 +1424,17 @@ class MissionOrchestrationRuntime:
         task_row = await self.store.get_workspace_task(
             task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
         )
+        task_payload = task_row.get("payload") if task_row else None
+        if task_row and not isinstance(task_payload, Mapping):
+            # Legacy rows can persist a NULL or non-mapping payload. This is a
+            # deterministic rejection, never an unconfirmed execution.
+            raise MissionTaskNotReady("canonical_task_payload_invalid")
         if (
             not task_row
             or task_row.get("status") != "approved"
-            or not task_row.get("payload", {}).get("approved_by")
+            or not task_payload.get("approved_by")
         ):
             raise MissionTaskNotReady("canonical_director_approval_not_persisted")
-        task_payload = task_row.get("payload") if isinstance(task_row.get("payload"), Mapping) else {}
         await self.ensure_task_dependencies_ready(
             mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
         )
@@ -1467,7 +1471,7 @@ class MissionOrchestrationRuntime:
             raise MissionRuntimeConflict("execution_attempt_identity_already_used")
 
         dependency_task_ids = {
-            str(value) for value in (task_row.get("payload", {}).get("depends_on") or [])
+            str(value) for value in (task_payload.get("depends_on") or [])
             if str(value).strip()
         }
         evidence_task_ids = dependency_task_ids | {task_id}
