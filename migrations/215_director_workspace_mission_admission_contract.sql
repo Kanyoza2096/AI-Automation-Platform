@@ -67,6 +67,12 @@ REVOKE ALL ON TABLE public.director_workspace_mission_admissions
 GRANT SELECT ON TABLE public.director_workspace_mission_plans TO service_role;
 GRANT SELECT ON TABLE public.director_workspace_mission_admissions TO service_role;
 
+-- Add a distinct reference for workspace-native plans/receipts. Existing
+-- strategic-plan rows and their two-approval FK/trigger remain unchanged.
+ALTER TABLE public.director_missions
+    ADD COLUMN IF NOT EXISTS workspace_plan_id TEXT,
+    ADD COLUMN IF NOT EXISTS workspace_admission_idempotency_key TEXT;
+
 -- Replace the post-182 scope check so legacy workspace missions retain
 -- their original references while new workspace-native missions use the new
 -- pair. Platform recovery missions remain planless.
@@ -98,11 +104,6 @@ ALTER TABLE public.director_missions
         )
     );
 
--- Add a distinct reference for workspace-native plans/receipts. Existing
--- strategic-plan rows and their two-approval FK/trigger remain unchanged.
-ALTER TABLE public.director_missions
-    ADD COLUMN IF NOT EXISTS workspace_plan_id TEXT,
-    ADD COLUMN IF NOT EXISTS workspace_admission_idempotency_key TEXT;
 
 DO $$
 BEGIN
