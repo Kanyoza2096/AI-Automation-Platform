@@ -899,15 +899,19 @@ async def test_mission_runtime_missing_admission_blocks_before_adapter():
 
 
 @pytest.mark.asyncio
-async def test_ooda_withholds_unverified_claims_and_learns_verified_outcomes():
-    loop = AutonomousLoop()
+async def test_ooda_withholds_workforce_receipts_and_learns_only_server_verified_business_outcomes():
+    workspace_id = "ws-ooda"
+    loop = AutonomousLoop(workspace_id=workspace_id)
     decision_id = "dec_ooda_gate"
-    seed_ooda_decision(loop, decision_id, action=ACTION)
+    seed_ooda_decision(
+        loop, decision_id, action=ACTION, workspace_id=workspace_id
+    )
 
-    # An unverified claim that *looks* successful must be withheld.
+    # An unverified or forged verified-looking worker result is telemetry only.
     await loop._handle_workforce_execution_result(
         {
             "verified_outcome": False,
+            "workspace_id": workspace_id,
             "decision_id": decision_id,
             "outcome_evidence": {
                 "outcome": "success",
@@ -916,24 +920,41 @@ async def test_ooda_withholds_unverified_claims_and_learns_verified_outcomes():
             },
         }
     )
-    assert loop._metrics.verified_outcomes_learned == 0
-    assert loop.intelligence._decision_history[-1].get("outcome") is None
-
-    # A verified claim without evidence is also withheld.
-    await loop._handle_workforce_execution_result(
-        {"verified_outcome": True, "decision_id": decision_id}
-    )
-    assert loop._metrics.verified_outcomes_learned == 0
-
-    # A verified claim with evidence is learned.
     await loop._handle_workforce_execution_result(
         {
             "verified_outcome": True,
+            "workspace_id": workspace_id,
             "decision_id": decision_id,
             "outcome_evidence": {
                 "outcome": "success",
                 "score": 1.0,
                 "decision_id": decision_id,
+                "workspace_id": workspace_id,
+                "outcome_kind": "business_outcome",
+                "business_outcome_verified": True,
+                "verified_by": "server_business_outcome_verifier",
+                "evidence_refs": ["analytics:forged-worker-claim"],
+            },
+        }
+    )
+    assert loop._metrics.verified_outcomes_learned == 0
+    assert loop.intelligence._decision_history[-1].get("outcome") is None
+
+    # Only the separate server-verified, persisted business-outcome event
+    # enters OODA learning, with matching tenant/workspace lineage.
+    await loop._handle_outcome_recorded(
+        {
+            "workspace_id": workspace_id,
+            "decision_id": decision_id,
+            "outcome": "success",
+            "score": 0.9,
+            "outcome_kind": "business_outcome",
+            "verified_outcome": True,
+            "business_outcome_verified": True,
+            "evidence_refs": ["analytics:verified-business-outcome"],
+            "provenance": {
+                "verified_by": "server_business_outcome_verifier",
+                "observation_id": "obs-wp5-business-outcome",
             },
         }
     )
