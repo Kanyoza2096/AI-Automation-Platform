@@ -278,6 +278,12 @@ class MissionCompletionBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionCancellationBody(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class PersistentSupervisorReconciliationBody(BaseModel):
     expected_version: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -2576,6 +2582,64 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission completion failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission completion could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/cancel")
+    async def cancel_workspace_mission(
+        mission_id: str,
+        body: MissionCancellationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Cancel a mission through one governed, journaled operator transition.
+
+        The state machine terminates every spawned, running or outcome-unknown
+        agent in the mission snapshot and rejects a mission whose terminal
+        outcome is already recorded. This route never invokes an engine,
+        retries work or grants execution authority.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        operator_id = _trusted_actor(request, fallback="")
+        if not operator_id:
+            raise HTTPException(403, "Authenticated human operator identity is required")
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionRuntimeConflict, MissionTransitionRejected
+        try:
+            snapshot = await runtime.cancel_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                operator_id=operator_id,
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            agents = state.get("agents") if isinstance(state.get("agents"), dict) else {}
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "cancelled_by": operator_id,
+                "terminated_agent_count": sum(
+                    1 for item in agents.values()
+                    if isinstance(item, dict) and item.get("status") == "terminated"
+                ),
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except MissionRuntimeConflict as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (MissionTransitionRejected, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission cancellation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission cancellation could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/messages")
     async def ask_mission_engine(

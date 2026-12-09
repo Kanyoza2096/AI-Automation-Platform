@@ -579,3 +579,15 @@ These values are owner-reported; they were not independently read from Render by
 - **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. The projection remains read-only and never grants retry authority.
 - **Evidence:** focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. Required staging checks green on merge `fb50ebb7`.
 - **Remaining:** no live failure-injection or recovery acceptance run. Phase 4 acceptance remains deferred while Phase 1 is open; Phase 1 remains **NOT PASSED**.
+
+
+## 27. Phase 1 governed mission cancellation — 2026-12-07
+
+- **Task:** `KDO-P1-CANCEL-001`; branch `automation/roadmap-20261207-0501`.
+- **Gap:** the mission state machine already supported `mission.cancelled`, which terminates spawned/running/outcome-unknown agents, but no runtime method or API route could emit it. An operator could cancel one task and never the whole mission.
+- **Change:** `MissionOrchestrationRuntime.cancel_mission()` records one operator-attributed `mission.cancelled` event through the existing versioned journal, and `POST /missions/{mission_id}/orchestration/cancel` exposes it behind the existing write-auth and workspace-scope gate. A retried request is idempotent by its own mission-level idempotency identity (`MissionRuntimeStore.find_mission_event`); the same key with a different reason conflicts; a terminal mission outcome is preserved and returns `mission_is_terminal`. The transition invokes no adapter and grants no execution authority.
+- **Boundary:** no migration, schema, feature flag, deployment, secret, production data, adapter, provider or external action. `task.cancelled` semantics are unchanged.
+- **Evidence (local, this run):** 23 new tests in `tests/test_director_mission_cancellation.py` pass (terminal guard, agent termination, replay idempotency, replay conflict, identity validation, workspace isolation, store query scoping, route auth/actor/404/409 mapping). Focused regression batches passed: mission runtime + state machine + lifecycle API + health/health API + task-dependency atomic + mission graph = 160; `tests/director` (excluding the psycopg-only Postgres integration module) + auth boundary + backend route contract = 220; mission control, advisory verification, approval auth, governed worker loop, swarm integration/plan/summary, Phase 1 exit proof and worker-wave suites = 67; mission health, phase-23 outcome-unknown, plan revision contract, strategic-plan persistence and cognition control plane = 113.
+- **CI:** all 16 required checks on PR #582 head `855d94c` completed successfully, including `swarm-focused`, which now executes `tests/test_director_mission_cancellation.py`.
+- **Not run locally:** `tests/director/test_supervisory_postgres_integration.py` (no `psycopg` installed) and the PostgreSQL concurrency suites; those remain CI-only.
+- **Remaining:** no deployed rollout and no live cancellation call against a real workspace mission. Phase 1 remains **NOT PASSED**; the live mission, restart and owner sign-off evidence recorded in §19 is still outstanding.

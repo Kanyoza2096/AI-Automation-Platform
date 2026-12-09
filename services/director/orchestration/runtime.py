@@ -29,6 +29,7 @@ from .mission_health import (
 )
 from .recovery import RecoveryAssessment, assess_execution_recovery
 from .state_machine import (
+    TERMINAL_STATUSES,
     MissionEventCommand,
     MissionRuntimeSnapshot,
     MissionRuntimeConflict,
@@ -906,6 +907,73 @@ class MissionOrchestrationRuntime:
             correlation_id=correlation_id,
             task_id=task_id,
             payload={"reason": str(reason or "Task cancelled by operator")[:1000]},
+        )
+
+    async def cancel_mission(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        operator_id: str,
+        reason: str,
+        idempotency_key: str,
+        correlation_id: str,
+    ) -> MissionRuntimeSnapshot:
+        """Cancel a mission through one governed, journaled operator transition.
+
+        Cancellation terminates every spawned, running or outcome-unknown agent
+        in the mission snapshot. It never invokes an adapter, retries work or
+        grants execution authority, and a terminal mission outcome is preserved.
+        """
+        operator = str(operator_id or "").strip()
+        if not operator or len(operator) > 128:
+            raise MissionTransitionRejected("mission_cancellation_operator_required")
+        reason_text = str(reason or "").strip()
+        if not reason_text or len(reason_text) > 1000:
+            raise MissionTransitionRejected("mission_cancellation_reason_required")
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or idempotency_key != idempotency_key.strip()
+            or len(idempotency_key) > 128
+        ):
+            raise MissionTransitionRejected("mission_cancellation_idempotency_key_invalid")
+        correlation_text = str(correlation_id or "").strip()
+        if not correlation_text or len(correlation_text) > 128:
+            raise MissionTransitionRejected("mission_cancellation_correlation_id_invalid")
+
+        current = await self.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        if current.status == "cancelled":
+            # Mission-level events carry no task id, so the task-scoped replay
+            # lookup cannot prove idempotency. Verify the durable cancellation
+            # by its own identity instead of writing a second terminal event.
+            prior = await self.store.find_mission_event(
+                mission_id=mission_id,
+                scope_type=current.scope_type,
+                workspace_id=workspace_id,
+                idempotency_key=idempotency_key,
+                event_type="mission.cancelled",
+            )
+            if (
+                prior
+                and prior.get("actor_type") == "operator"
+                and prior.get("actor_id") == operator
+                and str((prior.get("payload") or {}).get("reason") or "") == reason_text
+            ):
+                return current
+            raise MissionRuntimeConflict("mission_cancellation_replay_conflict")
+        if current.status in TERMINAL_STATUSES:
+            raise MissionTransitionRejected("mission_is_terminal")
+        return await self._commit(
+            current,
+            event_type="mission.cancelled",
+            idempotency_key=idempotency_key,
+            actor_type="operator",
+            actor_id=operator,
+            correlation_id=correlation_text,
+            payload={"reason": reason_text},
         )
 
     @staticmethod
