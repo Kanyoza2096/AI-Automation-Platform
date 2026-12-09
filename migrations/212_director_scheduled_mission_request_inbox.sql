@@ -90,6 +90,20 @@ BEGIN
         RETURN jsonb_build_object('accepted', false, 'error', 'brand_workspace_mismatch');
     END IF;
 
+    -- Bind the request to the canonical automation job row; do not trust
+    -- Scheduler-supplied job/workspace identifiers independently.
+    IF NOT EXISTS (
+        SELECT 1 FROM public.automation_jobs j
+        WHERE j.id::text = v_automation_job_id
+          AND j.workspace_id::text = v_workspace
+          AND j.brand_id::text = v_brand
+          AND j.job_id::text = v_job_id
+          AND j.idempotency_key::text = v_automation_key
+          AND upper(j.status::text) NOT IN ('PUBLISHED', 'FAILED', 'CANCELLED')
+    ) THEN
+        RETURN jsonb_build_object('accepted', false, 'error', 'automation_job_scope_or_state_mismatch');
+    END IF;
+
     INSERT INTO public.director_scheduled_mission_requests (
         request_id, workspace_id, brand_id, automation_job_id, job_id,
         automation_job_idempotency_key, idempotency_key,
