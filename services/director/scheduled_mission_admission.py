@@ -64,6 +64,13 @@ def validate_workspace_admission_policy(policy: Mapping[str, Any]) -> dict[str, 
         action_name = _text(action, "approval_action", 64)
         if mode not in _ALLOWED_APPROVAL_MODES:
             raise MissionAdmissionPolicyError("mission_admission_policy_approval_mode_invalid")
+        if mode == "none" and action_name not in normalized_actions:
+            raise MissionAdmissionPolicyError("mission_admission_policy_auto_action_mode_mismatch")
+        if mode == "none" and action_name in {
+            "content_publish", "external_communication", "financial_commitment",
+            "destructive_change", "privilege_change",
+        }:
+            raise MissionAdmissionPolicyError("mission_admission_policy_external_action_cannot_auto_admit")
         normalized_modes[action_name] = mode
     budget = policy.get("max_estimated_tokens")
     task_limit = policy.get("max_tasks")
@@ -103,7 +110,7 @@ def evaluate_scheduled_mission_admission(
     workspace_id: str,
     proposal: Mapping[str, Any],
     policy: Mapping[str, Any] | None,
-    action_type: str = "scheduled_content_draft",
+    action_type: str = "scheduled_content_research",
 ) -> dict[str, Any]:
     """Return a fail-closed admission decision; this does not admit or execute."""
     workspace = _text(workspace_id, "workspace_id")
