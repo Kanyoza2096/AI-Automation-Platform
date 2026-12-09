@@ -136,6 +136,7 @@ BEGIN
     v_tasks := p_plan->'tasks';
     IF p_plan->'admission_decision'->>'decision' IS DISTINCT FROM 'auto_admit'
        OR p_plan->'admission_decision'->>'automatic_admission' IS DISTINCT FROM 'true'
+       OR p_plan->'admission_decision'->>'approval_mode' IS DISTINCT FROM 'none'
        OR p_plan->'admission_decision'->>'execution_authority_granted' IS DISTINCT FROM 'false'
        OR p_plan->'admission_decision'->>'external_action_authority_granted' IS DISTINCT FROM 'false' THEN
         RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_admission_decision_invalid');
@@ -194,6 +195,11 @@ BEGIN
             SELECT 1
               FROM jsonb_array_elements(COALESCE(v_proposal.payload->'tasks', '[]'::jsonb)) proposed(value)
              WHERE proposed.value->>'task_id' = v_task_id
+               AND proposed.value->>'engine_id' = v_engine
+               AND proposed.value->>'capability' = v_capability
+               AND proposed.value->>'estimated_tokens' = v_task->>'estimated_tokens'
+               AND COALESCE(proposed.value->'depends_on', '[]'::jsonb)
+                   = COALESCE(v_task->'depends_on', '[]'::jsonb)
         ) THEN
             RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_task_not_in_proposal');
         END IF;
@@ -206,7 +212,209 @@ BEGIN
            OR v_task->'allowed_specialists'->0->>'capability' IS DISTINCT FROM v_capability
            OR jsonb_typeof(COALESCE(v_task->'depends_on', '[]'::jsonb)) IS DISTINCT FROM 'array'
            OR jsonb_typeof(COALESCE(v_task->'acceptance_criteria', '[]'::jsonb)) IS DISTINCT FROM 'array'
-           OR (v_task->>'estimated_tokens') !~ '^[0-9]+$' THEN
+           OR (v_task->>'estimated_tokens') !~ '^[0-9]+
+            RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_task_contract_invalid');
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(v_policy.policy->'allowed_specialists') s(value)
+             WHERE s.value->>'engine_id' = v_engine
+               AND s.value->>'capability' = v_capability
+        ) THEN
+            RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_specialist_not_authorised');
+        END IF;
+        v_tokens := v_tokens + (v_task->>'estimated_tokens')::BIGINT;
+        v_canonical_id := 'task_' || md5(v_workspace || '|' || v_mission_id || '|' || v_task_id);
+        v_id_map := v_id_map || jsonb_build_object(v_task_id, v_canonical_id);
+    END LOOP;
+
+    IF (SELECT count(*) FROM jsonb_array_elements(COALESCE(v_proposal.payload->'tasks', '[]'::jsonb)))
+       <> v_task_count THEN
+        RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_task_set_mismatch');
+    END IF;
+    IF v_tokens > COALESCE((v_policy.policy->>'max_estimated_tokens')::BIGINT, 0) THEN
+        RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_token_budget_exceeded');
+    END IF;
+
+    -- Second pass: construct canonical task payloads with dependency IDs remapped.
+    FOR v_task IN SELECT value FROM jsonb_array_elements(v_tasks)
+    LOOP
+        v_task_id := v_task->>'task_id';
+        v_canonical_id := v_id_map->>v_task_id;
+        IF EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(COALESCE(v_task->'depends_on', '[]'::jsonb)) d(value)
+             WHERE NOT (v_id_map ? d.value) OR d.value = v_task_id
+        ) THEN
+            RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_dependency_invalid');
+        END IF;
+        v_payload := jsonb_build_object(
+            'id', v_canonical_id,
+            'workspace_id', v_workspace,
+            'scope_type', 'workspace',
+            'mission_id', v_mission_id,
+            'brand_id', v_brand_id,
+            'status', 'planned',
+            'title', left(COALESCE(v_task->>'title', ''), 160),
+            'description', left(COALESCE(v_task->>'description', ''), 1200),
+            'engine_id', v_task->>'engine_id',
+            'capability', v_task->>'capability',
+            'estimated_tokens', (v_task->>'estimated_tokens')::INTEGER,
+            'allowed_specialists', v_task->'allowed_specialists',
+            'acceptance_criteria', v_task->'acceptance_criteria',
+            'depends_on', COALESCE((
+                SELECT jsonb_agg(v_id_map->>d.value)
+                  FROM jsonb_array_elements_text(COALESCE(v_task->'depends_on', '[]'::jsonb)) d(value)
+            ), '[]'::jsonb),
+            'authority', 'none',
+            'advisory_only', true,
+            'execution_authority_granted', false,
+            'external_actions_authorized', false
+        );
+        v_task_rows := v_task_rows || jsonb_build_array(jsonb_build_object(
+            'id', v_canonical_id, 'status', 'planned', 'payload', v_payload
+        ));
+        v_ids := v_ids || jsonb_build_array(v_canonical_id);
+    END LOOP;
+
+    -- Persist the immutable plan, admission receipt, mission, tasks and initial
+    -- journal event in this single database transaction.
+    INSERT INTO public.director_workspace_mission_plans (
+        workspace_id, plan_id, proposal_id, request_id, brand_id,
+        schema_version, objective, plan_fingerprint, plan_payload
+    ) VALUES (
+        v_workspace, v_plan_id, v_proposal_id, v_request_id, v_brand_id,
+        'kdo.director.workspace-mission-plan.v1',
+        left(COALESCE(p_plan->>'objective', ''), 2000),
+        v_plan_fingerprint,
+        p_plan || jsonb_build_object('canonical_task_ids', v_ids)
+    );
+
+    INSERT INTO public.director_workspace_mission_admissions (
+        workspace_id, idempotency_key, plan_id, mission_id, proposal_id,
+        request_fingerprint, policy_revision, decision, approval_mode,
+        provenance, task_ids
+    ) VALUES (
+        v_workspace, v_admission_key, v_plan_id, v_mission_id, v_proposal_id,
+        v_request_fingerprint, v_policy.revision, 'auto_admit', 'none',
+        jsonb_build_object(
+            'source', 'workspace_policy',
+            'policy_revision', v_policy.revision,
+            'policy_updated_by', v_policy.updated_by,
+            'action_type', 'scheduled_content_research'
+        ),
+        v_ids
+    );
+
+    v_state := jsonb_build_object(
+        'task_ids', v_ids,
+        'active_reasoning_round', 0,
+        'unresolved_disagreements', '[]'::jsonb,
+        'selected_engines', '[]'::jsonb,
+        'task_assignments', '{}'::jsonb,
+        'engine_progress', '{}'::jsonb,
+        'agents', '{}'::jsonb,
+        'task_results', '{}'::jsonb,
+        'budget', jsonb_build_object(
+            'estimated_tokens', v_tokens,
+            'max_estimated_tokens', (v_policy.policy->>'max_estimated_tokens')::BIGINT
+        ),
+        'authority', 'none',
+        'advisory_only', true,
+        'execution_started', false,
+        'agents_spawned', false,
+        'external_actions_authorized', false
+    );
+
+    INSERT INTO public.director_missions (
+        mission_id, scope_type, workspace_id, plan_id, admission_idempotency_key,
+        workspace_plan_id, workspace_admission_idempotency_key,
+        task_ids, status, phase, version, state_snapshot
+    ) VALUES (
+        v_mission_id, 'workspace', v_workspace, NULL, NULL,
+        v_plan_id, v_admission_key, v_ids,
+        'admitted', 'admission', 0, v_state
+    );
+
+    FOR v_task IN SELECT value FROM jsonb_array_elements(v_task_rows)
+    LOOP
+        INSERT INTO public.director_tasks (
+            id, workspace_id, scope_type, status, payload, created_at
+        ) VALUES (
+            v_task->>'id', v_workspace, 'workspace', 'planned',
+            v_task->'payload', v_now
+        );
+    END LOOP;
+
+    v_event := public.append_director_mission_event(
+        'workspace', v_workspace, v_mission_id, 0,
+        'mission-admission:' || v_admission_key,
+        v_request_fingerprint,
+        'mission.admitted', 'director', 'director',
+        NULL, NULL, NULL, NULL, NULL, 0,
+        v_mission_id,
+        jsonb_build_object(
+            'plan_id', v_plan_id,
+            'proposal_id', v_proposal_id,
+            'task_ids', v_ids,
+            'admission_decision', 'auto_admit',
+            'approval_mode', 'none',
+            'policy_revision', v_policy.revision,
+            'execution_authority_granted', false,
+            'external_action_authority_granted', false
+        ),
+        '[]'::jsonb, 'admitted', 'admission', v_state
+    );
+    IF v_event ? 'error' THEN
+        RAISE EXCEPTION 'workspace_mission_initial_event_failed:%', v_event->>'error';
+    END IF;
+
+    UPDATE public.director_scheduled_mission_requests
+       SET status = 'admitted',
+           updated_at = v_now
+     WHERE workspace_id = v_workspace
+       AND request_id = v_request_id
+       AND status = 'proposal_ready';
+
+    UPDATE public.director_scheduled_mission_proposals
+       SET status = 'admitted',
+           payload = payload || jsonb_build_object(
+               'mission_admitted', true,
+               'mission_id', v_mission_id,
+               'admission_receipt_idempotency_key', v_admission_key,
+               'execution_started', false,
+               'agents_spawned', false,
+               'external_actions_authorized', false
+           ),
+           updated_at = v_now
+     WHERE workspace_id = v_workspace
+       AND proposal_id = v_proposal_id
+       AND status = 'review_required';
+
+    RETURN jsonb_build_object(
+        'persisted', true, 'replayed', false,
+        'workspace_id', v_workspace, 'mission_id', v_mission_id,
+        'plan_id', v_plan_id, 'task_ids', v_ids,
+        'admission_idempotency_key', v_admission_key,
+        'mission_version', v_event->'version',
+        'mission_status', 'admitted',
+        'task_status', 'planned',
+        'execution_authority_granted', false,
+        'external_action_authority_granted', false,
+        'agents_spawned', false
+    );
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.persist_director_workspace_mission_admission(TEXT, TEXT, BIGINT, JSONB)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.persist_director_workspace_mission_admission(TEXT, TEXT, BIGINT, JSONB)
+    TO service_role;
+
+COMMENT ON FUNCTION public.persist_director_workspace_mission_admission(TEXT, TEXT, BIGINT, JSONB) IS
+    'Atomically persists a workspace-native plan, policy admission receipt, non-executable planned tasks, admitted mission and initial journal event. Does not grant runtime or external-action authority.';
+
+COMMIT;
+
+           OR (v_task->>'estimated_tokens')::INTEGER NOT BETWEEN 100 AND 3000 THEN
             RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_task_contract_invalid');
         END IF;
         IF NOT EXISTS (
