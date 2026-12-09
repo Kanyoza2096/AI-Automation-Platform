@@ -50,6 +50,7 @@ class BusinessOutcomeVerification:
     def provenance(self) -> dict[str, str]:
         return {
             "verifier": "business_outcome_verification_service",
+            "verified_by": "server_business_outcome_verifier",
             "objective_id": self.objective_id,
             "metric": self.metric,
             "measurement_id": self.measurement_id,
