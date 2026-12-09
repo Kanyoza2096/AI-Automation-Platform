@@ -53,11 +53,12 @@ Database counts are point-in-time observations, not evidence that a capability i
 
 - Add workspace-aware observation collection using authenticated workspace context and bounded workspace evidence.
 - Provide explicitly workspace-bound cognition engines, each with isolated pending decisions, memory, calibration and learned weights.
+- Add a bounded, process-local workspace cognition registry with exact-ID ownership checks, explicit release, and no silent eviction.
 - Add isolated workspace decision-memory and learning persistence, with durable hydration selected by exact workspace identity.
 - Preserve platform cognition as a separate shared supervisory layer; never mix tenant evidence into global learning without an explicitly approved, privacy-safe aggregate.
 - Add workspace-specific supervisor identities and cycles to the existing supervision runner.
 
-**Acceptance:** two-workspace tests demonstrate strict input separation and independent memory/calibration. Runtime registry wiring, authenticated observation collection, durable restart hydration and workspace supervision receipts remain required before WS-3 is complete.
+**Acceptance:** two-workspace tests demonstrate strict input separation and independent memory/calibration. Registry primitive is implemented but not wired into Director startup or request handling. Authenticated observation collection, durable restart hydration, bounded lifecycle/release integration and workspace supervision receipts remain required before WS-3 is complete.
 
 ### WS-4 — Director task and mission lifecycle
 
@@ -108,7 +109,7 @@ Database counts are point-in-time observations, not evidence that a capability i
 |---|---|
 | WS-1 Content Engine workspace identity | Implemented; CI passed |
 | WS-2 Scope ownership contract | In progress; persistence validation and regression tests added |
-| WS-3 Workspace intelligence lifecycle | In progress; isolated engine primitives and tests added; runtime wiring pending |
+| WS-3 Workspace intelligence lifecycle | In progress; isolated engine and bounded registry primitives added; authenticated runtime wiring and durable hydration pending |
 | WS-4 Director task/mission lifecycle | Planned |
 | WS-5 Specialist engine adapters | Planned |
 | WS-6 Workspace operational context | Planned |
