@@ -356,6 +356,7 @@ class AdapterRegistry:
                 "capabilities": sorted(adapter.capabilities),
                 "max_concurrency": adapter.max_concurrency,
                 "timeout_seconds": adapter.timeout_seconds,
+                "scope_type": str(getattr(adapter, "scope_type", "unclassified")),
                 "authority": "none",
             }
             for adapter in sorted(self._adapters.values(), key=lambda item: item.engine_id)
