@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from core.decision_gate import Decision, DecisionGate, DecisionGateError, DecisionSource
@@ -136,4 +134,18 @@ def test_facebook_binding_rejects_unsupported_contract_metric(monkeypatch):
             platform="facebook",
             platform_post_id="page-1_post-9",
             db=_DB([{"id": "contract-1", "metric": "revenue"}]),
+        )
+
+
+def test_decision_gate_rejects_binding_to_unapproved_decision():
+    gate = _gate()
+    gate.get("decision-1").approved = False
+    with pytest.raises(DecisionGateError, match="published_object_decision_not_approved"):
+        gate.bind_published_object(
+            "decision-1",
+            workspace_id="ws-1",
+            brand_id="brand-1",
+            platform="facebook",
+            platform_post_id="page-1_post-9",
+            objective_id="objective-1",
         )
