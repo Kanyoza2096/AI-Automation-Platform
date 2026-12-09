@@ -37,7 +37,7 @@ def _proposal():
         "execution_started": False,
         "agents_spawned": False,
         "external_actions_authorized": False,
-        "plan_summary": {"summary": "Research this brand"},
+        "summary": "Research this brand",
         "tasks": [{
             "task_id": "task-proposal-a",
             "title": "Research",
