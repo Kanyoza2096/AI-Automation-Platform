@@ -185,6 +185,10 @@ class DreamSystem:
                 or not any(isinstance(ref, str) and ref.strip() for ref in refs)
                 or not isinstance(provenance, dict)
                 or provenance.get("verified_by") != "server_business_outcome_verifier"
+                or provenance.get("verifier") != "business_outcome_verification_service"
+                or not all(str(provenance.get(key) or "").strip() for key in (
+                    "objective_id", "metric", "measurement_id", "provider", "measured_at"
+                ))
             ):
                 continue
             outcome = str(row.get("outcome") or "").lower()
