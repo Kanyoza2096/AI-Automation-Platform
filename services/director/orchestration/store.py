@@ -637,8 +637,8 @@ class MissionRuntimeStore:
         query = (
             self._store.supabase.table("director_missions")
             .select(
-                "mission_id,scope_type,workspace_id,plan_id,task_ids,status,phase,"
-                "version,created_at,updated_at"
+                "mission_id,scope_type,workspace_id,plan_id,workspace_plan_id,"
+                "workspace_admission_idempotency_key,task_ids,status,phase,version,created_at,updated_at"
             )
             .eq("scope_type", "workspace")
             .eq("workspace_id", workspace_id)
@@ -660,6 +660,29 @@ class MissionRuntimeStore:
             "has_more": has_more,
             "next_offset": int(offset) + int(limit) if has_more else None,
         }
+
+    async def get_workspace_mission_plan(
+        self, *, workspace_id: str, plan_id: str
+    ) -> dict[str, Any] | None:
+        """Read one workspace-native plan using both tenant and plan identity."""
+        if not str(workspace_id or "").strip() or not str(plan_id or "").strip():
+            raise ValueError("workspace_mission_plan_scope_required")
+        query = (
+            self._store.supabase.table("director_workspace_mission_plans")
+            .select(
+                "workspace_id,plan_id,proposal_id,request_id,brand_id,"
+                "schema_version,objective,plan_fingerprint,plan_payload,created_at"
+            )
+            .eq("workspace_id", workspace_id)
+            .eq("plan_id", plan_id)
+            .limit(1)
+        )
+        response = await self._execute(
+            "read workspace-native Director mission plan",
+            lambda: query.execute(),
+        )
+        rows = getattr(response, "data", None) or []
+        return dict(rows[0]) if rows else None
 
     async def get_workspace_task(
         self, *, task_id: str, workspace_id: str, mission_id: str
