@@ -225,7 +225,7 @@ async def test_workspace_supervision_hook_runs_in_existing_director_loop(monkeyp
 
     await director._main_loop()
 
-    assert calls[:5] == [
+    assert calls[:6] == [
         "observe",
         "refresh_mode",
         "platform_supervision",
