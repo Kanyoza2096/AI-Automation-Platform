@@ -2335,11 +2335,23 @@ class Director:
                 if not isinstance(raw, dict) or not raw.get("id"):
                     errors += 1
                     continue
-                # Ownership lives in the row metadata as well as the task payload.
-                # Carry it into the model so reconciliation writes cannot silently
-                # promote legacy_unclassified records into platform state.
-                if isinstance(record, dict) and record.get("scope_type"):
-                    raw["scope_type"] = record["scope_type"]
+                # Startup restore is intentionally platform-only. Enforce the
+                # canonical row boundary again here so a store/mock that returns
+                # mixed rows cannot place tenant or legacy tasks in the global
+                # Director scheduling projection.
+                row_scope = str(record.get("scope_type") or "").strip().lower() if isinstance(record, dict) else ""
+                row_workspace_id = str(record.get("workspace_id") or "").strip() if isinstance(record, dict) else ""
+                payload_scope = str(raw.get("scope_type") or "").strip().lower()
+                payload_workspace_id = str(raw.get("workspace_id") or "").strip()
+                if (
+                    row_scope != "platform"
+                    or row_workspace_id
+                    or (payload_scope and payload_scope != "platform")
+                    or payload_workspace_id
+                ):
+                    errors += 1
+                    continue
+                raw["scope_type"] = "platform"
                 fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
                 missing_capability = (
                     not isinstance(fields.get("capability"), str)
