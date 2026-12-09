@@ -13,6 +13,7 @@ from .contracts import EngineContribution, MissionTaskContext
 
 class MetaEngineMissionAdapter:
     engine_id = "meta_engine"
+    scope_type = "platform"
     capabilities = frozenset({"platform.health.snapshot"})
     max_concurrency = 1
     timeout_seconds = 10.0
