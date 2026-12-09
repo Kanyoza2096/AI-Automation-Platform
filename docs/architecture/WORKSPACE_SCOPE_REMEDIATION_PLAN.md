@@ -58,7 +58,11 @@ Database counts are point-in-time observations, not evidence that a capability i
 - Preserve platform cognition as a separate shared supervisory layer; never mix tenant evidence into global learning without an explicitly approved, privacy-safe aggregate.
 - Add workspace-specific supervisor identities and cycles to the existing supervision runner.
 
-**Acceptance:** two-workspace tests demonstrate strict input separation and independent memory/calibration. A request-triggered `POST /workspace/cognition/assessment` path now uses trusted authenticated workspace context, hydrates that workspace's persisted memory/traces/observations/tasks with exact scope filters, and persists workspace-owned traces and memory. The response is advisory-only and has no execution authority. This is not continuous observation collection or a continuously operating workspace Director. Authenticated observer collection, workspace supervision cycles/receipts, lifecycle-driven registry release, and operational restart/supervision acceptance remain required before WS-3 is complete.
+**Acceptance:** two-workspace tests demonstrate strict input separation and independent memory/calibration. A request-triggered `POST /workspace/cognition/assessment` path uses trusted authenticated workspace context, hydrates that workspace's persisted memory/traces/observations/tasks with exact scope filters, and persists workspace-owned traces and memory. The response is advisory-only and has no execution authority.
+
+**Runtime supervision integration (default-off):** the existing Director main loop now has an opt-in workspace supervision hook. It enumerates a bounded set of active workspace IDs from the trusted service-role store, processes a round-robin batch of at most five, and constructs a distinct workspace mission/event observation adapter and supervisor identity for each exact workspace. The persistent supervision runner commits workspace-scoped cycle state and evidence receipts; per-workspace failures do not stop the rest of the batch. The source is currently the canonical mission/event timeline only—not a general tenant health/provider poller. No feature flag was enabled as part of this change.
+
+**Still outstanding:** broader workspace-native observer sources (including signed connector-health observations), registry release tied to authoritative workspace lifecycle, workspace cognition assessment cadence/hydration acceptance, and full operational acceptance. This is not yet a complete workspace operating layer.
 
 ### WS-4 — Director task and mission lifecycle
 
@@ -109,7 +113,7 @@ Database counts are point-in-time observations, not evidence that a capability i
 |---|---|
 | WS-1 Content Engine workspace identity | Implemented; all 8 PR validation workflows passed on implementation commit |
 | WS-2 Scope ownership contract | Cognition/trace ownership validation implemented and tested; broader persistence-boundary audit remains |
-| WS-3 Workspace intelligence lifecycle | Partial; isolated engines, bounded registry, authenticated request-triggered assessment, scoped durable hydration/persistence implemented; continuous observers, supervision receipts and lifecycle release remain |
+| WS-3 Workspace intelligence lifecycle | Partial; isolated engines, bounded registry, authenticated request-triggered assessment, and default-off round-robin workspace mission supervision with durable scoped receipts implemented; broader observer sources, lifecycle release and operational acceptance remain |
 | WS-4 Director task/mission lifecycle | Planned |
 | WS-5 Specialist engine adapters | Planned |
 | WS-6 Workspace operational context | Planned |
