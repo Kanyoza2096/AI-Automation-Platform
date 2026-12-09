@@ -1,0 +1,334 @@
+"""PostgreSQL contract tests for scheduled Director inbox/proposal migrations.
+
+The schema reset is guarded by an exact disposable database name and localhost
+host. These tests never connect to an application or production database.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import uuid
+
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.types.json import Jsonb
+import pytest
+
+
+DSN = os.environ.get("DIRECTOR_SCHEDULED_PROPOSAL_TEST_DSN", "")
+if not DSN:
+    pytest.skip("DIRECTOR_SCHEDULED_PROPOSAL_TEST_DSN not set", allow_module_level=True)
+PARAMS = conninfo_to_dict(DSN)
+if (
+    PARAMS.get("dbname") != "director-scheduled-proposals-tests"
+    or PARAMS.get("host") not in ("localhost", "127.0.0.1", "::1")
+):
+    pytest.skip(
+        "Refusing destructive test outside local director-scheduled-proposals-tests database",
+        allow_module_level=True,
+    )
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+MIGRATIONS = [
+    ROOT / "migrations/212_director_scheduled_mission_request_inbox.sql",
+    ROOT / "migrations/213_director_scheduled_mission_proposals.sql",
+]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def schema():
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        conn.execute("""
+            DROP SCHEMA public CASCADE;
+            CREATE SCHEMA public;
+            DO $roles$
+            BEGIN
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                CREATE ROLE anon;
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                CREATE ROLE authenticated;
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                CREATE ROLE service_role;
+              END IF;
+            END
+            $roles$;
+
+            CREATE TABLE public.brands (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                UNIQUE (workspace_id, id)
+            );
+
+            CREATE TABLE public.automation_jobs (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                brand_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+        """)
+        for migration in MIGRATIONS:
+            conn.execute(migration.read_text(encoding="utf-8"))
+    yield
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+
+
+def _seed_request(conn, *, workspace_id="workspace-a", brand_id="brand-a"):
+    suffix = uuid.uuid4().hex[:12]
+    automation_job_id = f"job-{suffix}"
+    job_id = f"pub_20261209_{suffix}"
+    job_key = f"{brand_id}-2026-12-09-7-content"
+    request_id = f"request-{suffix}"
+    conn.execute(
+        "INSERT INTO public.brands(id, workspace_id) VALUES (%s, %s)",
+        (brand_id, workspace_id),
+    )
+    conn.execute(
+        """
+        INSERT INTO public.automation_jobs(
+            id, workspace_id, brand_id, job_id, idempotency_key, status
+        ) VALUES (%s, %s, %s, %s, %s, 'RUNNING')
+        """,
+        (automation_job_id, workspace_id, brand_id, job_id, job_key),
+    )
+    request = {
+        "schema_version": "kdo.director.scheduled-content-mission-request.v1",
+        "request_id": request_id,
+        "workspace_id": workspace_id,
+        "brand_id": brand_id,
+        "automation_job_id": automation_job_id,
+        "job_id": job_id,
+        "automation_job_idempotency_key": job_key,
+        "idempotency_key": f"scheduled-content:{job_key}",
+        "correlation_id": f"correlation-{suffix}",
+        "trigger_source": "scheduled",
+        "scheduled_slot": {
+            "date": "2026-12-09",
+            "hour": 7,
+            "timezone": "Africa/Blantyre",
+        },
+        "platform": "facebook",
+        "objective": "Fulfil the approved scheduled slot objective.",
+        "expected_outcome": "A reviewed advisory proposal.",
+        "governance": {
+            "advisory_only": True,
+            "mission_admission_required": True,
+            "external_actions_authorized": False,
+            "publishing_must_use_existing_action_kernel": True,
+        },
+        "request_fingerprint": "a" * 64,
+    }
+    result = conn.execute(
+        "SELECT public.record_director_scheduled_mission_request(%s)",
+        (Jsonb(request),),
+    ).fetchone()[0]
+    assert result["received"] is True
+    return request
+
+
+def _claim(conn, request):
+    return conn.execute(
+        """
+        SELECT public.claim_director_scheduled_mission_request(%s, %s, %s)
+        """,
+        (request["workspace_id"], request["request_id"], 300),
+    ).fetchone()[0]
+
+
+def _proposal_payload(request, proposal_id, status="review_required"):
+    return {
+        "schema_version": "kdo.director.scheduled-content-mission-proposal.v1",
+        "proposal_id": proposal_id,
+        "request_id": request["request_id"],
+        "workspace_id": request["workspace_id"],
+        "status": status,
+        "authority": "none",
+        "advisory_only": True,
+        "execution_started": False,
+        "tasks_created": False,
+        "mission_admitted": False,
+        "agents_spawned": False,
+        "external_actions_authorized": False,
+    }
+
+
+def _save_proposal(conn, request, claim, *, status="review_required"):
+    proposal_id = "proposal-" + uuid.uuid4().hex[:12]
+    payload = _proposal_payload(request, proposal_id, status)
+    result = conn.execute(
+        """
+        SELECT public.record_director_scheduled_mission_proposal(
+            %s, %s, %s, %s, %s, %s, %s
+        )
+        """,
+        (
+            request["workspace_id"],
+            request["request_id"],
+            claim["processing_token"],
+            proposal_id,
+            "b" * 64,
+            status,
+            Jsonb(payload),
+        ),
+    ).fetchone()[0]
+    return proposal_id, payload, result
+
+
+def test_migrations_create_restricted_tenant_tables_and_service_role_functions():
+    with psycopg.connect(DSN) as conn:
+        inbox_rls = conn.execute(
+            "SELECT relrowsecurity FROM pg_class WHERE oid='public.director_scheduled_mission_requests'::regclass"
+        ).fetchone()[0]
+        proposal_rls = conn.execute(
+            "SELECT relrowsecurity FROM pg_class WHERE oid='public.director_scheduled_mission_proposals'::regclass"
+        ).fetchone()[0]
+        anon_select = conn.execute(
+            "SELECT has_table_privilege('anon', 'public.director_scheduled_mission_proposals', 'SELECT')"
+        ).fetchone()[0]
+        service_select = conn.execute(
+            "SELECT has_table_privilege('service_role', 'public.director_scheduled_mission_proposals', 'SELECT')"
+        ).fetchone()[0]
+        anon_claim = conn.execute(
+            """
+            SELECT has_function_privilege(
+                'anon',
+                'public.claim_director_scheduled_mission_request(text,text,integer)',
+                'EXECUTE'
+            )
+            """
+        ).fetchone()[0]
+        service_claim = conn.execute(
+            """
+            SELECT has_function_privilege(
+                'service_role',
+                'public.claim_director_scheduled_mission_request(text,text,integer)',
+                'EXECUTE'
+            )
+            """
+        ).fetchone()[0]
+
+    assert inbox_rls is True
+    assert proposal_rls is True
+    assert anon_select is False
+    assert service_select is True
+    assert anon_claim is False
+    assert service_claim is True
+
+
+def test_request_receipt_is_idempotent_and_brand_workspace_scoped():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        replay = conn.execute(
+            "SELECT public.record_director_scheduled_mission_request(%s)",
+            (Jsonb(request),),
+        ).fetchone()[0]
+        assert replay["received"] is True
+        assert replay["replayed"] is True
+
+        mismatch = dict(request)
+        mismatch["request_id"] = "cross-workspace-" + uuid.uuid4().hex[:10]
+        mismatch["workspace_id"] = "workspace-b"
+        rejected = conn.execute(
+            "SELECT public.record_director_scheduled_mission_request(%s)",
+            (Jsonb(mismatch),),
+        ).fetchone()[0]
+
+    assert rejected["received"] is False
+    assert rejected["error"] == "brand_workspace_mismatch"
+
+
+def test_request_claim_lease_blocks_parallel_claim_and_release_makes_it_retryable():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        first = _claim(conn, request)
+        second = _claim(conn, request)
+        released = conn.execute(
+            """
+            SELECT public.release_director_scheduled_mission_request(%s, %s, %s)
+            """,
+            (request["workspace_id"], request["request_id"], first["processing_token"]),
+        ).fetchone()[0]
+        third = _claim(conn, request)
+
+    assert first["claimed"] is True
+    assert second["claimed"] is False
+    assert second["status"] == "processing"
+    assert released["released"] is True
+    assert third["claimed"] is True
+    assert third["processing_token"] != first["processing_token"]
+
+
+def test_proposal_persistence_is_review_only_and_replay_safe():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        claim = _claim(conn, request)
+        proposal_id, payload, saved = _save_proposal(conn, request, claim)
+
+        # Replay after the original transaction committed does not require the
+        # original lease to remain active and does not create another row.
+        replay = conn.execute(
+            """
+            SELECT public.record_director_scheduled_mission_proposal(
+                %s, %s, %s, %s, %s, %s, %s
+            )
+            """,
+            (
+                request["workspace_id"],
+                request["request_id"],
+                claim["processing_token"],
+                proposal_id,
+                "b" * 64,
+                "review_required",
+                Jsonb(payload),
+            ),
+        ).fetchone()[0]
+
+        inbox = conn.execute(
+            """
+            SELECT status, proposal_id, processing_token, processing_lease_until
+              FROM public.director_scheduled_mission_requests
+             WHERE request_id = %s
+            """,
+            (request["request_id"],),
+        ).fetchone()
+        proposal_count = conn.execute(
+            "SELECT count(*) FROM public.director_scheduled_mission_proposals WHERE request_id=%s",
+            (request["request_id"],),
+        ).fetchone()[0]
+
+    assert saved["persisted"] is True
+    assert saved["replayed"] is False
+    assert replay["persisted"] is True
+    assert replay["replayed"] is True
+    assert inbox[0] == "proposal_ready"
+    assert inbox[1] == proposal_id
+    assert inbox[2] is None
+    assert inbox[3] is None
+    assert proposal_count == 1
+    assert payload["authority"] == "none"
+    assert payload["external_actions_authorized"] is False
+
+
+def test_blocked_proposal_can_be_archived_when_brand_no_longer_exists():
+    with psycopg.connect(DSN) as conn:
+        request = _seed_request(conn)
+        claim = _claim(conn, request)
+        conn.execute(
+            "DELETE FROM public.brands WHERE id=%s AND workspace_id=%s",
+            (request["brand_id"], request["workspace_id"]),
+        )
+        _proposal_id, _payload, saved = _save_proposal(
+            conn, request, claim, status="blocked"
+        )
+        status = conn.execute(
+            "SELECT status FROM public.director_scheduled_mission_requests WHERE request_id=%s",
+            (request["request_id"],),
+        ).fetchone()[0]
+
+    assert saved["persisted"] is True
+    assert saved["status"] == "blocked"
+    assert status == "blocked"
