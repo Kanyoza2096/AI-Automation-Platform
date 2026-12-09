@@ -382,10 +382,15 @@ BEGIN
            payload = payload || jsonb_build_object(
                'mission_admitted', true,
                'mission_id', v_mission_id,
+               'admission_decision', 'auto_admit',
+               'admission_policy_revision', v_policy.revision,
+               'requires_human_review', false,
                'admission_receipt_idempotency_key', v_admission_key,
                'execution_started', false,
                'agents_spawned', false,
-               'external_actions_authorized', false
+               'external_actions_authorized', false,
+               'execution_authority_granted', false,
+               'external_action_authority_granted', false
            ),
            updated_at = v_now
      WHERE workspace_id = v_workspace
