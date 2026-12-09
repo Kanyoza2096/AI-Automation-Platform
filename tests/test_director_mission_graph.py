@@ -536,6 +536,55 @@ async def test_startup_restore_rebuilds_persisted_mission_graph():
 
 
 @pytest.mark.asyncio
+async def test_startup_restore_rejects_workspace_and_legacy_rows_from_platform_projection():
+    platform_task = _task("platform-task")
+    workspace_task = _task("workspace-task")
+    workspace_task.workspace_id = "ws-a"
+    legacy_task = _task("legacy-task")
+    legacy_task.scope_type = "legacy_unclassified"
+    conflicting_payload = _task("conflicting-payload")
+    conflicting_payload.workspace_id = "ws-a"
+
+    class MixedScopeStore:
+        async def list_tasks(self, limit=200, **kwargs):
+            return [
+                {
+                    "id": platform_task.id,
+                    "scope_type": "platform",
+                    "workspace_id": None,
+                    "payload": asdict(platform_task),
+                },
+                {
+                    "id": workspace_task.id,
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
+                    "payload": asdict(workspace_task),
+                },
+                {
+                    "id": legacy_task.id,
+                    "scope_type": "legacy_unclassified",
+                    "workspace_id": None,
+                    "payload": asdict(legacy_task),
+                },
+                {
+                    "id": conflicting_payload.id,
+                    "scope_type": "platform",
+                    "workspace_id": None,
+                    "payload": asdict(conflicting_payload),
+                },
+            ]
+
+    restarted = Director(supabase_client=None)
+    restarted.store = MixedScopeStore()
+
+    result = await restarted._restore_tasks()
+
+    assert result == {"restored": 1, "flagged_for_reconciliation": 0, "errors": 3}
+    assert set(restarted.tasks) == {"platform-task"}
+    assert restarted.tasks["platform-task"].scope_type == "platform"
+
+
+@pytest.mark.asyncio
 async def test_restore_holds_legacy_task_without_capability_without_rewriting_record(monkeypatch):
     director = Director(supabase_client=None)
     legacy = _task("legacy-missing-capability")
