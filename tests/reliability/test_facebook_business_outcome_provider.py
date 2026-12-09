@@ -165,3 +165,30 @@ async def test_provider_rejects_ambiguous_post(monkeypatch):
             objective_id="objective-1", metric="facebook_post_media_views",
             since=datetime.now(timezone.utc) - timedelta(hours=1),
         )
+
+
+@pytest.mark.asyncio
+async def test_provider_rejects_metric_without_authoritative_source_timestamp(monkeypatch):
+    import core.decision_gate as gate_module
+    import services.facebook_business_outcome_provider as provider_module
+
+    monkeypatch.setattr(gate_module.decision_gate, "get", lambda _id, fresh=False: _decision())
+    monkeypatch.setattr(provider_module, "TenantSocialAccountResolver", _Resolver)
+    monkeypatch.setattr(
+        provider_module.requests, "get",
+        lambda *_a, **_k: SimpleNamespace(
+            status_code=200,
+            json=lambda: {"data": [{"name": "post_media_view", "values": [{"value": 321}]}]},
+        ),
+    )
+    db = _DB([{
+        "id": "post-1", "workspace_id": "ws-1", "brand_id": "brand-1",
+        "platform": "facebook", "platform_post_id": "page-1_post-9",
+    }])
+    provider = FacebookPostInsightsProvider(supabase_client=db)
+    with pytest.raises(FacebookMeasurementError, match="facebook_graph_metric_timestamp_missing"):
+        await provider.fetch_measurement(
+            workspace_id="ws-1", decision_id="decision-1",
+            objective_id="objective-1", metric="facebook_post_media_views",
+            since=datetime.now(timezone.utc) - timedelta(days=2),
+        )
