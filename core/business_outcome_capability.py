@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 _ISSUER_SEAL = object()
+_ISSUED_CAPABILITIES: dict[tuple[str, str, str], "BusinessOutcomeVerification"] = {}
 
 
 @dataclass(frozen=True, init=False)
@@ -61,4 +62,35 @@ class BusinessOutcomeVerification:
 
 def _issue_business_outcome_verification(**values: Any) -> BusinessOutcomeVerification:
     """Private issuer; call only after provider and objective validation."""
-    return BusinessOutcomeVerification(_seal=_ISSUER_SEAL, **values)
+    capability = BusinessOutcomeVerification(_seal=_ISSUER_SEAL, **values)
+    key = (capability.workspace_id, capability.decision_id, capability.measurement_id)
+    _ISSUED_CAPABILITIES[key] = capability
+    if len(_ISSUED_CAPABILITIES) > 4096:
+        _ISSUED_CAPABILITIES.pop(next(iter(_ISSUED_CAPABILITIES)))
+    return capability
+
+
+def is_registered_business_outcome_event(payload: Any) -> bool:
+    """Validate an in-process event against a capability issued by this process."""
+    if not isinstance(payload, dict):
+        return False
+    provenance = payload.get("provenance")
+    if not isinstance(provenance, dict):
+        return False
+    key = (
+        str(payload.get("workspace_id") or ""),
+        str(payload.get("decision_id") or ""),
+        str(provenance.get("measurement_id") or ""),
+    )
+    capability = _ISSUED_CAPABILITIES.get(key)
+    if capability is None:
+        return False
+    return (
+        payload.get("outcome") == capability.outcome
+        and payload.get("score") == capability.score
+        and payload.get("outcome_kind") == "business_outcome"
+        and payload.get("business_outcome_verified") is True
+        and payload.get("verified_outcome") is True
+        and payload.get("evidence_refs") == [capability.evidence_ref]
+        and provenance == capability.provenance()
+    )
