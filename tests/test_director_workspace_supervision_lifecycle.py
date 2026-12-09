@@ -202,6 +202,9 @@ async def test_workspace_supervision_hook_runs_in_existing_director_loop(monkeyp
     async def workspace_supervision():
         calls.append("workspace_supervision")
 
+    async def workspace_cognition():
+        calls.append("workspace_cognition")
+
     async def execute_due():
         calls.append("execute_due")
 
@@ -215,6 +218,7 @@ async def test_workspace_supervision_hook_runs_in_existing_director_loop(monkeyp
     monkeypatch.setattr(director, "_refresh_cognition_mode", refresh_mode)
     monkeypatch.setattr(director, "_run_persistent_supervision_if_enabled", platform_supervision)
     monkeypatch.setattr(director, "_run_workspace_supervision_if_enabled", workspace_supervision)
+    monkeypatch.setattr(director, "_run_workspace_cognition_if_enabled", workspace_cognition)
     monkeypatch.setattr(director, "_execute_due_async", execute_due)
     monkeypatch.setattr(director, "_check_briefings", check_briefings)
     monkeypatch.setattr("services.director.core.asyncio.sleep", stop_after_iteration)
@@ -226,6 +230,7 @@ async def test_workspace_supervision_hook_runs_in_existing_director_loop(monkeyp
         "refresh_mode",
         "platform_supervision",
         "workspace_supervision",
+        "workspace_cognition",
         "execute_due",
     ]
 
