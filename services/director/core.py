@@ -593,7 +593,7 @@ class Director:
         from .cognition.workspace_registry import WorkspaceCognitionRegistry
         self.workspace_cognition = WorkspaceCognitionRegistry(
             engine_factory=lambda workspace_id, mode: DirectorCognitionEngine(
-                topology=self.topology, workspace_id=workspace_id, mode=mode,
+                topology=SystemTopology(), workspace_id=workspace_id, mode=mode,
             ),
         )
         self._workspace_cognition_hydrated: Dict[str, int] = {}
