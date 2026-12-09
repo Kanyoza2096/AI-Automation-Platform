@@ -45,7 +45,7 @@ The current proposal processor is intentionally non-executing. Before it can bec
 ## Remaining work before full scheduled content delegation
 
 1. Add a dedicated text-only content-drafting adapter with no image rendering, publishing, or content-history mutation. Register it explicitly with workspace scope and prove its output contract.
-2. Define tenant-scoped proposal-to-mission conversion plus a policy-based admission contract. Support pre-authorised automatic admission for bounded routine work and escalation to single- or dual-human approval only where policy requires it. Preserve the existing strategic-plan approval contract for that separate workflow.
+2. Persist workspace admission policies and admission receipts, then atomically convert an eligible tenant proposal into canonical workspace mission/task records. The pure policy evaluator and plan converter now exist; durable persistence, policy administration, and the transactional conversion RPC remain outstanding.
 3. Establish a least-privilege signed Director workload identity for policy-authorised swarm assessment, agent spawn, and bounded worker-wave dispatch. Do not weaken the human workspace operator API routes.
 4. Dispatch only tasks whose canonical dependencies are ready. Use the existing bounded concurrent worker-wave runner and durable mission journal.
 5. Project proposal → approval → mission → task → worker-wave → evidence → review states into Mission Control.
@@ -65,7 +65,7 @@ The current proposal processor is intentionally non-executing. Before it can bec
 A successful proposal intake means a durable `review_required` or `blocked` proposal exists for the correct workspace. It does not mean a mission was admitted, agents executed, or a post was published.
 
 
-## Policy-based admission and tenant-scoped plan conversion (next increment)
+## Policy-based admission and tenant-scoped plan conversion (implemented foundation)
 
 The admission contract is risk/policy based, not a universal human-approval gate:
 
@@ -73,7 +73,7 @@ The admission contract is risk/policy based, not a universal human-approval gate
 - Automatic admission is possible only when the workspace explicitly pre-authorises the action, sets its approval mode to `none`, and the proposal stays within task, specialist, and token limits.
 - A policy can require one or two human approvals for an action category. Those approvals remain distinct from mission planning.
 - Content publishing, external communications, financial commitments, destructive changes, and privilege changes are never authorised by the mission-admission decision. They remain separate governed actions.
-- The policy evaluator and deterministic workspace mission-plan converter are pure functions. They produce no database writes, canonical tasks, agent spawns, or execution authority. A later persistence increment must atomically persist the workspace-owned plan/mission and its admission receipt.
+- The policy evaluator and deterministic workspace mission-plan converter are pure functions. They produce no database writes, canonical tasks, agent spawns, or execution authority. Durable workspace policy storage, owner-controlled policy administration, and atomic persistence of the workspace-owned plan/mission plus its admission receipt remain outstanding.
 - The converted plan is bound to the authenticated workspace and source proposal. It is marked `admitted_pending_runtime_authority`; it is not executable until the separately designed Director workload identity and runtime authorization contract exist.
 
 This increment is an implementation foundation, not a rollout: it does not alter the existing Brand Scheduler workflow, change feature flags, apply migrations, or authorize publishing.
