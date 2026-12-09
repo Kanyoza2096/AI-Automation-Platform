@@ -89,7 +89,22 @@ async def _record_business_outcome(decision, *, outcome: str, score: float):
     )
 
 async def _deliver_business_outcome(loop, decision, *, outcome: str, score: float):
+    from core.business_outcome_capability import _issue_business_outcome_verification
     workspace_id = decision.workspace_id
+    capability = _issue_business_outcome_verification(
+        workspace_id=workspace_id,
+        decision_id=decision.decision_id,
+        objective_id="objective-test",
+        metric="qualified_engagement",
+        measured_value=score,
+        target_value=1.0,
+        measurement_id=f"measurement:{decision.decision_id}",
+        provider="test-authoritative-provider",
+        measured_at="2026-12-09T00:00:00+00:00",
+        outcome=outcome,
+        score=score,
+        evidence_ref=f"analytics:{decision.decision_id}",
+    )
     await loop._handle_outcome_recorded({
         "workspace_id": workspace_id,
         "decision_id": decision.decision_id,
@@ -100,7 +115,7 @@ async def _deliver_business_outcome(loop, decision, *, outcome: str, score: floa
         "verified_outcome": True,
         "business_outcome_verified": True,
         "evidence_refs": [f"analytics:{decision.decision_id}"],
-        "provenance": _business_provenance(decision.decision_id, workspace_id),
+        "provenance": capability.provenance(),
     })
 
 
