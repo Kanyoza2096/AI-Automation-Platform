@@ -77,7 +77,7 @@ class FacebookPostInsightsProvider:
 
         from core.decision_gate import decision_gate
 
-        decision = decision_gate.get(decision_id)
+        decision = decision_gate.get(decision_id, fresh=True)
         if decision is None or str(getattr(decision, "workspace_id", "")) != workspace_id:
             raise FacebookMeasurementError("governed_decision_workspace_mismatch")
         metadata = getattr(decision, "metadata", {}) or {}
@@ -194,8 +194,14 @@ class FacebookPostInsightsProvider:
             raise FacebookMeasurementError("facebook_graph_metric_value_invalid")
 
         measured_at = datetime.now(timezone.utc)
-        since_utc = since.astimezone(timezone.utc) if since.tzinfo else None
-        if since_utc is None or measured_at < since_utc:
+        # Graph post Insights are cumulative snapshots, not a time-series query.
+        # `since` is the verifier's freshness boundary; it does not filter the
+        # underlying Facebook metric period. The verifier independently checks
+        # measured_at against this boundary before accepting the evidence.
+        if not isinstance(since, datetime) or since.tzinfo is None:
+            raise FacebookMeasurementError("measurement_window_invalid")
+        since_utc = since.astimezone(timezone.utc)
+        if since_utc > measured_at:
             raise FacebookMeasurementError("measurement_window_invalid")
 
         # Stable evidence identity for this exact decision/post/metric/value
@@ -213,6 +219,7 @@ class FacebookPostInsightsProvider:
             "value": value,
             "measurement_id": measurement_id,
             "provider": self.provider_name,
+            "measurement_scope": "lifetime_snapshot",
             "measured_at": measured_at.isoformat(),
             "evidence_ref": f"facebook-insights:{post_id}:{graph_metric}:{measurement_id}",
         }
