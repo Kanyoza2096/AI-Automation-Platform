@@ -596,7 +596,7 @@ class Director:
                 topology=self.topology, workspace_id=workspace_id, mode=mode,
             ),
         )
-        self._workspace_cognition_hydrated: set[str] = set()
+        self._workspace_cognition_hydrated: Dict[str, int] = {}
         self._workspace_cognition_assessment_times: Dict[str, float] = {}
         self._cognition_mode_source = (
             "environment"
@@ -1239,14 +1239,14 @@ class Director:
         engine = self.workspace_cognition.get_or_create(
             scoped_workspace_id, mode="shadow",
         )
-        if scoped_workspace_id not in self._workspace_cognition_hydrated:
+        if self._workspace_cognition_hydrated.get(scoped_workspace_id) != id(engine):
             memory_rows = await self.store.list_memory_records(
                 limit=2000, scope_type="workspace",
                 workspace_id=scoped_workspace_id,
             )
             require_store_read_available()
             engine.load_memory(memory_rows or [])
-            self._workspace_cognition_hydrated.add(scoped_workspace_id)
+            self._workspace_cognition_hydrated[scoped_workspace_id] = id(engine)
         trace_rows = await self.store.list_decision_traces(
             limit=200, scope_type="workspace",
             workspace_id=scoped_workspace_id,
