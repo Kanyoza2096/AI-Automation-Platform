@@ -63,3 +63,17 @@ The current proposal processor is intentionally non-executing. Before it can bec
 6. Do not enable external publication as part of proposal intake. No test post should be published.
 
 A successful proposal intake means a durable `review_required` or `blocked` proposal exists for the correct workspace. It does not mean a mission was admitted, agents executed, or a post was published.
+
+
+## Policy-based admission and tenant-scoped plan conversion (next increment)
+
+The admission contract is risk/policy based, not a universal human-approval gate:
+
+- A missing, disabled, or malformed workspace policy fails closed.
+- Automatic admission is possible only when the workspace explicitly pre-authorises the action, sets its approval mode to `none`, and the proposal stays within task, specialist, and token limits.
+- A policy can require one or two human approvals for an action category. Those approvals remain distinct from mission planning.
+- Content publishing, external communications, financial commitments, destructive changes, and privilege changes are never authorised by the mission-admission decision. They remain separate governed actions.
+- The policy evaluator and deterministic workspace mission-plan converter are pure functions. They produce no database writes, canonical tasks, agent spawns, or execution authority. A later persistence increment must atomically persist the workspace-owned plan/mission and its admission receipt.
+- The converted plan is bound to the authenticated workspace and source proposal. It is marked `admitted_pending_runtime_authority`; it is not executable until the separately designed Director workload identity and runtime authorization contract exist.
+
+This increment is an implementation foundation, not a rollout: it does not alter the existing Brand Scheduler workflow, change feature flags, apply migrations, or authorize publishing.
