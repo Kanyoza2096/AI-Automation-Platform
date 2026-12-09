@@ -1044,7 +1044,7 @@ class DirectorCognitionEngine:
                 sector=sector,
                 risk=risk_value,
             )
-            if scope_type == "platform" and workspace_id is None
+            if scope_type == self.scope_type and workspace_id == self.workspace_id
             else None
         )
         record = OutcomeRecord(
