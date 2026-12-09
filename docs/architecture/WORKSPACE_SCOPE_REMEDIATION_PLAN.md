@@ -60,9 +60,11 @@ Database counts are point-in-time observations, not evidence that a capability i
 
 **Acceptance:** two-workspace tests demonstrate strict input separation and independent memory/calibration. A request-triggered `POST /workspace/cognition/assessment` path uses trusted authenticated workspace context, hydrates that workspace's persisted memory/traces/observations/tasks with exact scope filters, and persists workspace-owned traces and memory. The response is advisory-only and has no execution authority.
 
-**Runtime supervision integration (default-off):** the existing Director main loop now has an opt-in workspace supervision hook. It enumerates a bounded set of active workspace IDs from the trusted service-role store, processes a round-robin batch of at most five, and constructs a distinct workspace mission/event observation adapter and supervisor identity for each exact workspace. The persistent supervision runner commits workspace-scoped cycle state and evidence receipts; per-workspace failures do not stop the rest of the batch. The source is currently the canonical mission/event timeline only—not a general tenant health/provider poller. No feature flag was enabled as part of this change.
+**Runtime supervision integration (default-off):** the existing Director main loop has an opt-in workspace supervision hook. It enumerates a bounded set of active workspace IDs from the trusted service-role store, processes a round-robin batch of at most five, and creates a distinct workspace supervisor identity and exact-scope adapters. Each cycle reads canonical mission/event history and the signed Facebook connector-health evidence adapter. Connector health is trusted only when the durable event provenance verifier validates the producer envelope and the adapter confirms exact workspace, brand, connection, observation, evidence-hash and evidence-chain bindings. Missing verifier configuration is recorded as unavailable/unknown—not accepted as healthy. The runner commits workspace-scoped cycle state and evidence receipts; one workspace failure does not stop the batch. No feature flag was enabled as part of this change.
 
-**Still outstanding:** broader workspace-native observer sources (including signed connector-health observations), registry release tied to authoritative workspace lifecycle, workspace cognition assessment cadence/hydration acceptance, and full operational acceptance. This is not yet a complete workspace operating layer.
+**Registry lifecycle:** cognition engines are now leased during assessments so cleanup cannot evict an in-flight engine. A complete trusted active-workspace inventory releases idle engines for inactive workspaces and clears their process-local hydration/rate-limit markers. Truncated inventories never trigger release. Lifecycle release is therefore bounded to the currently enumerated active workspace set (maximum 500); if the inventory reaches the cap, cleanup is withheld.
+
+**Still outstanding:** workspace cognition needs a recurring assessment cadence and restart/hydration acceptance; broader non-Facebook connector-health sources; and full operational acceptance. This is not yet a complete workspace operating layer.
 
 ### WS-4 — Director task and mission lifecycle
 
@@ -113,7 +115,7 @@ Database counts are point-in-time observations, not evidence that a capability i
 |---|---|
 | WS-1 Content Engine workspace identity | Implemented; all 8 PR validation workflows passed on implementation commit |
 | WS-2 Scope ownership contract | Cognition/trace ownership validation implemented and tested; broader persistence-boundary audit remains |
-| WS-3 Workspace intelligence lifecycle | Partial; isolated engines, bounded registry, authenticated request-triggered assessment, and default-off round-robin workspace mission supervision with durable scoped receipts implemented; broader observer sources, lifecycle release and operational acceptance remain |
+| WS-3 Workspace intelligence lifecycle | Partial; isolated engines, authenticated assessment, default-off mission + signed Facebook health supervision, durable scoped receipts, and safe idle-engine release from complete active-workspace inventory implemented; recurring cognition cadence, broader connector sources and operational acceptance remain |
 | WS-4 Director task/mission lifecycle | Planned |
 | WS-5 Specialist engine adapters | Planned |
 | WS-6 Workspace operational context | Planned |
