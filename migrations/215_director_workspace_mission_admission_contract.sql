@@ -105,8 +105,25 @@ ALTER TABLE public.director_missions
     );
 
 
-DO $$
+DO $
 BEGIN
+    -- Migration 176 already uses this name for the legacy strategic-plan
+    -- admission receipt. Preserve it under an explicit legacy name so the
+    -- workspace-native FK below is actually installed.
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'public.director_missions'::regclass
+           AND conname = 'director_missions_workspace_admission_fk'
+    ) AND NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'public.director_missions'::regclass
+           AND conname = 'director_missions_legacy_workspace_admission_fk'
+    ) THEN
+        ALTER TABLE public.director_missions
+            RENAME CONSTRAINT director_missions_workspace_admission_fk
+            TO director_missions_legacy_workspace_admission_fk;
+    END IF;
+
     IF NOT EXISTS (
         SELECT 1 FROM pg_constraint
          WHERE conrelid = 'public.director_missions'::regclass
