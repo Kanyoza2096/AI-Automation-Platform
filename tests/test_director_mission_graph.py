@@ -473,6 +473,35 @@ async def test_hydrate_task_rejects_conflicting_row_or_payload_ownership(
 
 
 @pytest.mark.asyncio
+async def test_hydrate_task_uses_canonical_row_ownership_for_legacy_payload():
+    task = _task("legacy-payload-task")
+    task.mission_id = "mission-a"
+    payload = asdict(task)
+    payload.pop("workspace_id", None)
+    payload.pop("scope_type", None)
+
+    class LegacyPayloadStore:
+        async def get_task(self, task_id):
+            return {
+                "id": task_id,
+                "scope_type": "workspace",
+                "workspace_id": "ws-a",
+                "payload": payload,
+            }
+
+    restarted = Director(supabase_client=None)
+    restarted.store = LegacyPayloadStore()
+
+    hydrated = await restarted.hydrate_task(
+        "legacy-payload-task", workspace_id="ws-a", mission_id="mission-a",
+    )
+
+    assert hydrated is not None
+    assert hydrated.workspace_id == "ws-a"
+    assert hydrated.scope_type == "workspace"
+
+
+@pytest.mark.asyncio
 async def test_startup_restore_rebuilds_persisted_mission_graph():
     director = Director(supabase_client=None)
     prerequisite = _task("persisted-a", Status.COMPLETED)
