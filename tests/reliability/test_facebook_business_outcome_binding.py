@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from core.decision_gate import Decision, DecisionGate, DecisionGateError, DecisionSource
