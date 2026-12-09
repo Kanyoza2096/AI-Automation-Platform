@@ -325,7 +325,7 @@ BEGIN
 
     SELECT COALESCE(jsonb_object_agg(task_id, 'planned'::jsonb), '{}'::jsonb)
       INTO v_task_status
-      FROM jsonb_array_elements_text(v_ids) AS task_id;
+      FROM jsonb_array_elements_text(v_ids) AS task_ids(task_id);
 
     v_state := jsonb_build_object(
         'task_ids', v_ids,
