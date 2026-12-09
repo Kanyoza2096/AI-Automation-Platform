@@ -706,7 +706,7 @@ async def test_workspace_native_policy_receipt_satisfies_runtime_authority_witho
 @pytest.mark.parametrize(
     ("receipt_overrides", "expected_reason"),
     [
-        ({"workspace_id": "ws-other"}, "workspace_mission_admission_receipt_invalid"),
+        ({"workspace_id": "ws-other"}, "workspace_mission_admission_required"),
         ({"mission_id": "mission-other"}, "workspace_mission_admission_receipt_invalid"),
         ({"plan_id": "wplan-other"}, "workspace_mission_admission_receipt_invalid"),
         ({"task_ids": ["task-other"]}, "workspace_mission_admission_receipt_invalid"),
