@@ -76,3 +76,13 @@ async def test_workspace_assessment_does_not_report_store_failure_as_empty_state
 
     with pytest.raises(RuntimeError, match="workspace_cognition_store_read_unavailable"):
         await director.assess_workspace_cognition(workspace_id="workspace-a")
+
+
+def test_workspace_cognition_topologies_are_not_shared_with_platform_or_other_workspaces():
+    director = Director()
+    engine_a = director.workspace_cognition.get_or_create("workspace-a")
+    engine_b = director.workspace_cognition.get_or_create("workspace-b")
+
+    assert engine_a.topology is not director.topology
+    assert engine_b.topology is not director.topology
+    assert engine_a.topology is not engine_b.topology
