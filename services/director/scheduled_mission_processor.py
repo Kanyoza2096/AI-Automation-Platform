@@ -606,7 +606,22 @@ class ScheduledMissionProposalProcessor:
             return False
 
         token = str(claim.get("processing_token") or "").strip()
-        if not token:
+        if (
+            not token
+            or claim.get("request_id") != request_id
+            or claim.get("workspace_id") != workspace_id
+            or claim.get("brand_id") != request.get("brand_id")
+            or claim.get("request_fingerprint") != fingerprint
+        ):
+            if token:
+                await self._execute_rpc(
+                    "release_director_scheduled_mission_request",
+                    {
+                        "p_workspace_id": workspace_id,
+                        "p_request_id": request_id,
+                        "p_processing_token": token,
+                    },
+                )
             return False
 
         try:
