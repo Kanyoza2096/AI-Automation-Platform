@@ -116,7 +116,7 @@ def test_facebook_binding_persists_only_enabled_supported_contract(monkeypatch):
         brand_id="brand-1",
         platform="facebook",
         platform_post_id="page-1_post-9",
-        db=_DB([{"id": "contract-1", "metric": "facebook_post_media_views"}]),
+        db=_DB([{"id": "contract-1", "workspace_id": "ws-1", "objective_id": "objective-1", "enabled": True, "metric": "facebook_post_media_views"}]),
     )
     assert status == "bound"
     assert gate.get("decision-1").platform_post_id == "page-1_post-9"
@@ -135,7 +135,7 @@ def test_facebook_binding_rejects_unsupported_contract_metric(monkeypatch):
             brand_id="brand-1",
             platform="facebook",
             platform_post_id="page-1_post-9",
-            db=_DB([{"id": "contract-1", "metric": "revenue"}]),
+            db=_DB([{"id": "contract-1", "workspace_id": "ws-1", "objective_id": "objective-1", "enabled": True, "metric": "revenue"}]),
         )
 
 
