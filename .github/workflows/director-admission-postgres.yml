@@ -19,6 +19,7 @@ on:
       - "services/director/scheduled_mission_processor.py"
       - "tests/test_workspace_admission_policy_store.py"
       - "tests/test_workspace_mission_admission_store.py"
+      - "tests/test_scheduled_mission_processor.py"
       - "migrations/214_director_workspace_admission_policy.sql"
       - "migrations/215_director_workspace_mission_admission_contract.sql"
       - "migrations/216_director_atomic_workspace_mission_admission.sql"
