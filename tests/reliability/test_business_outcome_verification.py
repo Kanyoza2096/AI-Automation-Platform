@@ -103,7 +103,7 @@ async def test_server_verifier_binds_measurement_to_objective_and_decision(monke
 
     result = await verify_and_record_business_outcome(
         db=db,
-        provider=_Provider(_measurement()),
+        provider=_Provider(_measurement(decision_id=decision.decision_id)),
         workspace_id="ws-1",
         decision_id=decision.decision_id,
         objective_id="objective-1",
