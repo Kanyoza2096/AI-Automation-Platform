@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
