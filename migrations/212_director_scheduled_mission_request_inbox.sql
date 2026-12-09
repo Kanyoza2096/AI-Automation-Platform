@@ -78,7 +78,7 @@ BEGIN
        OR v_automation_job_id IS NULL OR v_job_id IS NULL
        OR v_automation_key IS NULL OR v_idempotency_key IS NULL
        OR v_correlation IS NULL OR v_fingerprint IS NULL
-       OR v_fingerprint !~ '^[0-9a-f]{64}
+       OR v_fingerprint !~ '^[0-9a-f]{64}$'
        OR length(v_idempotency_key) > 190
        OR v_idempotency_key <> 'scheduled-content:' || v_automation_key THEN
         RETURN jsonb_build_object('received', false, 'error', 'request_identity_invalid');
