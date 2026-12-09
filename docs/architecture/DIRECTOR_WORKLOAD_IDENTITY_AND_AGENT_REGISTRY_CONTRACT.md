@@ -392,3 +392,172 @@ services/supabase.py documents and constructs separate anon/RLS-aware and servic
 6. Tests must explicitly cover shallow-mutability hazards, legacy principal confusion, species privilege bypass attempts, Gateway envelope replay assumptions, service-role query scoping, and RLS-independent isolation.
 
 **Gate 0 status:** route map and principal/request-context/database boundary inspection are now source-grounded for the inspected files. The full legacy consumer inventory, deployed Supabase role configuration, key custody, and concrete PoP/replay implementation still require verification before runtime implementation.
+
+
+## 15. Gate 0.3 — full indexed search-result path inventory
+
+A repeat index query against the same repository produced the exact path sets below. This closes the *indexed search-result listing* portion of Gate 0; it does not prove exhaustive runtime reachability or that every result is an active authorization consumer. Files can appear in more than one query set. Paths are grouped by location only; source files still require semantic inspection before being classified as an active privilege use.
+
+### species_privileges — 74 indexed paths
+
+**Runtime/source paths (28):**
+- `api/content_intelligence_automation.py`
+- `api/routers/ai_chat.py`
+- `api/routers/monitoring.py`
+- `api/routers/posts.py`
+- `api/routers/users.py`
+- `api/routers/workspaces.py`
+- `core/auth.py`
+- `core/decision_gate.py`
+- `core/pipeline.py`
+- `core/request_context.py`
+- `core/security/deps.py`
+- `middleware/request_context_middleware.py`
+- `plugins/github_connector/routes/admin.py`
+- `routes/circulation_routes.py`
+- `routes/code_intel_routes.py`
+- `routes/command_center_routes.py`
+- `routes/cp_gap_routes.py`
+- `routes/email_triage_routes.py`
+- `routes/event_api.py`
+- `routes/meta_routes.py`
+- `routes/rule_routes.py`
+- `routes/species_routes.py`
+- `scripts/security_surface_check.py`
+- `services/command_executor.py`
+- `services/director/api.py`
+- `services/intelligence_authorization_replay.py`
+- `services/v71_7_human_takeover.py`
+- `services/v84_authorization_hardening.py`
+
+**Test paths (42):**
+- `tests/architecture/test_intelligence_action_kernel_replay.py`
+- `tests/director/test_supervisory_api.py`
+- `tests/reliability/test_architect_remediation_governance.py`
+- `tests/reliability/test_authority_remediation.py`
+- `tests/reliability/test_wp10_mission_control.py`
+- `tests/reliability/test_wp15_ecosystem_expansion.py`
+- `tests/security/test_control_plane_authorization.py`
+- `tests/security/test_global_surface_authorization.py`
+- `tests/security/test_kcpg_signed_context.py`
+- `tests/security/test_platform_control_plane_dependency.py`
+- `tests/security/test_plugin_isolation.py`
+- `tests/security/test_tenant_isolation_matrix.py`
+- `tests/tenancy/test_pipeline.py`
+- `tests/tenancy/test_request_context.py`
+- `tests/test_director_admission_api.py`
+- `tests/test_director_advisory_verification.py`
+- `tests/test_director_auth_boundary.py`
+- `tests/test_director_authority_api.py`
+- `tests/test_director_capability_catalog.py`
+- `tests/test_director_collaboration_api.py`
+- `tests/test_director_cost_api.py`
+- `tests/test_director_mission_approval_auth.py`
+- `tests/test_director_mission_control_api.py`
+- `tests/test_director_mission_health_api.py`
+- `tests/test_director_mission_lifecycle_api.py`
+- `tests/test_director_observation_bridge.py`
+- `tests/test_director_organism_state.py`
+- `tests/test_director_partial_result_api.py`
+- `tests/test_director_platform_state.py`
+- `tests/test_director_recovery_api.py`
+- `tests/test_director_recovery_assessment.py`
+- `tests/test_director_strategic_plan_persistence.py`
+- `tests/test_director_success_criteria.py`
+- `tests/test_director_swarm_evidence_api.py`
+- `tests/test_director_swarm_plan_preview.py`
+- `tests/test_director_tenant_scope_api.py`
+- `tests/test_director_v2_http_admission.py`
+- `tests/test_director_verification_harness.py`
+- `tests/test_director_worker_wave_observability_api.py`
+- `tests/test_director_worker_wave_reconciliation_api.py`
+- `tests/test_personal_gmail_email_triage.py`
+- `tests/test_phase25_capability_coverage_audit.py`
+
+**Documentation/archive paths (4):
+- `docs/PHASE53_PRODUCTION_CERTIFICATION_GATE.md`
+- `docs/architecture/ADVANCED_DIRECTOR_FOUNDATION_PROPOSAL.md`
+- `docs/architecture/ADVANCED_DIRECTOR_GATE0_IDENTITY_AND_OBSERVABILITY_AUDIT.md`
+- `docs/archive/ENGINEERING_HARDENING_REPORT.md`
+
+### is_species — 35 indexed paths
+
+**Runtime/source paths (22):**
+- `api/e2e_routes.py`
+- `api/metabolism_routes.py`
+- `api/observability_routes.py`
+- `api/organism_body_routes.py`
+- `api/outbox_routes.py`
+- `api/report_routes.py`
+- `api/routers/knowledge.py`
+- `api/routers/users.py`
+- `api/slo_routes.py`
+- `api/timeline_routes.py`
+- `core/api_auth.py`
+- `core/auth.py`
+- `core/event_provenance.py`
+- `core/nerve.py`
+- `core/request_context.py`
+- `core/security/deps.py`
+- `core/species_auth.py`
+- `core/tenant_guard.py`
+- `core/workspace_context.py`
+- `middleware/request_context_middleware.py`
+- `routes/autonomy_routes.py`
+- `routes/backend_contract_routes.py`
+
+**Test paths (11):**
+- `tests/security/test_phase2_fail_closed.py`
+- `tests/security/test_platform_authority.py`
+- `tests/tenancy/test_request_context.py`
+- `tests/test_authenticated_actor_context.py`
+- `tests/test_director_success_criteria.py`
+- `tests/test_event_provenance.py`
+- `tests/test_organism_platform_state_projection.py`
+- `tests/test_u2_signed_health_to_goal_integration.py`
+- `tests/test_unified_bus_provenance_transport.py`
+- `tests/test_v69_tenant_facebook_health_producer.py`
+- `tests/test_workspace_context_fail_closed.py`
+
+**Documentation/archive paths (2):
+- `docs/architecture/ADVANCED_DIRECTOR_FOUNDATION_PROPOSAL.md`
+- `docs/architecture/ADVANCED_DIRECTOR_GATE0_IDENTITY_AND_OBSERVABILITY_AUDIT.md`
+
+### MASTER_API_TOKEN + PYTHON_SERVICE_TOKEN — 29 indexed paths
+
+**Runtime/source paths (5):**
+- `config/settings.py`
+- `core/socket_server.py`
+- `core/species_auth.py`
+- `routes/council_routes.py`
+- `services/director/api.py`
+
+**Test paths (22):**
+- `tests/director/test_supervisory_api.py`
+- `tests/reliability/test_wp10_mission_control.py`
+- `tests/test_director_advisory_verification.py`
+- `tests/test_director_auth_boundary.py`
+- `tests/test_director_authority_api.py`
+- `tests/test_director_capability_catalog.py`
+- `tests/test_director_collaboration_api.py`
+- `tests/test_director_cost_api.py`
+- `tests/test_director_mission_approval_auth.py`
+- `tests/test_director_mission_control_api.py`
+- `tests/test_director_mission_health_api.py`
+- `tests/test_director_mission_lifecycle_api.py`
+- `tests/test_director_observation_bridge.py`
+- `tests/test_director_organism_state.py`
+- `tests/test_director_partial_result_api.py`
+- `tests/test_director_recovery_api.py`
+- `tests/test_director_swarm_evidence_api.py`
+- `tests/test_director_swarm_plan_preview.py`
+- `tests/test_director_tenant_scope_api.py`
+- `tests/test_director_worker_wave_observability_api.py`
+- `tests/test_director_worker_wave_reconciliation_api.py`
+- `tests/test_phase25_capability_coverage_audit.py`
+
+**Documentation/archive paths (2):
+- `docs/architecture/ADVANCED_DIRECTOR_GATE0_IDENTITY_AND_OBSERVABILITY_AUDIT.md`
+- `docs/archive/PHASE95_DIRECTOR_RUNTIME_ALIGNMENT.md`
+
+**Inventory conclusion:** the indexed result sets contain 74, 35, and 29 paths respectively. They include test and historical documentation matches. The runtime/source paths are the review queue; test and documentation matches are supporting evidence, not production call sites. Dynamic imports, generated code, runtime configuration, indirect calls and unindexed files remain outside what code search can certify.
