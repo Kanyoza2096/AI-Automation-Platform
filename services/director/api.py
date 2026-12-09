@@ -102,7 +102,7 @@ def _is_platform_supervisor_scope(context) -> bool:
 
 
 class WorkspaceAdmissionPolicyBody(BaseModel):
-    policy: dict = Field(..., min_length=1)
+    policy: dict = Field(...)
     expected_revision: int = Field(..., ge=0)
     reason: str = Field(..., min_length=1, max_length=500)
 
