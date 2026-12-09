@@ -571,6 +571,7 @@ class Director:
         self._persistent_supervision_failures = 0
         self._persistent_supervision_last_attempt_monotonic: Optional[float] = None
         self._workspace_supervision_cursor = 0
+        self._workspace_supervision_last_attempt_monotonic: Optional[float] = None
         self._workspace_supervision_failures = 0
         self._workspace_supervision_circuit_open = False
         self._workspace_supervision_initialization_failed = False
@@ -987,6 +988,15 @@ class Director:
                 or not callable(getattr(self.store, "_execute_with_retry", None))
             ):
                 raise RuntimeError("canonical_supabase_director_store_required")
+
+            attempted_at = time.monotonic()
+            last_attempt = self._workspace_supervision_last_attempt_monotonic
+            if (
+                last_attempt is not None
+                and attempted_at - last_attempt < self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS
+            ):
+                return None
+            self._workspace_supervision_last_attempt_monotonic = attempted_at
 
             workspace_ids = await asyncio.to_thread(
                 self._read_active_workspace_ids_for_supervision
