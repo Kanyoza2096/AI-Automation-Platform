@@ -71,7 +71,8 @@ def test_scheduled_request_validator_rejects_authority_escalation():
 def test_retries_keep_the_same_request_id_for_the_same_automation_job_key():
     original = _request(source="scheduled")
     retry = _request(source="queued_retry")
-    # Trigger source is provenance, not a new scheduled slot identity.
+    # Retry-path labels are normalised to the stable scheduled-slot contract.
+    assert original["trigger_source"] == retry["trigger_source"] == "scheduled"
     assert original["request_id"] == retry["request_id"]
     assert original["idempotency_key"] == retry["idempotency_key"]
-    assert original["request_fingerprint"] != retry["request_fingerprint"]
+    assert original["request_fingerprint"] == retry["request_fingerprint"]
