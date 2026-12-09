@@ -528,6 +528,8 @@ class DirectorCognitionEngine:
             meta=meta.to_dict(),
             learned_weights=learned_weights.to_dict(),
             exploration=exploration,
+            workspace_id=self.workspace_id,
+            scope_type=self.scope_type,
         )
         if record_runtime_state:
             self.last_pending_records = self.memory.record_trace(
