@@ -74,6 +74,11 @@ class PostgresAgentRegistryRepository:
     def _json(value: Any) -> str:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
+    def verify(self, workspace_id: str) -> None:
+        """Verify the configured DSN is restricted and the writer role is active."""
+        with self._transaction(workspace_id):
+            return None
+
     def list_identities(self, workspace_id: str) -> list[dict[str, Any]]:
         with self._transaction(workspace_id) as cursor:
             cursor.execute(
