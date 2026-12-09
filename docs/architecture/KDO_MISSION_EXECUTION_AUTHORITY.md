@@ -110,6 +110,19 @@ This preserves the existing DecisionGate semantics, including the
 secret-authenticated `species_override` contract. It does not add a second
 authorization path, mint decisions, or bypass the Action Kernel.
 
+## Mission Control admission visibility
+
+The read-only Mission Control projection derives its admission summary from the
+persisted `mission.admitted` event. A workspace-policy receipt with
+`admission_decision=auto_admit` and `approval_mode=none` is shown as requiring
+no human admission approval. This does not imply task execution authority or
+external-action permission; both remain false.
+
+Workspace-native plans are loaded by the exact workspace ID and workspace plan
+ID and projected separately from platform strategic plans. The mission index
+keeps its legacy-compatible column selection so deployments that have not yet
+applied migrations 215-216 continue to list existing missions.
+
 ## Fail-closed rules
 
 - Missing mission admission: denied.
