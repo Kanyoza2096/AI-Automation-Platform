@@ -284,7 +284,7 @@ def test_workspace_bound_autonomous_loop_learns_verified_business_outcome_only()
     loop._metrics = SimpleNamespace(verified_outcomes_learned=0)
 
     from core.business_outcome_capability import _issue_business_outcome_verification
-    _issue_business_outcome_verification(
+    capability = _issue_business_outcome_verification(
         workspace_id="ws-1", decision_id="decision-business-1",
         objective_id="objective-1", metric="qualified_engagement",
         measured_value=0.9, target_value=1.0, measurement_id="business-result-1",
@@ -301,7 +301,7 @@ def test_workspace_bound_autonomous_loop_learns_verified_business_outcome_only()
         "verified_outcome": True,
         "business_outcome_verified": True,
         "evidence_refs": ["analytics:business-result-1"],
-        "provenance": _trusted_provenance(),
+        "provenance": capability.provenance(),
     }))
 
     assert len(loop.intelligence.calls) == 1
