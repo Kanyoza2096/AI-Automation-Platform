@@ -57,7 +57,7 @@ def test_scheduled_request_rejects_unsupported_trigger_source():
 def test_scheduled_request_validator_detects_tampering():
     request = _request()
     request["brand_id"] = "different-brand"
-    with pytest.raises(ValueError, match="fingerprint"):
+    with pytest.raises(ValueError, match="mismatch"):
         validate_scheduled_mission_request(request)
 
 
