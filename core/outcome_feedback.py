@@ -72,13 +72,13 @@ async def record_action_outcome(
     if verified and outcome_kind == "business_outcome":
         if ws in {"", "default", "platform"}:
             raise ValueError("Verified business outcomes require an explicit tenant workspace")
-        if candidate is None or candidate.workspace_id != ws:
-            raise PermissionError("Business outcome workspace must exactly match an existing governed decision")
         from core.business_outcome_capability import BusinessOutcomeVerification
         if not isinstance(business_verification, BusinessOutcomeVerification):
             raise ValueError("Business outcomes require a verifier-issued verification capability")
         if not business_verification.is_valid_for(workspace_id=ws, decision_id=str(dec_id or "")):
             raise PermissionError("Business outcome verification capability lineage mismatch")
+        if candidate is None or candidate.workspace_id != ws:
+            raise PermissionError("Business outcome workspace must exactly match an existing governed decision")
         if outcome != business_verification.outcome or score != business_verification.score:
             raise ValueError("Business outcome does not match its verified measurement")
         if clean_refs != (business_verification.evidence_ref,):
