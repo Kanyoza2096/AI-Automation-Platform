@@ -120,6 +120,7 @@ def resolve_or_mint_proposal_decision(
     correlation_id: Optional[str] = None,
     metadata: Optional[Mapping[str, Any]] = None,
     parameter_digest: str | None = None,
+    consumption_key: str | None = None,
 ) -> Decision:
     """Resolve the DecisionGate decision for an approved proposal, minting once.
 
