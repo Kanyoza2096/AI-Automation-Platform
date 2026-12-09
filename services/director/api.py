@@ -101,6 +101,12 @@ def _is_platform_supervisor_scope(context) -> bool:
     )
 
 
+class WorkspaceAdmissionPolicyBody(BaseModel):
+    policy: dict = Field(..., min_length=1)
+    expected_revision: int = Field(..., ge=0)
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
 class StrategicMissionAdmissionBody(BaseModel):
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     step_parameters: dict[str, dict] = Field(..., min_length=1, max_length=12)
@@ -851,6 +857,101 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director workspace mission index read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission index is temporarily unavailable") from exc
+
+    @app.get("/workspace/admission-policy")
+    async def get_workspace_admission_policy(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read the admission policy for the authenticated workspace."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        store = getattr(director, "store", None)
+        supabase = getattr(store, "supabase", None) if store else None
+        if supabase is None:
+            raise HTTPException(503, "Workspace admission policy storage is unavailable")
+        try:
+            from .workspace_admission_policy_store import WorkspaceAdmissionPolicyStore
+            record = await WorkspaceAdmissionPolicyStore(supabase).get(workspace_id)
+            return {
+                "workspace_id": workspace_id,
+                "policy": record["policy"] if record else None,
+                "revision": record["revision"] if record else 0,
+                "configured": record is not None,
+                "automatic_admission_enabled": bool(
+                    record and record["policy"].get("enabled")
+                    and record["policy"].get("auto_admit_actions")
+                ),
+                "execution_authority_granted": False,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Workspace admission policy read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Workspace admission policy is temporarily unavailable") from exc
+
+    @app.put("/workspace/admission-policy")
+    async def save_workspace_admission_policy(
+        body: WorkspaceAdmissionPolicyBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Allow only a verified human workspace owner/admin to revise policy."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        context = getattr(request.state, "request_context", None)
+        if context is None:
+            raise HTTPException(403, "Verified human workspace administrator identity required")
+        human_jwt = (
+            getattr(context, "principal_type", "") == "human"
+            and getattr(context, "auth_method", "") == "supabase_jwt"
+            and not getattr(context, "species_privileges", False)
+        )
+        platform_admin = (
+            human_jwt
+            and getattr(context, "platform_role", "") == "super_admin"
+            and context.has_permission("platform:control_plane:access")
+        )
+        workspace_admin = (
+            human_jwt
+            and str(getattr(context, "role", "viewer")).lower() in {"admin", "owner"}
+        )
+        if not (platform_admin or workspace_admin):
+            raise HTTPException(403, "Human workspace owner/admin authority required")
+        actor_id = str(getattr(context, "principal_id", "") or "").strip()
+        if not actor_id:
+            raise HTTPException(403, "Verified human actor identity is required")
+        store = getattr(director, "store", None)
+        supabase = getattr(store, "supabase", None) if store else None
+        if supabase is None:
+            raise HTTPException(503, "Workspace admission policy storage is unavailable")
+        try:
+            from .workspace_admission_policy_store import WorkspaceAdmissionPolicyStore
+            saved = await WorkspaceAdmissionPolicyStore(supabase).save(
+                workspace_id=workspace_id,
+                policy=body.policy,
+                actor_id=actor_id,
+                reason=body.reason,
+                expected_revision=body.expected_revision,
+            )
+            return {
+                **saved,
+                "policy": body.policy,
+                "execution_authority_granted": False,
+                "external_action_authority_granted": False,
+            }
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        except RuntimeError as exc:
+            message = str(exc)
+            if message.startswith("policy_revision_conflict"):
+                raise HTTPException(409, message) from exc
+            log.warning("Workspace admission policy save failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Workspace admission policy could not be durably saved") from exc
+        except Exception as exc:
+            log.warning("Workspace admission policy save failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Workspace admission policy could not be durably saved") from exc
 
     @app.get("/scheduled-mission-proposals")
     async def list_scheduled_mission_proposals(
