@@ -263,14 +263,20 @@ async def test_measurable_outcome_links_to_objective_and_workspace():
         reason="wp13 measurable outcome",
     )
 
-    await record_action_outcome(
+    feedback = await record_action_outcome(
         outcome="success",
         decision_id=decision.decision_id,
         workspace_id=WORKSPACE,
         score=0.87,
-        source="action_kernel_receipt",
+        source="server_business_outcome_verifier",
+        outcome_kind="business_outcome",
         verified=True,
-        evidence_refs=("action_kernel:act-org",),
+        evidence_refs=("analytics:objective-org:measured-pipeline-growth",),
+        provenance={
+            "verified_by": "server_business_outcome_verifier",
+            "objective_id": "objective-org",
+            "measurement_id": "pipeline-growth-wp13",
+        },
         metadata={
             "objective_id": "objective-org",
             "mission_id": "mission-org",
@@ -279,9 +285,12 @@ async def test_measurable_outcome_links_to_objective_and_workspace():
         },
     )
 
+    assert feedback["learning_eligible"] is True
+    assert feedback["business_outcome_verified"] is True
     persisted = decision_gate.get(decision.decision_id)
     assert persisted.outcome == "success"
     assert persisted.outcome_score == 0.87
+    assert persisted.metadata["outcome_kind"] == "business_outcome"
     assert persisted.metadata["objective_id"] == "objective-org"
     assert persisted.metadata["mission_id"] == "mission-org"
     assert persisted.workspace_id == WORKSPACE
