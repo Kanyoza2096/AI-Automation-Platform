@@ -108,6 +108,7 @@ async def test_provider_fetches_only_workspace_bound_post_and_account(monkeypatc
 
     assert result["value"] == 321
     assert result["provider"] == "facebook_graph_post_insights"
+    assert result["measurement_scope"] == "lifetime_snapshot"
     assert result["workspace_id"] == "ws-1"
     assert result["evidence_ref"].startswith("facebook-insights:page-1_post-9:")
     assert ("workspace_id", "ws-1") in db.queries[0][0]
