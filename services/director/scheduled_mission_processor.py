@@ -340,7 +340,7 @@ class ScheduledMissionProposalProcessor:
     ) -> bool:
         query = (
             self.supabase.table("director_scheduled_mission_proposals")
-            .select("proposal_id,request_fingerprint,status")
+            .select("proposal_id,request_fingerprint,status,payload")
             .eq("workspace_id", workspace_id)
             .eq("request_id", request_id)
             .limit(1)
@@ -352,7 +352,48 @@ class ScheduledMissionProposalProcessor:
         row = rows[0]
         if row.get("request_fingerprint") != request_fingerprint:
             raise ScheduledProposalValidationError("scheduled_proposal_request_fingerprint_conflict")
+        if row.get("status") == "review_required" and isinstance(row.get("payload"), Mapping):
+            return await self._try_auto_admit_proposal(
+                workspace_id=workspace_id, proposal=row["payload"]
+            )
         return True
+
+    async def _try_auto_admit_proposal(
+        self, *, workspace_id: str, proposal: Mapping[str, Any]
+    ) -> bool:
+        """Auto-admit only when the current workspace policy explicitly pre-authorises it."""
+        try:
+            from .workspace_mission_admission_store import WorkspaceMissionAdmissionStore
+            result = await WorkspaceMissionAdmissionStore(self.supabase).admit_if_pre_authorised(
+                workspace_id=workspace_id,
+                proposal=proposal,
+            )
+            if result.get("decision") == "auto_admit" and result.get("persisted") is True:
+                log.info(
+                    "Scheduled Director mission admitted mission_id=%s proposal_id=%s tasks=%s",
+                    result.get("mission_id"),
+                    proposal.get("proposal_id"),
+                    len(result.get("task_ids") or []),
+                )
+            return True
+        except RuntimeError as exc:
+            # A policy revision race or unavailable RPC remains retryable. The
+            # already durable proposal is revisited on the next event delivery.
+            log.warning(
+                "Scheduled Director auto-admission deferred proposal_id=%s reason=%s",
+                proposal.get("proposal_id"),
+                str(exc)[:160],
+            )
+            return False
+        except Exception as exc:
+            # Invalid policy/proposal data fails closed: keep the review proposal
+            # durable without converting it into a mission.
+            log.warning(
+                "Scheduled Director auto-admission blocked proposal_id=%s type=%s",
+                proposal.get("proposal_id"),
+                type(exc).__name__,
+            )
+            return True
 
     async def _load_brand(self, *, workspace_id: str, brand_id: str) -> dict[str, Any] | None:
         query = (
@@ -568,6 +609,11 @@ class ScheduledMissionProposalProcessor:
             response.get("status"),
             bool(response.get("replayed")),
         )
+        if payload.get("status") == "review_required":
+            return await self._try_auto_admit_proposal(
+                workspace_id=str(request["workspace_id"]),
+                proposal=payload,
+            )
         return True
 
     async def process(self, value: Mapping[str, Any]) -> bool:
