@@ -867,6 +867,67 @@ class DecisionGate:
         )
         return d
 
+    def bind_published_object(
+        self,
+        decision_id: str,
+        *,
+        workspace_id: str,
+        brand_id: str,
+        platform: str,
+        platform_post_id: str,
+        objective_id: str | None = None,
+    ) -> Decision:
+        """Persist the exact provider object created by a successful governed action.
+
+        This binds evidence identity only; it does not record an outcome or
+        change the decision's approval/consumption state.
+        """
+        decision_key = str(decision_id or "").strip()
+        workspace = str(workspace_id or "").strip()
+        brand = str(brand_id or "").strip()
+        channel = str(getattr(platform, "value", platform) or "").strip().lower()
+        object_id = str(platform_post_id or "").strip()
+        objective = str(objective_id or "").strip()
+        if not all((decision_key, workspace, brand, channel, object_id)):
+            raise DecisionGateError("published_object_binding_identity_required")
+
+        decision = self.get(decision_key, fresh=True)
+        if decision is None:
+            raise DecisionGateError("published_object_decision_not_found")
+        if decision.workspace_id != workspace:
+            raise DecisionGateError("published_object_workspace_mismatch")
+
+        metadata = dict(decision.metadata or {})
+        if str(metadata.get("brand_id") or "").strip() != brand:
+            raise DecisionGateError("published_object_brand_mismatch")
+        if str(metadata.get("platform") or "").strip().lower() != channel:
+            raise DecisionGateError("published_object_platform_mismatch")
+
+        existing_object = str(
+            decision.platform_post_id or metadata.get("platform_post_id") or ""
+        ).strip()
+        if existing_object and existing_object != object_id:
+            raise DecisionGateError("published_object_identity_conflict")
+        existing_objective = str(metadata.get("objective_id") or "").strip()
+        if objective and existing_objective and existing_objective != objective:
+            raise DecisionGateError("published_object_objective_mismatch")
+        if objective:
+            metadata["objective_id"] = objective
+
+        metadata["platform_post_id"] = object_id
+        metadata["published_object_binding"] = {
+            "platform": channel,
+            "brand_id": brand,
+            "bound_at": datetime.now(timezone.utc).isoformat(),
+            "source": "governed_publish_provider_receipt",
+        }
+        decision.platform_post_id = object_id
+        decision.metadata = metadata
+        if not self._persist(decision):
+            raise DecisionGateError("published_object_binding_persistence_unavailable")
+        self._decisions[decision_key] = decision
+        return decision
+
     def find_by_correlation(
         self, correlation_id: str, *, workspace_id: Optional[str] = None
     ) -> Optional[Decision]:
