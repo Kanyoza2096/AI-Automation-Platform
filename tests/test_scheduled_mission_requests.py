@@ -102,7 +102,15 @@ def test_inbox_migration_keeps_tenant_and_idempotency_guards():
         / "migrations"
         / "212_director_scheduled_mission_request_inbox.sql"
     ).read_text(encoding="utf-8")
-    assert "request_fingerprint !~ '^[0-9a-f]{64}$'" in migration
+    assert "v_fingerprint !~ '^[0-9a-f]{64}
+    assert "b.id::text = v_brand AND b.workspace_id::text = v_workspace" in migration
+    assert "j.workspace_id::text = v_workspace" in migration
+    assert "j.brand_id::text = v_brand" in migration
+    assert "ON CONFLICT DO NOTHING" in migration
+    assert "record_director_scheduled_mission_request(JSONB)" in migration
+    assert "TO service_role" in migration
+    assert "ENABLE ROW LEVEL SECURITY" in migration
+" in migration
     assert "b.id::text = v_brand AND b.workspace_id::text = v_workspace" in migration
     assert "j.workspace_id::text = v_workspace" in migration
     assert "j.brand_id::text = v_brand" in migration
