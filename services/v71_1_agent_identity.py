@@ -77,11 +77,12 @@ class AgentIdentityRegistry:
     PERSISTENCE_MODE = "process_memory_non_durable"
     VERSION = "v71.1"
 
-    def __init__(self, workspace_id: str):
+    def __init__(self, workspace_id: str, *, persistence: Any = None):
         ws = str(workspace_id or "").strip()
         if not ws:
             raise ValueError(AgentBlock.TENANT_MISMATCH.value)
         self.workspace_id = ws
+        self.persistence = persistence
         self._agents: dict[str, AgentIdentity] = {}
 
     def register(self, *, agent_id: str, name: str, purpose: str,
@@ -98,6 +99,9 @@ class AgentIdentityRegistry:
                                  str(agent_class).strip(), str(version).strip(), AgentStatus.PROPOSED,
                                  caps, dict(metadata or {}), "")
         identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
+        # Commit to the durable store before publishing the new in-memory state.
+        if self.persistence is not None:
+            self.persistence.save_identity(identity)
         self._agents[aid] = identity
         return identity
 
@@ -125,6 +129,8 @@ class AgentIdentityRegistry:
             raise ValueError(AgentBlock.INVALID_TRANSITION.value)
         updated = current.with_status(status)
         updated = AgentIdentity(**{**updated.__dict__, "identity_fingerprint": updated.fingerprint()})
+        if self.persistence is not None:
+            self.persistence.save_identity(updated)
         self._agents[agent_id] = updated
         return updated
 
