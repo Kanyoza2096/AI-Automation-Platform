@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -183,7 +183,8 @@ class FacebookPostInsightsProvider:
         values = item.get("values")
         if not isinstance(values, list) or len(values) != 1:
             raise FacebookMeasurementError("facebook_graph_metric_value_missing_or_ambiguous")
-        raw_value = values[0].get("value") if isinstance(values[0], dict) else None
+        value_entry = values[0] if isinstance(values[0], dict) else {}
+        raw_value = value_entry.get("value")
         if isinstance(raw_value, bool):
             raise FacebookMeasurementError("facebook_graph_metric_value_invalid")
         try:
@@ -193,16 +194,28 @@ class FacebookPostInsightsProvider:
         if not math.isfinite(value) or value < 0:
             raise FacebookMeasurementError("facebook_graph_metric_value_invalid")
 
-        measured_at = datetime.now(timezone.utc)
-        # Graph post Insights are cumulative snapshots, not a time-series query.
-        # `since` is the verifier's freshness boundary; it does not filter the
-        # underlying Facebook metric period. The verifier independently checks
-        # measured_at against this boundary before accepting the evidence.
+        # Meta refreshes most Page Insights metrics roughly daily. Use the
+        # source end_time, not request time, as the evidence measurement time.
+        # Without an authoritative timestamp we cannot prove freshness.
+        end_time = str(value_entry.get("end_time") or "").strip()
+        if not end_time:
+            raise FacebookMeasurementError("facebook_graph_metric_timestamp_missing")
+        try:
+            measured_at = datetime.fromisoformat(end_time.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise FacebookMeasurementError("facebook_graph_metric_timestamp_invalid") from exc
+        if measured_at.tzinfo is None:
+            raise FacebookMeasurementError("facebook_graph_metric_timestamp_invalid")
+        measured_at = measured_at.astimezone(timezone.utc)
+
         if not isinstance(since, datetime) or since.tzinfo is None:
             raise FacebookMeasurementError("measurement_window_invalid")
         since_utc = since.astimezone(timezone.utc)
-        if since_utc > measured_at:
-            raise FacebookMeasurementError("measurement_window_invalid")
+        now = datetime.now(timezone.utc)
+        if measured_at > now + timedelta(minutes=5):
+            raise FacebookMeasurementError("facebook_graph_metric_timestamp_in_future")
+        if measured_at < since_utc:
+            raise FacebookMeasurementError("facebook_graph_metric_stale")
 
         # Stable evidence identity for this exact decision/post/metric/value
         # observation; no credential or raw API response is persisted.
