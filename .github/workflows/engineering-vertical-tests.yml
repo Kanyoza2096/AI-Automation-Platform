@@ -722,6 +722,8 @@ jobs:
             tests/reliability/test_wp2_action_outbox_lease_migrations_postgres.py \
             tests/reliability/test_wp5_durable_mission_runtime_postgres.py \
             tests/reliability/test_decision_outcome_evidence_migration_postgres.py \
+            tests/reliability/test_business_outcome_verification.py \
+            tests/reliability/test_facebook_business_outcome_provider.py \
             tests/reliability/test_wp_production_schema_migration_snapshot_postgres.py \
             tests/organism/test_outcome_feedback.py \
             tests/organism/test_verified_business_outcome_learning.py
