@@ -80,7 +80,7 @@ async def test_provider_fetches_only_workspace_bound_post_and_account(monkeypatc
     import core.decision_gate as gate_module
     import services.facebook_business_outcome_provider as provider_module
 
-    monkeypatch.setattr(gate_module.decision_gate, "get", lambda _id: _decision())
+    monkeypatch.setattr(gate_module.decision_gate, "get", lambda _id, fresh=False: _decision())
     monkeypatch.setattr(provider_module, "TenantSocialAccountResolver", _Resolver)
     monkeypatch.setattr(
         provider_module.requests, "get",
@@ -121,7 +121,7 @@ async def test_provider_rejects_cross_workspace_decision(monkeypatch):
 
     monkeypatch.setattr(
         gate_module.decision_gate, "get",
-        lambda _id: SimpleNamespace(workspace_id="ws-other", metadata={}),
+        lambda _id, fresh=False: SimpleNamespace(workspace_id="ws-other", metadata={}),
     )
     provider = FacebookPostInsightsProvider(supabase_client=_DB([]))
     with pytest.raises(FacebookMeasurementError, match="governed_decision_workspace_mismatch"):
