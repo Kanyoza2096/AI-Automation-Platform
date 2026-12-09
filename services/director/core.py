@@ -1001,6 +1001,22 @@ class Director:
             workspace_ids = await asyncio.to_thread(
                 self._read_active_workspace_ids_for_supervision
             )
+            workspace_inventory_capped = (
+                len(workspace_ids) >= self.WORKSPACE_SUPERVISION_MAX_WORKSPACES
+            )
+            # A truncated inventory is never used for lifecycle deletion. Only
+            # a complete trusted active-workspace snapshot may release idle
+            # cognition engines that belong to archived/deleted workspaces.
+            if not workspace_inventory_capped:
+                released = self.workspace_cognition.release_inactive(workspace_ids)
+                for released_workspace_id in released:
+                    self._workspace_cognition_hydrated.pop(released_workspace_id, None)
+                    self._workspace_cognition_assessment_times.pop(released_workspace_id, None)
+                if released:
+                    log.info(
+                        "Director released %d inactive workspace cognition engines",
+                        len(released),
+                    )
             if not workspace_ids:
                 self._workspace_supervision_failures = 0
                 return {
@@ -1116,7 +1132,7 @@ class Director:
                 "cycles_committed": committed,
                 "workspace_results": results,
                 "failed_workspace_count": len(failures),
-                "workspace_inventory_capped": len(workspace_ids) >= self.WORKSPACE_SUPERVISION_MAX_WORKSPACES,
+                "workspace_inventory_capped": workspace_inventory_capped,
             }
             log.info(
                 "Director workspace supervision batch: attempted=%d committed=%d failed=%d",
