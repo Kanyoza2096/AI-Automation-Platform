@@ -86,7 +86,7 @@ async def test_provider_fetches_only_workspace_bound_post_and_account(monkeypatc
         provider_module.requests, "get",
         lambda *_a, **_k: SimpleNamespace(
             status_code=200,
-            json=lambda: {"data": [{"name": "post_media_view", "values": [{"value": 321}]}]},
+            json=lambda: {"data": [{"name": "post_media_view", "values": [{"value": 321, "end_time": datetime.now(timezone.utc).isoformat()}]}]},
         ),
     )
     db = _DB([
