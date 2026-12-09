@@ -3,7 +3,7 @@
 import pytest
 
 from services.director.core import Director
-from services.director.models import Health, Observation, Sector
+from services.director.models import Health
 
 
 @pytest.mark.asyncio
@@ -67,3 +67,12 @@ async def test_workspace_assessment_rejects_reserved_workspace_identity():
     for workspace_id in ("", "platform", "unbound", "legacy_unclassified"):
         with pytest.raises(ValueError, match="concrete authenticated workspace_id"):
             await director.assess_workspace_cognition(workspace_id=workspace_id)
+
+
+@pytest.mark.asyncio
+async def test_workspace_assessment_does_not_report_store_failure_as_empty_state():
+    director = Director()
+    director.store.last_error = RuntimeError("simulated persistence outage")
+
+    with pytest.raises(RuntimeError, match="workspace_cognition_store_read_unavailable"):
+        await director.assess_workspace_cognition(workspace_id="workspace-a")
