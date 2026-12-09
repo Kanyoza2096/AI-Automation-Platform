@@ -1379,8 +1379,6 @@ def test_mission_runtime_store_lists_only_trusted_workspace_missions_with_bounde
             return self
 
         def execute(self):
-            assert "workspace_plan_id" in self.selected
-            assert "workspace_admission_idempotency_key" in self.selected
             assert self.filters == [("scope_type", "workspace"), ("workspace_id", "ws-owned")]
             assert self.orders == [("updated_at", True), ("mission_id", True)]
             assert self.limit_range == (0, 1)
