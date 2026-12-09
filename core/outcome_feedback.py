@@ -168,7 +168,7 @@ async def record_action_outcome(
             "verified_execution": outcome_kind == "execution_receipt",
             "business_outcome_verified": outcome_kind == "business_outcome",
             "evidence_refs": list(clean_refs),
-            "provenance": dict(provenance or {}),
+            "provenance": trusted_provenance,
         },
     )
     # Bus event for timeline + Dreams collectors
