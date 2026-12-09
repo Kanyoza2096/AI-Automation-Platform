@@ -481,6 +481,31 @@ def _infer_plugin_sector(name: str) -> Sector:
     return Sector.INFRA
 
 
+CANONICAL_MISSION_SOURCE_PREFIX = "canonical_mission:"
+
+
+def is_canonical_mission_task(task: Any) -> bool:
+    """Report whether a task is owned by the canonical mission runtime.
+
+    Canonical mission tasks are admitted, assigned, executed and verified only
+    through ``MissionOrchestrationRuntime``, which journals every transition and
+    claims each execution attempt. The legacy Director scheduler must never
+    dispatch or re-status them, because that would run a second, unjournaled
+    execution path for the same task.
+
+    A mission id alone is not proof: the legacy dependency API assigns a
+    synthetic mission id to linked tasks that stay on the legacy path. Mission
+    staging therefore writes an explicit source marker, and the deterministic
+    mission-task id prefix covers rows admitted before the marker existed.
+    """
+    if not getattr(task, "mission_id", None):
+        return False
+    sources = [str(item) for item in (getattr(task, "sources", None) or [])]
+    if any(item.startswith(CANONICAL_MISSION_SOURCE_PREFIX) for item in sources):
+        return True
+    return str(getattr(task, "id", "")).startswith("dir_mis_")
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # THE DIRECTOR
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2680,6 +2705,7 @@ class Director:
                 sources=(["strategic_plan:" + str(plan_id)]
                          + (["collaboration_run:" + source_collaboration_run_id] if source_collaboration_run_id else [])
                          + (["collaboration_provenance_sha256:" + source_provenance_sha256] if source_provenance_sha256 else [])
+                         + [CANONICAL_MISSION_SOURCE_PREFIX + mission_id]
                          + ["operator:" + str(actor or "operator")[:100]]),
                 workspace_id=workspace_id,
                 depends_on=dependencies,
@@ -3316,6 +3342,11 @@ class Director:
         for tid, task in list(self.tasks.items()):
             if task.status not in (Status.PLANNED, Status.APPROVED) or tid in self._executing:
                 continue
+            # Canonical mission tasks are dispatched, executed and re-statused
+            # only by the mission runtime. The legacy loop must not run them,
+            # and must not rewrite their dependency state either.
+            if is_canonical_mission_task(task):
+                continue
             dependencies = list(getattr(task, "depends_on", []) or [])
             if not dependencies:
                 due.append(tid)
@@ -3522,6 +3553,16 @@ class Director:
         task = self.tasks.get(task_id)
         if not task:
             raise KeyError(f"Task {task_id} not found")
+
+        if is_canonical_mission_task(task):
+            # Defence in depth: even a direct call must not run a canonical
+            # mission task outside the journaled mission runtime.
+            log.warning(
+                "Director legacy execution refused canonical mission task %s (mission %s)",
+                task.id,
+                task.mission_id,
+            )
+            return task
 
         runnable_states = {Status.PLANNED, Status.APPROVED, Status.APPROVED_PENDING_EXECUTION}
         if task.status not in runnable_states:
