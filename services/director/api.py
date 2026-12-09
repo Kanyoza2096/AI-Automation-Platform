@@ -852,6 +852,85 @@ def create_app(director: Director):
             log.warning("Director workspace mission index read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission index is temporarily unavailable") from exc
 
+    @app.get("/scheduled-mission-proposals")
+    async def list_scheduled_mission_proposals(
+        request: Request,
+        limit: int = 25,
+        offset: int = 0,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """List review-only scheduled proposals for the authenticated workspace."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        if limit < 1 or limit > 100:
+            raise HTTPException(422, "limit must be between 1 and 100")
+        if offset < 0 or offset > 100_000:
+            raise HTTPException(422, "offset must be between 0 and 100000")
+        store = getattr(director, "store", None)
+        supabase = getattr(store, "supabase", None) if store else None
+        if supabase is None:
+            raise HTTPException(503, "Scheduled proposal storage is unavailable")
+        try:
+            query = (
+                supabase.table("director_scheduled_mission_proposals")
+                .select("proposal_id,request_id,brand_id,status,payload,created_at,updated_at")
+                .eq("workspace_id", workspace_id)
+                .order("created_at", desc=True)
+                .range(offset, offset + limit - 1)
+            )
+            result = await asyncio.to_thread(lambda: query.execute())
+            return {
+                "workspace_id": workspace_id,
+                "proposals": list(getattr(result, "data", None) or []),
+                "limit": limit,
+                "offset": offset,
+                "admission_required": True,
+                "external_action_authority_granted": False,
+            }
+        except Exception as exc:
+            log.warning("Scheduled proposal list read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Scheduled proposals are temporarily unavailable") from exc
+
+    @app.get("/scheduled-mission-proposals/{proposal_id}")
+    async def get_scheduled_mission_proposal(
+        proposal_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read one proposal by both proposal ID and trusted workspace scope."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        proposal_id = str(proposal_id or "").strip()
+        if not proposal_id or len(proposal_id) > 128:
+            raise HTTPException(422, "proposal_id is invalid")
+        store = getattr(director, "store", None)
+        supabase = getattr(store, "supabase", None) if store else None
+        if supabase is None:
+            raise HTTPException(503, "Scheduled proposal storage is unavailable")
+        try:
+            query = (
+                supabase.table("director_scheduled_mission_proposals")
+                .select("proposal_id,request_id,brand_id,status,payload,created_at,updated_at")
+                .eq("workspace_id", workspace_id)
+                .eq("proposal_id", proposal_id)
+                .limit(1)
+            )
+            result = await asyncio.to_thread(lambda: query.execute())
+            rows = list(getattr(result, "data", None) or [])
+            if not rows:
+                raise HTTPException(404, "Scheduled proposal not found")
+            return {
+                "workspace_id": workspace_id,
+                "proposal": rows[0],
+                "admission_required": True,
+                "external_action_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning("Scheduled proposal read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Scheduled proposal is temporarily unavailable") from exc
+
     @app.get("/missions/{mission_id}/orchestration/timeline")
     async def get_mission_orchestration_timeline(
         mission_id: str,
