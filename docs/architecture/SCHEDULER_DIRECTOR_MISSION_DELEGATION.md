@@ -36,15 +36,17 @@ The `proposal_scope_id` used during roster assessment is an ephemeral correlatio
 
 ## Why mission admission remains separate
 
-The existing canonical workspace mission path creates `approval_required` tasks and is protected by the two distinct workspace approvals enforced by the durable admission trigger: strategic-plan approval and mission-admission approval. The existing strategic-plan persistence model is currently platform-scoped, so this processor does not repurpose it as a tenant plan or bypass the existing approval contract.
+The current canonical workspace strategic-plan path has two distinct approval scopes: strategic-plan approval and mission-admission approval. That is an existing contract for that path; it is **not** a universal rule that every Director mission, scheduled content slot, or external action must receive two human approvals.
 
-The next admission increment must define a tenant-scoped, human-reviewable plan/proposal conversion and preserve the existing distinct-requester/approver requirements. Only after valid approvals can the canonical `stage_director_mission_v2` path create workspace mission/task records. A separate authenticated Director workload identity is still required before automated worker-wave dispatch; a generic service token must never impersonate a signed human operator.
+The scheduled-content path must preserve the existing Brand Scheduler's pre-authorised routine publishing behaviour. It must not inherit the strategic-plan approval gates merely because its work is represented as a Director mission. Admission must evaluate the operation against tenant policy and existing granted authority: routine, bounded, reversible work may be admitted automatically when explicitly covered by policy; actions outside that authority are escalated for the approval level required by their risk. Single- and dual-human approval remain available for operations whose policy requires them. No approval is inferred from a proposal or from a scheduler event.
+
+The current proposal processor is intentionally non-executing. Before it can become an execution path, the next increment must define a tenant-scoped mission-plan/proposal conversion and a policy decision contract. The existing strategic-plan persistence model is platform-scoped, so it must not be reused as tenant storage. Any use of the existing `stage_director_mission_v2` path must respect its current approval contract; an appropriately governed automated-admission path must be added explicitly rather than weakening or bypassing that contract. A separate least-privilege Director workload identity is still required before automated worker-wave dispatch; a generic service token must never impersonate a signed human operator.
 
 ## Remaining work before full scheduled content delegation
 
-1. Add a dedicated text-only content-drafting advisory adapter with no image rendering, publishing, or content-history mutation. Register it explicitly with workspace scope and prove its output contract.
-2. Define a tenant-scoped plan approval surface that converts a reviewed proposal into the canonical Director plan/admission input. Preserve distinct human requester/approver and both approval scopes.
-3. Establish a least-privilege signed Director workload identity for post-approval swarm assessment, agent spawn, and bounded worker-wave dispatch. Do not weaken the human workspace operator API routes.
+1. Add a dedicated text-only content-drafting adapter with no image rendering, publishing, or content-history mutation. Register it explicitly with workspace scope and prove its output contract.
+2. Define tenant-scoped proposal-to-mission conversion plus a policy-based admission contract. Support pre-authorised automatic admission for bounded routine work and escalation to single- or dual-human approval only where policy requires it. Preserve the existing strategic-plan approval contract for that separate workflow.
+3. Establish a least-privilege signed Director workload identity for policy-authorised swarm assessment, agent spawn, and bounded worker-wave dispatch. Do not weaken the human workspace operator API routes.
 4. Dispatch only tasks whose canonical dependencies are ready. Use the existing bounded concurrent worker-wave runner and durable mission journal.
 5. Project proposal → approval → mission → task → worker-wave → evidence → review states into Mission Control.
 6. Keep all external publication behind the existing Guardian/Governance/Action Kernel route with its independent authorisation and receipt checks.
