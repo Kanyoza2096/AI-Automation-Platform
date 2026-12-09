@@ -39,7 +39,7 @@ def test_council_memory_trusts_only_server_verified_business_evidence():
         outcome_kind="business_outcome",
         workspace_id="ws-1",
         evidence_refs=("crm:event-1",),
-        provenance={"verified_by": "caller"},
+        provenance=_trusted_provenance(),
     )
     from core.business_outcome_capability import _issue_business_outcome_verification
     capability = _issue_business_outcome_verification(
