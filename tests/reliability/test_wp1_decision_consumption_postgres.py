@@ -64,7 +64,7 @@ def test_decision_consumption_is_atomic_scoped_and_replay_safe():
         connection.execute("ALTER TABLE public.decisions ENABLE ROW LEVEL SECURITY")
 
         migration = (
-            ROOT / "migrations" / "208_decision_gate_atomic_action_consumption.sql"
+            ROOT / "migrations" / "20261209150300_decision_gate_atomic_action_consumption.sql"
         ).read_text(encoding="utf-8")
         migration = "\n".join(
             line for line in migration.splitlines()
