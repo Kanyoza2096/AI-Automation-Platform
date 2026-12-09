@@ -94,3 +94,71 @@ def test_migration_keeps_legacy_service_role_access_until_consumer_cutover():
     assert "FORCE ROW LEVEL SECURITY" in migration
     assert "current_setting('app.workspace_id', true)" in migration
     assert "REVOKE" not in migration
+
+
+class RecordingPersistence:
+    def __init__(self, fail=False):
+        self.identities = []
+        self.permissions = []
+        self.fail = fail
+
+    def save_identity(self, identity):
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        self.identities.append(identity)
+
+    def save_permission(self, permission):
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        self.permissions.append(permission)
+
+
+def test_identity_registry_persists_before_exposing_registration():
+    from services.v71_1_agent_identity import AgentIdentityRegistry
+
+    store = RecordingPersistence()
+    registry = AgentIdentityRegistry("w1", persistence=store)
+    identity = registry.register(agent_id="a1", name="Research", purpose="Research tasks",
+                                 declared_capabilities=("research",))
+    assert registry.get("a1") == identity
+    assert store.identities == [identity]
+
+
+def test_identity_registry_does_not_mutate_memory_when_durable_write_fails():
+    from services.v71_1_agent_identity import AgentIdentityRegistry
+
+    registry = AgentIdentityRegistry("w1", persistence=RecordingPersistence(fail=True))
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        registry.register(agent_id="a1", name="Research", purpose="Research tasks")
+    assert registry.get("a1") is None
+
+
+def test_permission_registry_persists_allow_and_deny_before_memory_mutation():
+    from services.v71_1_agent_identity import AgentIdentityRegistry
+    from services.v71_2_agent_capability_permissions import AgentCapabilityPermissionRegistry
+
+    store = RecordingPersistence()
+    identities = AgentIdentityRegistry("w1")
+    identities.register(agent_id="a1", name="Research", purpose="Research tasks",
+                        declared_capabilities=("research",))
+    permissions = AgentCapabilityPermissionRegistry("w1", identities, persistence=store)
+    allowed = permissions.grant(permission_id="p1", agent_id="a1", capability="research")
+    denied = permissions.deny(permission_id="p2", agent_id="a1", capability="research",
+                               scope={"source": "restricted"})
+    assert permissions.get("p1") == allowed
+    assert permissions.get("p2") == denied
+    assert store.permissions == [allowed, denied]
+
+
+def test_permission_registry_does_not_mutate_memory_when_durable_write_fails():
+    from services.v71_1_agent_identity import AgentIdentityRegistry
+    from services.v71_2_agent_capability_permissions import AgentCapabilityPermissionRegistry
+
+    identities = AgentIdentityRegistry("w1")
+    identities.register(agent_id="a1", name="Research", purpose="Research tasks",
+                        declared_capabilities=("research",))
+    permissions = AgentCapabilityPermissionRegistry("w1", identities,
+                                                     persistence=RecordingPersistence(fail=True))
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        permissions.grant(permission_id="p1", agent_id="a1", capability="research")
+    assert permissions.list_permissions() == ()
