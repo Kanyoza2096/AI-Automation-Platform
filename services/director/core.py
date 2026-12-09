@@ -2230,20 +2230,30 @@ class Director:
         workspace_id: str,
         mission_id: Optional[str] = None,
     ) -> Optional[Task]:
-        """Load one workspace task from durable storage into the request projection.
+        """Load one workspace task only when row and payload ownership agree.
 
         Startup restore intentionally loads only platform tasks. Workspace tasks
-        are hydrated on demand and only after exact workspace/mission validation.
+        are hydrated on demand from the canonical row after exact row-level and
+        payload-level workspace/mission validation. A workspace_id alone is not
+        sufficient proof when the persisted scope metadata conflicts.
         """
+        scoped_workspace_id = str(workspace_id or "").strip()
+        if not scoped_workspace_id or scoped_workspace_id.lower() in {
+            "platform", "unbound", "legacy_unclassified",
+        }:
+            return None
+
         existing = self.tasks.get(task_id)
         if existing is not None:
-            if str(getattr(existing, "workspace_id", "") or "") != str(workspace_id):
+            if (
+                str(getattr(existing, "workspace_id", "") or "") != scoped_workspace_id
+                or str(getattr(existing, "scope_type", "") or "") != "workspace"
+            ):
                 return None
             if mission_id is not None and str(getattr(existing, "mission_id", "") or "") != str(mission_id):
                 return None
             return existing
-        if not workspace_id:
-            return None
+
         try:
             record = await self.store.get_task(task_id)
         except Exception as exc:
@@ -2251,6 +2261,15 @@ class Director:
             return None
         if not isinstance(record, dict):
             return None
+
+        # The canonical database row owns the scope decision. Do not infer
+        # workspace ownership from payload fields when row metadata is absent,
+        # platform-scoped, legacy-unclassified, or contradictory.
+        row_scope = str(record.get("scope_type") or "").strip().lower()
+        row_workspace_id = str(record.get("workspace_id") or "").strip()
+        if row_scope != "workspace" or row_workspace_id != scoped_workspace_id:
+            return None
+
         raw = record.get("payload", record)
         if isinstance(raw, str):
             try:
@@ -2259,18 +2278,23 @@ class Director:
                 return None
         if not isinstance(raw, dict):
             return None
-        record_workspace = str(record.get("workspace_id") or raw.get("workspace_id") or "")
-        if record_workspace != str(workspace_id):
+
+        payload_workspace_id = str(raw.get("workspace_id") or "").strip()
+        payload_scope = str(raw.get("scope_type") or "").strip().lower()
+        if payload_workspace_id != scoped_workspace_id:
+            return None
+        if payload_scope and payload_scope != "workspace":
             return None
         record_mission = str(raw.get("mission_id") or "")
         if mission_id is not None and record_mission != str(mission_id):
             return None
-        if isinstance(record.get("scope_type"), str):
-            raw["scope_type"] = record["scope_type"]
         if not raw.get("capability"):
             return None
+
         try:
             fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
+            fields["workspace_id"] = scoped_workspace_id
+            fields["scope_type"] = "workspace"
             fields["sector"] = Sector(fields.get("sector", Sector.SELF.value))
             fields["authority"] = Authority(fields.get("authority", Authority.SUGGEST.value))
             fields["risk"] = Risk(fields.get("risk", Risk.MEDIUM.value))
@@ -2283,7 +2307,11 @@ class Director:
         except Exception as exc:
             log.warning("Director task hydration rejected invalid record %s: %s", task_id, sanitize_error_message(exc))
             return None
-        if str(task.workspace_id or "") != str(workspace_id):
+
+        if (
+            str(task.workspace_id or "") != scoped_workspace_id
+            or str(task.scope_type or "") != "workspace"
+        ):
             return None
         if mission_id is not None and str(task.mission_id or "") != str(mission_id):
             return None
