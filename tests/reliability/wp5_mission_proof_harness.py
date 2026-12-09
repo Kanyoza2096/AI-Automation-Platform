@@ -91,6 +91,11 @@ class _FakeTable:
         self.limit_value = value
         return self
 
+    def order(self, _column: str, *, desc: bool = False) -> "_FakeTable":
+        # DecisionGate uses a deterministic ordered lookup when resolving an
+        # existing Director approval by correlation ID.
+        return self
+
     def maybe_single(self) -> "_FakeTable":
         return self
 
