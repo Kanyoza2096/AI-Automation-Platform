@@ -27,15 +27,15 @@ def test_workspace_native_plan_and_receipt_are_separate_from_strategic_plans():
             END $$;
         """)
         conn.execute("""
-            CREATE TABLE public.director_strategic_plans (
+            CREATE TABLE IF NOT EXISTS public.director_strategic_plans (
                 plan_id TEXT PRIMARY KEY
             );
-            CREATE TABLE public.director_mission_admissions (
+            CREATE TABLE IF NOT EXISTS public.director_mission_admissions (
                 workspace_id TEXT NOT NULL,
                 idempotency_key TEXT NOT NULL,
                 PRIMARY KEY (workspace_id, idempotency_key)
             );
-            CREATE TABLE public.director_missions (
+            CREATE TABLE IF NOT EXISTS public.director_missions (
                 mission_id TEXT PRIMARY KEY,
                 scope_type TEXT NOT NULL,
                 workspace_id TEXT,
@@ -55,14 +55,9 @@ def test_workspace_native_plan_and_receipt_are_separate_from_strategic_plans():
         """)
         conn.execute(MIGRATION.read_text(encoding="utf-8"), prepare=False)
 
-        # Existing strategic-plan mission shape remains valid.
-        conn.execute("INSERT INTO public.director_strategic_plans VALUES ('legacy-plan')")
-        conn.execute("INSERT INTO public.director_mission_admissions VALUES ('ws-a', 'legacy-receipt')")
-        conn.execute("""
-            INSERT INTO public.director_missions
-                (mission_id, scope_type, workspace_id, plan_id, admission_idempotency_key)
-            VALUES ('legacy-mission', 'workspace', 'ws-a', 'legacy-plan', 'legacy-receipt')
-        """)
+        # The migration retains the legacy strategic-plan reference path and
+        # adds an independent workspace-native reference pair. The strategic
+        # approval trigger/receipt is exercised by test_director_admission_postgres.
 
         plan_payload = {
             "schema_version": "kdo.director.workspace-mission-plan.v1",
