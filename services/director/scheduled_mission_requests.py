@@ -150,6 +150,18 @@ def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, 
     if not isinstance(slot["timezone"], str) or not slot["timezone"].strip():
         raise ValueError("scheduled_mission_slot_timezone_invalid")
 
+    nerve = value.pop("_nerve", None)
+    if nerve is not None:
+        if not isinstance(nerve, dict):
+            raise ValueError("scheduled_mission_nerve_envelope_invalid")
+        for key, expected in (
+            ("workspace_id", value["workspace_id"]),
+            ("brand_id", value["brand_id"]),
+            ("correlation_id", value["correlation_id"]),
+        ):
+            if nerve.get(key) not in (None, expected):
+                raise ValueError(f"scheduled_mission_nerve_{key}_mismatch")
+
     governance = value.get("governance")
     expected_governance = {
         "advisory_only": True,
