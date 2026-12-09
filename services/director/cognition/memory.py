@@ -238,6 +238,10 @@ class DecisionMemory:
         normalized_workspace = str(workspace_id or "").strip() or None
         if scope_type == "workspace" and normalized_workspace is None:
             raise ValueError("workspace_id is required for workspace memory writes")
+        if normalized_workspace and normalized_workspace.lower() in {
+            "platform", "unbound", "legacy_unclassified",
+        }:
+            raise ValueError("workspace memory requires a concrete workspace_id")
         if scope_type == "platform" and normalized_workspace is not None:
             raise ValueError("platform memory cannot carry workspace_id")
 
