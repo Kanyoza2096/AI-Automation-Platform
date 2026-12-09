@@ -46,12 +46,20 @@ def test_event_consumer_persists_valid_scheduled_request(monkeypatch):
     import services.director as director_package
     monkeypatch.setattr(director_package, "get_director", fake_get_director)
 
+    request = _request()
+    request["_nerve"] = {
+        "workspace_id": request["workspace_id"],
+        "brand_id": request["brand_id"],
+        "correlation_id": request["correlation_id"],
+        "event_name": "director.scheduled_content_mission.requested",
+    }
     consumer = EventConsumer(supabase_client=FakeSupabase())
-    assert consumer._handle_scheduled_content_mission_request(_request()) is True
+    assert consumer._handle_scheduled_content_mission_request(request) is True
     assert len(calls) == 1
     name, args = calls[0]
     assert name == "admit_director_scheduled_mission_request"
     assert args["p_request"]["workspace_id"] == "workspace-a"
+    assert "_nerve" not in args["p_request"]
     assert args["p_request"]["governance"]["external_actions_authorized"] is False
 
 
