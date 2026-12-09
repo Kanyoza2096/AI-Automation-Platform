@@ -304,7 +304,7 @@ def build_workspace_mission_plan(
         "proposal_id": proposal_id,
         "request_id": request_id,
         "brand_id": brand_id,
-        "objective": _text(proposal.get("plan_summary", {}).get("summary"), "plan_summary", 2000),
+        "objective": _text((proposal.get("plan_summary") or {}).get("summary") or proposal.get("summary"), "plan_summary", 2000),
         "tasks": normalized_tasks,
         "admission_decision": dict(admission_decision),
         "status": "admitted_pending_runtime_authority",
