@@ -618,10 +618,25 @@ def verified_outcome_from_contribution(contribution: EngineContribution) -> Veri
     return VerifiedOutcome(False, None, None, f"non_authoritative_status:{status or 'unknown'}")
 
 
-def seed_ooda_decision(loop: Any, decision_id: str, *, state: str = "mission", action: str = "act") -> None:
-    """Seed the OODA decision history so a decision id can be learned against."""
+def seed_ooda_decision(
+    loop: Any,
+    decision_id: str,
+    *,
+    state: str = "mission",
+    action: str = "act",
+    workspace_id: str | None = None,
+) -> None:
+    """Seed workspace-bound decision history for OODA boundary tests."""
     loop.intelligence._decision_history.append(
-        {"decision": {"decision_id": decision_id, "state": state, "action": action}}
+        {
+            "workspace_id": workspace_id,
+            "decision": {
+                "decision_id": decision_id,
+                "workspace_id": workspace_id,
+                "state": state,
+                "action": action,
+            },
+        }
     )
 
 
@@ -632,27 +647,29 @@ async def deliver_verified_outcome(
     verified: VerifiedOutcome,
     correlation_id: str | None = None,
 ) -> bool:
-    """Deliver an outcome to the OODA loop, honouring the verification gate.
+    """Deliver execution telemetry; do not turn it into business outcome proof.
 
-    Returns True only when the loop actually learned the outcome. An unverified
-    claim is delivered with ``verified_outcome=False`` and must be withheld.
+    Verified Action Kernel receipts and Mission Runtime task contributions
+    prove execution/task status only. They are not independently measured
+    business results, so workforce transport must not update OODA learning.
     """
     before = loop._metrics.verified_outcomes_learned
-    payload: dict[str, Any] = {
+    await loop._handle_workforce_execution_result({
+        "workspace_id": getattr(loop, "workspace_id", None),
         "verified_outcome": bool(verified.verified),
         "decision_id": decision_id,
         "correlation_id": correlation_id,
-    }
-    if verified.verified:
-        payload["outcome_evidence"] = {
+        "outcome_evidence": {
             "outcome": verified.outcome,
             "score": verified.score,
             "decision_id": decision_id,
             "reason": verified.reason,
-        }
-    await loop._handle_workforce_execution_result(payload)
+            "outcome_kind": "execution_receipt",
+            "business_outcome_verified": False,
+            "verified_by": "server_execution_receipt_verifier" if verified.verified else None,
+        } if verified.verified else None,
+    })
     return loop._metrics.verified_outcomes_learned > before
-
 
 def stable_id(prefix: str, *parts: str) -> str:
     material = "|".join(parts)
