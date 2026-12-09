@@ -49,7 +49,12 @@ def _business_provenance(decision_id: str, workspace_id: str = "ws-wp11") -> dic
         **_provenance(decision_id),
         "workspace_id": workspace_id,
         "verified_by": "server_business_outcome_verifier",
-        "observation_id": f"business-observation:{decision_id}",
+        "verifier": "business_outcome_verification_service",
+        "objective_id": "objective-test",
+        "metric": "qualified_engagement",
+        "measurement_id": f"business-observation:{decision_id}",
+        "provider": "test-authoritative-provider",
+        "measured_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
