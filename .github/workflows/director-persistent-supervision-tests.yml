@@ -24,6 +24,7 @@ on:
       - "services/director/api.py"
       - "services/director/core.py"
       - "tests/test_director_persistent_supervision_lifecycle.py"
+      - "tests/test_director_workspace_supervision_lifecycle.py"
       - "migrations/197_director_persistent_supervisor_state.sql"
       - "migrations/198_director_supervisor_digest_delimiter.sql"
       - "tests/director/test_supervisory_*.py"
