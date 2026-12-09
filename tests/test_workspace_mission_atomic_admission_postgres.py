@@ -144,6 +144,13 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
         for migration in MIGRATIONS:
             conn.execute(migration.read_text(encoding="utf-8"), prepare=False)
 
+        request_columns = conn.execute("""
+            SELECT column_name FROM information_schema.columns
+             WHERE table_schema='public'
+               AND table_name='director_scheduled_mission_requests'
+        """).fetchall()
+        assert ("updated_at",) in request_columns
+
         policy = {
             "schema_version": "kdo.director.mission-admission-policy.v1",
             "enabled": True,
