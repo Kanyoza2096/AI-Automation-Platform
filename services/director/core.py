@@ -590,6 +590,14 @@ class Director:
 
         self.topology = SystemTopology()
         self.cognition = DirectorCognitionEngine(topology=self.topology)
+        from .cognition.workspace_registry import WorkspaceCognitionRegistry
+        self.workspace_cognition = WorkspaceCognitionRegistry(
+            engine_factory=lambda workspace_id, mode: DirectorCognitionEngine(
+                topology=self.topology, workspace_id=workspace_id, mode=mode,
+            ),
+        )
+        self._workspace_cognition_hydrated: set[str] = set()
+        self._workspace_cognition_assessment_times: Dict[str, float] = {}
         self._cognition_mode_source = (
             "environment"
             if str(os.getenv("KDO_DIRECTOR_CONTROL_PLANE_MODE", "") or "").strip()
@@ -1200,6 +1208,175 @@ class Director:
                 trace.created_at.isoformat() if trace is not None else None
             ),
             "calibration": self.cognition.calibrator.evaluate().to_dict(),
+        }
+
+    async def assess_workspace_cognition(
+        self, *, workspace_id: str, actor: str = "workspace-operator",
+    ) -> dict:
+        """Run one read-only cognition assessment over exactly one authenticated workspace.
+
+        This path never mutates the shared platform observation/task projections,
+        never creates tasks or missions, and never dispatches execution.
+        """
+        scoped_workspace_id = str(workspace_id or "").strip()
+        if not scoped_workspace_id or scoped_workspace_id.lower() in {
+            "platform", "unbound", "legacy_unclassified",
+        }:
+            raise ValueError("a concrete authenticated workspace_id is required")
+
+        current = time.monotonic()
+        last_run = self._workspace_cognition_assessment_times.get(scoped_workspace_id, 0.0)
+        if last_run and current - last_run < 10.0:
+            raise RuntimeError("workspace_cognition_assessment_rate_limited")
+
+        engine = self.workspace_cognition.get_or_create(
+            scoped_workspace_id, mode="shadow",
+        )
+        if scoped_workspace_id not in self._workspace_cognition_hydrated:
+            memory_rows = await self.store.list_memory_records(
+                limit=2000, scope_type="workspace",
+                workspace_id=scoped_workspace_id,
+            )
+            engine.load_memory(memory_rows or [])
+            trace_rows = await self.store.list_decision_traces(
+                limit=200, scope_type="workspace",
+                workspace_id=scoped_workspace_id,
+            )
+            self._workspace_cognition_hydrated.add(scoped_workspace_id)
+        else:
+            trace_rows = []
+
+        observation_rows = await self.store.list_observations(
+            limit=500, scope_type="workspace",
+            workspace_id=scoped_workspace_id,
+        )
+        observations: Dict[str, Observation] = {}
+        for row in observation_rows or []:
+            raw = row.get("payload", row) if isinstance(row, dict) else None
+            if isinstance(raw, str):
+                raw = json.loads(raw)
+            if not isinstance(raw, dict):
+                continue
+            row_workspace_id = str(row.get("workspace_id") or raw.get("workspace_id") or "")
+            row_scope = str(row.get("scope_type") or raw.get("scope_type") or "")
+            if row_scope != "workspace" or row_workspace_id != scoped_workspace_id:
+                raise ValueError("workspace_observation_scope_mismatch")
+            source = str(raw.get("source") or "")
+            if not source:
+                continue
+            try:
+                sector = Sector(raw.get("sector", Sector.SELF.value))
+            except (TypeError, ValueError):
+                sector = Sector.SELF
+            try:
+                status = Health(raw.get("status", Health.UNKNOWN.value))
+            except (TypeError, ValueError):
+                status = Health.UNKNOWN
+            stamp = raw.get("timestamp") or row.get("timestamp")
+            if isinstance(stamp, str) and stamp:
+                stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if not isinstance(stamp, datetime):
+                stamp = now()
+            observations[source] = Observation(
+                source=source, sector=sector, status=status,
+                metrics=dict(raw.get("metrics") or {}),
+                issues=list(raw.get("issues") or []),
+                message=str(raw.get("message") or ""),
+                timestamp=stamp, workspace_id=scoped_workspace_id,
+            )
+
+        task_rows = await self.store.list_tasks(
+            limit=500, workspace_id=scoped_workspace_id,
+            scope_type="workspace",
+        )
+        tasks: List[Task] = []
+        for row in task_rows or []:
+            raw = row.get("payload", row) if isinstance(row, dict) else None
+            if isinstance(raw, str):
+                raw = json.loads(raw)
+            if not isinstance(raw, dict):
+                continue
+            row_workspace_id = str(row.get("workspace_id") or raw.get("workspace_id") or "")
+            row_scope = str(row.get("scope_type") or raw.get("scope_type") or "")
+            if row_scope != "workspace" or row_workspace_id != scoped_workspace_id:
+                raise ValueError("workspace_task_scope_mismatch")
+            if not raw.get("id") or not raw.get("capability"):
+                continue
+            fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
+            fields["workspace_id"] = scoped_workspace_id
+            fields["scope_type"] = "workspace"
+            for key, enum_type, default in (
+                ("sector", Sector, Sector.SELF.value),
+                ("authority", Authority, Authority.SUGGEST.value),
+                ("risk", Risk, Risk.MEDIUM.value),
+                ("status", Status, Status.PLANNED.value),
+            ):
+                try:
+                    fields[key] = enum_type(fields.get(key, default))
+                except (TypeError, ValueError):
+                    fields[key] = enum_type(default)
+            for key in ("created_at", "executed_at", "approved_at", "evidence_observed_at"):
+                value = fields.get(key)
+                if isinstance(value, str) and value:
+                    fields[key] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            tasks.append(Task(**fields))
+
+        health = self.health(observations=observations)
+        world_model = engine.build_world_model(observations, health)
+        forecast = engine.forecaster.forecast(horizon=3)
+        goal_gaps = engine.detect_goal_gaps(
+            {}, world_model, forecast_model=engine.forecaster,
+        )
+        cycle = engine.build_cycle(
+            tasks=tasks, observations=observations, health=health,
+            engine_signals=[], base_priority_fn=self._priority,
+            target_resolver=self._extract_target, goals={},
+            world_model=world_model, goal_gaps=goal_gaps,
+            task_universe={task.id: task for task in tasks},
+            forecast=forecast, advance_authority_hysteresis=False,
+            record_runtime_state=False,
+        )
+
+        persisted_trace = cycle.trace.to_dict()
+        persisted_trace["scope_type"] = "workspace"
+        persisted_trace["workspace_id"] = scoped_workspace_id
+        persisted_trace["assessment_metadata"] = {
+            "trigger": "authenticated_workspace_operator",
+            "actor": str(actor or "workspace-operator")[:100],
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+            "scope_type": "workspace",
+            "workspace_id": scoped_workspace_id,
+            "execution_authority": False,
+        }
+        save_trace = getattr(self.store, "save_decision_trace", None)
+        if not callable(save_trace) or await save_trace(persisted_trace) is not True:
+            raise RuntimeError("workspace_cognition_trace_persistence_failed")
+
+        persisted_memory = 0
+        for record in engine.memory.records:
+            if record.scope_type != "workspace" or record.workspace_id != scoped_workspace_id:
+                continue
+            save_memory = getattr(self.store, "save_memory_record", None)
+            if not callable(save_memory) or await save_memory(record.to_dict()) is not True:
+                raise RuntimeError("workspace_cognition_memory_persistence_failed")
+            persisted_memory += 1
+
+        self._workspace_cognition_assessment_times[scoped_workspace_id] = current
+        return {
+            "scope_type": "workspace",
+            "workspace_id": scoped_workspace_id,
+            "advisory_only": True,
+            "execution_authority": False,
+            "observation_count": len(observations),
+            "task_count": len(tasks),
+            "prior_trace_count": len(trace_rows or []),
+            "memory_records_loaded": len(engine.memory.records),
+            "memory_records_persisted": persisted_memory,
+            "trace": cycle.trace.to_summary(),
+            "world_model": cycle.world_model.to_dict(),
+            "calibration": cycle.calibration.to_dict(),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "forecast": cycle.forecast.to_dict() if cycle.forecast else {},
         }
 
     async def assess_cognition(self, *, actor: str = "platform-operator") -> dict:
