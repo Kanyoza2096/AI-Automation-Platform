@@ -1,0 +1,135 @@
+"""Transactional V71.1/V71.2 registry repository.
+
+This repository is deliberately separate from the Supabase service-role client.
+It uses a dedicated PostgreSQL login whose membership grants only the registry
+writer role. Every operation pins the workspace in transaction-local state and
+also includes an explicit workspace predicate.
+
+The connection URL is KDO_AGENT_REGISTRY_DATABASE_URL. Never fall back to the
+general Supabase service-role client or the Engineering Worker database URL.
+"""
+from __future__ import annotations
+
+import json
+import os
+from contextlib import contextmanager
+from typing import Any, Iterator, Mapping
+
+
+class RegistryPersistenceUnavailable(RuntimeError):
+    """Raised when durable registry storage is not configured or unavailable."""
+
+
+class PostgresAgentRegistryRepository:
+    """Small transactional repository for the existing V71 identity/grant tables."""
+
+    def __init__(self, connection_factory=None, *, database_url: str | None = None):
+        self._database_url = (database_url if database_url is not None else
+                              os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "")).strip()
+        self._connection_factory = connection_factory
+        if not self._database_url and self._connection_factory is None:
+            raise RegistryPersistenceUnavailable(
+                "KDO_AGENT_REGISTRY_DATABASE_URL is required; no privileged fallback is permitted"
+            )
+
+    def _connect(self):
+        if self._connection_factory is not None:
+            return self._connection_factory()
+        try:
+            import psycopg
+            return psycopg.connect(self._database_url, connect_timeout=5)
+        except Exception as exc:
+            raise RegistryPersistenceUnavailable("could not connect to restricted registry database") from exc
+
+    @contextmanager
+    def _transaction(self, workspace_id: str) -> Iterator[Any]:
+        workspace = str(workspace_id or "").strip()
+        if not workspace:
+            raise ValueError("workspace_id is required")
+        connection = self._connect()
+        try:
+            with connection:
+                with connection.cursor() as cursor:
+                    # RLS policies use this transaction-local setting. It cannot
+                    # leak to a later transaction on a pooled/reused connection.
+                    cursor.execute("SELECT set_config('app.workspace_id', %s, true)", (workspace,))
+                    yield cursor
+        finally:
+            connection.close()
+
+    @staticmethod
+    def _json(value: Any) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+    def list_identities(self, workspace_id: str) -> list[dict[str, Any]]:
+        with self._transaction(workspace_id) as cursor:
+            cursor.execute(
+                """SELECT workspace_id, agent_id, name, purpose, agent_class, version,
+                          status, declared_capabilities, metadata, identity_fingerprint,
+                          created_at, updated_at
+                     FROM public.agent_identities
+                    WHERE workspace_id = %s
+                    ORDER BY agent_id""",
+                (str(workspace_id),),
+            )
+            columns = [item.name for item in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def list_permissions(self, workspace_id: str) -> list[dict[str, Any]]:
+        with self._transaction(workspace_id) as cursor:
+            cursor.execute(
+                """SELECT permission_id, workspace_id, agent_id, capability, effect,
+                          scope_json, version, permission_fingerprint, created_at
+                     FROM public.agent_capability_permissions
+                    WHERE workspace_id = %s
+                    ORDER BY permission_id""",
+                (str(workspace_id),),
+            )
+            columns = [item.name for item in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def save_identity(self, identity: Any) -> None:
+        workspace = str(identity.workspace_id)
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """INSERT INTO public.agent_identities
+                       (workspace_id, agent_id, name, purpose, agent_class, version,
+                        status, declared_capabilities, metadata, identity_fingerprint, updated_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, now())
+                   ON CONFLICT (workspace_id, agent_id) DO UPDATE SET
+                       name = EXCLUDED.name, purpose = EXCLUDED.purpose,
+                       agent_class = EXCLUDED.agent_class, version = EXCLUDED.version,
+                       status = EXCLUDED.status,
+                       declared_capabilities = EXCLUDED.declared_capabilities,
+                       metadata = EXCLUDED.metadata,
+                       identity_fingerprint = EXCLUDED.identity_fingerprint,
+                       updated_at = now()
+                   WHERE agent_identities.workspace_id = %s""",
+                (workspace, identity.agent_id, identity.name, identity.purpose,
+                 identity.agent_class, identity.version, identity.status.value,
+                 self._json(list(identity.declared_capabilities)),
+                 self._json(dict(identity.metadata)), identity.identity_fingerprint, workspace),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryPersistenceUnavailable("identity write did not affect exactly one workspace row")
+
+    def save_permission(self, permission: Any) -> None:
+        workspace = str(permission.workspace_id)
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """INSERT INTO public.agent_capability_permissions
+                       (permission_id, workspace_id, agent_id, capability, effect,
+                        scope_json, version, permission_fingerprint)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (permission_id) DO UPDATE SET
+                       agent_id = EXCLUDED.agent_id, capability = EXCLUDED.capability,
+                       effect = EXCLUDED.effect, scope_json = EXCLUDED.scope_json,
+                       version = EXCLUDED.version,
+                       permission_fingerprint = EXCLUDED.permission_fingerprint
+                   WHERE agent_capability_permissions.workspace_id = %s""",
+                (permission.permission_id, workspace, permission.agent_id,
+                 permission.capability, permission.effect.value, self._json(dict(permission.scope)),
+                 permission.version, permission.permission_fingerprint, workspace),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryPersistenceUnavailable("permission write did not affect exactly one workspace row")
