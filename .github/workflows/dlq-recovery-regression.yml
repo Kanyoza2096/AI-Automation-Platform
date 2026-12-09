@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - "scheduler/brand_scheduler.py"
+      - "services/director/scheduled_mission_requests.py"
+      - "core/event_consumer.py"
+      - "migrations/212_director_scheduled_mission_request_inbox.sql"
+      - "tests/test_scheduled_mission_requests.py"
+      - "tests/test_scheduler_director_intake.py"
       - "services/job_service.py"
       - "repositories/knowledge_repository.py"
       - "services/knowledge_base.py"
@@ -52,6 +57,8 @@ jobs:
       - name: Compile reliability paths
         run: |
           python -m py_compile scheduler/brand_scheduler.py
+          python -m py_compile core/event_consumer.py
+          python -m py_compile services/director/scheduled_mission_requests.py
           python -m py_compile services/job_service.py
           python -m py_compile repositories/knowledge_repository.py
           python -m py_compile services/knowledge_base.py
@@ -66,3 +73,5 @@ jobs:
           tests/test_knowledge_repository_workspace_scope.py
           tests/test_knowledge_repository_fail_closed.py
           tests/test_new_nature_bible_teaching_style.py
+          tests/test_scheduled_mission_requests.py
+          tests/test_scheduler_director_intake.py
