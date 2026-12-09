@@ -165,6 +165,7 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             "tasks": [{
                 "task_id": "research-a", "engine_id": "content_intelligence",
                 "capability": "research.analyze",
+                "estimated_tokens": 1200, "depends_on": [],
             }],
         }
         fingerprint = "b" * 64
@@ -190,7 +191,7 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             "agents_spawned": False,
             "external_actions_authorized": False,
             "admission_decision": {
-                "decision": "auto_admit", "automatic_admission": True,
+                "decision": "auto_admit", "automatic_admission": True, "approval_mode": "none",
                 "execution_authority_granted": False,
                 "external_action_authority_granted": False,
             },
