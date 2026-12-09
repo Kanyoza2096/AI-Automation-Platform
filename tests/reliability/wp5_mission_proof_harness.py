@@ -171,10 +171,59 @@ class DurableOutboxSubstrate:
     def table(self, name: str) -> _FakeTable:
         return _FakeTable(self, name)
 
-    def rpc(self, name: str, payload: dict[str, Any]) -> _Result:  # pragma: no cover
-        # The inline path does not use outbox RPCs; keep a permissive stub so
-        # optional future callers do not accidentally touch the network.
-        return _Result(True)
+    def rpc(self, name: str, payload: dict[str, Any]) -> _Result:
+        if name != "consume_decision_for_action":
+            return _Result(True)
+
+        decision_id = str(payload.get("p_decision_id") or "")
+        workspace_id = str(payload.get("p_workspace_id") or "")
+        action_name = str(payload.get("p_action_name") or "")
+        parameter_digest = str(payload.get("p_parameter_digest") or "")
+        consumption_key = str(payload.get("p_consumption_key") or "")
+        row = self.decisions.get(decision_id)
+        if row is None:
+            return _Result({"allowed": False, "reason": "decision_not_found"})
+        if row.get("workspace_id") != workspace_id:
+            return _Result({"allowed": False, "reason": "decision_workspace_mismatch"})
+        if row.get("action_name") != action_name:
+            return _Result({"allowed": False, "reason": "decision_action_mismatch"})
+        expected_digest = str((row.get("metadata") or {}).get("action_parameter_digest") or "")
+        if expected_digest and expected_digest != parameter_digest:
+            return _Result({"allowed": False, "reason": "decision_parameter_binding_mismatch"})
+
+        consumed_at = row.get("consumed_at")
+        if consumed_at:
+            same_intent = (
+                row.get("consumption_key") == consumption_key
+                and row.get("consumed_action") == action_name
+                and row.get("consumed_workspace_id") == workspace_id
+                and row.get("consumed_parameter_digest") == parameter_digest
+            )
+            if same_intent:
+                return _Result({
+                    "allowed": True,
+                    "replayed": True,
+                    "reason": "same_action_intent_already_consumed",
+                    "decision_id": decision_id,
+                    "consumed_at": consumed_at,
+                })
+            return _Result({"allowed": False, "reason": "decision_already_consumed"})
+
+        consumed_at = datetime.now(timezone.utc).isoformat()
+        row.update({
+            "consumed_at": consumed_at,
+            "consumption_key": consumption_key,
+            "consumed_action": action_name,
+            "consumed_workspace_id": workspace_id,
+            "consumed_parameter_digest": parameter_digest,
+        })
+        return _Result({
+            "allowed": True,
+            "replayed": False,
+            "reason": "decision_consumed",
+            "decision_id": decision_id,
+            "consumed_at": consumed_at,
+        })
 
     def get_outbox(self, intent_id: str) -> dict[str, Any]:
         return copy.deepcopy(self.outbox[intent_id])
