@@ -57,6 +57,7 @@ The current proposal processor is intentionally non-executing. Before it can bec
 2. Apply migrations in order:
    - `212_director_scheduled_mission_request_inbox.sql`
    - `213_director_scheduled_mission_proposals.sql`
+   - `214_director_workspace_admission_policy.sql`
 3. Verify RLS, service-role grants, claim/release lease behaviour, idempotent proposal persistence, and workspace isolation using a disposable database.
 4. Confirm proposal intake with controlled non-publishing requests. Verify the exact proposal receipt and inspect it through the workspace-scoped read API.
 5. Only after those checks, explicitly enable the Scheduler delegation flag for an approved limited rollout.
@@ -83,4 +84,4 @@ This increment is an implementation foundation, not a rollout: it does not alter
 
 Migration `214_director_workspace_admission_policy.sql` adds one versioned policy per workspace and an append-only revision audit table. Writes use an optimistic revision check and a narrow service-role-only RPC; the API must derive the workspace and actor from the verified request context. Policy JSON is validated by the same pure evaluator contract before persistence. Missing policy remains fail-closed. The audit actor/reason are supplied only after the API verifies a human workspace owner/admin (or platform super-admin) identity; machine service credentials alone cannot administer policy.
 
-The migration is authored but **not applied**. This increment stores policy configuration only: it does not admit proposals, create missions/tasks, grant execution authority, or authorize publishing.
+The API exposes `GET /workspace/admission-policy` for the authenticated workspace and `PUT /workspace/admission-policy` for verified human owners/admins. Writes are revision-checked, carry a trusted actor ID and mandatory reason, and fail on stale revisions. Reads and writes are always bound to the workspace derived from the request context; clients cannot select another workspace. The migration is authored but **not applied**. This increment stores policy configuration only: it does not admit proposals, create missions/tasks, grant execution authority, or authorize publishing.
