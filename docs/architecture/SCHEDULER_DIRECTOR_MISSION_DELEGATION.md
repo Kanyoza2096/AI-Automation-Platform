@@ -125,3 +125,37 @@ blocked until the runtime task-status contract is extended with a state that
 means “mission admitted but not executable” without being interpreted as a
 second human approval requirement or as a dispatch-ready task. Do not apply
 migration 215 or enable Scheduler delegation yet.
+
+
+## Atomic workspace-native mission admission (implementation increment)
+
+Migrations `215` and `216` now provide the separate tenant-owned plan and
+admission receipt path. The atomic RPC re-reads the persisted proposal and
+current workspace policy under database locks, checks the policy revision,
+pre-authorised action, approval mode, task/token limits, registered specialist
+pairs, active brand ownership, and task dependency references.
+
+Within one database transaction it writes the immutable workspace plan,
+policy-provenance admission receipt, canonical `director_missions` aggregate,
+canonical `director_tasks`, and initial `mission.admitted` journal event.
+It then marks the proposal and source request admitted. Replays return the
+existing receipt; policy revision changes fail closed.
+
+Canonical task rows are created with status `planned`, not
+`approval_required` and not `approved`. This preserves the distinction
+between an automatically admitted advisory mission and a separately
+authorised governed task action. The mission may be admitted without
+granting direct execution authority, spawning agents, or authorising
+external actions. The atomic RPC does not dispatch runtime workers.
+
+The legacy `director_mission_admissions` table, its strategic-plan approval
+trigger, and `stage_director_mission_v2` remain unchanged. Migration 216 makes
+the legacy strategic-plan FK nullable only to permit the mutually exclusive
+workspace-native plan/receipt reference pair introduced in migration 215;
+existing strategic-plan references remain intact.
+
+PostgreSQL integration coverage verifies the all-or-nothing receipt, task,
+mission, and journal persistence, idempotent replay, stale-policy rejection,
+and the fact that the legacy two-approval ledger is not used. These migrations
+remain source-only and must not be applied to the live database until separately
+authorised.
