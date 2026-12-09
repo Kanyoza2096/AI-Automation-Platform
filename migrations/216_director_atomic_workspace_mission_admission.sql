@@ -55,12 +55,14 @@ SET search_path = pg_catalog, public, pg_temp
 AS $function$
 DECLARE
     v_proposal public.director_scheduled_mission_proposals%ROWTYPE;
+    v_request public.director_scheduled_mission_requests%ROWTYPE;
     v_policy public.director_workspace_admission_policies%ROWTYPE;
     v_existing public.director_workspace_mission_admissions%ROWTYPE;
     v_workspace TEXT;
     v_proposal_id TEXT;
     v_request_id TEXT;
     v_brand_id TEXT;
+    v_brand_row_id TEXT;
     v_mission_id TEXT;
     v_plan_id TEXT;
     v_admission_key TEXT;
@@ -118,6 +120,19 @@ BEGIN
     v_mission_id := NULLIF(btrim(p_plan->>'mission_id'), '');
     v_plan_fingerprint := p_plan->>'plan_fingerprint';
     v_tasks := p_plan->'tasks';
+
+    SELECT * INTO v_request
+      FROM public.director_scheduled_mission_requests
+     WHERE workspace_id = v_workspace
+       AND request_id = v_request_id
+     FOR UPDATE;
+    IF NOT FOUND
+       OR v_request.brand_id <> v_brand_id
+       OR v_request.request_fingerprint <> v_request_fingerprint
+       OR v_request.status NOT IN ('proposal_ready', 'admitted') THEN
+        RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_source_request_mismatch');
+    END IF;
+
     v_plan_id := 'wplan_' || md5(v_workspace || '|' || v_proposal_id);
     v_admission_key := 'wadmit_' || md5(v_workspace || '|' || v_proposal_id);
 
@@ -182,12 +197,13 @@ BEGIN
        OR p_plan->'admission_decision'->>'external_action_authority_granted' IS DISTINCT FROM 'false' THEN
         RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_admission_decision_invalid');
     END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM public.brands b
-         WHERE b.id::text = v_brand_id
-           AND b.workspace_id::text = v_workspace
-           AND lower(COALESCE(b.status, '')) = 'active'
-    ) THEN
+    SELECT b.id::text INTO v_brand_row_id
+      FROM public.brands b
+     WHERE b.id::text = v_brand_id
+       AND b.workspace_id::text = v_workspace
+       AND lower(COALESCE(b.status, '')) = 'active'
+     FOR SHARE;
+    IF NOT FOUND THEN
         RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_brand_not_active');
     END IF;
     IF v_mission_id IS NULL OR length(v_mission_id) > 128
