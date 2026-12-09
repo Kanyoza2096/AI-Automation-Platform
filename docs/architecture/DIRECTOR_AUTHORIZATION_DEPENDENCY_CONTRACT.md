@@ -147,3 +147,14 @@ The workload principal must not be represented by setting `species_privileges=Tr
 Before writing runtime code, review this contract against the actual `RequestContext`, middleware order, Gateway signature validation, Director route dependencies, Supabase RLS/service-role model, registry schema, key custody, and replay-store design. Resolve the type boundary and failure semantics in tests first.
 
 **No runtime dependency, token issuer, registry table, migration, secret, feature flag, deployment, or worker enablement is created or authorized by this document.**
+
+
+## 10. Source-grounded integration constraints (staging baseline)
+
+The inspected core/request_context.py RequestContext is a frozen dataclass but contains mutable dictionaries and legacy authorization shortcuts for species_privileges. Do not treat it as the future workload credential proof or route-scope evaluator. A verified workload principal must be a separate server-created immutable type; it must never be manufactured by setting principal_type, role, or species_privileges on a caller-derived context.
+
+The inspected KCPG HMAC envelope verifier in core/security/deps.py maps a verified Gateway actor to a human context. It has a five-minute timestamp check; the inspected function does not itself consume a durable one-time request ID. Preserve this compatibility path as human-only, and implement workload proof-of-possession/replay controls separately. Do not reuse the Gateway HMAC secret.
+
+The inspected Supabase service-role client bypasses RLS. Therefore, if the registry repository uses it, every lookup and mutation must enforce exact server-resolved scope in the repository and be adversarially tested; RLS is only defense-in-depth. Prefer a dedicated PostgreSQL runtime role without BYPASSRLS and with minimal grants if operationally supported. Workloads never receive service-role credentials.
+
+These findings are from source inspection, not deployed configuration verification. No runtime changes are authorized by this contract.
