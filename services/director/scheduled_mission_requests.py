@@ -170,6 +170,10 @@ def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, 
     if nerve is not None:
         if not isinstance(nerve, dict):
             raise ValueError("scheduled_mission_nerve_envelope_invalid")
+        if nerve.get("event_name") not in (
+            None, "director.scheduled_content_mission.requested"
+        ):
+            raise ValueError("scheduled_mission_nerve_event_name_mismatch")
         for key, expected in (
             ("workspace_id", value["workspace_id"]),
             ("brand_id", value["brand_id"]),
