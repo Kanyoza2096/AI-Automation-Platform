@@ -813,3 +813,21 @@ async def test_supabase_workspace_admission_lookup_is_exactly_workspace_and_key_
         ("workspace_id", "ws-1"), ("idempotency_key", "wadmit-1")
     ]
     assert store.supabase.query.limit_value == 1
+
+
+@pytest.mark.asyncio
+async def test_adapter_registry_guard_accepts_native_workspace_policy_receipt():
+    adapter = _FakeAdapter()
+    registry = AdapterRegistry()
+    registry.register(adapter)
+    store = InMemoryMissionAuthorityStore()
+    store.register_v2_mission(_workspace_native_mission())
+    store.register_workspace_admission(_workspace_native_receipt())
+    authority = MissionExecutionAuthority(store, require_legacy_admission=True)
+    registry.set_execution_guard(authority.require_context)
+
+    contribution = await registry.invoke("engine-1", _context())
+
+    assert adapter.calls == 1
+    assert contribution.task_id == "task-1"
+    assert contribution.authority == "none"
