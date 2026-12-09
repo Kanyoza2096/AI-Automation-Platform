@@ -107,9 +107,9 @@ Database counts are point-in-time observations, not evidence that a capability i
 
 | Work package | State |
 |---|---|
-| WS-1 Content Engine workspace identity | Implemented; CI passed |
-| WS-2 Scope ownership contract | In progress; persistence validation and regression tests added |
-| WS-3 Workspace intelligence lifecycle | In progress; isolated engine and bounded registry primitives added; authenticated runtime wiring and durable hydration pending |
+| WS-1 Content Engine workspace identity | Implemented; all 8 PR validation workflows passed on implementation commit |
+| WS-2 Scope ownership contract | Cognition/trace ownership validation implemented and tested; broader persistence-boundary audit remains |
+| WS-3 Workspace intelligence lifecycle | Partial; isolated engines, bounded registry, authenticated request-triggered assessment, scoped durable hydration/persistence implemented; continuous observers, supervision receipts and lifecycle release remain |
 | WS-4 Director task/mission lifecycle | Planned |
 | WS-5 Specialist engine adapters | Planned |
 | WS-6 Workspace operational context | Planned |
