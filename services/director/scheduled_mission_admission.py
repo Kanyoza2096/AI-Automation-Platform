@@ -267,10 +267,33 @@ def build_workspace_mission_plan(
             "brand_id": brand_id,
         })
     known = set(task_ids)
+    graph: dict[str, set[str]] = {}
     for task in normalized_tasks:
         deps = task["depends_on"]
-        if not isinstance(deps, list) or any(dep not in known or dep == task["task_id"] for dep in deps):
+        if (
+            not isinstance(deps, list)
+            or len(deps) != len(set(deps))
+            or any(dep not in known or dep == task["task_id"] for dep in deps)
+        ):
             raise MissionAdmissionPolicyError("scheduled_proposal_dependency_invalid")
+        graph[task["task_id"]] = set(deps)
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(task_id: str) -> None:
+        if task_id in visiting:
+            raise MissionAdmissionPolicyError("scheduled_proposal_dependency_cycle")
+        if task_id in visited:
+            return
+        visiting.add(task_id)
+        for dependency_id in graph[task_id]:
+            visit(dependency_id)
+        visiting.remove(task_id)
+        visited.add(task_id)
+
+    for task_id in graph:
+        visit(task_id)
+
     mission_id = "mission_" + hashlib.sha256(
         f"{workspace}|scheduled-proposal|{proposal_id}".encode("utf-8")
     ).hexdigest()[:20]
