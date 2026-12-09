@@ -1471,6 +1471,7 @@ class MissionStateMachine:
         elif event_type == "mission.paused":
             if command.actor_type not in {"director", "operator", "system"}:
                 raise MissionTransitionRejected("mission_pause_actor_invalid")
+            self._require_text(payload, "reason")
             next_status, next_phase = "paused", "recovery"
 
         elif event_type == "mission.resumed":

@@ -2910,6 +2910,64 @@ class MissionOrchestrationRuntime:
             ))
         return tuple(assessments)
 
+    async def pause_mission(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        operator_id: str,
+        reason: str,
+        idempotency_key: str,
+        correlation_id: str,
+    ) -> MissionRuntimeSnapshot:
+        """Halt new mission work without terminating in-flight attempts.
+
+        A paused mission rejects assignment, approval, execution, verification
+        and completion until an operator resumes it. Agents already dispatched
+        keep their own lifecycle, so pausing never disguises a cancellation.
+        """
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        if current.status == "paused":
+            return current
+        return await self._commit(
+            current,
+            event_type="mission.paused",
+            idempotency_key=idempotency_key,
+            actor_type="operator",
+            actor_id=operator_id,
+            correlation_id=correlation_id,
+            payload={"reason": str(reason or "Mission paused by operator")[:1000]},
+        )
+
+    async def resume_mission(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        operator_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+    ) -> MissionRuntimeSnapshot:
+        """Return a paused mission to ``running``.
+
+        Review, reconciliation and admission states have their own governed
+        transitions, so resume refuses them instead of moving a mission out of
+        a state an operator has not cleared.
+        """
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        if current.status == "running":
+            return current
+        if current.status != "paused":
+            raise MissionTransitionRejected("mission_not_paused")
+        return await self._commit(
+            current,
+            event_type="mission.resumed",
+            idempotency_key=idempotency_key,
+            actor_type="operator",
+            actor_id=operator_id,
+            correlation_id=correlation_id,
+        )
+
     async def complete_mission(
         self,
         *,
