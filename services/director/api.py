@@ -2993,6 +2993,37 @@ def create_app(director: Director):
             log.exception("Director cognition assessment failed")
             raise HTTPException(503, "Director cognition assessment failed") from exc
 
+    @app.post("/workspace/cognition/assessment")
+    async def run_workspace_cognition_assessment(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Run an advisory-only cognition assessment for the authenticated workspace."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = _workspace_id(request)
+        context = getattr(request.state, "request_context", None)
+        if not workspace_id or context is None:
+            raise HTTPException(403, "A trusted workspace identity is required")
+        try:
+            return await director.assess_workspace_cognition(
+                workspace_id=workspace_id,
+                actor=_trusted_actor(request, fallback="workspace-operator"),
+            )
+        except ValueError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except RuntimeError as exc:
+            if str(exc) == "workspace_cognition_assessment_rate_limited":
+                raise HTTPException(
+                    429,
+                    "A workspace cognition assessment was run recently; retry after 10 seconds",
+                    headers={"Retry-After": "10"},
+                ) from exc
+            log.warning("Workspace cognition assessment unavailable: %s", str(exc)[:200])
+            raise HTTPException(503, "Workspace cognition assessment is unavailable") from exc
+        except Exception as exc:
+            log.exception("Workspace cognition assessment failed")
+            raise HTTPException(503, "Workspace cognition assessment failed") from exc
+
     @app.post("/platform/cognition/authority/mode")
     async def set_platform_cognition_authority_mode(
         body: CognitionAuthorityModeBody,

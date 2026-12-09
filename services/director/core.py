@@ -493,6 +493,10 @@ class Director:
     MAX_CONCURRENT_EXECUTIONS = 5
     DETECTOR_INTERVAL_SECONDS = 6 * 3600
     PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS = 60
+    WORKSPACE_SUPERVISION_MAX_WORKSPACES = 500
+    WORKSPACE_SUPERVISION_BATCH_SIZE = 5
+    WORKSPACE_COGNITION_BATCH_SIZE = 5
+    WORKSPACE_COGNITION_CYCLE_WINDOW_SECONDS = 60
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
@@ -568,6 +572,15 @@ class Director:
         self._persistent_supervision_circuit_open = False
         self._persistent_supervision_failures = 0
         self._persistent_supervision_last_attempt_monotonic: Optional[float] = None
+        self._workspace_supervision_cursor = 0
+        self._workspace_supervision_last_attempt_monotonic: Optional[float] = None
+        self._workspace_supervision_failures = 0
+        self._workspace_supervision_circuit_open = False
+        self._workspace_supervision_initialization_failed = False
+        self._workspace_cognition_cursor = 0
+        self._workspace_cognition_last_attempt_monotonic: Optional[float] = None
+        self._workspace_cognition_failures = 0
+        self._workspace_cognition_circuit_open = False
         if self._platform_state_reader is None and supabase_client is not None:
             try:
                 from core.platform_state_reader import PlatformStateReader
@@ -590,6 +603,14 @@ class Director:
 
         self.topology = SystemTopology()
         self.cognition = DirectorCognitionEngine(topology=self.topology)
+        from .cognition.workspace_registry import WorkspaceCognitionRegistry
+        self.workspace_cognition = WorkspaceCognitionRegistry(
+            engine_factory=lambda workspace_id, mode: DirectorCognitionEngine(
+                topology=SystemTopology(), workspace_id=workspace_id, mode=mode,
+            ),
+        )
+        self._workspace_cognition_hydrated: Dict[str, int] = {}
+        self._workspace_cognition_assessment_times: Dict[str, float] = {}
         self._cognition_mode_source = (
             "environment"
             if str(os.getenv("KDO_DIRECTOR_CONTROL_PLANE_MODE", "") or "").strip()
@@ -915,6 +936,348 @@ class Director:
                     self._persistent_supervision_initialization_failed = True
             return None
 
+    def _read_active_workspace_ids_for_supervision(self) -> List[str]:
+        """Read a bounded list of active workspace IDs from the trusted store.
+
+        This is an internal service-role inventory, not a caller-selected scope.
+        Every downstream adapter is still constructed for one exact workspace
+        and independently validates the scope on every read.
+        """
+        supabase = getattr(self.store, "supabase", None)
+        if supabase is None:
+            raise RuntimeError("canonical_supabase_director_store_required")
+        response = (
+            supabase.table("workspaces")
+            .select("id")
+            .eq("status", "active")
+            .order("id")
+            .range(0, self.WORKSPACE_SUPERVISION_MAX_WORKSPACES - 1)
+            .execute()
+        )
+        rows = getattr(response, "data", None)
+        if not isinstance(rows, list):
+            raise RuntimeError("active_workspace_inventory_invalid")
+        workspace_ids: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise RuntimeError("active_workspace_inventory_row_invalid")
+            workspace_id = str(row.get("id") or "").strip()
+            if (
+                not workspace_id
+                or workspace_id.lower() in {"platform", "unbound", "legacy_unclassified"}
+                or len(workspace_id) > 256
+            ):
+                raise RuntimeError("active_workspace_inventory_identity_invalid")
+            if workspace_id not in seen:
+                seen.add(workspace_id)
+                workspace_ids.append(workspace_id)
+        return workspace_ids
+
+    async def _run_workspace_supervision_if_enabled(self) -> Optional[dict]:
+        """Run a bounded batch of read-only workspace supervision cycles.
+
+        This opt-in hook reuses the Director loop. Each cycle reads only the
+        exact workspace's canonical mission/event timeline and commits durable
+        workspace-scoped supervision receipts. It never admits missions,
+        dispatches tasks, invokes providers, or calls Action Kernel.
+        """
+        enabled = os.environ.get("KDO_DIRECTOR_WORKSPACE_SUPERVISION_ENABLED", "")
+        if str(enabled).strip().lower() not in {"1", "true", "yes", "on"}:
+            return None
+        if self._workspace_supervision_initialization_failed or self._workspace_supervision_circuit_open:
+            return None
+
+        try:
+            if (
+                not hasattr(self.store, "supabase")
+                or not callable(getattr(self.store, "_execute_with_retry", None))
+            ):
+                raise RuntimeError("canonical_supabase_director_store_required")
+
+            attempted_at = time.monotonic()
+            last_attempt = self._workspace_supervision_last_attempt_monotonic
+            if (
+                last_attempt is not None
+                and attempted_at - last_attempt < self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS
+            ):
+                return None
+            self._workspace_supervision_last_attempt_monotonic = attempted_at
+
+            workspace_ids = await asyncio.to_thread(
+                self._read_active_workspace_ids_for_supervision
+            )
+            workspace_inventory_capped = (
+                len(workspace_ids) >= self.WORKSPACE_SUPERVISION_MAX_WORKSPACES
+            )
+            # A truncated inventory is never used for lifecycle deletion. Only
+            # a complete trusted active-workspace snapshot may release idle
+            # cognition engines that belong to archived/deleted workspaces.
+            if not workspace_inventory_capped:
+                released = self.workspace_cognition.release_inactive(workspace_ids)
+                for released_workspace_id in released:
+                    self._workspace_cognition_hydrated.pop(released_workspace_id, None)
+                    self._workspace_cognition_assessment_times.pop(released_workspace_id, None)
+                if released:
+                    log.info(
+                        "Director released %d inactive workspace cognition engines",
+                        len(released),
+                    )
+            if not workspace_ids:
+                self._workspace_supervision_failures = 0
+                return {
+                    "status": "no_active_workspaces",
+                    "cycles_attempted": 0,
+                    "cycles_committed": 0,
+                }
+
+            batch_size = min(
+                self.WORKSPACE_SUPERVISION_BATCH_SIZE,
+                len(workspace_ids),
+            )
+            start = self._workspace_supervision_cursor % len(workspace_ids)
+            selected = [
+                workspace_ids[(start + index) % len(workspace_ids)]
+                for index in range(batch_size)
+            ]
+            self._workspace_supervision_cursor = (start + batch_size) % len(workspace_ids)
+
+            from services.director.orchestration.store import MissionRuntimeStore
+            from services.director.supervision.contracts import (
+                ScopeType,
+                SupervisorIdentity,
+                SupervisorScope,
+            )
+            from services.director.supervision.observation_adapters import (
+                TenantFacebookHealthObservationAdapter,
+                WorkspaceMissionObservationAdapter,
+            )
+            from services.director.supervision.runner import PersistentSupervisionCycleRunner
+            from services.director.supervision.store import PersistentSupervisorStore
+            from core.event_provenance_runtime import build_durable_event_provenance_verifier
+
+            policy_version = str(
+                os.environ.get("KDO_DIRECTOR_WORKSPACE_SUPERVISION_POLICY_VERSION", "supervision/v1")
+            ).strip()
+            if not policy_version or len(policy_version) > 80:
+                raise RuntimeError("workspace_supervision_policy_version_invalid")
+
+            supervisor_store = PersistentSupervisorStore(self.store)
+            mission_store = MissionRuntimeStore(self.store)
+            results: list[dict[str, Any]] = []
+            failures: list[dict[str, str]] = []
+            for workspace_id in selected:
+                workspace_digest = hashlib.sha256(workspace_id.encode("utf-8")).hexdigest()[:24]
+                identity = SupervisorIdentity(
+                    scope=SupervisorScope(ScopeType.WORKSPACE, workspace_id),
+                    supervisor_id=f"director-workspace-supervisor-{workspace_digest}",
+                    policy_version=policy_version,
+                )
+                adapter = WorkspaceMissionObservationAdapter(
+                    mission_store,
+                    workspace_id=workspace_id,
+                    timeout_seconds=8.0,
+                )
+                # The verifier uses public keys only. If provenance policy is
+                # absent or invalid, the adapter records an unavailable source;
+                # it never treats unsigned connector events as trusted health.
+                try:
+                    provenance_verifier = build_durable_event_provenance_verifier()
+                except Exception as exc:
+                    provenance_verifier = None
+                    log.warning(
+                        "Workspace connector-health provenance verifier unavailable: %s",
+                        sanitize_error_message(exc),
+                    )
+                facebook_health = TenantFacebookHealthObservationAdapter(
+                    self.store.supabase,
+                    workspace_id=workspace_id,
+                    provenance_verifier=provenance_verifier,
+                    max_records=25,
+                )
+                runner = PersistentSupervisionCycleRunner(
+                    store=supervisor_store,
+                    workspace_missions=adapter,
+                    facebook_health=facebook_health,
+                    read_timeout_seconds=8.0,
+                    cycle_window_seconds=self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS,
+                    max_receipts=100,
+                )
+                try:
+                    result = await runner.run_cycle(identity)
+                    results.append({
+                        "workspace_id": workspace_id,
+                        "status": str(result.get("status") or "unknown")
+                        if isinstance(result, dict) else "unknown",
+                        "cycle_id": result.get("cycle_id")
+                        if isinstance(result, dict) else None,
+                    })
+                except Exception as exc:
+                    failures.append({
+                        "workspace_id": workspace_id,
+                        "reason": sanitize_error_message(exc),
+                    })
+                    log.warning(
+                        "Director workspace supervision failed for one workspace (%s): %s",
+                        workspace_digest,
+                        sanitize_error_message(exc),
+                    )
+
+            if failures and not results:
+                self._workspace_supervision_failures += 1
+            else:
+                self._workspace_supervision_failures = 0
+            if self._workspace_supervision_failures >= 3:
+                self._workspace_supervision_circuit_open = True
+                log.error("Director workspace supervision circuit opened after repeated batch failures")
+
+            committed = sum(1 for item in results if item["status"] == "committed")
+            summary = {
+                "status": "partial" if failures else "completed",
+                "cycles_attempted": len(selected),
+                "cycles_committed": committed,
+                "workspace_results": results,
+                "failed_workspace_count": len(failures),
+                "workspace_inventory_capped": workspace_inventory_capped,
+            }
+            log.info(
+                "Director workspace supervision batch: attempted=%d committed=%d failed=%d",
+                len(selected), committed, len(failures),
+            )
+            return summary
+        except Exception as exc:
+            self._workspace_supervision_failures += 1
+            if self._workspace_supervision_failures >= 3:
+                self._workspace_supervision_circuit_open = True
+                log.error(
+                    "Director workspace supervision circuit opened after repeated failures: %s",
+                    sanitize_error_message(exc),
+                )
+            else:
+                log.warning(
+                    "Director workspace supervision failed closed (%d/3): %s",
+                    self._workspace_supervision_failures,
+                    sanitize_error_message(exc),
+                )
+            if not hasattr(self.store, "supabase"):
+                self._workspace_supervision_initialization_failed = True
+            return None
+
+    async def _run_workspace_cognition_if_enabled(self) -> Optional[dict]:
+        """Run recurring, bounded, advisory cognition assessments for active workspaces.
+
+        This is deliberately separate from the supervision flag and defaults
+        off. It requires the durable service-role store and uses the same
+        trusted active-workspace inventory as supervision. Assessments only
+        read scoped records and persist scoped traces/memory; they never create
+        tasks, admit missions, dispatch work, or invoke Action Kernel.
+        """
+        enabled = os.environ.get("KDO_DIRECTOR_WORKSPACE_COGNITION_ENABLED", "")
+        if str(enabled).strip().lower() not in {"1", "true", "yes", "on"}:
+            return None
+        if self._workspace_cognition_circuit_open:
+            return None
+        if (
+            getattr(self.store, "durable", False) is not True
+            or not hasattr(self.store, "supabase")
+            or not callable(getattr(self.store, "_execute_with_retry", None))
+        ):
+            log.warning("Workspace cognition cadence requires the durable Supabase Director store")
+            return None
+
+        attempted_at = time.monotonic()
+        last_attempt = self._workspace_cognition_last_attempt_monotonic
+        if (
+            last_attempt is not None
+            and attempted_at - last_attempt < self.WORKSPACE_COGNITION_CYCLE_WINDOW_SECONDS
+        ):
+            return None
+        self._workspace_cognition_last_attempt_monotonic = attempted_at
+
+        try:
+            workspace_ids = await asyncio.to_thread(
+                self._read_active_workspace_ids_for_supervision
+            )
+            if not workspace_ids:
+                self._workspace_cognition_failures = 0
+                return {
+                    "status": "no_active_workspaces",
+                    "assessments_attempted": 0,
+                    "assessments_completed": 0,
+                }
+
+            batch_size = min(self.WORKSPACE_COGNITION_BATCH_SIZE, len(workspace_ids))
+            start = self._workspace_cognition_cursor % len(workspace_ids)
+            selected = [
+                workspace_ids[(start + index) % len(workspace_ids)]
+                for index in range(batch_size)
+            ]
+            self._workspace_cognition_cursor = (start + batch_size) % len(workspace_ids)
+
+            completed: list[dict[str, Any]] = []
+            failures: list[dict[str, str]] = []
+            for workspace_id in selected:
+                digest = hashlib.sha256(workspace_id.encode("utf-8")).hexdigest()[:24]
+                try:
+                    result = await self.assess_workspace_cognition(
+                        workspace_id=workspace_id,
+                        actor="director-workspace-cognition-loop",
+                    )
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("scope_type") != "workspace"
+                        or result.get("workspace_id") != workspace_id
+                        or result.get("advisory_only") is not True
+                        or result.get("execution_authority") is not False
+                    ):
+                        raise RuntimeError("workspace_cognition_assessment_contract_invalid")
+                    completed.append({
+                        "workspace_id": workspace_id,
+                        "prior_trace_count": int(result.get("prior_trace_count") or 0),
+                        "observation_count": int(result.get("observation_count") or 0),
+                    })
+                except Exception as exc:
+                    failures.append({
+                        "workspace_digest": digest,
+                        "reason": sanitize_error_message(exc),
+                    })
+                    log.warning(
+                        "Director workspace cognition assessment failed (%s): %s",
+                        digest,
+                        sanitize_error_message(exc),
+                    )
+
+            if failures and not completed:
+                self._workspace_cognition_failures += 1
+            else:
+                self._workspace_cognition_failures = 0
+            if self._workspace_cognition_failures >= 3:
+                self._workspace_cognition_circuit_open = True
+                log.error("Director workspace cognition cadence circuit opened after repeated batch failures")
+
+            return {
+                "status": "partial" if failures else "completed",
+                "assessments_attempted": len(selected),
+                "assessments_completed": len(completed),
+                "failed_workspace_count": len(failures),
+                "workspace_results": completed,
+            }
+        except Exception as exc:
+            self._workspace_cognition_failures += 1
+            if self._workspace_cognition_failures >= 3:
+                self._workspace_cognition_circuit_open = True
+                log.error(
+                    "Director workspace cognition cadence circuit opened after repeated failures: %s",
+                    sanitize_error_message(exc),
+                )
+            else:
+                log.warning(
+                    "Director workspace cognition cadence failed closed (%d/3): %s",
+                    self._workspace_cognition_failures,
+                    sanitize_error_message(exc),
+                )
+            return None
+
     async def start(self) -> None:
         if self.running:
             return
@@ -990,9 +1353,11 @@ class Director:
             try:
                 await self._observe_async()
                 await self._refresh_cognition_mode()
-                # Reuse this loop; persistent supervision has no independent
-                # task, timer, event subscription or workspace-enumeration path.
+                # Reuse this loop; both supervision paths are opt-in and have
+                # no independent scheduler, worker, or execution authority.
                 await self._run_persistent_supervision_if_enabled()
+                await self._run_workspace_supervision_if_enabled()
+                await self._run_workspace_cognition_if_enabled()
                 self._consecutive_failures = 0
                 if self.last_plan is None or (now() - self.last_plan).total_seconds() >= 1800:
                     await self._build_plan_async()
@@ -1200,6 +1565,194 @@ class Director:
                 trace.created_at.isoformat() if trace is not None else None
             ),
             "calibration": self.cognition.calibrator.evaluate().to_dict(),
+        }
+
+    async def assess_workspace_cognition(
+        self, *, workspace_id: str, actor: str = "workspace-operator",
+    ) -> dict:
+        """Pin one workspace engine for the full assessment so lifecycle cleanup cannot evict it."""
+        with self.workspace_cognition.lease(workspace_id, mode="shadow"):
+            return await self._assess_workspace_cognition_unleased(
+                workspace_id=workspace_id,
+                actor=actor,
+            )
+
+    async def _assess_workspace_cognition_unleased(
+        self, *, workspace_id: str, actor: str = "workspace-operator",
+    ) -> dict:
+        """Run one read-only cognition assessment over exactly one authenticated workspace.
+
+        This path never mutates the shared platform observation/task projections,
+        never creates tasks or missions, and never dispatches execution.
+        """
+        scoped_workspace_id = str(workspace_id or "").strip()
+        if not scoped_workspace_id or scoped_workspace_id.lower() in {
+            "platform", "unbound", "legacy_unclassified",
+        }:
+            raise ValueError("a concrete authenticated workspace_id is required")
+
+        current = time.monotonic()
+        last_run = self._workspace_cognition_assessment_times.get(scoped_workspace_id, 0.0)
+        if last_run and current - last_run < 10.0:
+            raise RuntimeError("workspace_cognition_assessment_rate_limited")
+
+        def require_store_read_available() -> None:
+            if getattr(self.store, "last_error", None) is not None:
+                raise RuntimeError("workspace_cognition_store_read_unavailable")
+            breaker = getattr(self.store, "circuit_breaker", None)
+            if breaker is not None and getattr(breaker, "is_open", False):
+                raise RuntimeError("workspace_cognition_store_read_unavailable")
+
+        engine = self.workspace_cognition.get_or_create(
+            scoped_workspace_id, mode="shadow",
+        )
+        if self._workspace_cognition_hydrated.get(scoped_workspace_id) != id(engine):
+            memory_rows = await self.store.list_memory_records(
+                limit=2000, scope_type="workspace",
+                workspace_id=scoped_workspace_id,
+            )
+            require_store_read_available()
+            engine.load_memory(memory_rows or [])
+            self._workspace_cognition_hydrated[scoped_workspace_id] = id(engine)
+        trace_rows = await self.store.list_decision_traces(
+            limit=200, scope_type="workspace",
+            workspace_id=scoped_workspace_id,
+        )
+        require_store_read_available()
+
+        observation_rows = await self.store.list_observations(
+            limit=500, scope_type="workspace",
+            workspace_id=scoped_workspace_id,
+        )
+        require_store_read_available()
+        observations: Dict[str, Observation] = {}
+        for row in observation_rows or []:
+            raw = row.get("payload", row) if isinstance(row, dict) else None
+            if isinstance(raw, str):
+                raw = json.loads(raw)
+            if not isinstance(raw, dict):
+                continue
+            row_workspace_id = str(row.get("workspace_id") or raw.get("workspace_id") or "")
+            row_scope = str(row.get("scope_type") or raw.get("scope_type") or "")
+            if row_scope != "workspace" or row_workspace_id != scoped_workspace_id:
+                raise ValueError("workspace_observation_scope_mismatch")
+            source = str(raw.get("source") or "")
+            if not source:
+                continue
+            try:
+                sector = Sector(raw.get("sector", Sector.SELF.value))
+            except (TypeError, ValueError):
+                sector = Sector.SELF
+            try:
+                status = Health(raw.get("status", Health.UNKNOWN.value))
+            except (TypeError, ValueError):
+                status = Health.UNKNOWN
+            stamp = raw.get("timestamp") or row.get("timestamp")
+            if isinstance(stamp, str) and stamp:
+                stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if not isinstance(stamp, datetime):
+                stamp = now()
+            observations[source] = Observation(
+                source=source, sector=sector, status=status,
+                metrics=dict(raw.get("metrics") or {}),
+                issues=list(raw.get("issues") or []),
+                message=str(raw.get("message") or ""),
+                timestamp=stamp, workspace_id=scoped_workspace_id,
+            )
+
+        task_rows = await self.store.list_tasks(
+            limit=500, workspace_id=scoped_workspace_id,
+            scope_type="workspace",
+        )
+        require_store_read_available()
+        tasks: List[Task] = []
+        for row in task_rows or []:
+            raw = row.get("payload", row) if isinstance(row, dict) else None
+            if isinstance(raw, str):
+                raw = json.loads(raw)
+            if not isinstance(raw, dict):
+                continue
+            row_workspace_id = str(row.get("workspace_id") or raw.get("workspace_id") or "")
+            row_scope = str(row.get("scope_type") or raw.get("scope_type") or "")
+            if row_scope != "workspace" or row_workspace_id != scoped_workspace_id:
+                raise ValueError("workspace_task_scope_mismatch")
+            if not raw.get("id") or not raw.get("capability"):
+                continue
+            fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
+            fields["workspace_id"] = scoped_workspace_id
+            fields["scope_type"] = "workspace"
+            for key, enum_type, default in (
+                ("sector", Sector, Sector.SELF.value),
+                ("authority", Authority, Authority.SUGGEST.value),
+                ("risk", Risk, Risk.MEDIUM.value),
+                ("status", Status, Status.PLANNED.value),
+            ):
+                try:
+                    fields[key] = enum_type(fields.get(key, default))
+                except (TypeError, ValueError):
+                    fields[key] = enum_type(default)
+            for key in ("created_at", "executed_at", "approved_at", "evidence_observed_at"):
+                value = fields.get(key)
+                if isinstance(value, str) and value:
+                    fields[key] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            tasks.append(Task(**fields))
+
+        health = self.health(observations=observations)
+        world_model = engine.build_world_model(observations, health)
+        forecast = engine.forecaster.forecast(horizon=3)
+        goal_gaps = engine.detect_goal_gaps(
+            {}, world_model, forecast_model=engine.forecaster,
+        )
+        cycle = engine.build_cycle(
+            tasks=tasks, observations=observations, health=health,
+            engine_signals=[], base_priority_fn=self._priority,
+            target_resolver=self._extract_target, goals={},
+            world_model=world_model, goal_gaps=goal_gaps,
+            task_universe={task.id: task for task in tasks},
+            forecast=forecast, advance_authority_hysteresis=False,
+            record_runtime_state=True,
+        )
+
+        persisted_trace = cycle.trace.to_dict()
+        persisted_trace["scope_type"] = "workspace"
+        persisted_trace["workspace_id"] = scoped_workspace_id
+        persisted_trace["assessment_metadata"] = {
+            "trigger": "authenticated_workspace_operator",
+            "actor": str(actor or "workspace-operator")[:100],
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+            "scope_type": "workspace",
+            "workspace_id": scoped_workspace_id,
+            "execution_authority": False,
+        }
+        save_trace = getattr(self.store, "save_decision_trace", None)
+        if not callable(save_trace) or await save_trace(persisted_trace) is not True:
+            raise RuntimeError("workspace_cognition_trace_persistence_failed")
+
+        persisted_memory = 0
+        for record in engine.memory.records:
+            if record.scope_type != "workspace" or record.workspace_id != scoped_workspace_id:
+                continue
+            save_memory = getattr(self.store, "save_memory_record", None)
+            if not callable(save_memory) or await save_memory(record.to_dict()) is not True:
+                raise RuntimeError("workspace_cognition_memory_persistence_failed")
+            persisted_memory += 1
+
+        self._workspace_cognition_assessment_times[scoped_workspace_id] = current
+        return {
+            "scope_type": "workspace",
+            "workspace_id": scoped_workspace_id,
+            "advisory_only": True,
+            "execution_authority": False,
+            "observation_count": len(observations),
+            "task_count": len(tasks),
+            "prior_trace_count": len(trace_rows or []),
+            "memory_records_loaded": len(engine.memory.records),
+            "memory_records_persisted": persisted_memory,
+            "trace": cycle.trace.to_summary(),
+            "world_model": cycle.world_model.to_dict(),
+            "calibration": cycle.calibration.to_dict(),
+            "goal_gap_count": len(cycle.goal_gaps),
+            "forecast": cycle.forecast.to_dict() if cycle.forecast else {},
         }
 
     async def assess_cognition(self, *, actor: str = "platform-operator") -> dict:

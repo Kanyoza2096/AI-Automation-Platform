@@ -67,9 +67,19 @@ log = logging.getLogger("kanyoza.director")
 
 
 def _cognition_scope_fields(payload: dict):
-    """Return validated ownership metadata; old ambiguous records stay unclassified."""
-    raw_scope = str(payload.get("scope_type") or "").strip()
+    """Normalize cognition ownership without guessing tenant identity.
+
+    Platform, workspace and legacy-unclassified are mutually exclusive.
+    A workspace requires a concrete ID; reserved platform sentinels are not
+    workspace IDs. Ambiguous legacy payloads remain unclassified.
+    """
+    if not isinstance(payload, dict):
+        return None
+    raw_scope = str(payload.get("scope_type") or "").strip().lower()
     workspace_id = str(payload.get("workspace_id") or "").strip() or None
+    if workspace_id and workspace_id.lower() in {"platform", "unbound", "legacy_unclassified"}:
+        return None
+
     if not raw_scope and not workspace_id:
         candidates = payload.get("candidates")
         task_candidates = [
@@ -79,9 +89,11 @@ def _cognition_scope_fields(payload: dict):
         if task_candidates:
             inferred = set()
             for item in task_candidates:
-                candidate_scope = str(item.get("scope_type") or "").strip()
+                candidate_scope = str(item.get("scope_type") or "").strip().lower()
                 candidate_workspace = str(item.get("workspace_id") or "").strip() or None
                 if candidate_workspace:
+                    if candidate_workspace.lower() in {"platform", "unbound", "legacy_unclassified"}:
+                        return None
                     if candidate_scope not in {"", "workspace"}:
                         return None
                     inferred.add(("workspace", candidate_workspace))
@@ -93,6 +105,7 @@ def _cognition_scope_fields(payload: dict):
                 raw_scope, workspace_id = next(iter(inferred))
             else:
                 raw_scope = "legacy_unclassified"
+
     if workspace_id:
         if raw_scope not in {"", "workspace"}:
             return None

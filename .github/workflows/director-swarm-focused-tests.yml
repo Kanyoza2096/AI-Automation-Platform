@@ -51,6 +51,10 @@ on:
       - "services/director/cognition/world_model.py"
       - "services/director/cognition/trace.py"
       - "services/director/cognition/memory.py"
+      - "services/director/cognition/workspace_registry.py"
+      - "core/event_provenance_runtime.py"
+      - "tests/test_director_workspace_cognition_registry.py"
+      - "tests/test_director_workspace_cognition_runtime.py"
       - "services/director/stores.py"
       - "tests/test_director_cognition_control_plane.py"
       - "tests/test_phase23_verified_outcome_unknown.py"
@@ -73,6 +77,10 @@ on:
       - "services/director/cognition/world_model.py"
       - "services/director/cognition/trace.py"
       - "services/director/cognition/memory.py"
+      - "services/director/cognition/workspace_registry.py"
+      - "core/event_provenance_runtime.py"
+      - "tests/test_director_workspace_cognition_registry.py"
+      - "tests/test_director_workspace_cognition_runtime.py"
       - "services/director/stores.py"
       - "tests/test_director_cognition_control_plane.py"
       - "tests/test_phase23_verified_outcome_unknown.py"
@@ -116,7 +124,7 @@ concurrency:
 jobs:
 
   director-cognition-assessment:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -139,7 +147,7 @@ jobs:
         run: python -m pytest -q tests/test_director_adaptive_authority.py -k "director_restore_rehydrates_deduplicated_forecast_history_from_traces"
 
   swarm-focused:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -163,6 +171,8 @@ jobs:
           python -m pytest -q tests/test_director_mission_graph.py
           python -m pytest -q tests/test_phase23_verified_outcome_unknown.py
           python -m pytest -q tests/test_director_cognition_control_plane.py -k "non_blocking_observers_remain_visible_without_affecting_readiness"
+          python -m pytest -q tests/test_director_workspace_cognition_registry.py
+          python -m pytest -q tests/test_director_workspace_cognition_runtime.py
           python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py
           python -m pytest -q tests/test_platform_automation_job_diagnostics_adapter.py tests/test_event_consumer_platform_recovery.py
           python -m pytest -q tests/test_director_mission_state_machine.py -k "agent or swarm or worker_wave"
@@ -186,7 +196,7 @@ jobs:
           python -m pytest -q tests/test_director_authority_api.py -k "cognition_assessment"
 
   production-db-readonly-contract:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
       - name: Install PostgreSQL driver
@@ -229,7 +239,7 @@ jobs:
           PY
 
   worker-wave-postgres-concurrency:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
     services:
       postgres:
@@ -261,7 +271,7 @@ jobs:
         run: python -m pytest -q tests/test_director_worker_wave_concurrency_postgres.py
 
   director-strategic-plan-revision-postgres:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     services:
       postgres:
@@ -293,7 +303,7 @@ jobs:
 
 
   director-engine-capacity-postgres:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     services:
       postgres:
@@ -324,7 +334,7 @@ jobs:
         run: python -m pytest -q tests/test_director_engine_capacity_postgres.py
 
   director-task-dependency-postgres:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     services:
       postgres:

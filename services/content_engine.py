@@ -469,7 +469,30 @@ class ContentEngine:
 
     @staticmethod
     def _brand_id(brand) -> str:
-        return str(getattr(brand, "id", None) or getattr(brand, "slug", None) or "default")
+        if isinstance(brand, dict):
+            value = brand.get("id") or brand.get("slug")
+        else:
+            value = getattr(brand, "id", None) or getattr(brand, "slug", None)
+        return str(value or "default")
+
+    @staticmethod
+    def _brand_workspace_id(brand) -> str:
+        """Return the owning workspace, never the brand identifier.
+
+        A missing brand is retained as an explicit platform-level call for
+        legacy diagnostics. A supplied brand must carry its owning workspace;
+        silently substituting its brand ID would misattribute AI usage/budget.
+        """
+        if brand is None:
+            return "platform"
+        if isinstance(brand, dict):
+            value = brand.get("workspace_id")
+        else:
+            value = getattr(brand, "workspace_id", None)
+        workspace_id = str(value or "").strip()
+        if not workspace_id or workspace_id.lower() in {"platform", "unbound"}:
+            raise ValueError("brand_workspace_id_required")
+        return workspace_id
 
     @staticmethod
     def _brand_name(brand) -> str:
@@ -1041,6 +1064,7 @@ class ContentEngine:
         category = "general"
 
         try:
+            workspace_id = self._brand_workspace_id(brand)
             selected_topic, category = self._select_topic(brand=brand, topic=topic)
             logger.info(
                 "Pipeline start: brand='%s' topic='%s' category='%s'",
@@ -1076,7 +1100,7 @@ class ContentEngine:
                     text_body, intel_mode = self._llm_generate_text(
                         prompt_prose,
                         max_tokens=self._max_output_tokens(brand),
-                        workspace_id=str(brand_id or "platform"),
+                        workspace_id=workspace_id,
                     )
                     if text_body:
                         result = await self._handle_unstructured_content(
@@ -1126,7 +1150,7 @@ class ContentEngine:
             post = await self._generate_structured_content(
                 topic=selected_topic,
                 prompt=prompt_structured,
-                workspace_id=str(brand_id or "platform"),
+                workspace_id=workspace_id,
             )
 
             if post is None:
@@ -1146,7 +1170,7 @@ class ContentEngine:
                 text_body, intel_mode = self._llm_generate_text(
                     prompt_prose,
                     max_tokens=self._max_output_tokens(brand),
-                    workspace_id=str(brand_id or "platform"),
+                    workspace_id=workspace_id,
                 )
                 if text_body:
                     result = await self._handle_unstructured_content(

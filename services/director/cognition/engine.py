@@ -142,6 +142,7 @@ class DirectorCognitionEngine:
         self,
         topology: Any = None,
         *,
+        workspace_id: Optional[str] = None,
         memory: Optional[DecisionMemory] = None,
         calibrator: Optional[ConfidenceCalibrator] = None,
         utility_model: Optional[UtilityModel] = None,
@@ -150,6 +151,10 @@ class DirectorCognitionEngine:
         max_actions_per_cycle: int = 12,
     ) -> None:
         self.topology = topology
+        self.workspace_id = str(workspace_id or "").strip() or None
+        if self.workspace_id and self.workspace_id.lower() in {"platform", "unbound", "legacy_unclassified"}:
+            raise ValueError("workspace cognition requires a concrete workspace_id")
+        self.scope_type = "workspace" if self.workspace_id else "platform"
         self.memory = memory or DecisionMemory()
         self.calibrator = calibrator or ConfidenceCalibrator()
         self.scoped_calibrator = ScopedConfidenceCalibrator(self.calibrator)
@@ -289,25 +294,33 @@ class DirectorCognitionEngine:
         advance_authority_hysteresis: bool = True,
         record_runtime_state: bool = True,
     ) -> CognitionCycle:
-        non_platform_tasks = [
-            task for task in tasks
-            if str(getattr(task, "scope_type", "") or "") != "platform"
-            or getattr(task, "workspace_id", None)
-        ]
-        non_platform_observations = [
+        def matches_engine_scope(item) -> bool:
+            item_scope = str(getattr(item, "scope_type", "") or "")
+            item_workspace = str(getattr(item, "workspace_id", "") or "").strip() or None
+            return item_scope == self.scope_type and item_workspace == self.workspace_id
+
+        out_of_scope_tasks = [task for task in tasks if not matches_engine_scope(task)]
+        out_of_scope_observations = [
             observation for observation in (observations or {}).values()
-            if str(getattr(observation, "scope_type", "") or "") != "platform"
-            or getattr(observation, "workspace_id", None)
+            if not matches_engine_scope(observation)
         ]
-        non_platform_universe = [
+        out_of_scope_universe = [
             task for task in (task_universe or {}).values()
-            if str(getattr(task, "scope_type", "") or "") != "platform"
-            or getattr(task, "workspace_id", None)
+            if not matches_engine_scope(task)
         ]
-        if non_platform_tasks or non_platform_observations or non_platform_universe:
+        if out_of_scope_tasks or out_of_scope_observations or out_of_scope_universe:
+            if self.scope_type == "platform" and any(
+                getattr(item, "workspace_id", None)
+                for item in (
+                    out_of_scope_tasks + out_of_scope_observations + out_of_scope_universe
+                )
+            ):
+                raise ValueError(
+                    "workspace cognition requires an isolated workspace engine"
+                )
             raise ValueError(
-                "The shared Director cognition engine accepts platform-scoped inputs only; "
-                "workspace cognition requires an isolated workspace engine."
+                f"Director cognition engine scope mismatch: expected {self.scope_type}"
+                + (f" workspace {self.workspace_id}" if self.workspace_id else "")
             )
         current = now or datetime.now(timezone.utc)
         world = world_model or self.build_world_model(observations, health, now=current)
@@ -524,9 +537,13 @@ class DirectorCognitionEngine:
             meta=meta.to_dict(),
             learned_weights=learned_weights.to_dict(),
             exploration=exploration,
+            workspace_id=self.workspace_id,
+            scope_type=self.scope_type,
         )
         if record_runtime_state:
-            self.last_pending_records = self.memory.record_trace(trace)
+            self.last_pending_records = self.memory.record_trace(
+                trace, scope_type=self.scope_type, workspace_id=self.workspace_id,
+            )
         cycle = CognitionCycle(
             trace=trace,
             world_model=world,
@@ -1001,7 +1018,7 @@ class DirectorCognitionEngine:
         # execution result arrives, so never infer origin from "latest cycle".
         prior_record = (
             self.memory.get_record(record_id)
-            if scope_type == "platform" and workspace_id is None
+            if scope_type == self.scope_type and workspace_id == self.workspace_id
             else None
         )
         trace = self.last_cycle.trace if self.last_cycle is not None else None
@@ -1038,7 +1055,7 @@ class DirectorCognitionEngine:
                 sector=sector,
                 risk=risk_value,
             )
-            if scope_type == "platform" and workspace_id is None
+            if scope_type == self.scope_type and workspace_id == self.workspace_id
             else None
         )
         record = OutcomeRecord(
@@ -1103,10 +1120,10 @@ class DirectorCognitionEngine:
             workspace_id=workspace_id,
             scope_type=scope_type,
         )
-        # This engine owns one process-global platform learning state. Tenant
-        # outcomes are persisted for their owner but are not allowed to update
-        # shared memory, attribution, calibration, or learned utility weights.
-        if scope_type != "platform" or workspace_id is not None:
+        # Each cognition engine owns exactly one scope. A workspace engine is
+        # instantiated separately for each workspace, so its memory, calibration
+        # and learned weights cannot leak into platform or another tenant state.
+        if scope_type != self.scope_type or workspace_id != self.workspace_id:
             return record
         self.memory.record_outcome(record)
         self.weight_learner.observe(record)
@@ -1122,13 +1139,13 @@ class DirectorCognitionEngine:
         return record
 
     def load_memory(self, records: Iterable[Mapping[str, Any]]) -> Dict[str, int]:
-        # Only explicitly platform-owned rows may rebuild this process-global
-        # learner. Missing scope metadata is legacy-unclassified, not platform.
+        # Restore only records owned by this engine's immutable scope.
+        # Missing scope metadata remains legacy-unclassified, never platform.
         records = [
             raw for raw in (records or [])
             if isinstance(raw, Mapping)
-            and str(raw.get("scope_type") or "") == "platform"
-            and not raw.get("workspace_id")
+            and str(raw.get("scope_type") or "") == self.scope_type
+            and (str(raw.get("workspace_id") or "").strip() or None) == self.workspace_id
         ]
         self.memory.clear()
         self.scoped_calibrator.reset()
@@ -1136,7 +1153,9 @@ class DirectorCognitionEngine:
         self.forecaster.reset()
         self.authority_governor.reset()
         self._calibrated_task_ids.clear()
-        loaded = self.memory.load_records(records, scope_type="platform")
+        loaded = self.memory.load_records(
+            records, scope_type=self.scope_type, workspace_id=self.workspace_id,
+        )
         calibrated = self.scoped_calibrator.rebuild_from_records(records)
         learned = self.weight_learner.rebuild(records)
         self.last_attribution = self.attributor.analyze(self.memory.records)
