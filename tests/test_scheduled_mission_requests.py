@@ -76,3 +76,18 @@ def test_retries_keep_the_same_request_id_for_the_same_automation_job_key():
     assert original["request_id"] == retry["request_id"]
     assert original["idempotency_key"] == retry["idempotency_key"]
     assert original["request_fingerprint"] == retry["request_fingerprint"]
+
+
+
+def test_validator_accepts_and_strips_trusted_bus_nerve_metadata():
+    request = _request()
+    event_payload = {
+        **request,
+        "_nerve": {
+            "workspace_id": request["workspace_id"],
+            "brand_id": request["brand_id"],
+            "correlation_id": request["correlation_id"],
+            "event_name": "director.scheduled_content_mission.requested",
+        },
+    }
+    assert validate_scheduled_mission_request(event_payload) == request
