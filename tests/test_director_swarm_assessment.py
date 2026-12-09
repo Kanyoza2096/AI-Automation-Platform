@@ -194,3 +194,38 @@ async def test_director_does_not_repeat_a_completed_specialist_assignment_in_fol
                 }
             },
         )
+
+
+
+@pytest.mark.asyncio
+async def test_director_rejects_a_registered_specialist_outside_task_specific_scope():
+    gateway = FakeGateway(_response(assignments=[{
+        "task_id": "task-1",
+        "engine_id": "condition_engine",
+        "capability": "calculate_brand_health",
+        "role": "Brand health assessor",
+        "priority": 5,
+        "estimated_tokens": 900,
+    }]))
+    task = {
+        **_task(),
+        "allowed_specialists": [{
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+        }],
+    }
+    catalogue = _catalogue() + [{
+        "engine_id": "condition_engine",
+        "capabilities": ["calculate_brand_health"],
+        "authority": "none",
+    }]
+
+    with pytest.raises(SwarmAssessmentError, match="outside_registered_scope"):
+        await assess_swarm_roster(
+            gateway=gateway,
+            workspace_id="workspace-1",
+            mission_id="proposal-1",
+            idempotency_prefix="proposal-wave-1",
+            tasks=[task],
+            adapter_catalogue=catalogue,
+        )
