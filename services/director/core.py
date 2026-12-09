@@ -2258,7 +2258,7 @@ class Director:
             record = await self.store.get_task(task_id)
         except Exception as exc:
             log.warning("Director task hydration failed for %s: %s", task_id, sanitize_error_message(exc))
-            return None
+            raise RuntimeError("director_task_hydration_unavailable") from exc
         if not isinstance(record, dict):
             return None
 
