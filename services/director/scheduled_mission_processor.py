@@ -553,6 +553,14 @@ class ScheduledMissionProposalProcessor:
                 request["request_id"],
                 (response or {}).get("error") if isinstance(response, dict) else "receipt_missing",
             )
+            await self._execute_rpc(
+                "release_director_scheduled_mission_request",
+                {
+                    "p_workspace_id": str(request["workspace_id"]),
+                    "p_request_id": str(request["request_id"]),
+                    "p_processing_token": processing_token,
+                },
+            )
             return False
         log.info(
             "Scheduled Director proposal persisted proposal_id=%s status=%s replayed=%s",
