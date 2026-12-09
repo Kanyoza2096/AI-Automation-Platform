@@ -315,6 +315,26 @@ async def test_full_canonical_lifecycle_yields_verified_receipt_and_ooda_success
     assert orchestrated_replay.result["replayed"] is True
     assert calls == [1], "replay must not repeat the handler side effect"
 
+    # Simulate a Director process restart: hydrate the completed workspace task
+    # from its durable task row, then prove the Action Kernel receipt still
+    # prevents a second side effect when orchestration is resumed.
+    restarted = Director(supabase_client=None)
+    restarted.store = director.store
+    restarted.set_execution_authority(authority)
+    restarted.capabilities[ACTION] = director.capabilities[ACTION]
+    recovered = await restarted.hydrate_task(
+        task_id, workspace_id=workspace_id, mission_id=mission_id,
+    )
+    assert recovered is not None
+    assert recovered.status is Status.COMPLETED
+    assert recovered.result["execution_id"] == kernel_result["execution_id"]
+
+    recovered.status = Status.APPROVED
+    restart_replay = await restarted._execute_async(task_id)
+    assert restart_replay.status is Status.COMPLETED
+    assert restart_replay.result["replayed"] is True
+    assert calls == [1], "restart recovery must not repeat the Action Kernel side effect"
+
     # 10. OODA outcome / feedback only for the verified receipt.
     verified = verified_outcome_from_kernel_result(kernel_result)
     assert verified.verified is True
