@@ -90,7 +90,8 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             CREATE TABLE public.director_scheduled_mission_requests (
                 request_id TEXT PRIMARY KEY,
                 workspace_id TEXT NOT NULL,
-                status TEXT NOT NULL
+                status TEXT NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
             );
             CREATE TABLE public.director_scheduled_mission_proposals (
                 proposal_id TEXT PRIMARY KEY,
