@@ -105,7 +105,8 @@ ALTER TABLE public.director_missions
     );
 
 
-DO $$BEGIN
+DO $
+BEGIN
     -- Migration 176 already uses this name for the legacy strategic-plan
     -- admission receipt. Preserve it under an explicit legacy name so the
     -- workspace-native FK below is actually installed.
