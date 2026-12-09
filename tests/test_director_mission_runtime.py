@@ -962,6 +962,58 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [None, ["not", "a", "mapping"], "approved"])
+async def test_execution_refuses_unreadable_canonical_task_payload(payload):
+    """A row whose payload is not a mapping must fail closed before dispatch.
+
+    Legacy rows can persist a NULL or non-mapping payload. Reading it as a
+    mapping raised AttributeError, which the execute route reported as an
+    unconfirmed execution (503) even though no adapter was ever invoked.
+    """
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter("content_intelligence", "Must never run.")
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key="assign-unreadable-payload",
+        correlation_id="corr-unreadable-payload",
+    )
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc),
+        idempotency_key="approve-unreadable-payload",
+        correlation_id="corr-unreadable-payload",
+    )
+    assert store.task["status"] == "approved"
+    store.task["payload"] = payload
+
+    with pytest.raises(MissionTaskNotReady, match="canonical_task_payload_invalid"):
+        await runtime.execute_approved_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="content_intelligence",
+            objective="Research the approved task.",
+            inputs={},
+            operator_id="operator-1",
+            idempotency_prefix="execute-unreadable-payload",
+            correlation_id="corr-unreadable-payload",
+        )
+
+    assert researcher.calls == []
+    assert not any(event["event_type"] == "task.started" for event in store.events)
+
+
+@pytest.mark.asyncio
 async def test_completed_task_execution_replays_persisted_result_without_redispatch():
     store = MemoryMissionStore()
     registry = AdapterRegistry()

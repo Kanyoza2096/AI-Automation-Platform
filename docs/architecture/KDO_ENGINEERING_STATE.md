@@ -4,7 +4,7 @@
 
 **Repository:** Kanyoza2096/AI-Automation-Platform  
 **Operational branch reported by project owner:** `staging`  
-**Last updated:** 2026-12-06  
+**Last updated:** 2026-12-09  
 **Update rule:** Every agent must update this file when it claims, completes, blocks or hands off work. Never turn an assumption into a verified fact.
 
 ## Permanent architecture and coordination mandate
@@ -579,3 +579,13 @@ These values are owner-reported; they were not independently read from Render by
 - **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. The projection remains read-only and never grants retry authority.
 - **Evidence:** focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. Required staging checks green on merge `fb50ebb7`.
 - **Remaining:** no live failure-injection or recovery acceptance run. Phase 4 acceptance remains deferred while Phase 1 is open; Phase 1 remains **NOT PASSED**.
+
+
+## 27. Phase 1 canonical task execution payload fail-closed — 2026-12-09
+
+- **Task:** `KDO-P1-EXEC-001`; branch `automation/roadmap-20261209-0501`; [PR #616](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/616).
+- **Defect:** `MissionOrchestrationRuntime.execute_approved_task` read the canonical task payload as `task_row.get("payload", {}).get("approved_by")`. When a row persisted a NULL or non-mapping payload — the legacy-row shape that `ensure_task_dependencies_ready` and `recovery.assess_execution_recovery` already normalise defensively — that read raised `AttributeError`. `POST /missions/{id}/orchestration/tasks/{task_id}/execute` catches it in the generic handler and answers `503 Native engine execution could not be confirmed`, so a deterministic data-integrity rejection was reported as an unconfirmed execution even though no adapter was invoked.
+- **Change:** the payload is normalised once; a row whose payload is not a mapping now raises `MissionTaskNotReady("canonical_task_payload_invalid")`, which the route maps to `409`. The dependency-set read reuses the validated payload instead of re-reading the raw row. A missing row, a non-`approved` status or a missing `approved_by` keeps the existing `canonical_director_approval_not_persisted` code.
+- **Boundary:** no migration, schema, feature flag, deployment, secret, production data, provider call or external action. No change to approval authority, dispatch order, or the rule that an adapter exception leaves the attempt `outcome_unknown` rather than retryable.
+- **Evidence:** the new regression test fails on unmodified `staging` with `AttributeError: 'NoneType' object has no attribute 'get'` and passes after the change for NULL, list and string payloads, with no adapter call and no `task.started` event. Mission runtime, mission state machine, mission health, mission lifecycle API and swarm integration suites: 198 passed. Broad Director set (`tests/director` plus `tests/test_director_*.py`): 1053 passed, 2 failures that reproduce on unmodified `staging` (`test_legacy_collaboration_reconciliation::test_collaboration_assess_route_considers_durable_attempt_receipts`, `test_director_website_event_adapter::test_context_snapshot_uses_exact_workspace_integration_and_is_bounded`), and 8 modules uncollectable locally because `psycopg` and other heavyweight `requirements.txt` packages are not installed. PR #616 head `2639118b` CI: all ten checks completed successfully, including `swarm-focused`, `cross-subsystem-event-lifecycle`, `director-cognition-assessment`, the four disposable-PostgreSQL jobs and `production-db-readonly-contract`. This is CI evidence, not deployment or live runtime evidence.
+- **Remaining:** no live route call, no deployed rollout and no PostgreSQL execution against this change. Phase 1 remains **NOT PASSED**: effective runtime flag values, the authorised bounded read-only mission with timeline/health/provenance, post-restart graph and task hydration, expired reserved-wave reconciliation, rollback review and owner sign-off are still outstanding.
