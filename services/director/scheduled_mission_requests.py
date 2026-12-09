@@ -138,8 +138,21 @@ def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, 
     workspace = value["workspace_id"].strip()
     if workspace.lower() in _INVALID_WORKSPACE_IDS:
         raise ValueError("scheduled_mission_workspace_invalid")
-    if value["trigger_source"] not in _VALID_SOURCES:
+    if value["trigger_source"] != "scheduled":
         raise ValueError("scheduled_mission_source_invalid")
+    if (
+        len(value["workspace_id"]) > 128
+        or len(value["brand_id"]) > 128
+        or len(value["automation_job_id"]) > 128
+        or len(value["job_id"]) > 128
+        or len(value["automation_job_idempotency_key"]) > 160
+        or len(value["idempotency_key"]) > 190
+        or len(value["platform"]) > 40
+    ):
+        raise ValueError("scheduled_mission_identity_too_long")
+    for key in ("objective", "expected_outcome"):
+        if not isinstance(value.get(key), str) or not value[key].strip() or len(value[key]) > 4000:
+            raise ValueError(f"scheduled_mission_{key}_invalid")
     slot = value.get("scheduled_slot")
     if not isinstance(slot, dict) or set(slot) != {"date", "hour", "timezone"}:
         raise ValueError("scheduled_mission_slot_invalid")
