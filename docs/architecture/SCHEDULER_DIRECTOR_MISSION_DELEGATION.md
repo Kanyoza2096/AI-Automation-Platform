@@ -11,10 +11,10 @@ This change is deliberately a first integration slice. It introduces the durable
 1. The brand scheduler obtains or reuses the existing durable `automation_jobs` row for the scheduled slot.
 2. When `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=true`, and only for scheduled slot sources (`scheduled`, `queued_retry`, `dead_letter_retry`), it builds the deterministic `kdo.director.scheduled-content-mission-request.v1` envelope.
 3. The event is published to the existing durable `events` event bus. The scheduler only acknowledges the slot after the event bus confirms persistence.
-4. The EventConsumer validates the envelope and calls the service-role-only `admit_director_scheduled_mission_request` RPC.
+4. The EventConsumer validates the envelope and calls the service-role-only `record_director_scheduled_mission_request` RPC.
 5. The RPC verifies the brand belongs to the request's exact workspace and writes a durable inbox receipt. Identical replay returns the original receipt; reuse of the same key with a different fingerprint is rejected.
 
-The inbox status `received` means only that the request has been safely accepted for Director intake. It is not a Director mission, a worker-wave admission, or permission to execute a task.
+The inbox status `received` means only that the request has been safely received for Director intake. It is not a Director mission, a worker-wave admission, or permission to execute a task.
 
 ## Safety and tenant boundaries
 
