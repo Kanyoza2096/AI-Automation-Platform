@@ -34,6 +34,22 @@ REVOKE ALL ON public.director_workspace_admission_policy_audit FROM PUBLIC, anon
 GRANT SELECT ON public.director_workspace_admission_policies TO service_role;
 GRANT SELECT ON public.director_workspace_admission_policy_audit TO service_role;
 
+CREATE OR REPLACE FUNCTION public.reject_director_workspace_admission_policy_audit_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog
+AS $function$
+BEGIN
+  RAISE EXCEPTION 'director_workspace_admission_policy_audit_append_only';
+END;
+$function$;
+
+DROP TRIGGER IF EXISTS director_workspace_admission_policy_audit_append_only_guard
+ ON public.director_workspace_admission_policy_audit;
+CREATE TRIGGER director_workspace_admission_policy_audit_append_only_guard
+ BEFORE UPDATE OR DELETE ON public.director_workspace_admission_policy_audit
+ FOR EACH ROW EXECUTE FUNCTION public.reject_director_workspace_admission_policy_audit_mutation();
+
 CREATE OR REPLACE FUNCTION public.get_director_workspace_admission_policy(p_workspace_id TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER
