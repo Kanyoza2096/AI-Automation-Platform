@@ -19,19 +19,6 @@ async def test_runtime_composes_only_server_created_facebook_provider(monkeypatc
         calls.append(kwargs)
         return {"verified": True}
 
-    monkeypatch.setattr(
-        runtime,
-        "FacebookPostInsightsProvider",
-        Provider,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        runtime,
-        "verify_and_record_business_outcome",
-        verify,
-        raising=False,
-    )
-
     # Imports happen inside the composition function, so patch the source
     # modules used by those imports.
     import services.facebook_business_outcome_provider as provider_module
