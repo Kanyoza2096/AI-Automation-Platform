@@ -201,14 +201,17 @@ async def test_ai_brain_to_director_to_action_kernel_outbox_and_ooda(tmp_path):
     assert verified.verified is True
     assert verified.outcome == "success"
 
-    loop = AutonomousLoop()
-    seed_ooda_decision(loop, kernel_result["decision_id"], action=ACTION)
+    loop = AutonomousLoop(workspace_id=workspace_id)
+    seed_ooda_decision(
+        loop, kernel_result["decision_id"], action=ACTION, workspace_id=workspace_id
+    )
     feedback = await record_action_outcome(
         outcome="success",
         decision_id=kernel_result["decision_id"],
         workspace_id=workspace_id,
-        score=1.0,
-        source="action_kernel_receipt",
+        score=None,
+        source="server_execution_receipt_verifier",
+        outcome_kind="execution_receipt",
         metadata={
             "mission_id": mission_id,
             "task_id": task_id,
@@ -217,17 +220,23 @@ async def test_ai_brain_to_director_to_action_kernel_outbox_and_ooda(tmp_path):
         },
         verified=True,
         evidence_refs=[f"outbox:{receipt['outbox_intent_id']}"],
+        provenance={
+            "verified_by": "server_execution_receipt_verifier",
+            "execution_id": kernel_result["execution_id"],
+        },
     )
     assert feedback["ok"] is True
     assert feedback["verified"] is True
+    assert feedback["outcome_kind"] == "execution_receipt"
+    assert feedback["business_outcome_verified"] is False
     learned = await deliver_verified_outcome(
         loop,
         decision_id=kernel_result["decision_id"],
         verified=verified,
         correlation_id=f"corr-{task_id}",
     )
-    assert learned is True
-    assert loop._metrics.verified_outcomes_learned == 1
+    assert learned is False
+    assert loop._metrics.verified_outcomes_learned == 0
 
 
 def test_denied_governance_creates_no_action_intent_or_side_effect():
@@ -336,7 +345,7 @@ def test_engineering_worker_handoff_tamper_fails_closed(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_terminal_failure_is_truthful_and_learned_as_failure(tmp_path):
+async def test_terminal_execution_failure_is_truthful_but_not_business_failure(tmp_path):
     workspace_id = "ws-wp7-failure"
     mission_id = "mission-wp7-failure"
     task_id = "task-wp7-failure"
@@ -395,27 +404,31 @@ async def test_terminal_failure_is_truthful_and_learned_as_failure(tmp_path):
     assert verified.verified is True
     assert verified.outcome == "failure"
 
-    loop = AutonomousLoop()
-    seed_ooda_decision(loop, kernel_result["decision_id"], action=ACTION)
+    loop = AutonomousLoop(workspace_id=workspace_id)
+    seed_ooda_decision(
+        loop, kernel_result["decision_id"], action=ACTION, workspace_id=workspace_id
+    )
     feedback = await record_action_outcome(
         outcome="failure",
         decision_id=kernel_result["decision_id"],
         workspace_id=workspace_id,
         score=0.0,
-        source="action_kernel_receipt",
-        verified=True,
+        source="action_kernel_terminal_failure",
+        verified=False,
+        outcome_kind="decision_outcome",
         evidence_refs=[f"decision:{kernel_result['decision_id']}"],
     )
-    assert feedback["ok"] is True
+    assert feedback["ok"] is False
+    assert feedback["verified"] is False
+    assert feedback["learning_eligible"] is False
     learned = await deliver_verified_outcome(
         loop,
         decision_id=kernel_result["decision_id"],
         verified=verified,
     )
-    assert learned is True
-    entry = loop.intelligence._decision_history[-1]
-    assert entry["outcome"] == "failure"
-    assert entry["success"] is False
+    assert learned is False
+    assert loop._metrics.verified_outcomes_learned == 0
+    assert loop.intelligence._decision_history[-1].get("outcome") is None
 
 
 @pytest.mark.asyncio
