@@ -41,6 +41,21 @@ def test_council_memory_trusts_only_server_verified_business_evidence():
         evidence_refs=("crm:event-1",),
         provenance={"verified_by": "caller"},
     )
+    from core.business_outcome_capability import _issue_business_outcome_verification
+    capability = _issue_business_outcome_verification(
+        workspace_id="ws-1",
+        decision_id="decision-verified",
+        objective_id="objective-1",
+        metric="qualified_leads",
+        measured_value=12,
+        target_value=10,
+        measurement_id="measurement-2",
+        provider="test-authoritative-provider",
+        measured_at=datetime.now(timezone.utc).isoformat(),
+        outcome="success",
+        score=1.0,
+        evidence_ref="crm:event-2",
+    )
     memory.record(
         "decision-verified",
         DecisionState.APPROVED,
@@ -49,7 +64,7 @@ def test_council_memory_trusts_only_server_verified_business_evidence():
         outcome_kind="business_outcome",
         workspace_id="ws-1",
         evidence_refs=("crm:event-2",),
-        provenance=_trusted_provenance(),
+        verification=capability,
     )
     memory.record(
         "decision-unbound",
