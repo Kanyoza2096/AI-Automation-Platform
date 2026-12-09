@@ -357,8 +357,8 @@ def register_engineering_build_enqueue_contract(action_kernel: Any, queue: SQLit
 
     action_kernel.register(ActionContract(action_type=action_type, risk_level="high",
         required_parameters=("tenant_id", "workspace_id", "task_id", "plan_digest", "job_idempotency_key"),
-        # Deliberately not inline: Council approval alone is advisory and
-        # must never create a durable Engineering Worker job.
+        # Deliberately not inline: deliberation alone is advisory and must
+        # never create a durable Engineering Worker job.
         requires_approval=True, inline_with_decision=False, handler=enqueue_handler))
 
 
@@ -369,7 +369,11 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
                                event_store: Any = None,
                                council_deliberate: Callable[..., Any] | None = None,
                                receipt_verifier: Callable[[Mapping[str, Any], Mapping[str, Any]], Any] | None = None) -> dict[str, Any]:
-    """Authorize scope, validate the persisted approved plan, then enqueue via Council + Action Kernel."""
+    """Authorize scope, validate the persisted approved plan, then enqueue via Director authorization + Action Kernel.
+
+    Council deliberation is optional and advisory; it is never the authorization
+    authority for this admission.
+    """
     workflow._require(actor_id, "enqueue_build", tenant_id, workspace_id)
     task = workflow.tasks.get(task_id, tenant_id=tenant_id, workspace_id=workspace_id)
     review = task.evidence.get("plan_review", {})
@@ -409,14 +413,68 @@ async def admit_approved_build(*, workflow: KDOPhase162Workflow, action_kernel: 
             execution_id=str(receipt.get("execution_id", "")))
         return True
 
+    approver_id = str(approval.get("reviewer_id") or review.get("reviewed_by") or "").strip()
+    decision_gate = getattr(action_kernel, "decision_gate", None)
+    contract = (
+        action_kernel.get_contract_metadata(action_type)
+        if callable(getattr(action_kernel, "get_contract_metadata", None))
+        else None
+    )
+    if decision_gate is None or not isinstance(contract, Mapping) or not approver_id:
+        raise Phase163Error("authoritative_director_decision_binding_required")
+    from core.decision_gate import DecisionGate, DecisionSource
+    from services.governed_decision_binding import resolve_or_mint_director_decision
+
+    admission_idempotency_key = f"kdo-build-admission:{tenant_id}:{workspace_id}:{task_id}:{digest}"
+    consumption_key = "act_" + hashlib.sha256(
+        f"{workspace_id}|{admission_idempotency_key}".encode()
+    ).hexdigest()[:24]
+    director_approval_id = (
+        f"engineering-plan-review:{tenant_id}:{workspace_id}:{task_id}:{digest}:{approver_id}"
+    )
+    decision_parameters = {
+        "plan_digest": digest,
+        "job_idempotency_key": job_idempotency_key,
+        "tenant_id": tenant_id,
+        "workspace_id": workspace_id,
+        "task_id": task_id,
+        "agent_id": agent_id,
+        "tool_name": tool_name,
+    }
+    try:
+        director_decision = resolve_or_mint_director_decision(
+            decision_gate,
+            director_approval_id=director_approval_id,
+            workspace_id=workspace_id,
+            action_name=action_type,
+            approved=True,
+            approved_by=approver_id,
+            source=DecisionSource.DIRECTOR_AUTO,
+            risk_level=str(contract.get("risk_level") or "high"),
+            reason=f"approved_engineering_plan:{digest}",
+            parameter_digest=DecisionGate.canonical_parameter_digest(decision_parameters),
+            consumption_key=consumption_key,
+            correlation_id=f"director-engineering-build:{tenant_id}:{workspace_id}:{task_id}:{digest}",
+            metadata={
+                "tenant_id": tenant_id,
+                "task_id": task_id,
+                "plan_digest": digest,
+                "approval_record_source": "durable_engineering_plan_review",
+            },
+        )
+    except Exception as exc:
+        raise Phase163Error("durable_director_plan_approval_binding_failed") from exc
+
     result = await execute_council_governed_engineering_action(
         task={"tenant_id": tenant_id, "workspace_id": workspace_id, "task_id": task_id},
         action_type=action_type,
         parameters={"plan_digest": digest, "job_idempotency_key": job_idempotency_key},
         agent_id=agent_id, tool_name=tool_name, objective=f"Queue approved engineering build for task {task_id}",
         action_kernel=action_kernel, event_store=event_store,
+        director_decision_id=director_decision.decision_id,
+        director_approved_by=approver_id,
         council_deliberate=council_deliberate, receipt_verifier=verify_and_persist_receipt,
-        idempotency_key=f"kdo-build-admission:{tenant_id}:{workspace_id}:{task_id}:{digest}")
+        idempotency_key=admission_idempotency_key)
     if result.get("status") != "succeeded" or result.get("ok") is not True:
         kernel_result = result.get("kernel_result") if isinstance(result, Mapping) else None
         kernel_status = kernel_result.get("status") if isinstance(kernel_result, Mapping) else None
@@ -582,6 +640,15 @@ def run_claimed_build_job(
                     "task_id": current.task_id,
                     "plan_digest": current.plan_digest,
                     "lease_token": lease_token,
+                    # These values are derived from the durable, approved plan
+                    # review record re-read and validated above, not from the job
+                    # payload or the worker/model caller.
+                    "director_approval_id": (
+                        f"engineering-plan-review:{current.tenant_id}:"
+                        f"{current.workspace_id}:{current.task_id}:"
+                        f"{current.plan_digest}:{approval.get('reviewer_id')}"
+                    ),
+                    "director_approved_by": str(approval.get("reviewer_id") or ""),
                 }
                 with binder(execution_context, lambda: (verify_current_lease() is not None)):
                     outcome["result"] = workflow.execute_approved_build(

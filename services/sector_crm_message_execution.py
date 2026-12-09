@@ -13,6 +13,7 @@ from services.action_kernel import ActionContract
 
 CRM_MESSAGE_ACTION_CONTRACT_SPEC = {
     "action_type": "crm_send_message",
+    "decision_action": "crm_send_message",
     "risk_level": "high",
     "required_parameters": ("message", "status", "from_", "reference"),
     "requires_approval": True,

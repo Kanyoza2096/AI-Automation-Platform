@@ -69,6 +69,12 @@ from .models import (
 )
 from .stores import AsyncSupabaseStore, InMemoryStore
 from .admission import AdmissionAuthority, AdmissionDenied
+from .execution_authority import (
+    MissionAuthorityDenied,
+    MissionExecutionAuthority,
+    build_authority_store,
+)
+from services.decision_context import normalize_decision_id
 from .analysis import (
     AdaptiveThresholds,
     CascadingFailurePredictor,
@@ -492,6 +498,9 @@ class Director:
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
         self.execution_router = GovernedExecutionRouter()
         self.admission_authority = AdmissionAuthority()
+        self.execution_authority = MissionExecutionAuthority(
+            build_authority_store(self.store)
+        )
         log.info("Director storage: %s", "Supabase" if supabase_client else "In-Memory")
 
         self.interval = max(10, interval)
@@ -507,6 +516,7 @@ class Director:
         self._cognition_memory_persistence_tails: Dict[str, asyncio.Task] = {}
         self._execution_semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_EXECUTIONS)
         self._executing: set = set()
+        self._mission_owned_by_v2: set[str] = set()
         self._lock = asyncio.Lock()
         self._dependency_lock = asyncio.Lock()
 
@@ -3391,6 +3401,10 @@ class Director:
         self._authority_fence = fence
         log.info("Director legacy authority fence installed")
 
+    def set_execution_authority(self, authority: MissionExecutionAuthority) -> None:
+        self.execution_authority = authority
+        log.info("Director mission execution authority replaced")
+
     async def execute_capability(self, cap_name: str, params: Optional[dict] = None) -> Dict[str, Any]:
         params = params or {}
         if self._authority_fence is not None and not self._authority_fence.allows_legacy_execution(cap_name):
@@ -3409,12 +3423,33 @@ class Director:
                 "error": "proposal_governed_handoff_required",
                 "capability": cap_name,
             }
+        if getattr(cap, "mission_staging_mode", "disabled") != "disabled":
+            # Mission-staged capabilities must cross mission admission and the
+            # orchestration runtime; the manual platform endpoint is not an
+            # alternate admission path.
+            return {
+                "ok": False,
+                "status": "governance_required",
+                "error": "mission_execution_requires_orchestration",
+                "capability": cap_name,
+            }
         governance = self.execution_router.preflight(cap)
         if not governance.allowed:
             return {
                 "ok": False,
                 "status": "governance_required",
                 "error": governance.reason,
+                "capability": cap_name,
+                "governance": governance.to_dict(),
+            }
+        if (
+            governance.mode == ExecutionGovernanceMode.ACTION_KERNEL.value
+            and normalize_decision_id(params.get("decision_id")) is None
+        ):
+            return {
+                "ok": False,
+                "status": "governance_required",
+                "error": "decision_context_required",
                 "capability": cap_name,
                 "governance": governance.to_dict(),
             }
@@ -3490,6 +3525,55 @@ class Director:
 
         runnable_states = {Status.PLANNED, Status.APPROVED, Status.APPROVED_PENDING_EXECUTION}
         if task.status not in runnable_states:
+            return task
+        if task.id in self._mission_owned_by_v2:
+            return task
+
+        try:
+            await self.execution_authority.require_task(
+                task=task,
+                capability=self.capabilities.get(task.capability),
+                proposal=self.proposals.get(task.proposal_id) if task.proposal_id else None,
+            )
+        except MissionAuthorityDenied as exc:
+            if exc.reason == "canonical_mission_runtime_owns_execution":
+                # Never mutate or persist a v2-owned task from the legacy path.
+                self._mission_owned_by_v2.add(task.id)
+                _publish_event("mission_execution_owner_v2", {
+                    "task_id": task.id,
+                    "mission_id": task.mission_id,
+                    "workspace_id": task.workspace_id,
+                    "capability": task.capability,
+                    "reason": exc.reason,
+                })
+                return task
+            if exc.reason == "mission_authority_store_unavailable":
+                # Ownership is unknown while durable admission is unreadable.
+                # Defer without writing a legacy status that could overwrite a
+                # v2-owned canonical task.
+                _publish_event("mission_execution_deferred", {
+                    "task_id": task.id,
+                    "mission_id": task.mission_id,
+                    "workspace_id": task.workspace_id,
+                    "capability": task.capability,
+                    "reason": exc.reason,
+                })
+                return task
+            task.status = Status.FLAGGED
+            task.error = f"mission_authority_denied:{exc.reason}"
+            task.result = {
+                "status": "reconciliation_required",
+                "reason": exc.reason,
+                "authority": exc.decision.to_dict() if exc.decision else None,
+            }
+            await self.store.save_task(task)
+            _publish_event("mission_execution_denied", {
+                "task_id": task.id,
+                "mission_id": task.mission_id,
+                "workspace_id": task.workspace_id,
+                "capability": task.capability,
+                "reason": exc.reason,
+            })
             return task
 
         start = time.monotonic()

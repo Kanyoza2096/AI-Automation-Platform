@@ -19,6 +19,7 @@ class PersistenceReport:
     integrity_failures: tuple[str, ...] = ()
     durable: bool = True
     restart_safe: bool = False
+    mutations_durable: bool = False
 
 class WorkforceControlPlanePersistence:
     VERSION = "v71.18"
@@ -114,7 +115,7 @@ class WorkforceControlPlanePersistence:
         takeover=runtime["human_takeover"]
         for r in self._rows("agent_human_takeover_cases"):
             try:
-                obj=HumanTakeoverCase(str(r["case_id"]), self.workspace_id, str(r["agent_id"]), str(r["reason"]), str(r["trigger"]), self._json(r.get("context_json"), {}), TakeoverStatus(str(r["status"])), r.get("claimed_by"), None if r.get("disposition") is None else TakeoverDisposition(str(r["disposition"])), r.get("human_note"), str(r.get("version") or "1"), str(r["case_fingerprint"]))
+                obj=HumanTakeoverCase(str(r["case_id"]), self.workspace_id, str(r["agent_id"]), str(r["reason"]), str(r["trigger"]), self._json(r.get("context_json", r.get("context")), {}), TakeoverStatus(str(r["status"])), r.get("claimed_by"), r.get("claimed_by_auth_method"), None if r.get("disposition") is None else TakeoverDisposition(str(r["disposition"])), r.get("human_note"), str(r.get("version") if r.get("version") is not None else "1"), str(r["case_fingerprint"]))
                 takeover.assert_integrity(obj); takeover._cases[obj.case_id]=obj
             except Exception as e: failures.append(f"takeover:{r.get('case_id')}:{type(e).__name__}")
         hydrated["agent_human_takeover_cases"]=len(takeover._cases)
@@ -139,10 +140,14 @@ class WorkforceControlPlanePersistence:
         hydrated["agent_autonomous_runs"]=len(operations._runs)
 
         safe = not failures
-        return PersistenceReport(self.workspace_id, hydrated, tuple(failures), True, safe)
+        return PersistenceReport(
+            self.workspace_id, hydrated, tuple(failures), True, safe,
+            mutations_durable=False,
+        )
 
     def status(self, report: PersistenceReport | None = None) -> dict[str, Any]:
         return {"version": self.VERSION, "durable": True, "restart_safe": bool(report.restart_safe) if report else False,
+                "mutations_durable": bool(getattr(report, "mutations_durable", False)) if report else False,
                 "workspace_id": self.workspace_id, "tables": list(self.TABLES),
                 "authority_granted": False, "execution_requested": False,
                 "note": "Persistence restores control-plane state; it grants no authority and does not execute providers.",

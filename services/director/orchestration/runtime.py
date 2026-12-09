@@ -21,6 +21,7 @@ from .contracts import (
     ExecutionAttemptReference,
     MissionTaskContext,
 )
+from ..execution_authority import MissionExecutionAuthority
 from .mission_health import (
     HEALTHY,
     MissionHealthAssessment,
@@ -61,6 +62,7 @@ class MissionOrchestrationRuntime:
         task_state_callback: Callable[[str, str, Mapping[str, Any] | None, str | None], None] | None = None,
         default_timeout_seconds: float = 75.0,
         advisory_capability_resolver: Callable[[str], str | None] | None = None,
+        execution_authority: MissionExecutionAuthority | None = None,
     ) -> None:
         if default_timeout_seconds <= 0:
             raise ValueError("default_timeout_seconds_must_be_positive")
@@ -73,6 +75,15 @@ class MissionOrchestrationRuntime:
         self.task_state_callback = task_state_callback
         self.default_timeout_seconds = float(default_timeout_seconds)
         self.advisory_capability_resolver = advisory_capability_resolver
+        self.execution_authority = execution_authority
+        if self.execution_authority is None:
+            build_authority = getattr(store, "authority_store", None)
+            if callable(build_authority):
+                self.execution_authority = build_authority()
+        if self.execution_authority is not None:
+            set_guard = getattr(self.adapters, "set_execution_guard", None)
+            if callable(set_guard):
+                set_guard(self.execution_authority.require_context)
 
     async def load_snapshot(
         self, *, mission_id: str, workspace_id: str | None = None
@@ -608,6 +619,13 @@ class MissionOrchestrationRuntime:
 
         if agent.get("status") != "spawned":
             raise MissionTaskNotReady("mission_agent_not_ready")
+        if self.execution_authority is not None:
+            await self.execution_authority.require_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                mode="advisory",
+            )
         await self.ensure_task_dependencies_ready(
             mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
         )
@@ -1430,6 +1448,13 @@ class MissionOrchestrationRuntime:
             or not task_row.get("payload", {}).get("approved_by")
         ):
             raise MissionTaskNotReady("canonical_director_approval_not_persisted")
+        if self.execution_authority is not None:
+            await self.execution_authority.require_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                mode="advisory",
+            )
         task_payload = task_row.get("payload") if isinstance(task_row.get("payload"), Mapping) else {}
         await self.ensure_task_dependencies_ready(
             mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
@@ -2377,6 +2402,14 @@ class MissionOrchestrationRuntime:
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 capability=recipient_capability,
+            )
+
+        if self.execution_authority is not None:
+            await self.execution_authority.require_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                mode="advisory",
             )
 
         dispatch_key = f"{idempotency_prefix}:dispatching"

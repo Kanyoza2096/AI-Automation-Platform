@@ -562,16 +562,22 @@ class SynapseMatrix:
             )
             return
 
-        # ── Trivial / low risk → Director auto ────────────────────────
+        # ── Trivial / low risk → advisory recommendation only ─────────
+        # Synapses is not the Director and cannot mint an approved decision.
         if risk in ("trivial", "low", "none"):
             decision = decision_gate.issue(
-                source=DecisionSource.DIRECTOR_AUTO,
+                source=DecisionSource.ADVISORY,
                 workspace_id=ws,
                 action_name=action_name,
-                approved=True,
+                approved=False,
                 correlation_id=corr,
                 risk_level=risk,
-                reason="auto_approve_low_risk",
+                reason="synapse_recommends_low_risk",
+                metadata={
+                    "advisory_only": True,
+                    "recommendation": "auto_approve_low_risk",
+                    "authority_owner": "director",
+                },
             )
             self._stats["council_decisions"] += 1
             await self._publish(
@@ -596,13 +602,18 @@ class SynapseMatrix:
             org = organism_registry.get_or_create(ws)
             if org.director_may_auto(risk):
                 decision = decision_gate.issue(
-                    source=DecisionSource.DIRECTOR_AUTO,
+                    source=DecisionSource.ADVISORY,
                     workspace_id=ws,
                     action_name=action_name,
-                    approved=True,
+                    approved=False,
                     correlation_id=corr,
                     risk_level=risk,
-                    reason=f"auto_approve_plan_{org.config.plan}",
+                    reason=f"synapse_recommends_plan_{org.config.plan}",
+                    metadata={
+                        "advisory_only": True,
+                        "recommendation": f"auto_approve_plan_{org.config.plan}",
+                        "authority_owner": "director",
+                    },
                 )
                 self._stats["council_decisions"] += 1
                 await self._publish(
@@ -720,16 +731,23 @@ class SynapseMatrix:
             confidence = 0.0
             reason = f"council_unavailable_fail_closed:{type(exc).__name__}"
 
+        # Council is advisory evidence. It never mints or approves authority.
+        # Medium/high actions therefore remain blocked until the Director
+        # issues its own explicit decision through the governed path.
         decision = decision_gate.issue(
-            source=DecisionSource.COUNCIL,
+            source=DecisionSource.ADVISORY,
             workspace_id=ws,
             action_name=action_name,
-            approved=approved,
+            approved=False,
             correlation_id=corr,
             risk_level=risk,
             reason=reason,
             votes=votes,
-            metadata={"confidence": confidence},
+            metadata={
+                "confidence": confidence,
+                "advisory_only": True,
+                "council_verdict": "approved" if approved else "not_approved",
+            },
         )
         return {
             **decision.to_dict(),

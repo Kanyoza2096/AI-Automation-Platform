@@ -11,6 +11,7 @@ from services.action_kernel import ActionContract
 
 FINANCE_PAYMENT_ACTION_CONTRACT_SPEC = {
     "action_type": "finance_initiate_payment",
+    "decision_action": "finance_initiate_payment",
     "risk_level": "critical",
     "required_parameters": ("amount", "currency", "reference"),
     "requires_approval": True,

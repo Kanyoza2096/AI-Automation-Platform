@@ -26,8 +26,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from core.redaction import sanitize_error_message
@@ -544,12 +545,13 @@ class HealthMonitorService:
             status_value = str(status) if status is not None else ""
         status_str = str(status_value).lower()
 
-        if status_str in ("healthy", "nominal", "ok", "ready", "running"):
+        if status_str in ("healthy", "nominal", "ok", "ready"):
             return "ok"
         if status_str in ("unhealthy", "offline", "failed", "critical", "stopped"):
             return "down"
-        # Degraded, unknown, starting, probe failures, malformed — all "unknown"
-        # from an alerting perspective.
+        # "running" is process liveness, not health. Degraded, unknown,
+        # starting, idle, not_configured, probe failures and malformed reports
+        # all stay "unknown" from an alerting perspective.
         return "unknown"
 
     # ─────────────────────────────────────────────────────────────
@@ -775,13 +777,16 @@ class HealthMonitorService:
     # ═══════════════════════════════════════════════════════════════
 
     def _snapshot_age_seconds(self) -> Optional[float]:
+        """Age of the last probe cycle using the monotonic clock.
+
+        ``_last_health_check_time`` is recorded from the running loop's
+        monotonic clock. Reading it must not require a running event loop:
+        stats and dependency freshness are also read from synchronous
+        contexts and after shutdown.
+        """
         if self._last_health_check_time <= 0:
             return None
-        try:
-            now = asyncio.get_event_loop().time()
-            return now - self._last_health_check_time
-        except Exception:
-            return None
+        return max(0.0, time.monotonic() - self._last_health_check_time)
 
     def get_stats(self) -> dict:
         services = self._collect_service_health_sync()
@@ -832,6 +837,29 @@ class HealthMonitorService:
         """Return the latest immutable Platform State projection, if available."""
         return self._platform_state_snapshot
 
+    def dependency_statuses(self) -> dict[str, str]:
+        """Return the last observed infrastructure dependency states.
+
+        These are the HealthMonitor's own bounded probes. They are returned as
+        evidence only; the caller must also use ``dependency_observed_at`` so a
+        stale snapshot is not presented as a fresh dependency check.
+        """
+        snapshot = self._last_health_snapshot or {}
+        return {
+            "redis": str(snapshot.get("Redis", "unknown")),
+            "supabase": str(snapshot.get("Supabase", "unknown")),
+            "gemini": str(snapshot.get("Gemini", "unknown")),
+        }
+
+    def dependency_observed_at(self) -> datetime | None:
+        """Timestamp of the last dependency probe cycle, or None if unknown."""
+        if self._last_health_check_time <= 0:
+            return None
+        age = self._snapshot_age_seconds()
+        if age is None or age < 0:
+            return None
+        return datetime.now(timezone.utc) - timedelta(seconds=age)
+
     def health_check(self) -> dict:
         stats = self.get_stats()
 
@@ -854,6 +882,16 @@ class HealthMonitorService:
             return {
                 "status": "unhealthy",
                 "critical_down": critical_down,
+                "stats": stats,
+            }
+
+        unknown = stats.get("services_unknown", 0)
+        if unknown:
+            healthy = stats.get("services_healthy", 0)
+            return {
+                "status": "unknown" if healthy == 0 else "degraded",
+                "reason": "unverified service observations",
+                "unknown_services": unknown,
                 "stats": stats,
             }
 

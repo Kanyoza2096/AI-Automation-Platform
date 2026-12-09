@@ -12,25 +12,40 @@ from types import SimpleNamespace
 
 from dependency_registry import build_container
 from lifecycle import boot_infrastructure, graceful_shutdown
+from services.worker_heartbeat import clear_heartbeat, write_heartbeat
 
 logger = logging.getLogger("kanyoza.workers.runtime")
 
-HEARTBEAT_FILE = Path(os.getenv("KDO_HEARTBEAT_FILE", "/tmp/kdo-runtime-heartbeat.json"))
+_ACTION_OUTBOX_HEARTBEAT = Path("/tmp/kdo-runtime-heartbeat-action-outbox.json")
+_SERVICE_WORKERS_HEARTBEAT = Path("/tmp/kdo-runtime-heartbeat.json")
+
+
+def _service_workers_heartbeat_path() -> Path:
+    """Resolve the SERVICE_MODE heartbeat without colliding with the outbox.
+
+    ``KDO_SERVICE_WORKERS_HEARTBEAT_FILE`` is the supported setting.
+    ``KDO_HEARTBEAT_FILE`` remains as a compatibility fallback only when it
+    points somewhere other than the action-outbox heartbeat path.
+    """
+    explicit = (os.getenv("KDO_SERVICE_WORKERS_HEARTBEAT_FILE") or "").strip()
+    if explicit:
+        return Path(explicit)
+    legacy = (os.getenv("KDO_HEARTBEAT_FILE") or "").strip()
+    if legacy and Path(legacy).resolve() != _ACTION_OUTBOX_HEARTBEAT.resolve():
+        return Path(legacy)
+    return _SERVICE_WORKERS_HEARTBEAT
+
+
+HEARTBEAT_FILE = _service_workers_heartbeat_path()
 
 
 def _write_heartbeat(mode: str) -> None:
     """Publish local process liveness for non-HTTP container health checks."""
-    payload = {"pid": os.getpid(), "mode": mode, "timestamp": time.time()}
-    tmp = HEARTBEAT_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload), encoding="utf-8")
-    tmp.replace(HEARTBEAT_FILE)
+    write_heartbeat(HEARTBEAT_FILE, mode)
 
 
 def _clear_heartbeat() -> None:
-    try:
-        HEARTBEAT_FILE.unlink(missing_ok=True)
-    except OSError:
-        logger.warning("Unable to remove worker heartbeat file %s", HEARTBEAT_FILE)
+    clear_heartbeat(HEARTBEAT_FILE)
 
 
 async def _heartbeat_loop(mode: str, stopping: asyncio.Event) -> None:

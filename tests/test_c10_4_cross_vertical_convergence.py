@@ -23,7 +23,7 @@ def test_c10_4_core_invariants_are_present():
         "common_durable_execution_substrate",
         "common_idempotency_boundary",
         "workspace_boundary_is_shared",
-        "learning_boundary_is_shared",
+        "learning_boundary_is_workspace_scoped",
         "no_vertical_direct_provider_calls",
     ):
         assert names[name].status.value == "pass"

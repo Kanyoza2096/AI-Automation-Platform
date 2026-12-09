@@ -622,18 +622,86 @@ def _make_brand_schedule_governed_handoff(container):
             kernel = build_default_action_kernel(db=db, allow_in_memory=False)
             register_brand_schedule_action(kernel)
             kernel_holder["kernel"] = kernel
+        kernel = kernel_holder["kernel"]
+
+        from core.decision_gate import DecisionGate, DecisionSource
+        from services.governed_decision_binding import (
+            resolve_or_mint_proposal_decision,
+        )
         from services.sector_brand_schedule_execution import BRAND_UPDATE_POSTING_SCHEDULE
-        result = await kernel_holder["kernel"].execute(
+
+        contract_meta = kernel.get_contract_metadata(BRAND_UPDATE_POSTING_SCHEDULE) or {}
+        decision_action = str(contract_meta.get("decision_action") or "").strip()
+        if not decision_action:
+            return {"ok": False, "status": "failed", "reason": "decision_action_not_configured"}
+
+        # Bind the approval to the Action Kernel's stable ActionIntent key
+        # and canonical payload digest. An exact retry can replay this decision;
+        # a changed payload or a different intent cannot reuse the approval.
+        import hashlib
+        effective_idempotency_key = f"director-proposal:{proposal.id}:brand-schedule-v1"
+        action_parameters = {"brand_id": brand_id, "posting_hours": hours}
+        parameter_digest = DecisionGate.canonical_parameter_digest(action_parameters)
+        consumption_key = "act_" + hashlib.sha256(
+            f"{workspace_id}|{effective_idempotency_key}".encode()
+        ).hexdigest()[:24]
+
+        # The proposal id is a reference, not DecisionGate authority. Mint (or
+        # reuse) one approved decision bound to this proposal, action, workspace,
+        # parameter digest and stable execution intent, then hand its id to the Kernel.
+        try:
+            decision = resolve_or_mint_proposal_decision(
+                kernel.decision_gate,
+                proposal_id=str(proposal.id),
+                workspace_id=workspace_id,
+                action_name=decision_action,
+                approved=True,
+                approved_by=str(proposal.approved_by),
+                source=DecisionSource.DIRECTOR_AUTO,
+                risk_level="medium",
+                reason=f"director_proposal_approved:{proposal.id}",
+                correlation_id=effective_idempotency_key,
+                parameter_digest=parameter_digest,
+                consumption_key=consumption_key,
+                metadata={
+                    "proposal_id": str(proposal.id),
+                    "capability": "update_brand_posting_schedule",
+                },
+            )
+        except Exception as exc:
+            logger.warning(
+                "Brand schedule decision binding failed proposal=%s: %s",
+                proposal.id,
+                type(exc).__name__,
+            )
+            return {
+                "ok": False,
+                "status": "approval_required",
+                "reason": "decision_binding_failed",
+            }
+
+        result = await kernel.execute(
             workspace_id=workspace_id,
             action_type=BRAND_UPDATE_POSTING_SCHEDULE,
-            parameters={"brand_id": brand_id, "posting_hours": hours},
+            parameters={
+                "brand_id": brand_id,
+                "posting_hours": hours,
+                "decision_id": decision.decision_id,
+            },
             risk_level="medium",
-            decision_id=str(proposal.id),
+            decision_id=decision.decision_id,
             correlation_id=str(getattr(task, "correlation_id", "") or proposal.id),
-            idempotency_key=f"director-proposal:{proposal.id}:brand-schedule-v1",
+            idempotency_key=effective_idempotency_key,
             source="director_proposal",
-            metadata={"proposal_id": proposal.id, "approved_by": proposal.approved_by},
+            metadata={
+                "proposal_id": proposal.id,
+                "decision_id": decision.decision_id,
+                "approved_by": proposal.approved_by,
+            },
         )
+        if isinstance(result, dict):
+            result.setdefault("proposal_id", str(proposal.id))
+            result.setdefault("decision_id", decision.decision_id)
         return result
 
     return handoff

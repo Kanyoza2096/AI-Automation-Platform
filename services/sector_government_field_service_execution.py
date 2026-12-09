@@ -11,6 +11,7 @@ from services.action_kernel import ActionContract
 
 GOVERNMENT_FIELD_SERVICE_ACTION_CONTRACT_SPEC = {
     "action_type": "government_dispatch_field_service",
+    "decision_action": "government_dispatch_field_service",
     "risk_level": "high",
     "required_parameters": ("request_id", "team_id"),
     "requires_approval": True,

@@ -66,10 +66,19 @@ class HealCommandConsumer:
 
             engine = str(data.get("engine", "")).strip()
             reason = str(data.get("reason", "OODA proactive heal")).strip()
-            workspace_id = str(data.get("workspace_id", "platform")).strip()
+            workspace_id = str(data.get("workspace_id") or "").strip()
 
             if not engine:
                 logger.warning("heal_command missing engine — skipping")
+                return
+            if not workspace_id:
+                # A tenantless health signal must never become a platform-scoped
+                # restart. Keep it advisory until a trusted envelope binds it.
+                self._events_ignored += 1
+                logger.warning(
+                    "heal_command withheld: missing trusted workspace_id engine=%s",
+                    engine,
+                )
                 return
 
             # Only explicitly supported recovery actions may enter Action Kernel.
@@ -87,8 +96,11 @@ class HealCommandConsumer:
             # Collapse repeated health alerts while an operator reviews the
             # existing governed transaction. This is a per-engine cooldown.
             now = time.monotonic()
-            last_dispatch = self._last_dispatch_at.get(engine, 0.0)
-            if now - last_dispatch < self.HEAL_COMMAND_COOLDOWN_SECONDS:
+            last_dispatch = self._last_dispatch_at.get(engine)
+            if (
+                last_dispatch is not None
+                and now - last_dispatch < self.HEAL_COMMAND_COOLDOWN_SECONDS
+            ):
                 self._events_ignored += 1
                 logger.info(
                     "heal_command suppressed by cooldown: engine=%s remaining_seconds=%.0f",
@@ -126,37 +138,23 @@ class HealCommandConsumer:
             logger.exception("heal_command handling failed: %s", exc)
 
     async def _dispatch(self, command_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-        """Dispatch via the existing governed command pipeline."""
-        try:
-            from api.v1 import dispatch_governed_command  # or whatever module owns it
-        except ImportError:
-            # Fallback: call the commands endpoint directly via HTTP if the
-            # in-process dispatch isn't available.
-            try:
-                import httpx
-                from config.settings import settings
-                async with httpx.AsyncClient(base_url=settings.python_core_base_url if hasattr(settings, "python_core_base_url") else "http://127.0.0.1:10000") as client:
-                    resp = await client.post(
-                        f"/api/v1/commands/{command_id}",
-                        json=body,
-                        headers={"X-API-Key": getattr(settings, "master_api_token", "")},
-                    )
-                    resp.raise_for_status()
-                    payload = resp.json()
-                    if not isinstance(payload, dict):
-                        return {"ok": False, "error": "unexpected_response_payload", "http_status": resp.status_code}
-                    return {**payload, "http_status": resp.status_code}
-            except Exception as exc:
-                logger.warning("HTTP fallback failed: %s", exc)
-                return {"ok": False, "error": str(exc)}
+        """No proven governed command contract is registered for self-heal.
 
-        try:
-            # Preferred: use the internal dispatch which does not require HTTP.
-            result = await dispatch_governed_command(command_id, body)
-            return result if isinstance(result, dict) else {"ok": False, "error": "unexpected_result"}
-        except Exception as exc:
-            logger.warning("Governed command dispatch failed: %s", exc)
-            return {"ok": False, "error": str(exc)}
+        The previous HTTP fallback targeted routes that do not exist. Until an
+        Action Kernel contract and DecisionGate/approval path are registered,
+        this consumer stays advisory-only and never executes a restart.
+        """
+        logger.warning(
+            "self-heal dispatch unavailable: command=%s workspace=%s",
+            command_id,
+            body.get("workspace_id"),
+        )
+        return {
+            "ok": False,
+            "error": "self_heal_automation_unavailable",
+            "advisory_only": True,
+            "command_id": command_id,
+        }
 
     def get_status(self) -> Dict[str, Any]:
         return {
@@ -166,4 +164,6 @@ class HealCommandConsumer:
             "events_failed": self._events_failed,
             "events_ignored": self._events_ignored,
             "supported_engines": list(HEAL_COMMANDS.keys()),
+            "self_heal_available": False,
+            "self_heal_unavailable_reason": "governed_self_heal_contract_not_registered",
         }

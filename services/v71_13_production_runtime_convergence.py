@@ -13,6 +13,9 @@ import hashlib
 import json
 import logging
 import os
+import threading
+import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 
 logger = logging.getLogger("kanyoza.v71.13")
@@ -47,12 +50,31 @@ class RuntimeLayerStatus:
 class ProductionRuntimeConvergence:
     VERSION = "v71.13"
 
-    def __init__(self, *, container: Any, db: Any = None):
+    def __init__(
+        self,
+        *,
+        container: Any,
+        db: Any = None,
+        max_workspaces: int | None = None,
+        workspace_ttl_seconds: float | None = None,
+    ):
         if container is None:
             raise ValueError("service container is required")
         self.container = container
         self.db = db
-        self._workspaces: dict[str, dict[str, Any]] = {}
+        self._workspaces: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+        self._workspace_last_access: dict[str, float] = {}
+        self._workspace_lock = threading.RLock()
+        configured_max = (
+            int(os.getenv("KDO_MAX_WORKSPACE_RUNTIMES", "64"))
+            if max_workspaces is None else int(max_workspaces)
+        )
+        self._max_workspaces = max(1, configured_max)
+        configured_ttl = (
+            float(os.getenv("KDO_WORKSPACE_RUNTIME_TTL_SECONDS", "3600"))
+            if workspace_ttl_seconds is None else float(workspace_ttl_seconds)
+        )
+        self._workspace_ttl_seconds = max(0.0, configured_ttl)
         self._boot_verified = False
         self._legacy_runtime_observed = False
         self._layer_checks: dict[str, bool] = {}
@@ -127,14 +149,48 @@ class ProductionRuntimeConvergence:
         logger.info("V71.13 production runtime convergence verified=%s", canonical)
         return status
 
+    @staticmethod
+    def _workspace_is_idle(value: dict[str, Any], *, idle_for: float, ttl: float) -> bool:
+        if idle_for < ttl:
+            return False
+        runtime = value.get("durable_runtime")
+        active = getattr(runtime, "active_run_ids", None)
+        if active is None:
+            active = getattr(runtime, "_active_runs", None)
+        return active is not None and not active
+
+    def _evict_one_idle_workspace(self) -> bool:
+        now = time.monotonic()
+        for ws in list(self._workspaces.keys()):
+            value = self._workspaces[ws]
+            idle_for = now - self._workspace_last_access.get(ws, now)
+            if self._workspace_is_idle(
+                value, idle_for=idle_for, ttl=self._workspace_ttl_seconds
+            ):
+                self._workspaces.pop(ws, None)
+                self._workspace_last_access.pop(ws, None)
+                return True
+        return False
+
     def workspace_runtime(self, workspace_id: str) -> dict[str, Any]:
         ws = str(workspace_id or "").strip()
         if not ws:
             raise ValueError("workspace_id is required")
-        existing = self._workspaces.get(ws)
-        if existing:
-            return existing
+        with self._workspace_lock:
+            existing = self._workspaces.get(ws)
+            if existing:
+                self._workspaces.move_to_end(ws)
+                self._workspace_last_access[ws] = time.monotonic()
+                return existing
+            while len(self._workspaces) >= self._max_workspaces:
+                if not self._evict_one_idle_workspace():
+                    raise RuntimeError("workspace_runtime_capacity_exceeded")
+            value = self._create_workspace_runtime(ws)
+            self._workspaces[ws] = value
+            self._workspace_last_access[ws] = time.monotonic()
+            return value
 
+    def _create_workspace_runtime(self, ws: str) -> dict[str, Any]:
         from services.v70_business_operating_layer import BusinessOperatingLayer
         from services.v71_1_agent_identity import AgentIdentityRegistry
         from services.v71_2_agent_capability_permissions import AgentCapabilityPermissionRegistry
@@ -161,7 +217,8 @@ class ProductionRuntimeConvergence:
             ws, identity, permissions, planning, memory, evaluation, budgets, takeover
         )
         operations = BoundedAutonomousOperationsRegistry(
-            ws, identity, permissions, planning, evaluation, budgets, takeover, coordination, db=self._db_client()
+            ws, identity, permissions, planning, evaluation, budgets, takeover, coordination,
+            db=self._db_client(), require_control_plane_persistence=True,
         )
         runtime = DurableAutonomousWorkforceRuntime(
             ws, operations, db=self._db_client(), allow_in_memory=False
@@ -182,6 +239,11 @@ class ProductionRuntimeConvergence:
             "bounded_autonomy": operations,
             "durable_runtime": runtime,
             "observability_control": control,
+            "registry_persistence": {
+                "durable": False,
+                "mode": "process_memory_non_durable",
+                "autonomy_effect": "blocked_until_durable_registry_persistence",
+            },
         }
         # V71.18: rehydrate the existing control plane from authoritative durable tables
         # before a recovered autonomous run can pass governance. This is restore-only;
@@ -200,13 +262,14 @@ class ProductionRuntimeConvergence:
                 report = persistence.hydrate(value)
                 value["control_plane_persistence"] = persistence
                 value["control_plane_persistence_report"] = report
+                operations.control_plane_persistence = persistence
+                operations.control_plane_persistence_report = report
                 if not report.restart_safe:
                     raise RuntimeError("workforce control-plane integrity failure after hydration")
         except Exception:
             # Production must fail closed: a workspace with durable runs cannot
             # silently fall back to empty in-memory control-plane registries.
             raise
-        self._workspaces[ws] = value
         return value
 
     def _layer_status(self, name: str, checks: dict[str, bool], *, canonical: bool = True) -> str:

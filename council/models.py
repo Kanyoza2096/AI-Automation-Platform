@@ -98,3 +98,10 @@ class OutcomeRecord:
     success_metric: float = 0.5
     notes: str = ""
     recorded_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    # Manual/operator reports remain observations until an authoritative
+    # business-outcome verifier supplies a scoped evidence envelope.
+    verified: bool = False
+    outcome_kind: str = "operator_observation"
+    workspace_id: Optional[str] = None
+    evidence_refs: tuple[str, ...] = ()
+    provenance: Dict[str, Any] = field(default_factory=dict)

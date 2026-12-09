@@ -12,7 +12,7 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 
 
 logger = logging.getLogger("kdo.director.engine_capacity")
@@ -196,10 +196,17 @@ class AdapterRegistry:
         self._adapters: dict[str, NativeEngineAdapter] = {}
         self._semaphores: dict[str, asyncio.Semaphore] = {}
         self._capacity_store: Any | None = None
+        self._execution_guard: Callable[[MissionTaskContext], Awaitable[Any]] | None = None
 
     def set_capacity_store(self, store: Any) -> None:
         """Attach the durable store used for cross-process engine leases."""
         self._capacity_store = store
+
+    def set_execution_guard(
+        self, guard: Callable[[MissionTaskContext], Awaitable[Any]] | None
+    ) -> None:
+        """Install the mission execution authority checked before every invoke."""
+        self._execution_guard = guard
 
     async def _reserve_capacity(
         self,
@@ -371,6 +378,11 @@ class AdapterRegistry:
         adapter = self.get(engine_id)
         if context.capability not in adapter.capabilities:
             raise ValueError(f"capability_not_registered:{engine_id}:{context.capability}")
+
+        if self._execution_guard is not None:
+            # Final execution boundary: no adapter invocation may bypass the
+            # mission admission/ownership authority, including future callers.
+            await self._execution_guard(context)
 
         timeout = min(
             float(adapter.timeout_seconds),

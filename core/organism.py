@@ -291,9 +291,8 @@ class Organism:
                 self._dreams = DreamSystem(
                     container=self._container,
                     council=self.council,
+                    workspace_id=self.workspace_id,
                 )
-                # Tag with workspace for multi-organism dreams
-                self._dreams.workspace_id = self.workspace_id  # type: ignore[attr-defined]
                 self._dreams.dream_hours = self.config.dream_hours_local  # type: ignore[attr-defined]
             except Exception as exc:
                 logger.debug("DreamSystem unavailable: %s", exc)
@@ -341,7 +340,7 @@ class Organism:
             # High risk always fail-closed at species law
             cfg.fail_closed_on_high_risk = True
 
-            engine = DemocracyEngine(config=cfg)
+            engine = DemocracyEngine(config=cfg, workspace_id=self.workspace_id)
             # The root Council is the canonical 12-member governance body.
             # Workspace persona settings describe contextual participation;
             # they must not mutate/remove members from the authoritative

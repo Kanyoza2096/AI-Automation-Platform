@@ -1,0 +1,452 @@
+{
+  "schema_version": "kdo.engineering.programme.v1",
+  "updated_at": "2026-12-07T19:30:00+00:00",
+  "authority": {
+    "owner": "Founder/Owner",
+    "reviewer": "ChatGPT \u2014 Chief Principal Software Engineer & Chief Architect",
+    "implementer": "OpenHands implementation agent",
+    "execution_rule": "Intelligence is advisory. Execution requires canonical mission admission, independent DecisionGate authorization and Action Kernel enforcement.",
+    "autonomy_activation": "forbidden"
+  },
+  "safety": {
+    "local_only": true,
+    "push": true,
+    "pr": true,
+    "merge": false,
+    "deploy": false,
+    "migrations": false,
+    "worker_activation": false,
+    "production_data": false,
+    "provider_side_effects": false
+  },
+  "baselines": {
+    "wp4": {
+      "branch": "feat/wp4-regression-reconciliation",
+      "head": "8063577f3162dbff51f2efd5d86b29b2a899b89e",
+      "remote": true
+    },
+    "wp5": {
+      "branch": "feat/wp5-end-to-end-mission-proof",
+      "head": "bcd89f66b7fab3ac0e2376d8183701680a7bf04c",
+      "remote": false
+    },
+    "wp6": {
+      "branch": "feat/wp6-truthful-operational-readiness",
+      "head": "29701b4385ceb66c8ad4abc0f84feb5a49a30ab2",
+      "remote": false
+    },
+    "wp7": {
+      "branch": "feat/wp7-end-to-end-integration",
+      "head": "cf3a0e1976cddf22afd9d589108ae03825275e84",
+      "remote": false
+    },
+    "wp8": {
+      "branch": "feat/wp8-operational-resilience",
+      "head": "ae2d4b1726caba6c382c75a0e8161601b52d4503",
+      "remote": false
+    },
+    "wp9": {
+      "branch": "feat/wp9-adaptive-intelligence",
+      "head": "77099ce2e2ed8a8fa1e66a8005410a8c683b5e56",
+      "remote": false
+    },
+    "wp10": {
+      "branch": "feat/wp10-mission-control",
+      "head": "6e846db7e24deac0e979b233f8097d6989bf4342",
+      "remote": false
+    },
+    "wp11": {
+      "branch": "feat/wp11-ooda-learning",
+      "head": "aa44be621565f6b0c0e518c983526719a28945b3",
+      "remote": false
+    },
+    "wp12": {
+      "branch": "feat/wp12-controlled-autonomy",
+      "head": "d3afa5e86d5e66e8b564e7ae64ada230b926b519",
+      "remote": false
+    },
+    "wp13": {
+      "branch": "feat/wp13-organisational-intelligence",
+      "head": "f05e64122ffac997508390e06e2f24542a595bc6",
+      "remote": false
+    },
+    "wp14": {
+      "branch": "feat/wp14-multi-organisation-platform",
+      "head": "9699512b9b761463e30aaab7961929d6bc7b235b",
+      "remote": false
+    },
+    "wp15": {
+      "branch": "feat/wp15-ecosystem-expansion",
+      "head": "2c8264ff78c242f461e0e943f3f143ea422f0ef0",
+      "remote": true
+    }
+  },
+  "gates": [
+    "G0 clean tree, correct branch, verified base SHA and ancestry",
+    "G1 bounded implementation preserving working components",
+    "G2 deterministic focused proof including denial and replay",
+    "G3 unchanged WP4 and WP5 regression scripts plus relevant suites",
+    "G4 broad-suite failure-set parity against the prior baseline",
+    "G5 security and architecture self-review",
+    "G6 evidence report with exact commands and counts",
+    "G7 local commit only; independent review pending"
+  ],
+  "tasks": [
+    {
+      "id": "WP1",
+      "title": "Authorization baseline",
+      "status": "done",
+      "depends_on": [],
+      "evidence": "WP4 regression suite"
+    },
+    {
+      "id": "WP2",
+      "title": "Durable Action Outbox baseline",
+      "status": "done",
+      "depends_on": [
+        "WP1"
+      ],
+      "evidence": "WP4 regression suite"
+    },
+    {
+      "id": "WP3",
+      "title": "Unified mission execution authority baseline",
+      "status": "done",
+      "depends_on": [
+        "WP2"
+      ],
+      "evidence": "WP4 regression suite"
+    },
+    {
+      "id": "WP4",
+      "title": "Regression and reconciliation",
+      "status": "done",
+      "depends_on": [
+        "WP1",
+        "WP2",
+        "WP3"
+      ],
+      "branch": "feat/wp4-regression-reconciliation",
+      "head": "8063577f3162dbff51f2efd5d86b29b2a899b89e",
+      "evidence": "docs/WP4_REGRESSION_RECONCILIATION.md"
+    },
+    {
+      "id": "WP5",
+      "title": "Local end-to-end mission proof",
+      "status": "done",
+      "depends_on": [
+        "WP4"
+      ],
+      "branch": "feat/wp5-end-to-end-mission-proof",
+      "head": "bcd89f66b7fab3ac0e2376d8183701680a7bf04c",
+      "evidence": "docs/WP5_END_TO_END_MISSION_PROOF.md"
+    },
+    {
+      "id": "WP6",
+      "title": "Truthful operational readiness and observability",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP5"
+      ],
+      "branch": "feat/wp6-truthful-operational-readiness",
+      "head": "29701b4385ceb66c8ad4abc0f84feb5a49a30ab2",
+      "acceptance": "Focused 76, WP4 156, WP5 199, health/worker 49, Director/reliability 352 passed; broad suite 102 inherited failures and 0 new.",
+      "evidence": "docs/WP6_ACCEPTANCE_REPORT.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP7",
+      "title": "End-to-end integration of AI Brain, Director, Swarm Runtime, Engineering Worker, DecisionGate, Action Kernel and Action Outbox",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP6"
+      ],
+      "branch": "feat/wp7-end-to-end-integration",
+      "head": "cf3a0e1",
+      "acceptance": "Governed request-to-outcome proof with exactly one side effect, denial before handler, replay without duplicate side effect, receipt linking mission/task/intent/workspace/decision, and verified-only OODA outcome.",
+      "evidence": "docs/WP7_END_TO_END_INTEGRATION.md",
+      "sub_tasks": [
+        {
+          "id": "WP7.1",
+          "title": "AI Brain to admitted ActionIntent",
+          "status": "done"
+        },
+        {
+          "id": "WP7.2",
+          "title": "Director admission, swarm runtime and engineering-worker handoff",
+          "status": "done"
+        },
+        {
+          "id": "WP7.3",
+          "title": "Canonical handoff to Action Kernel outbox and bounded execution",
+          "status": "done"
+        },
+        {
+          "id": "WP7.4",
+          "title": "OODA and integration regression",
+          "status": "done"
+        }
+      ],
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP8",
+      "title": "Operational resilience",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP7"
+      ],
+      "branch": "feat/wp8-operational-resilience",
+      "head": "ae2d4b1726caba6c382c75a0e8161601b52d4503",
+      "acceptance": "Bounded retries/timeouts/cancellation/recovery, partial failure, restart persistence, duplicate prevention and reconciliation.",
+      "evidence": "docs/WP8_OPERATIONAL_RESILIENCE.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP9",
+      "title": "Adaptive intelligence",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP7"
+      ],
+      "branch": "feat/wp9-adaptive-intelligence",
+      "head": "77099ce2e2ed8a8fa1e66a8005410a8c683b5e56",
+      "acceptance": "Complexity assessment, decomposition, specialist selection, conditional spawning, budgets, stop conditions and evidence-based adaptation.",
+      "evidence": "docs/WP9_ADAPTIVE_INTELLIGENCE.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP10",
+      "title": "Mission Control",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP7",
+        "WP9"
+      ],
+      "branch": "feat/wp10-mission-control",
+      "head": "6e846db7e24deac0e979b233f8097d6989bf4342",
+      "acceptance": "Conversational entry, Director interpretation, progress, specialist activity, evidence, disagreements, approvals and outcomes without bypassing governance.",
+      "evidence": "docs/WP10_MISSION_CONTROL.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP11",
+      "title": "OODA learning",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP7",
+        "WP8"
+      ],
+      "branch": "feat/wp11-ooda-learning",
+      "head": "aa44be621565f6b0c0e518c983526719a28945b3",
+      "acceptance": "Only verified outcomes with provenance update organisational knowledge; unverified claims do not.",
+      "evidence": "docs/WP11_OODA_LEARNING.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP12",
+      "title": "Controlled autonomy",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP7",
+        "WP8"
+      ],
+      "branch": "feat/wp12-controlled-autonomy",
+      "head": "d3afa5e86d5e66e8b564e7ae64ada230b926b519",
+      "acceptance": "Policy-bounded autonomy with independent DecisionGate authorization, risk tiers, approval, audit, expiry and revocation.",
+      "evidence": "docs/WP12_CONTROLLED_AUTONOMY.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP13",
+      "title": "Organisational intelligence",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP10",
+        "WP11"
+      ],
+      "branch": "feat/wp13-organisational-intelligence",
+      "head": "f05e64122ffac997508390e06e2f24542a595bc6",
+      "acceptance": "Persistent workspace-scoped context, goals, knowledge, operational state, memory provenance and measurable outcomes.",
+      "evidence": "docs/WP13_ORGANISATIONAL_INTELLIGENCE.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP14",
+      "title": "Multi-organisation platform",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP12",
+        "WP13"
+      ],
+      "branch": "feat/wp14-multi-organisation-platform",
+      "head": "9699512b9b761463e30aaab7961929d6bc7b235b",
+      "acceptance": "Strict tenant isolation, explicit cross-organisation authorization, per-tenant budgets/policies/observability and isolation tests.",
+      "evidence": "docs/WP14_MULTI_ORGANISATION_PLATFORM.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP15",
+      "title": "Ecosystem expansion",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP12",
+        "WP14"
+      ],
+      "branch": "feat/wp15-ecosystem-expansion",
+      "head": "2c8264ff78c242f461e0e943f3f143ea422f0ef0",
+      "acceptance": "Safe extension points, agent/engine/tool integrations, capability contracts, versioning, governance and compatibility.",
+      "evidence": "docs/WP15_ECOSYSTEM_EXPANSION.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "deployed": false,
+      "residual_risks": [
+        "Independent review pending; not production or deployment proof."
+      ]
+    },
+    {
+      "id": "WP-ARCH-REM",
+      "title": "Independent architect review remediation tranche",
+      "status": "local_implementation_review_pending",
+      "depends_on": [
+        "WP6",
+        "WP7",
+        "WP8",
+        "WP9",
+        "WP10",
+        "WP11",
+        "WP12",
+        "WP13",
+        "WP14",
+        "WP15"
+      ],
+      "branch": "fix/architect-remediation-20261207",
+      "evidence": "docs/ARCHITECT_REMEDIATION_REPORT.md",
+      "evidence_level": "local_fake_proof",
+      "production_verified": false,
+      "blocked_follow_ons": [
+        "WP7 governed Director-to-worker handoff through Action Kernel with durable intent/ledger/receipt",
+        "Production readiness wiring for the durable Engineering Worker heartbeat store",
+        "Parameter-bound digests for every high-risk production decision caller",
+        "Decision one-use atomic consumption and DB-backed parameter binding enforcement",
+        "Authenticated human takeover principal binding and per-tenant live budget enforcement",
+        "KDO-Control-plane conversational Mission Control UI integration"
+      ],
+      "workflow": ".github/workflows/architect-remediation.yml"
+    }
+  ],
+  "deferred_defects": [
+    "DecisionGate cache-first revocation freshness",
+    "Post-side-effect revocation/replay tradeoff",
+    "Gmail raw provider HTTP boundary",
+    "Approval metadata documentation mismatch",
+    "Reliability hardening where evidence exists but no bounded probe adapter exists",
+    "HealthMonitorService._snapshot_age_seconds() event-loop assumption"
+  ],
+  "remediation": {
+    "branch": "fix/architect-remediation-20261207",
+    "base": "feat/wp15-ecosystem-expansion",
+    "pr": 603,
+    "pr_url": "https://github.com/Kanyoza2096/AI-Automation-Platform/pull/603",
+    "target": "staging",
+    "draft": true,
+    "merged": false,
+    "evidence_level": "local_fake_proof",
+    "production_integration": false,
+    "deployed": false,
+    "autonomy_activated": false,
+    "workflow": ".github/workflows/architect-remediation.yml",
+    "report": "docs/ARCHITECT_REMEDIATION_REPORT.md",
+    "head": "334ccc5e765994ccd4e2cfe04d26348700d55eec",
+    "head_scope": "last code commit verified by architect-remediation CI run 47896839584; the final manifest-only commit is the published PR head",
+    "findings": [
+      {
+        "id": "F-04b",
+        "severity": "critical",
+        "status": "fixed_local_fake_proof",
+        "path": "core/security/deps.py, core/decision_gate.py, tests/reliability/test_architect_remediation_governance.py",
+        "evidence": "Platform-scope issuance accepts only a gateway-bound context carrying verified_kcpg_hmac metadata; synthesized metadata is rejected.",
+        "residual": "Process-boundary trust anchor; a compromised process can still synthesize metadata."
+      },
+      {
+        "id": "F-06b",
+        "severity": "critical",
+        "status": "fixed_local_fake_proof",
+        "path": "services/outcome_verification.py",
+        "evidence": "Verified outcomes require outbox workspace/action/decision/correlation/execution lineage, ledger workspace/action/idempotency, ledger evidence intent/decision/correlation, provider_object_id, and receipt verification. Missing lineage fails closed.",
+        "residual": "Ledger must persist lineage evidence; verifier is not wired to a public route."
+      },
+      {
+        "id": "F-07b",
+        "severity": "high",
+        "status": "fixed_local_fake_proof",
+        "path": "services/v71_17_durable_workforce_execution.py, services/outcome_verification.py",
+        "evidence": "Only a server-issued TrustedOutcomeVerification may set verified_outcome; adversarial authoritative mappings are rejected and withhold OODA.",
+        "residual": "No production path currently issues the trusted record from execute_claimed."
+      },
+      {
+        "id": "F-10b",
+        "severity": "high",
+        "status": "fixed_local_fake_proof",
+        "path": "services/kdo_engineering_worker_heartbeat.py, services/operational_readiness.py, api/routers/system.py, main.py, routes/command_center_routes.py, services/vnext_platform_control_plane_read_model.py, services/unified_health.py",
+        "evidence": "All readiness callsites consume engineering_readiness_kwargs(); Engineering Worker requires a durable scoped heartbeat and never falls back to a file.",
+        "residual": "Requires deployment-provided KDO_ENGINEERING_DATABASE_URL and exact tenant/workspace/worker env; not live-verified."
+      },
+      {
+        "id": "F-18",
+        "severity": "medium",
+        "status": "fixed_local_fake_proof",
+        "path": "tests/reliability/test_authority_remediation.py",
+        "evidence": "Self-heal consumer test asserts no nonexistent dispatch/enqueue, advisory unavailable status, and zero dispatch for missing workspace.",
+        "residual": "Governed self-heal contract remains blocked and unavailable."
+      }
+    ],
+    "ci_run": "https://github.com/Kanyoza2096/AI-Automation-Platform/actions/runs/47896839584",
+    "ci_conclusion": "success"
+  }
+}

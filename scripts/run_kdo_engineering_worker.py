@@ -20,6 +20,11 @@ from services.kdo_engineering_worker_bootstrap import (
     ProductionWorkerConfig,
     run_production_engineering_worker,
 )
+from services.worker_health_evidence import (
+    clear_health_evidence,
+    engineering_health_evidence_path,
+    publish_engineering_health,
+)
 
 logger = logging.getLogger("kdo.engineering.worker.entrypoint")
 
@@ -53,6 +58,10 @@ def _health_sink(snapshot: Mapping[str, Any]) -> None:
     logger.info("engineering_worker_health status=%s worker_id=%s last_job_id=%s last_error_code=%s",
                 snapshot.get("status"), snapshot.get("worker_id"),
                 snapshot.get("last_job_id"), snapshot.get("last_error_code"))
+    try:
+        publish_engineering_health(snapshot)
+    except OSError:
+        logger.warning("engineering worker health evidence write failed")
 
 
 def main() -> int:
@@ -116,6 +125,7 @@ def main() -> int:
         stopping.set()
         for signum, handler in previous_handlers.items():
             signal.signal(signum, handler)
+        clear_health_evidence(engineering_health_evidence_path())
         if callable(cleanup):
             cleanup()
 

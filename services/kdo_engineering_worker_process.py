@@ -22,12 +22,23 @@ from services.kdo_engineering_worker_bootstrap import ProductionWorkerConfig
 from services.kdo_engineering_phase16_12_container_worker import docker_cli_environment
 from services.kdo_engineering_trusted_worker_host import build_trusted_gateway_worker_host
 from services.kdo_engineering_worker_heartbeat import PostgresEngineeringWorkerHeartbeatStore
+from services.worker_health_evidence import (
+    clear_health_evidence,
+    engineering_health_evidence_path,
+    publish_engineering_health,
+)
 
 logger = logging.getLogger("kdo.engineering.worker.process")
 
 HEARTBEAT_INTERVAL_SECONDS = 15
 RUNTIME_PROBE_INTERVAL_SECONDS = 60
 RUNTIME_RETRY_INTERVAL_SECONDS = 20
+ENGINEERING_HEARTBEAT_DEFAULT = "/tmp/kdo-runtime-heartbeat-engineering.json"
+
+
+def engineering_heartbeat_path(environ: Mapping[str, str] | None = None) -> str:
+    env = os.environ if environ is None else environ
+    return env.get("KDO_ENGINEERING_HEARTBEAT_FILE", ENGINEERING_HEARTBEAT_DEFAULT)
 
 
 def validate_docker_runtime(
@@ -228,8 +239,19 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
     def publish_health(snapshot: Mapping[str, Any]) -> None:
         with state_lock:
             state.update(dict(snapshot))
+            runtime_ready = runtime_state.get("status") == "ready"
         logger.info("Engineering worker health: %s", dict(snapshot))
         persist_heartbeat()
+        reported = str(snapshot.get("status") or "unknown").strip().lower()
+        if runtime_ready and reported in {"running", "starting", "ready"}:
+            reported = "ready"
+        try:
+            publish_engineering_health(
+                {**dict(snapshot), "worker_id": config.worker_id, "status": reported},
+                environ=env,
+            )
+        except OSError:
+            logger.warning("Engineering worker health evidence write failed")
 
     def heartbeat_loop(remote_provider: Any) -> None:
         while not stopping.is_set() and not heartbeat_stop.wait(HEARTBEAT_INTERVAL_SECONDS):
@@ -250,6 +272,10 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
         # readiness remains unavailable until the provider has answered a live
         # read-only API probe.
         persist_heartbeat()
+        publish_engineering_health(
+            {"worker_id": config.worker_id, "status": "starting"},
+            environ=env,
+        )
         host_arguments = host_factory(config=config, connection_factory=connection_factory)
         if not isinstance(host_arguments, Mapping):
             raise RuntimeError("trusted_worker_host_factory_must_return_mapping")
@@ -313,6 +339,7 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
         thread = locals().get("heartbeat_thread")
         if thread is not None:
             thread.join(timeout=5)
+        clear_health_evidence(engineering_health_evidence_path(env))
 
 
 def main() -> None:

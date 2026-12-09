@@ -11,6 +11,7 @@ from services.action_kernel import ActionContract, ActionIntent
 
 MARKETING_SCHEDULE_CONTENT_ACTION_CONTRACT_SPEC = {
     "action_type": "marketing_schedule_content",
+    "decision_action": "marketing_schedule_content",
     "risk_level": "medium",
     "required_parameters": ("campaign_id", "candidate_id", "platform", "scheduled_at", "decision_id"),
     "requires_approval": True,

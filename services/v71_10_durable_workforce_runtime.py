@@ -303,17 +303,42 @@ class DurableAutonomousWorkforceRuntime:
                 approved=approved, budget_actions=budget_actions,
                 budget_cost=budget_cost, budget_risk_units=budget_risk_units,
             )
-            await self.finalize(lease, status=AutonomousRunStatus.COMPLETED,
-                                disposition=AutonomousRunDisposition.EXECUTION_CANDIDATE,
-                                result_summary={"execution_result": _safe_summary(result)})
+            snap_after = await self.get(lease.run_id)
+            target_status = snap_after.run.status
+            target_disposition = snap_after.run.disposition
+            if target_status not in {
+                AutonomousRunStatus.COMPLETED, AutonomousRunStatus.FAILED,
+                AutonomousRunStatus.BLOCKED, AutonomousRunStatus.PAUSED,
+            }:
+                target_status = AutonomousRunStatus.BLOCKED
+                target_disposition = AutonomousRunDisposition.BLOCKED
+            if self._db() is None and target_status in {
+                AutonomousRunStatus.COMPLETED, AutonomousRunStatus.FAILED,
+            }:
+                # The in-memory V71.9 facade already holds the terminal state;
+                # finalize() would reject a terminal row. There is no durable
+                # store to update in this mode.
+                self._leases.pop(lease.run_id, None)
+                return result
+            await self.finalize(
+                lease,
+                status=target_status,
+                disposition=target_disposition,
+                result_summary=dict(snap_after.run.result_summary or {}),
+            )
             return result
         except Exception as exc:
             # If the process is still alive and the exact lease is owned, this is a
             # known application failure. If lease ownership is lost, do NOT overwrite
             # another worker's state; leave reconciliation to the durable control plane.
             try:
-                await self.finalize(lease, status=AutonomousRunStatus.FAILED,
-                                    result_summary={"error_type": type(exc).__name__, "error": str(exc)[:1000]})
+                current = await self.get(lease.run_id)
+                if self._db() is not None and current.run.status not in {
+                    AutonomousRunStatus.COMPLETED, AutonomousRunStatus.FAILED,
+                    AutonomousRunStatus.CANCELLED,
+                }:
+                    await self.finalize(lease, status=AutonomousRunStatus.FAILED,
+                                        result_summary={"error_type": type(exc).__name__, "error": str(exc)[:1000]})
             except Exception:
                 pass
             raise

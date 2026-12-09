@@ -35,6 +35,22 @@ SUCCESS = frozenset({"ok", "success", "succeeded", "completed", "done"})
 FAILURE = frozenset({"error", "failed", "failure", "rejected"})
 UNCERTAIN = frozenset({"in_progress", "pending", "processing", "queued", "ambiguous"})
 
+_ACTION_PREFIX = "action."
+
+
+def canonical_action_type(action: Any) -> str:
+    """Return the unprefixed action identity shared by kernel, outbox and ledger.
+
+    The Action Kernel passes ``action.<action_type>`` to the executor while the
+    durable outbox stores the bare ``action_type``. Stripping exactly one
+    ``action.`` prefix is the canonical mapping between the two; anything else
+    is preserved verbatim so comparisons stay exact.
+    """
+    value = str(action or "").strip()
+    if value.startswith(_ACTION_PREFIX):
+        return value[len(_ACTION_PREFIX):]
+    return value
+
 
 @dataclass(frozen=True)
 class ProviderReceipt:
@@ -102,10 +118,12 @@ def normalize_provider_status(raw: Any, *, object_id: Optional[str], ok: bool = 
         return "uncertain"
     if explicit == "failed":
         return "failed"
+    # Partial delivery is not terminal success. Keep it uncertain until a
+    # provider-specific reconciliation establishes the complete outcome.
+    if explicit == "partial" or partial:
+        return "uncertain"
     if explicit == "succeeded":
         return "succeeded" if object_id else "uncertain"
-    if partial:
-        return "uncertain"
     value = str(raw or "").strip().lower()
     if value in SUCCESS:
         return "succeeded" if object_id else "uncertain"
@@ -129,7 +147,7 @@ def receipt_from_result(result: Any, *, provider: Optional[str] = None) -> Provi
         object_id=object_id,
         ok=ok,
         explicit_outcome=explicit,
-        partial=execution_status == "partial",
+        partial=execution_status == "partial" or explicit == "partial",
     )
     error = _error_text(_value(result, "error"))
     if status == "uncertain" and ok and not error and not object_id:
@@ -145,7 +163,7 @@ def receipt_from_result(result: Any, *, provider: Optional[str] = None) -> Provi
         metadata={
             "result_type": type(result).__name__,
             "raw_outcome": explicit or None,
-            "partial_delivery": execution_status == "partial",
+            "partial_delivery": execution_status == "partial" or explicit == "partial",
             "had_object_id": bool(object_id),
         },
     )

@@ -6,6 +6,7 @@ from services.action_kernel import ActionContract
 
 HEALTHCARE_PATIENT_MESSAGE_ACTION_CONTRACT_SPEC = {
     "action_type": "healthcare_send_patient_message",
+    "decision_action": "healthcare_send_patient_message",
     "risk_level": "high",
     "required_parameters": ("patient_id", "message", "from_", "reference"),
     "requires_approval": True,

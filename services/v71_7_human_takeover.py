@@ -55,6 +55,7 @@ class HumanTakeoverCase:
     context: Mapping[str, Any] = field(default_factory=dict)
     status: TakeoverStatus = TakeoverStatus.REQUESTED
     claimed_by: Optional[str] = None
+    claimed_by_auth_method: Optional[str] = None
     disposition: Optional[TakeoverDisposition] = None
     human_note: Optional[str] = None
     version: str = "1"
@@ -66,6 +67,7 @@ class HumanTakeoverCase:
             "agent_id": self.agent_id, "reason": self.reason,
             "trigger": self.trigger, "context": dict(self.context),
             "status": self.status.value, "claimed_by": self.claimed_by,
+            "claimed_by_auth_method": self.claimed_by_auth_method,
             "disposition": self.disposition.value if self.disposition else None,
             "human_note": self.human_note, "version": self.version,
         }
@@ -85,6 +87,30 @@ class HumanTakeoverRegistry:
         self.workspace_id = ws
         self.identity_registry = identity_registry
         self._cases: dict[str, HumanTakeoverCase] = {}
+
+    def _principal_id(self, principal: Any) -> str:
+        """Bind takeover to a server-side authenticated human principal.
+
+        A bare human id string is not authentication. The principal must be a
+        RequestContext-like object produced by auth middleware, belong to this
+        workspace, be human, carry an auth method, and hold an operator role.
+        """
+        if principal is None:
+            raise ValueError(TakeoverBlock.INVALID_HUMAN.value)
+        if getattr(principal, "principal_type", "") != "human":
+            raise ValueError(TakeoverBlock.INVALID_HUMAN.value)
+        if not str(getattr(principal, "auth_method", "") or "").strip():
+            raise ValueError(TakeoverBlock.INVALID_HUMAN.value)
+        if bool(getattr(principal, "species_privileges", False)):
+            raise ValueError(TakeoverBlock.INVALID_HUMAN.value)
+        if str(getattr(principal, "workspace_id", "") or "").strip() != self.workspace_id:
+            raise ValueError(TakeoverBlock.TENANT_MISMATCH.value)
+        if str(getattr(principal, "role", "") or "").strip().lower() not in {"operator", "admin", "owner"}:
+            raise ValueError(TakeoverBlock.INVALID_HUMAN.value)
+        principal_id = str(getattr(principal, "principal_id", "") or "").strip()
+        if not principal_id:
+            raise ValueError(TakeoverBlock.INVALID_HUMAN.value)
+        return principal_id
 
     def _active_agent(self, agent_id: str):
         agent = self.identity_registry.get(agent_id)
@@ -119,26 +145,28 @@ class HumanTakeoverRegistry:
         if case.case_fingerprint != case.fingerprint():
             raise ValueError(TakeoverBlock.CASE_TAMPERED.value)
 
-    def claim(self, case_id: str, *, human_id: str) -> HumanTakeoverCase:
+    def claim(self, case_id: str, *, principal: Any) -> HumanTakeoverCase:
         case = self.get(case_id)
         if case is None: raise ValueError(TakeoverBlock.CASE_NOT_FOUND.value)
         self.assert_integrity(case)
-        human = str(human_id or "").strip()
-        if not human: raise ValueError(TakeoverBlock.INVALID_HUMAN.value)
+        human = self._principal_id(principal)
         if case.status != TakeoverStatus.REQUESTED:
             raise ValueError(TakeoverBlock.INVALID_TRANSITION.value)
-        updated = HumanTakeoverCase(**{**case.__dict__, "status": TakeoverStatus.CLAIMED, "claimed_by": human, "case_fingerprint": ""})
+        updated = HumanTakeoverCase(**{**case.__dict__, "status": TakeoverStatus.CLAIMED,
+            "claimed_by": human,
+            "claimed_by_auth_method": str(getattr(principal, "auth_method", "") or ""),
+            "case_fingerprint": ""})
         updated = HumanTakeoverCase(**{**updated.__dict__, "case_fingerprint": updated.fingerprint()})
         self._cases[case_id] = updated
         return updated
 
-    def resolve(self, case_id: str, *, human_id: str, disposition: TakeoverDisposition,
+    def resolve(self, case_id: str, *, principal: Any, disposition: TakeoverDisposition,
                 note: Optional[str] = None) -> HumanTakeoverCase:
         case = self.get(case_id)
         if case is None: raise ValueError(TakeoverBlock.CASE_NOT_FOUND.value)
         self.assert_integrity(case)
-        human = str(human_id or "").strip()
-        if not human or human != case.claimed_by:
+        human = self._principal_id(principal)
+        if human != case.claimed_by:
             raise ValueError(TakeoverBlock.INVALID_HUMAN.value)
         if case.status != TakeoverStatus.CLAIMED:
             raise ValueError(TakeoverBlock.INVALID_TRANSITION.value)
@@ -150,10 +178,11 @@ class HumanTakeoverRegistry:
         self._cases[case_id] = updated
         return updated
 
-    def cancel(self, case_id: str) -> HumanTakeoverCase:
+    def cancel(self, case_id: str, *, principal: Any) -> HumanTakeoverCase:
         case = self.get(case_id)
         if case is None: raise ValueError(TakeoverBlock.CASE_NOT_FOUND.value)
         self.assert_integrity(case)
+        self._principal_id(principal)
         if case.status in TERMINAL: raise ValueError(TakeoverBlock.TERMINAL.value)
         updated = HumanTakeoverCase(**{**case.__dict__, "status": TakeoverStatus.CANCELLED, "case_fingerprint": ""})
         updated = HumanTakeoverCase(**{**updated.__dict__, "case_fingerprint": updated.fingerprint()})

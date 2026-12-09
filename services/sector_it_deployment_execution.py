@@ -20,6 +20,7 @@ from services.sector_it_deployment_reconciliation import ITDeploymentReconciliat
 
 IT_DEPLOYMENT_ACTION_CONTRACT_SPEC = {
     "action_type": "it_request_deployment",
+    "decision_action": "it_request_deployment",
     "risk_level": "critical",
     "required_parameters": ("service_id", "version", "environment"),
     "requires_approval": True,
@@ -144,6 +145,7 @@ def register_it_deployment_action(kernel: Any, repository: Any, render_adapter: 
             requires_approval=IT_DEPLOYMENT_ACTION_CONTRACT_SPEC["requires_approval"],
             irreversible=IT_DEPLOYMENT_ACTION_CONTRACT_SPEC["irreversible"],
             inline_with_decision=IT_DEPLOYMENT_ACTION_CONTRACT_SPEC["inline_with_decision"],
+            decision_action=IT_DEPLOYMENT_ACTION_CONTRACT_SPEC["decision_action"],
             autonomous_retryable=IT_DEPLOYMENT_ACTION_CONTRACT_SPEC["autonomous_retryable"],
             handler=execute_deployment,
         )

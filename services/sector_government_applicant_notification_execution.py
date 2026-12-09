@@ -5,6 +5,7 @@ from services.action_kernel import ActionContract
 
 GOVERNMENT_APPLICANT_NOTIFICATION_ACTION_CONTRACT_SPEC = {
     "action_type": "government_notify_applicant",
+    "decision_action": "government_notify_applicant",
     "risk_level": "high",
     "required_parameters": ("permit_case_id", "applicant_ref", "to_number", "message", "from_", "reference"),
     "requires_approval": True,

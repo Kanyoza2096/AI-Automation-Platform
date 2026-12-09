@@ -32,9 +32,10 @@ class DreamSystem:
     
     VERSION = "1.0.0"
     
-    def __init__(self, container=None, council=None):
+    def __init__(self, container=None, council=None, workspace_id: Optional[str] = None):
         self._container = container
         self._council = council
+        self.workspace_id = str(workspace_id).strip() if workspace_id else None
         self._running = False
         self._dream_task: Optional[asyncio.Task] = None
         self._dream_count = 0
@@ -110,124 +111,122 @@ class DreamSystem:
         logger.info("💭 Dream #%d complete — %d insights generated", self._dream_count, len(insights))
     
     async def _collect_today_decisions(self) -> List[Dict[str, Any]]:
-        """Collect decisions from council memory, decision_gate, and bus outcomes."""
-        decisions = []
-        today = datetime.now(timezone.utc).date()
-        ws = getattr(self, "workspace_id", None)
+        """Load only durable, independently verified business outcomes for this workspace.
 
-        # 1. Council memory (classic path)
-        try:
-            if self._council and hasattr(self._council, "memory"):
-                records = self._council.memory.get_recent(limit=200)
-                for record in records:
-                    record_date = record.measured_at.date() if hasattr(record, "measured_at") else None
-                    if record_date and record_date == today:
-                        decisions.append({
-                            "proposal_id": getattr(record, "proposal_id", None),
-                            "decision": record.decision.value if hasattr(getattr(record, "decision", None), "value") else str(getattr(record, "decision", "")),
-                            "actual_outcome": getattr(record, "actual_outcome", None),
-                            "success_metric": getattr(record, "success_metric", None),
-                            "source": "council_memory",
-                        })
-        except Exception as exc:
-            logger.debug("Dream: council memory collect failed: %s", exc)
+        Council memory and the in-process event bus are useful live projections,
+        but they are not restart-safe and may duplicate the same outcome. The
+        append-only decision_outcomes table is the source of truth for learning.
+        """
+        ws = str(getattr(self, "workspace_id", "") or "").strip()
+        if not ws or ws in {"default", "platform"}:
+            return []
 
-        # 2. DecisionGate in-process decisions
         try:
             from core.decision_gate import decision_gate
-            for d in list(getattr(decision_gate, "_decisions", {}).values()):
-                created = getattr(d, "created_at", None)
-                if created and created.date() != today:
-                    continue
-                if ws and getattr(d, "workspace_id", None) not in (ws, "platform", None):
-                    continue
-                decisions.append({
-                    "proposal_id": d.decision_id,
-                    "decision": "approved" if d.approved else "rejected",
-                    "actual_outcome": None,  # filled from bus if available
-                    "success_metric": None,
-                    "source": d.source.value if hasattr(d.source, "value") else str(d.source),
-                    "action_name": d.action_name,
-                    "workspace_id": d.workspace_id,
-                })
-        except Exception as exc:
-            logger.debug("Dream: decision_gate collect failed: %s", exc)
 
-        # 3. Bus outcomes (post.published / content.failed) → attach outcomes
+            db = getattr(decision_gate, "_get_db", lambda: None)()
+            if db is None:
+                return []
+
+            today = datetime.now(timezone.utc).date()
+            start = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc)
+            end = start + timedelta(days=1)
+            response = (
+                db.table("decision_outcomes")
+                .select(
+                    "decision_id,workspace_id,outcome,score,verified,outcome_kind,"
+                    "evidence_refs,provenance,created_at"
+                )
+                .eq("workspace_id", ws)
+                .eq("verified", True)
+                .eq("outcome_kind", "business_outcome")
+                .gte("created_at", start.isoformat())
+                .lt("created_at", end.isoformat())
+                .order("created_at", desc=True)
+                .limit(500)
+                .execute()
+            )
+            rows = getattr(response, "data", None) or []
+        except Exception as exc:
+            logger.warning(
+                "Dream: durable business-outcome read unavailable; learning withheld: %s",
+                exc,
+            )
+            return []
+
+        # Decision approval state is optional after a process restart. Never
+        # infer it from the outcome row or treat an unknown decision as approved.
+        decision_states: Dict[str, str] = {}
         try:
-            from core.unified_bus import get_bus_sync
-            bus = get_bus_sync()
-            if bus:
-                published_corr = set()
-                failed_corr = set()
-                for entry in list(getattr(bus, "_event_store", []))[-500:]:
-                    name = getattr(entry, "event_name", "")
-                    payload = getattr(entry, "payload", {}) or {}
-                    pub_at = getattr(entry, "published_at", None)
-                    if pub_at and hasattr(pub_at, "date") and pub_at.date() != today:
-                        continue
-                    pws = payload.get("workspace_id") or (payload.get("_nerve") or {}).get("workspace_id")
-                    if ws and pws and pws not in (ws, "platform"):
-                        continue
-                    corr = payload.get("correlation_id") or payload.get("decision_id")
-                    if "published" in name:
-                        if corr:
-                            published_corr.add(corr)
-                        decisions.append({
-                            "proposal_id": payload.get("decision_id") or corr,
-                            "decision": "approved",
-                            "actual_outcome": "success",
-                            "success_metric": 1.0,
-                            "source": "bus_post_published",
-                        })
-                    elif "failed" in name or "fail" in name:
-                        if corr:
-                            failed_corr.add(corr)
-                        decisions.append({
-                            "proposal_id": payload.get("decision_id") or corr,
-                            "decision": "approved",
-                            "actual_outcome": "failure",
-                            "success_metric": 0.0,
-                            "source": "bus_content_failed",
-                        })
-                    elif "outcome" in name:
-                        oc = payload.get("outcome") or "unknown"
-                        sc = payload.get("score")
-                        decisions.append({
-                            "proposal_id": payload.get("decision_id") or corr,
-                            "decision": "approved",
-                            "actual_outcome": "success" if oc == "success" else ("failure" if oc == "failure" else "partial"),
-                            "success_metric": sc,
-                            "source": "bus_outcome_recorded",
-                        })
-                # Backfill outcomes onto gate decisions
-                for d in decisions:
-                    pid = d.get("proposal_id")
-                    if d.get("actual_outcome") is None and pid:
-                        if pid in published_corr:
-                            d["actual_outcome"] = "success"
-                        elif pid in failed_corr:
-                            d["actual_outcome"] = "failure"
-        except Exception as exc:
-            logger.debug("Dream: bus collect failed: %s", exc)
+            for decision in list(getattr(decision_gate, "_decisions", {}).values()):
+                decision_workspace = getattr(decision, "workspace_id", None)
+                if decision_workspace != ws:
+                    continue
+                decision_states[str(getattr(decision, "decision_id", ""))] = (
+                    "approved" if bool(getattr(decision, "approved", False)) else "rejected"
+                )
+        except Exception:
+            pass
 
-        return decisions
-    
+        # Query is newest-first. Keep only the latest verified result per
+        # decision so duplicate writes/replays cannot inflate the denominator.
+        latest_by_decision: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if row.get("workspace_id") != ws or row.get("verified") is not True:
+                continue
+            if row.get("outcome_kind") != "business_outcome":
+                continue
+            refs = row.get("evidence_refs")
+            provenance = row.get("provenance")
+            if (
+                not isinstance(refs, (list, tuple))
+                or not any(isinstance(ref, str) and ref.strip() for ref in refs)
+                or not isinstance(provenance, dict)
+                or provenance.get("verified_by") != "server_business_outcome_verifier"
+            ):
+                continue
+            outcome = str(row.get("outcome") or "").lower()
+            if outcome not in {"success", "failure"}:
+                continue
+            decision_id = str(row.get("decision_id") or "").strip()
+            if not decision_id or decision_id in latest_by_decision:
+                continue
+            latest_by_decision[decision_id] = {
+                "proposal_id": decision_id,
+                "decision": decision_states.get(decision_id, "unknown"),
+                "actual_outcome": outcome,
+                "success_metric": row.get("score"),
+                "verified_business_outcome": True,
+                "workspace_id": ws,
+                "source": "durable_verified_business_outcome",
+            }
+
+        return list(latest_by_decision.values())
+
     def _analyze_decisions(self, decisions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Analyze decisions and generate insights."""
+        """Analyze only independently verified business outcomes."""
         insights = []
-        
-        if not decisions:
+        measured = [
+            d for d in decisions
+            if d.get("verified_business_outcome") is True
+            and d.get("actual_outcome") in {"success", "failure"}
+        ]
+
+        if not measured:
             insights.append({
-                "type": "no_data",
-                "message": "No decisions to analyze today",
+                "type": "no_verified_outcome_data",
+                "message": "No independently verified business outcomes are available; reliability was not recalibrated.",
+                "observed_decision_count": len(decisions),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
             return insights
-        
-        # Calculate overall success rate
-        successes = sum(1 for d in decisions if d.get("actual_outcome") == "success")
-        total = len(decisions)
+
+        # Unmeasured decisions and execution receipts are not failures and
+        # must never dilute the measured business-outcome denominator.
+        successes = sum(1 for d in measured if d.get("actual_outcome") == "success")
+        total = len(measured)
         success_rate = successes / total if total > 0 else 0
         
         insights.append({

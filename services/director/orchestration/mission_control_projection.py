@@ -431,3 +431,57 @@ def summarize_task_graph(snapshot: Any, graph: Mapping[str, Any] | None = None) 
         "read_only": True,
         "execution_authority_granted": False,
     }
+
+
+def summarize_execution_lifecycle(
+    state: Mapping[str, Any] | None,
+    events: list[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Separate request, admission, authorization, execution and evidence.
+
+    Missing stages are reported as ``unavailable``. The projection never
+    infers progress from a later stage or from a task status string.
+    """
+    state = _mapping(state)
+    events = list(events or [])
+
+    def stage(record: Any, *, fields: tuple[str, ...]) -> dict[str, Any]:
+        record = _mapping(record)
+        if not record:
+            return {"status": "unavailable", "evidence_refs": [], "fabricated": False}
+        return {
+            "status": _text(record.get("status")) or "recorded",
+            "evidence_refs": [
+                _bounded_text(item, 200)
+                for item in (record.get("evidence_refs") or [])
+                if _text(item)
+            ][:20],
+            **{name: _text(record.get(name)) or None for name in fields},
+            "fabricated": False,
+        }
+
+    request = state.get("mission_request") or state.get("request")
+    admission = state.get("mission_admission") or state.get("admission_record")
+    authorization = state.get("authorization") or state.get("decision")
+    execution = state.get("execution") or state.get("action_execution")
+    evidence = state.get("verified_outcome") or state.get("outcome_evidence")
+
+    return {
+        "stages": {
+            "request": stage(request, fields=("request_id", "requested_by")),
+            "admission": stage(admission, fields=("admission_id", "mission_id")),
+            "authorization": stage(
+                authorization, fields=("decision_id", "approved", "source")
+            ),
+            "execution": stage(
+                execution, fields=("intent_id", "execution_id", "status")
+            ),
+            "evidence": stage(
+                evidence, fields=("verified", "outcome", "decision_id", "execution_id")
+            ),
+        },
+        "event_count": len(events),
+        "progress_is_never_inferred_from_later_stage": True,
+        "read_only": True,
+        "execution_authority_granted": False,
+    }

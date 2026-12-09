@@ -21,11 +21,11 @@ def test_c10_3_requires_external_distributed_evidence():
     assert any(c.name == "distributed_autonomy_evidence" and c.status.value == "not_proven" for c in result.checks)
 
 
-def test_verified_workforce_outcome_is_required_for_learning():
+def test_workforce_execution_result_never_enters_business_outcome_learning():
     import asyncio
     from core.autonomous_loop import AutonomousLoop
 
-    loop = AutonomousLoop()
+    loop = AutonomousLoop(workspace_id="ws-1")
     calls = []
     async def capture(payload):
         calls.append(payload)
@@ -34,12 +34,18 @@ def test_verified_workforce_outcome_is_required_for_learning():
     asyncio.run(loop._handle_workforce_execution_result({
         "verified_outcome": False, "decision_id": "d1",
     }))
-    assert calls == []
-
     asyncio.run(loop._handle_workforce_execution_result({
         "verified_outcome": True,
         "decision_id": "d1",
-        "outcome_evidence": {"outcome": "success", "score": 0.9},
+        "workspace_id": "ws-1",
+        "outcome_evidence": {
+            "outcome": "success",
+            "score": 0.9,
+            "workspace_id": "ws-1",
+            "outcome_kind": "business_outcome",
+            "business_outcome_verified": True,
+            "verified_by": "server_business_outcome_verifier",
+            "evidence_refs": ["analytics:verified-1"],
+        },
     }))
-    assert calls[0]["decision_id"] == "d1"
-    assert calls[0]["outcome"] == "success"
+    assert calls == []

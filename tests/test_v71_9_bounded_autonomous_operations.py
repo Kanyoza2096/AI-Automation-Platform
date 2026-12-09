@@ -87,3 +87,36 @@ def test_tamper_and_terminal_replay_are_blocked():
     reg2.cancel("r6")
     with pytest.raises(ValueError, match=AutonomousRunBlock.TERMINAL.value):
         reg2.cancel("r6")
+
+
+def test_admission_fails_closed_without_durable_control_plane():
+    from types import SimpleNamespace
+
+    reg, envelope, workflow, budgets, takeovers, _ = setup()
+    reg.require_control_plane_persistence = True
+    reg.control_plane_persistence = None
+    reg.control_plane_persistence_report = None
+    reg.create(run_id="r-persist", agent_id="a1", plan_id="p1", objective="inspect",
+               workflow_id=workflow["id"], trigger=workflow["trigger"], budget_id="b1")
+    result = reg.admit("r-persist", envelope=envelope, workflow=workflow, risk="low")
+    assert result.status == AutonomousRunStatus.BLOCKED
+    assert "control_plane_persistence_unavailable" in result.reasons
+
+    reg.control_plane_persistence = object()
+    reg.control_plane_persistence_report = SimpleNamespace(durable=True, restart_safe=False)
+    result = reg.admit("r-persist", envelope=envelope, workflow=workflow, risk="low")
+    assert result.status == AutonomousRunStatus.BLOCKED
+    assert "control_plane_persistence_not_authoritative" in result.reasons
+
+    reg.control_plane_persistence_report = SimpleNamespace(
+        durable=True, restart_safe=True, mutations_durable=False
+    )
+    result = reg.admit("r-persist", envelope=envelope, workflow=workflow, risk="low")
+    assert result.status == AutonomousRunStatus.BLOCKED
+    assert "control_plane_persistence_not_authoritative" in result.reasons
+
+    reg.control_plane_persistence_report = SimpleNamespace(
+        durable=True, restart_safe=True, mutations_durable=True
+    )
+    result = reg.admit("r-persist", envelope=envelope, workflow=workflow, risk="low")
+    assert result.status == AutonomousRunStatus.READY

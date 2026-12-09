@@ -5,6 +5,7 @@ from services.action_kernel import ActionContract
 
 COMMERCE_FULFILL_ORDER_ACTION_CONTRACT_SPEC = {
     "action_type": "commerce_fulfill_order",
+    "decision_action": "commerce_fulfill_order",
     "risk_level": "critical",
     "required_parameters": ("order_id",),
     "requires_approval": True,

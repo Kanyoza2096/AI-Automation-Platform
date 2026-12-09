@@ -46,8 +46,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 import re
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from enum import Enum
@@ -282,13 +285,30 @@ class CaptionBuilder:
         return "\n".join(lines).strip()
 
 
+_PROMPT_CACHE_MAX_ENTRIES = max(1, int(os.getenv("KDO_PROMPT_CACHE_MAX_ENTRIES", "128")))
+_PROMPT_CACHE_TTL_SECONDS = max(0.001, float(os.getenv("KDO_PROMPT_CACHE_TTL_SECONDS", "1800")))
+
+
 class ContentEngine:
     """Brand-aware multimodal content generation engine — ASYNC-NATIVE."""
 
-    def __init__(self, container=None):
+    def __init__(
+        self,
+        container=None,
+        *,
+        prompt_cache_max_entries: int | None = None,
+        prompt_cache_ttl_seconds: float | None = None,
+    ):
         self._container = container
         self._caption_builder = CaptionBuilder()
-        self._prompt_cache: Dict[str, str] = {}
+        self._prompt_cache: "OrderedDict[str, tuple[float, str]]" = OrderedDict()
+        self._prompt_cache_lock = threading.Lock()
+        self._prompt_cache_max_entries = max(
+            1, int(prompt_cache_max_entries or _PROMPT_CACHE_MAX_ENTRIES)
+        )
+        self._prompt_cache_ttl_seconds = max(
+            0.001, float(prompt_cache_ttl_seconds or _PROMPT_CACHE_TTL_SECONDS)
+        )
         self._redis = None
         self._event_loop = None
         self._event_bus = None
@@ -554,13 +574,34 @@ class ContentEngine:
                         return cached
             except Exception as exc:
                 logger.debug("Redis prompt lookup failed: %s", exc)
-        return self._prompt_cache.get(key)
+        return self._prompt_cache_get(key)
+
+    def _prompt_cache_get(self, key: str) -> Optional[str]:
+        now = time.monotonic()
+        with self._prompt_cache_lock:
+            entry = self._prompt_cache.get(key)
+            if entry is None:
+                return None
+            expires_at, prompt = entry
+            if expires_at <= now:
+                self._prompt_cache.pop(key, None)
+                return None
+            self._prompt_cache.move_to_end(key)
+            return prompt
+
+    def _prompt_cache_put(self, key: str, prompt: str) -> None:
+        now = time.monotonic()
+        with self._prompt_cache_lock:
+            self._prompt_cache[key] = (now + self._prompt_cache_ttl_seconds, prompt)
+            self._prompt_cache.move_to_end(key)
+            while len(self._prompt_cache) > self._prompt_cache_max_entries:
+                self._prompt_cache.popitem(last=False)
 
     def _cache_prompt(
         self, brand, ai_profile, topic: str, prompt: str, *, structured: bool = False,
     ) -> None:
         key = self._cache_key(brand, ai_profile, topic, structured=structured)
-        self._prompt_cache[key] = prompt
+        self._prompt_cache_put(key, prompt)
         if self._redis:
             try:
                 if hasattr(self._redis, "is_available") and self._redis.is_available:

@@ -6,7 +6,7 @@ it for autonomous side-effect recovery. This is a contract, not an executor.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Mapping, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -33,10 +33,21 @@ class CertificationResult:
     checks: dict[str, bool]
     evidence: dict[str, Any]
     errors: tuple[str, ...] = ()
+    independent: bool = False
 
 
-def certify_adapter(adapter: ExternalProviderCertificationAdapter) -> CertificationResult:
-    """Run structural certification without causing a provider side effect."""
+def certify_adapter(
+    adapter: ExternalProviderCertificationAdapter,
+    *,
+    verifier_evidence: Mapping[str, Any] | None = None,
+) -> CertificationResult:
+    """Run structural certification without causing a provider side effect.
+
+    Structural checks are necessary but not independent certification. A
+    provider's self-declaration can only yield ``declared_only``. ``passed``
+    requires a separate verifier attestation whose identity differs from the
+    provider and which cites durable evidence.
+    """
     errors: list[str] = []
     checks: dict[str, bool] = {}
     evidence: dict[str, Any] = {}
@@ -85,5 +96,30 @@ def certify_adapter(adapter: ExternalProviderCertificationAdapter) -> Certificat
     if not checks["reconciliation_surface"]:
         errors.append("reconciliation surface is required")
 
-    status = "passed" if all(checks.values()) and not errors else "blocked"
-    return CertificationResult(status, checks, evidence, tuple(errors))
+    verifier = dict(verifier_evidence or {})
+    verifier_id = str(verifier.get("verifier_id") or "").strip()
+    provider_id = str(getattr(adapter, "provider_name", "") or "").strip()
+    refs = verifier.get("evidence_refs")
+    checks["independent_verification"] = bool(
+        verifier_id
+        and verifier_id != provider_id
+        and verifier.get("attested") is True
+        and isinstance(refs, (list, tuple))
+        and any(str(ref).strip() for ref in refs)
+    )
+    if not checks["independent_verification"]:
+        errors.append("independent verifier attestation with evidence refs is required")
+    else:
+        evidence["independent_verification"] = verifier
+
+    structural_ok = all(
+        value for key, value in checks.items() if key != "independent_verification"
+    ) and not [e for e in errors if "independent verifier" not in e]
+    independent = checks["independent_verification"]
+    if not structural_ok:
+        status = "blocked"
+    elif independent:
+        status = "passed"
+    else:
+        status = "declared_only"
+    return CertificationResult(status, checks, evidence, tuple(errors), independent)

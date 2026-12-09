@@ -10,6 +10,7 @@ from services.action_kernel import ActionContract, ActionIntent
 
 COMMERCE_RECORD_PAYMENT_ACTION_CONTRACT_SPEC = {
     "action_type": "commerce_record_payment",
+    "decision_action": "commerce_record_payment",
     "risk_level": "medium",
     "required_parameters": ("order_id", "amount", "currency", "status"),
     "requires_approval": False,
@@ -19,6 +20,7 @@ COMMERCE_RECORD_PAYMENT_ACTION_CONTRACT_SPEC = {
 }
 COMMERCE_RECORD_FULFILLMENT_ACTION_CONTRACT_SPEC = {
     "action_type": "commerce_record_fulfillment",
+    "decision_action": "commerce_record_fulfillment",
     "risk_level": "medium",
     "required_parameters": ("order_id", "status"),
     "requires_approval": False,
@@ -28,6 +30,7 @@ COMMERCE_RECORD_FULFILLMENT_ACTION_CONTRACT_SPEC = {
 }
 COMMERCE_RECORD_OUTCOME_ACTION_CONTRACT_SPEC = {
     "action_type": "commerce_record_outcome",
+    "decision_action": "commerce_record_outcome",
     "risk_level": "low",
     "required_parameters": ("metric", "value", "source", "evidence"),
     "requires_approval": False,

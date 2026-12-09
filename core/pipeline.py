@@ -390,19 +390,28 @@ def run_action_pipeline(
         from core.decision_gate import DecisionGate, DecisionSource, decision_gate
         gate = decision_gate
         src = DecisionSource.DIRECTOR_AUTO
+        gate_approved = allowed
         if context.species_privileges:
-            src = DecisionSource.SPECIES_OVERRIDE
-        elif decision.value == "SUGGEST":
-            src = DecisionSource.REFLEX_ALLOW
+            # Species privileges are not a DecisionGate issuance capability.
+            # They may consult, but cannot mint an executable approval here.
+            src = DecisionSource.ADVISORY
+            gate_approved = False
+        elif decision is Decision.SUGGEST:
+            # SUGGEST is advisory. It must never become an approved gate record.
+            src = DecisionSource.ADVISORY
+            gate_approved = False
         issued = gate.issue(
             source=src,
             workspace_id=context.workspace_id,
             action_name=action,
-            approved=allowed,
+            approved=gate_approved,
             correlation_id=correlation_id,
             risk_level=str(guardian.get("verdict", "unknown")),
             reason=result.reason,
             metadata={"pipeline_decision_id": result.decision_id},
+            platform_principal=(
+                context if str(context.workspace_id).strip() == "platform" else None
+            ),
         )
         result.metadata["decision_gate_id"] = issued.decision_id
         # Prefer gate id as authoritative decision_id for downstream

@@ -829,9 +829,14 @@ class IntelligenceEngine:
             guidance_mode=guidance_mode,
         )
 
+        decision_workspace_id = (
+            event.get("workspace_id") if isinstance(event, dict) else None
+        ) or context.get("workspace_id")
         self._decision_history.append({
+            "workspace_id": decision_workspace_id,
             "decision": {
                 "decision_id": decision.decision_id,
+                "workspace_id": decision_workspace_id,
                 "action": decision.action,
                 "rationale": decision.rationale,
                 "confidence": decision.confidence,
@@ -922,7 +927,13 @@ class IntelligenceEngine:
                 pattern.confidence = min(1.0, pattern.confidence + (0.1 if success else -0.05))
 
     def learn_by_decision_id(
-        self, decision_id: Optional[str], *, outcome: str, success: bool, score: Optional[float] = None
+        self,
+        decision_id: Optional[str],
+        *,
+        outcome: str,
+        success: bool,
+        score: Optional[float] = None,
+        workspace_id: Optional[str] = None,
     ) -> bool:
         if not decision_id:
             return False
@@ -933,6 +944,14 @@ class IntelligenceEngine:
             did = dec.get("decision_id") if isinstance(dec, dict) else getattr(dec, "decision_id", None)
             if did != decision_id:
                 continue
+            if workspace_id is not None:
+                entry_workspace = (
+                    entry.get("workspace_id")
+                    or (dec.get("workspace_id") if isinstance(dec, dict) else None)
+                    or (entry.get("context") or {}).get("workspace_id")
+                )
+                if entry_workspace != workspace_id:
+                    return False
             entry["outcome"] = outcome
             entry["success"] = success
             if score is not None:
@@ -1117,7 +1136,9 @@ class AutonomousLoop:
         condition_engine=None,
         container=None,
         ai_provider=None,
+        workspace_id: Optional[str] = None,
     ):
+        self.workspace_id = str(workspace_id).strip() if workspace_id else None
         self.shared_bus = shared_bus
         self.meta_engine = meta_engine
         self.director = director
@@ -1889,8 +1910,15 @@ class AutonomousLoop:
         )
 
         if action == "heal_service":
+            workspace_id = str(payload.get("workspace_id") or "").strip()
+            if not workspace_id:
+                logger.warning(
+                    "heal_service withheld: engine_alert has no trusted workspace binding"
+                )
+                return
             await self._publish_event("heal_command", {
                 "engine": engine, "reason": status, "correlation_id": correlation_id,
+                "workspace_id": workspace_id,
             })
         elif action == "escalate":
             await self._publish_event("escalation_request", {
@@ -2031,6 +2059,28 @@ class AutonomousLoop:
         await self._record_learning(payload, success=False)
 
     async def _handle_outcome_recorded(self, payload: Dict[str, Any]) -> None:
+        loop_workspace = getattr(self, "workspace_id", None)
+        event_workspace = str(payload.get("workspace_id") or "").strip()
+        if not loop_workspace or event_workspace != loop_workspace:
+            logger.debug("Business outcome withheld: OODA loop is not bound to the evidence workspace")
+            return
+        if (
+            payload.get("outcome_kind") != "business_outcome"
+            or payload.get("verified_outcome") is not True
+            or payload.get("business_outcome_verified") is not True
+        ):
+            logger.debug("Outcome withheld from learning: not a verified business outcome")
+            return
+        evidence_refs = payload.get("evidence_refs")
+        provenance = payload.get("provenance")
+        if (
+            not isinstance(evidence_refs, (list, tuple))
+            or not evidence_refs
+            or not isinstance(provenance, dict)
+            or provenance.get("verified_by") != "server_business_outcome_verifier"
+        ):
+            logger.warning("Business outcome withheld from learning: authoritative evidence envelope missing")
+            return
         outcome = str(payload.get("outcome", "")).lower()
         if outcome not in {"success", "failure", "partial"}:
             return
@@ -2045,38 +2095,28 @@ class AutonomousLoop:
         success = outcome == "success" if score is None else score >= 0.6
         decision_id = payload.get("decision_id")
         updated = self.intelligence.learn_by_decision_id(
-            decision_id, outcome=outcome, success=success, score=score
+            decision_id,
+            outcome=outcome,
+            success=success,
+            score=score,
+            workspace_id=event_workspace,
         )
         if updated:
             self._metrics.verified_outcomes_learned += 1
             logger.info("🧠 LEARNED verified outcome decision=%s outcome=%s", decision_id, outcome)
 
     async def _handle_workforce_execution_result(self, payload: Dict[str, Any]) -> None:
-        """Accept only explicitly verified workforce outcomes into learning.
+        """Treat worker results as execution telemetry, never business outcomes.
 
-        A transport/execution result is not itself business-outcome evidence.
-        The verifier must mark the result as verified and provide an outcome
-        before the learning system is allowed to update decision intelligence.
+        The workforce coordinator publishes this payload after execute_run.
+        A boolean or provenance-shaped field supplied in that result is not an
+        independent business verifier. Learning is entered only through the
+        separately persisted server-side outcome.recorded evidence path.
         """
-        if payload.get("verified_outcome") is not True:
-            logger.debug("Workforce result withheld from learning: outcome not verified")
-            return
-        evidence = payload.get("outcome_evidence")
-        if not isinstance(evidence, dict):
-            logger.warning("Verified workforce result missing outcome_evidence")
-            return
-        outcome = str(evidence.get("outcome") or "").lower()
-        decision_id = evidence.get("decision_id") or payload.get("decision_id")
-        if outcome not in {"success", "failure", "partial"} or not decision_id:
-            logger.warning("Verified workforce result missing valid outcome/decision identity")
-            return
-        await self._handle_outcome_recorded({
-            "outcome": outcome,
-            "score": evidence.get("score"),
-            "decision_id": decision_id,
-            "correlation_id": payload.get("correlation_id"),
-            "source": "verified_workforce_outcome",
-        })
+        logger.debug(
+            "Workforce execution result retained as telemetry only; business learning requires a separately verified outcome.recorded event"
+        )
+        return
 
     async def _handle_intelligent_decision(self, payload: Dict[str, Any]) -> None:
         """Consume only schema-valid decision events.

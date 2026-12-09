@@ -4,6 +4,39 @@ on:
   pull_request:
     paths:
       - "services/kdo_engineering_*.py"
+      - "core/decision_gate.py"
+      - "services/action_kernel.py"
+      - "migrations/208_decision_gate_atomic_action_consumption.sql"
+      - "tests/reliability/test_wp1_decision_consumption_postgres.py"
+      - "tests/reliability/test_wp5_durable_mission_runtime_postgres.py"
+      - "core/outcome_feedback.py"
+      - "core/autonomous_loop.py"
+      - "services/outcome_verification.py"
+      - "migrations/211_decision_outcome_evidence_classification.sql"
+      - "tests/reliability/test_decision_outcome_evidence_migration_postgres.py"
+      - "tests/organism/test_outcome_feedback.py"
+      - "core/dreams.py"
+      - "core/organism.py"
+      - "services/c10_3_autonomous_operations_certification.py"
+      - "services/c10_4_cross_vertical_convergence.py"
+      - "tests/test_c10_3_autonomous_operations_certification.py"
+      - "tests/test_c10_4_cross_vertical_convergence.py"
+      - "tests/test_workspace_context_fail_closed.py"
+      - "council/models.py"
+      - "council/memory.py"
+      - "council/engine.py"
+      - "council/orchestration/council_orchestrator.py"
+      - "council/routes.py"
+      - "tests/organism/test_verified_business_outcome_learning.py"
+      - "services/receipt_protocol.py"
+      - "services/operational_readiness.py"
+      - "migrations/206_retire_legacy_unfenced_action_outbox_claim.sql"
+      - "migrations/207_action_outbox_per_intent_lease_tokens.sql"
+      - "tests/test_action_kernel_inline_decision_gate.py"
+      - "tests/reliability/test_outcome_receipt_lineage.py"
+      - "tests/reliability/test_wp6_worker_heartbeat_isolation.py"
+      - "tests/test_phase56_distributed_certification.py"
+      - "tests/reliability/test_wp2_action_outbox_lease_migrations_postgres.py"
       - "services/kdo_engineering_remote_test_runner.py"
       - "routes/kdo_engineering_console.py"
       - "services/director/plan_verifier.py"
@@ -673,7 +706,17 @@ jobs:
             tests/test_platform_state_migration_postgres.py \
             tests/test_website_nextjs_integration.py \
             tests/test_business_automation_event_bridge.py \
-            tests/architecture/test_phase5_website_integration_boundary.py
+            tests/architecture/test_phase5_website_integration_boundary.py \
+            tests/test_action_kernel_inline_decision_gate.py \
+            tests/reliability/test_wp1_decision_consumption_postgres.py \
+            tests/reliability/test_outcome_receipt_lineage.py \
+            tests/reliability/test_wp6_worker_heartbeat_isolation.py \
+            tests/test_phase56_distributed_certification.py \
+            tests/reliability/test_wp2_action_outbox_lease_migrations_postgres.py \
+            tests/reliability/test_wp5_durable_mission_runtime_postgres.py \
+            tests/reliability/test_decision_outcome_evidence_migration_postgres.py \
+            tests/organism/test_outcome_feedback.py \
+            tests/organism/test_verified_business_outcome_learning.py
 
 # Keep U2 goal bootstrap and signed-event integration tests in the focused CI gate.
 

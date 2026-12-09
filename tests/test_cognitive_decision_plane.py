@@ -48,15 +48,15 @@ def goal(authority="execute"):
 
 
 @pytest.mark.asyncio
-async def test_approved_action_gets_scoped_decision_gate_id():
+async def test_approved_council_action_returns_advisory_evidence_only():
     gate = DecisionGate()
     plane = CognitiveDecisionPlane(council=ApprovingCouncil(), decision_gate=gate)
     result = await plane.evaluate(state=state(), goal=goal(), action_name="schedule_content")
-    assert result.executable is True
-    assert result.decision_id
-    decision = gate.get(result.decision_id)
-    assert decision.workspace_id == "ws-1"
-    assert decision.action_name == "schedule_content"
+    assert result.executable is False
+    assert result.decision_id is None
+    assert result.metadata["advisory_only"] is True
+    assert result.metadata["decision_authority"] == "director"
+    assert gate._decisions == {}
 
 
 @pytest.mark.asyncio

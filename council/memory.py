@@ -21,14 +21,34 @@ class OutcomeMemory:
         actual_outcome: str,
         success_metric: float = 0.5,
         notes: str = "",
+        *,
+        verified: bool = False,
+        outcome_kind: str = "operator_observation",
+        workspace_id: Optional[str] = None,
+        evidence_refs=(),
+        provenance=None,
     ) -> None:
-        """Record an outcome."""
+        """Store an observation; verification must come from the server verifier."""
+        refs = tuple(str(ref).strip() for ref in (evidence_refs or ()) if str(ref).strip())
+        trusted_provenance = dict(provenance or {})
+        trusted = bool(
+            verified is True
+            and bool(str(workspace_id or "").strip())
+            and outcome_kind == "business_outcome"
+            and refs
+            and trusted_provenance.get("verified_by") == "server_business_outcome_verifier"
+        )
         self._records.append(OutcomeRecord(
             proposal_id=proposal_id,
             decision=decision,
             actual_outcome=actual_outcome,
             success_metric=success_metric,
             notes=notes,
+            verified=trusted,
+            outcome_kind=outcome_kind if trusted else "operator_observation",
+            workspace_id=str(workspace_id).strip() if workspace_id else None,
+            evidence_refs=refs if trusted else (),
+            provenance=trusted_provenance if trusted else {},
         ))
     
     def get_recent(self, limit: int = 50) -> List[OutcomeRecord]:

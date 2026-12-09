@@ -71,10 +71,12 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
+from core.decision_gate import DecisionGateError
 from services.execution_ledger import ExecutionLedger
 from services.external_action_executor import ExternalActionExecutor
+from services.decision_context import normalize_decision_id
 
 logger = logging.getLogger("kanyoza.action_kernel")
 
@@ -87,6 +89,16 @@ RISKS = {"low", "medium", "high", "critical"}
 _STATUS_SUCCESS = frozenset({"ok", "success", "succeeded", "completed", "done"})
 _STATUS_FAILURE = frozenset({"error", "failed", "failure", "rejected"})
 _STATUS_UNCERTAIN = frozenset({"in_progress", "pending", "processing", "queued"})
+
+# action_outbox.status has a CHECK constraint (migrations/046) that does not
+# include "governance_required". Governance holds persist under the allowed
+# non-executable "approval_required" hold, distinguishable by a NULL
+# decision_id; the decision gate re-holds them and approve() rejects them.
+_DB_STATUS_MAP = {"governance_required": "approval_required"}
+
+
+def _db_status(status: str) -> str:
+    return _DB_STATUS_MAP.get(str(status), status)
 
 
 def _normalize_status(raw: Any) -> str:
@@ -275,6 +287,10 @@ class ActionKernel:
             raise ValueError("invalid contract risk")
         if not callable(contract.handler):
             raise ValueError("action contract requires a callable handler")
+        if contract.inline_with_decision and not str(contract.decision_action or "").strip():
+            raise ValueError(
+                f"inline action contract requires decision_action: {contract.action_type}"
+            )
         self._contracts[contract.action_type] = contract
 
     # ── Parameter hygiene ─────────────────────────────────────────────
@@ -343,7 +359,7 @@ class ActionKernel:
             "correlation_id": intent.correlation_id,
             "idempotency_key": intent.idempotency_key,
             "source": intent.source,
-            "status": status,
+            "status": _db_status(status) if self.db is not None else status,
         }
         if self.db is None:
             self._memory_intents[intent_id] = row
@@ -364,22 +380,214 @@ class ActionKernel:
             raise RuntimeError("durable action intent persistence failed")
 
     def _update_intent(
-        self, intent_id: str, workspace_id: str, **fields: Any
-    ) -> None:
+        self,
+        intent_id: str,
+        workspace_id: str,
+        *,
+        expected_status: Optional[str] = None,
+        lease_token: Optional[str] = None,
+        **fields: Any,
+    ) -> bool:
+        """Update an intent, optionally fenced by status and lease token.
+
+        A stale worker must never overwrite a terminal row. Callers that
+        finalize work pass the status/lease they believe they own; a mismatch
+        is a no-op, not a blind write.
+        """
         if self.db is None:
             row = self._memory_intents.get(intent_id)
-            if row:
-                row.update(fields)
-            return
+            if not row:
+                return False
+            if expected_status is not None and str(row.get("status") or "") != _db_status(expected_status):
+                return False
+            if lease_token is not None and row.get("lease_token") not in (None, lease_token):
+                return False
+            row.update(fields)
+            return True
+        db_fields = dict(fields)
+        if "status" in db_fields:
+            db_fields["status"] = _db_status(str(db_fields["status"]))
+        query = self.db.table("action_outbox").update(db_fields).eq(
+            "intent_id", intent_id
+        ).eq("workspace_id", workspace_id)
+        if expected_status is not None:
+            query = query.eq("status", _db_status(expected_status))
+        if lease_token is not None:
+            query = query.eq("lease_token", lease_token)
         try:
-            self.db.table("action_outbox").update(fields).eq(
-                "intent_id", intent_id
-            ).eq("workspace_id", workspace_id).execute()
+            result = query.execute()
         except Exception:
             logger.exception(
                 "action outbox finalization failed intent=%s", intent_id
             )
             raise RuntimeError("durable action intent finalization failed")
+        return bool(getattr(result, "data", None))
+
+    @staticmethod
+    def _is_governed(contract: ActionContract, risk_level: str) -> bool:
+        return bool(
+            contract.requires_approval
+            or contract.irreversible
+            or str(risk_level or "").strip().lower() in {"high", "critical"}
+        )
+
+    @staticmethod
+    def _decision_action_name(contract: ActionContract, action_type: str) -> str:
+        return str(
+            getattr(contract, "decision_action", None) or action_type or ""
+        ).strip()
+
+    @staticmethod
+    def _decision_parameters(
+        parameters: Optional[Mapping[str, Any]]
+    ) -> Optional[dict[str, Any]]:
+        """Strip runtime references so the digest matches the canonical payload."""
+        if parameters is None:
+            return None
+        if not isinstance(parameters, Mapping):
+            return dict(parameters)
+        return {
+            str(key): value
+            for key, value in parameters.items()
+            if str(key) not in {"container", "container_ref"}
+        }
+
+    @staticmethod
+    def _decision_binding_error(
+        parameters: Optional[dict[str, Any]], decision_id: Optional[str]
+    ) -> Optional[str]:
+        parameter_decision = normalize_decision_id(
+            (parameters or {}).get("decision_id")
+        )
+        if parameter_decision and parameter_decision != decision_id:
+            return "Decision binding mismatch between intent and parameters"
+        return None
+
+    def _require_durable_decision(
+        self,
+        *,
+        decision_id: Optional[str],
+        contract: ActionContract,
+        action_type: str,
+        workspace_id: str,
+        parameters: Optional[Mapping[str, Any]] = None,
+        risk_level: str | None = None,
+        fresh: bool | None = None,
+        consumption_key: str | None = None,
+    ) -> None:
+        """Revalidate a durable intent against the authoritative DecisionGate.
+
+        A non-blank decision id and operator approval metadata are references,
+        never authority. The decision must exist, be approved, active, and
+        bound to this exact action and workspace.
+        """
+        action_name = self._decision_action_name(contract, action_type)
+        if not action_name:
+            raise DecisionGateError("DecisionGate action binding is required")
+        gate = getattr(self, "decision_gate", None)
+        require = getattr(gate, "require_for_action", None)
+        if not callable(require):
+            raise DecisionGateError("Decision gate unavailable")
+        try:
+            decision = require(
+                decision_id,
+                action_name=action_name,
+                workspace_id=workspace_id,
+                fresh=(bool(self.db is not None) if fresh is None else fresh),
+                parameters=self._decision_parameters(parameters),
+                consumption_key=consumption_key,
+            )
+        except DecisionGateError:
+            raise
+        except Exception as exc:
+            raise DecisionGateError("Decision gate unavailable") from exc
+        if str(risk_level or "").lower() in {"high", "critical"}:
+            meta = getattr(decision, "metadata", {}) or {}
+            # A high/critical action may only be authorized by a decision whose
+            # digest is bound to the exact canonical payload. There is no
+            # caller-settable marker that bypasses this: the previous
+            # `parameter_binding == "trusted_server_policy"` escape hatch was
+            # plain decision metadata and could authorize any payload.
+            if not str(meta.get("action_parameter_digest") or "").strip():
+                raise DecisionGateError(
+                    "High-risk action requires a parameter-bound decision"
+                )
+
+    def _consume_durable_decision(
+        self,
+        *,
+        decision_id: Optional[str],
+        contract: ActionContract,
+        action_type: str,
+        workspace_id: str,
+        parameters: Optional[Mapping[str, Any]],
+        consumption_key: str,
+    ) -> Mapping[str, Any]:
+        """Consume approval through the canonical DecisionGate immediately before execution."""
+        action_name = self._decision_action_name(contract, action_type)
+        gate = getattr(self, "decision_gate", None)
+        consume = getattr(gate, "consume_for_action", None)
+        if not action_name or not callable(consume):
+            raise DecisionGateError("Atomic DecisionGate consumption unavailable")
+        try:
+            result = consume(
+                decision_id,
+                action_name=action_name,
+                workspace_id=workspace_id,
+                parameters=self._decision_parameters(parameters),
+                consumption_key=consumption_key,
+            )
+        except DecisionGateError:
+            raise
+        except Exception as exc:
+            raise DecisionGateError("Atomic DecisionGate consumption unavailable") from exc
+        if not isinstance(result, Mapping) or result.get("allowed") is not True:
+            raise DecisionGateError("Atomic DecisionGate consumption was not confirmed")
+        return result
+
+    def _hold_intent_for_decision(
+        self,
+        *,
+        intent_id: str,
+        workspace_id: str,
+        lease_token: Optional[str],
+        status: str,
+        reason: str,
+    ) -> bool:
+        """Persist a non-executable decision hold under the current lease."""
+        if self.db is None:
+            return self._update_intent(
+                intent_id,
+                workspace_id,
+                expected_status="processing",
+                lease_token=lease_token,
+                status=status,
+                error=reason,
+                approved=False,
+            )
+        if not lease_token:
+            raise RuntimeError(
+                "decision hold requires a lease_token for durable execution"
+            )
+        try:
+            result = self.db.table("action_outbox").update(
+                {
+                    "status": _db_status(status),
+                    "approved": False,
+                    "error": str(reason)[:1000],
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ).eq("intent_id", intent_id).eq(
+                "workspace_id", workspace_id
+            ).eq("status", "processing").eq(
+                "lease_token", lease_token
+            ).execute()
+        except Exception as exc:
+            logger.exception(
+                "action outbox decision hold failed intent=%s", intent_id
+            )
+            raise RuntimeError("durable action decision hold failed") from exc
+        return bool(getattr(result, "data", None))
 
     def _build_intent(
         self,
@@ -407,7 +615,7 @@ class ActionKernel:
             action_type=str(action_type or "").strip(),
             parameters=params,
             risk_level=str(risk_level or "low").lower(),
-            decision_id=decision_id,
+            decision_id=normalize_decision_id(decision_id),
             correlation_id=correlation_id or uuid.uuid4().hex,
             idempotency_key=key,
             source=source,
@@ -518,7 +726,7 @@ class ActionKernel:
                 "correlation_id": intent.correlation_id,
                 "idempotency_key": intent.idempotency_key,
                 "source": intent.source,
-                "status": status,
+                "status": _db_status(status),
                 "approved": False,
             }
             try:
@@ -547,9 +755,15 @@ class ActionKernel:
                         raise RuntimeError(
                             "durable action intent persistence failed"
                         ) from exc
+                    existing_status = str(existing_row.get("status", "pending"))
+                    if (
+                        existing_status == "approval_required"
+                        and normalize_decision_id(existing_row.get("decision_id")) is None
+                    ):
+                        existing_status = "governance_required"
                     return {
                         "ok": True,
-                        "status": existing_row.get("status", "pending"),
+                        "status": existing_status,
                         "intent_id": existing_row.get("intent_id", intent_id),
                         "action_type": intent.action_type,
                         "idempotency_key": intent.idempotency_key,
@@ -596,6 +810,27 @@ class ActionKernel:
                 raise ValueError("action intent not found")
             if row.get("status") != "approval_required":
                 raise ValueError("action intent not found or not awaiting approval")
+            decision_id = normalize_decision_id(row.get("decision_id"))
+            if decision_id is None:
+                raise ValueError("governance decision required before approval")
+            action_type = str(row.get("action_type") or "").strip()
+            contract = self._contracts.get(action_type)
+            if contract is None:
+                raise ValueError("unsupported governed action")
+            if self._is_governed(contract, row.get("risk_level") or "low"):
+                binding_error = self._decision_binding_error(
+                    row.get("parameters"), decision_id
+                )
+                if binding_error:
+                    raise DecisionGateError(binding_error)
+                self._require_durable_decision(
+                    decision_id=decision_id,
+                    contract=contract,
+                    action_type=action_type,
+                    workspace_id=ws,
+                    parameters=row.get("parameters"),
+                    risk_level=row.get("risk_level"),
+                )
             row["approved"] = True
             row["approved_by"] = approver
             row["approved_role"] = role
@@ -609,6 +844,48 @@ class ActionKernel:
                 "approved_by": approver,
                 "approved_role": role,
             }
+
+        def _fetch_row():
+            return (
+                self.db.table("action_outbox")
+                .select(
+                    "intent_id,workspace_id,action_type,risk_level,"
+                    "decision_id,status,parameters"
+                )
+                .eq("intent_id", iid)
+                .eq("workspace_id", ws)
+                .eq("status", "approval_required")
+                .maybe_single()
+                .execute()
+            )
+
+        fetched = await asyncio.to_thread(_fetch_row)
+        row = getattr(fetched, "data", None)
+        if isinstance(row, list):
+            row = row[0] if row else None
+        if not row:
+            raise ValueError("action intent not found or not awaiting approval")
+        decision_id = normalize_decision_id(row.get("decision_id"))
+        if decision_id is None:
+            raise ValueError("governance decision required before approval")
+        action_type = str(row.get("action_type") or "").strip()
+        contract = self._contracts.get(action_type)
+        if contract is None:
+            raise ValueError("unsupported governed action")
+        if self._is_governed(contract, row.get("risk_level") or "low"):
+            binding_error = self._decision_binding_error(
+                row.get("parameters"), decision_id
+            )
+            if binding_error:
+                raise DecisionGateError(binding_error)
+            self._require_durable_decision(
+                decision_id=decision_id,
+                contract=contract,
+                action_type=action_type,
+                workspace_id=ws,
+                parameters=row.get("parameters"),
+                risk_level=row.get("risk_level"),
+            )
 
         result = await asyncio.to_thread(
             lambda: self.db.table("action_outbox")
@@ -626,6 +903,8 @@ class ActionKernel:
             .eq("intent_id", iid)
             .eq("workspace_id", ws)
             .eq("status", "approval_required")
+            .eq("decision_id", decision_id)
+            .not_.is_("decision_id", "null")
             .execute()
         )
         if not getattr(result, "data", None):
@@ -656,16 +935,41 @@ class ActionKernel:
         approval_authority = str(row.get("approved_by") or "").strip()
         approval_role = str(row.get("approved_role") or "").strip().lower()
         approval_at = str(row.get("approved_at") or "").strip()
-        governed = (
-            contract.requires_approval
-            or contract.irreversible
-            or intent.risk_level in {"high", "critical"}
-        )
+        governed = self._is_governed(contract, intent.risk_level)
+        if self.db is None:
+            # The in-memory outbox worker may receive a row without a prior
+            # persist in this process. Materialize or claim it before any
+            # fenced hold so the status/lease fence is meaningful.
+            if intent_id not in self._memory_intents:
+                self._persist_intent(intent_id, intent, status="processing")
+            else:
+                self._update_intent(intent_id, intent.workspace_id, status="processing")
+
+        # Fail-closed: a durable row must carry a lease token. Without one,
+        # there is no fencing guarantee and we must not execute or hold.
+        lease_token = row.get("lease_token")
+        if self.db is not None and not lease_token:
+            raise RuntimeError(
+                "process_outbox_row requires a lease_token for durable execution"
+            )
+
         if governed:
             if not intent.decision_id:
-                self._update_intent(
-                    intent_id, intent.workspace_id, status="governance_required"
-                )
+                if not self._hold_intent_for_decision(
+                    intent_id=intent_id,
+                    workspace_id=intent.workspace_id,
+                    lease_token=lease_token,
+                    status="governance_required",
+                    reason="governance decision required",
+                ):
+                    return ActionResult(
+                        status="uncertain",
+                        action_type=intent.action_type,
+                        execution_id=str(row.get("execution_id") or ""),
+                        intent_id=intent_id,
+                        output={"reason": "lease_ownership_lost"},
+                        reconciliation_required=True,
+                    ).to_dict()
                 return ActionResult(
                     "governance_required",
                     intent.action_type,
@@ -678,9 +982,21 @@ class ActionKernel:
                 and approval_role in {"operator", "admin", "owner", "species"}
                 and approval_at
             ):
-                self._update_intent(
-                    intent_id, intent.workspace_id, status="approval_required"
-                )
+                if not self._hold_intent_for_decision(
+                    intent_id=intent_id,
+                    workspace_id=intent.workspace_id,
+                    lease_token=lease_token,
+                    status="approval_required",
+                    reason="operator approval required",
+                ):
+                    return ActionResult(
+                        status="uncertain",
+                        action_type=intent.action_type,
+                        execution_id=str(row.get("execution_id") or ""),
+                        intent_id=intent_id,
+                        output={"reason": "lease_ownership_lost"},
+                        reconciliation_required=True,
+                    ).to_dict()
                 return ActionResult(
                     "approval_required",
                     intent.action_type,
@@ -688,15 +1004,71 @@ class ActionKernel:
                     intent_id,
                 ).to_dict()
 
-        # Fail-closed: a durable row must carry a lease token. Without one,
-        # there is no fencing guarantee and we must not execute.
-        lease_token = row.get("lease_token")
-        if self.db is not None and not lease_token:
-            raise RuntimeError(
-                "process_outbox_row requires a lease_token for durable execution"
+            # Approval metadata and a non-blank decision id are not authority.
+            # Revalidate the exact decision at the execution boundary, after
+            # lease ownership is established and immediately before the
+            # executor can invoke the handler.
+            denial_reason = self._decision_binding_error(
+                intent.parameters, intent.decision_id
             )
+            if not denial_reason:
+                try:
+                    self._require_durable_decision(
+                        decision_id=intent.decision_id,
+                        contract=contract,
+                        action_type=intent.action_type,
+                        workspace_id=intent.workspace_id,
+                        parameters=intent.parameters,
+                        risk_level=intent.risk_level,
+                        consumption_key=intent_id,
+                    )
+                    self._consume_durable_decision(
+                        decision_id=intent.decision_id,
+                        contract=contract,
+                        action_type=intent.action_type,
+                        workspace_id=intent.workspace_id,
+                        parameters=intent.parameters,
+                        consumption_key=intent_id,
+                    )
+                except DecisionGateError as exc:
+                    denial_reason = str(exc) or "decision authorization invalid"
+            if denial_reason:
+                logger.warning(
+                    "Durable governed action denied: action=%s workspace=%s reason=%s",
+                    intent.action_type,
+                    intent.workspace_id,
+                    denial_reason,
+                )
+                if not self._hold_intent_for_decision(
+                    intent_id=intent_id,
+                    workspace_id=intent.workspace_id,
+                    lease_token=lease_token,
+                    status="approval_required",
+                    reason=denial_reason,
+                ):
+                    return ActionResult(
+                        status="uncertain",
+                        action_type=intent.action_type,
+                        execution_id=str(row.get("execution_id") or ""),
+                        intent_id=intent_id,
+                        output={"reason": "lease_ownership_lost"},
+                        reconciliation_required=True,
+                    ).to_dict()
+                return ActionResult(
+                    status="approval_required",
+                    action_type=intent.action_type,
+                    execution_id=str(row.get("execution_id") or ""),
+                    intent_id=intent_id,
+                    output={
+                        "code": "decision_authorization_invalid",
+                        "reason": denial_reason,
+                    },
+                ).to_dict()
 
-        self._update_intent(intent_id, intent.workspace_id, status="processing")
+        # claim_action_outbox already set status='processing' under the lease.
+        # Re-writing it here would be an unfenced write: a stale owner could
+        # resurrect a row finalized by a newer owner (and strand it with a NULL
+        # lease). Keep the lease as the only writer of the processing state.
         operation = lambda: contract.handler(intent.parameters, intent)
         result = await self.executor.execute(
             workspace_id=intent.workspace_id,
@@ -831,7 +1203,7 @@ class ActionKernel:
             action_type=str(action_type or "").strip(),
             parameters=params,
             risk_level=str(risk_level or "low").lower(),
-            decision_id=decision_id,
+            decision_id=normalize_decision_id(decision_id),
             correlation_id=correlation_id or uuid.uuid4().hex,
             idempotency_key=key,
             source=source,
@@ -841,6 +1213,13 @@ class ActionKernel:
         if contract is None:
             raise ValueError(f"unsupported governed action: {intent.action_type}")
         contract.validate(intent)
+
+        # This stable ID is the authorization-consumption identity as well as
+        # the durable ActionIntent identity. Retries of this exact intent may
+        # replay; another intent cannot reuse the approval.
+        intent_id = "act_" + hashlib.sha256(
+            f"{intent.workspace_id}|{intent.idempotency_key}".encode()
+        ).hexdigest()[:24]
 
         governed = (
             contract.requires_approval
@@ -884,15 +1263,17 @@ class ActionKernel:
                 ).to_dict()
             # A decision ID is a reference, not authority. Resolve it through
             # the shared strict DecisionGate before writing an intent or
-            # invoking any handler. Keep the action and workspace bindings
-            # consistent between the API argument and handler parameters.
+            # invoking any handler. The typed decision_id argument is the
+            # authoritative binding. Handler parameters may carry the same
+            # decision for auditability, but when they do they must match
+            # exactly; a differing value is a forged/mismatched binding.
             expected_action = str(contract.decision_action or "").strip()
             supplied_decision = str(intent.decision_id or "").strip()
             parameter_decision = str(intent.parameters.get("decision_id") or "").strip()
             if (
                 not expected_action
                 or not supplied_decision
-                or parameter_decision != supplied_decision
+                or (parameter_decision and parameter_decision != supplied_decision)
             ):
                 return ActionResult(
                     status="approval_required",
@@ -905,10 +1286,30 @@ class ActionKernel:
                     },
                 ).to_dict()
             try:
-                self.decision_gate.require_for_action(
-                    supplied_decision,
-                    action_name=expected_action,
+                # Inline execution is the same authorization boundary as the
+                # durable path: one shared invariant, including the high-risk
+                # parameter-digest requirement. inline_with_decision only
+                # permits execution here; it never weakens the check.
+                self._require_durable_decision(
+                    decision_id=supplied_decision,
+                    contract=contract,
+                    action_type=intent.action_type,
                     workspace_id=intent.workspace_id,
+                    parameters=intent.parameters,
+                    risk_level=intent.risk_level,
+                    consumption_key=intent_id,
+                    # Inline execution is still an authorization boundary.
+                    # Bypass the process cache so a revocation/expiry/consumption
+                    # written by another process is observed before the side effect.
+                    fresh=True,
+                )
+                self._consume_durable_decision(
+                    decision_id=supplied_decision,
+                    contract=contract,
+                    action_type=intent.action_type,
+                    workspace_id=intent.workspace_id,
+                    parameters=intent.parameters,
+                    consumption_key=intent_id,
                 )
             except Exception as exc:
                 logger.warning(
@@ -927,9 +1328,6 @@ class ActionKernel:
                     },
                 ).to_dict()
 
-        intent_id = "act_" + hashlib.sha256(
-            f"{intent.workspace_id}|{intent.idempotency_key}".encode()
-        ).hexdigest()[:24]
         self._persist_intent(intent_id, intent, status="pending")
         self._update_intent(intent_id, intent.workspace_id, status="processing")
 
@@ -942,13 +1340,16 @@ class ActionKernel:
                 provider=f"action:{intent.action_type.split('_', 1)[0]}",
                 operation=operation,
                 metadata={
+                    # Caller metadata is descriptive only. Canonical lineage is
+                    # written last so callers cannot forge the receipt's intent,
+                    # DecisionGate decision, or correlation identity.
+                    **(metadata or {}),
+                    **({"intelligence_provenance": intent.parameters.get("_kdo_intelligence")}
+                       if isinstance(intent.parameters.get("_kdo_intelligence"), dict) else {}),
                     "intent_id": intent_id,
                     "decision_id": intent.decision_id,
                     "correlation_id": intent.correlation_id,
                     "source": intent.source,
-                    **({"intelligence_provenance": intent.parameters.get("_kdo_intelligence")}
-                       if isinstance(intent.parameters.get("_kdo_intelligence"), dict) else {}),
-                    **(metadata or {}),
                 },
             )
         except Exception as exc:

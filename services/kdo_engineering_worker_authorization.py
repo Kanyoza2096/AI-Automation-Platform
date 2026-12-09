@@ -1,8 +1,9 @@
-"""Synchronous fail-closed Council + Action Kernel authorization for worker actions.
+"""Synchronous fail-closed Director + Action Kernel authorization for worker actions.
 
 The quality pipeline has a synchronous policy callback. This adapter bridges that
-callback to the async Council/Action Kernel workflow without accepting caller-
-supplied decisions. It records a durable authorization action before the pipeline
+callback to the async Director-authorized Action Kernel workflow without
+accepting caller-supplied decisions. Council deliberation is not required and is
+not invoked here. It records a durable authorization action before the pipeline
 performs its separately bounded operation. The receipt proves authorization only;
 the operation's own result/evidence must still be collected independently.
 """
@@ -48,12 +49,12 @@ def _valid_text(value: Any) -> bool:
 
 
 class CouncilActionKernelWorkerAuthorizer:
-    """Authorize each worker operation through live Council and durable Action Kernel.
+    """Authorize each worker operation through the Director-authorized Action Kernel.
 
-    This adapter deliberately refuses an in-memory Action Kernel. The supplied
-    kernel must use the same authoritative database that stores action_outbox and
-    external_execution_ledger. The Council deliberation implementation is the
-    configured KDO integration used by execute_council_governed_engineering_action.
+    The class name is retained for compatibility. Council deliberation is not
+    part of this path. This adapter deliberately refuses an in-memory Action
+    Kernel. The supplied kernel must use the same authoritative database that
+    stores action_outbox and external_execution_ledger.
     """
 
     def __init__(self, action_kernel: Any, *, event_store: Any = None) -> None:
@@ -132,6 +133,7 @@ class CouncilActionKernelWorkerAuthorizer:
                 irreversible=False,
                 requires_approval=True,
                 inline_with_decision=True,
+                decision_action=ACTION_TYPE,
                 handler=authorize_handler,
             ))
             metadata = self._kernel.get_contract_metadata(ACTION_TYPE)
@@ -142,13 +144,17 @@ class CouncilActionKernelWorkerAuthorizer:
             and tuple(metadata.get("required_parameters") or ()) == REQUIRED_PARAMETERS
             and metadata.get("requires_approval") is True
             and metadata.get("inline_with_decision") is True
+            and metadata.get("decision_action") == ACTION_TYPE
         ):
             raise GovernedWorkerAuthorizationError("worker_authorization_contract_mismatch")
 
     @contextmanager
     def bind_execution_context(self, context: Mapping[str, Any], lease_check: Any):
         """Bind every action to one currently leased queue job on this worker thread."""
-        required = ("job_id", "plan_digest", "lease_token", "tenant_id", "workspace_id", "task_id")
+        required = (
+            "job_id", "plan_digest", "lease_token", "tenant_id", "workspace_id", "task_id",
+            "director_approval_id", "director_approved_by",
+        )
         if not isinstance(context, Mapping) or any(not _valid_text(context.get(k)) for k in required):
             raise GovernedWorkerAuthorizationError("complete_worker_execution_context_required")
         if not callable(lease_check):
@@ -171,6 +177,8 @@ class CouncilActionKernelWorkerAuthorizer:
         if not bound:
             return False
         context, lease_check = bound
+        if not _valid_text(context.get("director_approval_id")) or not _valid_text(context.get("director_approved_by")):
+            return False
         if any(str(task.get(key, "")) != str(context.get(key, "")) for key in scope_keys):
             return False
         try:
@@ -239,8 +247,61 @@ class CouncilActionKernelWorkerAuthorizer:
             except Exception:
                 return False
 
-        with self._lock:
-            try:
+        effective_idempotency_key = (
+            f"kdo-worker-auth:{safe_task['tenant_id']}:"
+            f"{safe_task['workspace_id']}:{safe_task['task_id']}:"
+            f"{safe_task['job_id']}:{safe_task['plan_digest']}:{lease_token_digest}:{action}:{request_id}"
+        )
+        consumption_key = "act_" + hashlib.sha256(
+            f"{safe_task['workspace_id']}|{effective_idempotency_key}".encode()
+        ).hexdigest()[:24]
+        decision_gate = getattr(self._kernel, "decision_gate", None)
+        if decision_gate is None:
+            return False
+        # The Director approval reference and reviewer are carried into this
+        # synchronous adapter only by run_claimed_build_job after it has
+        # re-read and validated the durable plan review record. A fresh
+        # one-intent DecisionGate decision is then bound to the exact worker
+        # authorization payload and request.
+        bridge_parameters = {
+            **parameters,
+            "tenant_id": safe_task["tenant_id"],
+            "workspace_id": safe_task["workspace_id"],
+            "task_id": safe_task["task_id"],
+            "agent_id": "kdo-engineering-worker",
+            "tool_name": "engineering-worker",
+        }
+        from core.decision_gate import DecisionGate, DecisionSource
+        from services.governed_decision_binding import resolve_or_mint_director_decision
+        try:
+            director_decision = resolve_or_mint_director_decision(
+                decision_gate,
+                director_approval_id=f"{context['director_approval_id']}:{request_id}",
+                workspace_id=safe_task["workspace_id"],
+                action_name=ACTION_TYPE,
+                approved=True,
+                approved_by=str(context["director_approved_by"]),
+                source=DecisionSource.DIRECTOR_AUTO,
+                risk_level="high",
+                reason=f"approved_engineering_plan:{safe_task['plan_digest']}",
+                parameter_digest=DecisionGate.canonical_parameter_digest(bridge_parameters),
+                consumption_key=consumption_key,
+                correlation_id=(
+                    f"director-worker-authorization:{safe_task['tenant_id']}:"
+                    f"{safe_task['workspace_id']}:{safe_task['task_id']}:"
+                    f"{safe_task['job_id']}:{safe_task['plan_digest']}:{action}:{request_id}"
+                ),
+                metadata={
+                    "tenant_id": safe_task["tenant_id"],
+                    "task_id": safe_task["task_id"],
+                    "job_id": safe_task["job_id"],
+                    "plan_digest": safe_task["plan_digest"],
+                    "lease_token_digest": lease_token_digest,
+                    "authorization_request_id": request_id,
+                    "approval_record_source": "durable_engineering_plan_review",
+                },
+            )
+            with self._lock:
                 result = asyncio.run(execute_council_governed_engineering_action(
                     task=safe_task,
                     action_type=ACTION_TYPE,
@@ -250,15 +311,13 @@ class CouncilActionKernelWorkerAuthorizer:
                     objective=objective,
                     action_kernel=self._kernel,
                     event_store=self._event_store,
+                    director_decision_id=director_decision.decision_id,
+                    director_approved_by=str(context["director_approved_by"]),
                     receipt_verifier=verify_bound_receipt,
-                    idempotency_key=(
-                        f"kdo-worker-auth:{safe_task['tenant_id']}:"
-                        f"{safe_task['workspace_id']}:{safe_task['task_id']}:"
-                        f"{safe_task['job_id']}:{safe_task['plan_digest']}:{lease_token_digest}:{action}:{request_id}"
-                    ),
+                    idempotency_key=effective_idempotency_key,
                 ))
-            except Exception:
-                return False
+        except Exception:
+            return False
         return (
             isinstance(result, Mapping)
             and result.get("status") == "succeeded"

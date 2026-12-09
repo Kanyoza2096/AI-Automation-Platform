@@ -93,7 +93,7 @@ CREATE OR REPLACE FUNCTION public.reject_director_mission_event_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SET search_path = pg_catalog
-AS $
+AS $$
 BEGIN
     RAISE EXCEPTION 'director_mission_events_append_only';
 END;

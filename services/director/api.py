@@ -74,6 +74,7 @@ from .orchestration.director_swarm import (
 from .orchestration.collaboration_summary import summarize_collaboration
 from .orchestration.mission_control_projection import (
     summarize_consultations,
+    summarize_execution_lifecycle,
     summarize_objective,
     summarize_recommendation,
     summarize_recovery_history,
@@ -1061,6 +1062,7 @@ def create_app(director: Director):
                 "collaboration": summarize_collaboration(state),
                 "recommendation": summarize_recommendation(state),
                 "evidence_refs": state.get("evidence_refs", []),
+                "execution_lifecycle": summarize_execution_lifecycle(state, events),
                 "pending_questions": state.get("pending_questions", {}),
                 "reconciled_questions": state.get("reconciled_questions", []),
                 "unresolved_disagreements": state.get("unresolved_disagreements", []),

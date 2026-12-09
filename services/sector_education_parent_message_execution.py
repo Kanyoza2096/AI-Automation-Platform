@@ -6,6 +6,7 @@ from services.action_kernel import ActionContract
 
 EDUCATION_PARENT_MESSAGE_ACTION_CONTRACT_SPEC = {
     "action_type": "education_send_parent_message",
+    "decision_action": "education_send_parent_message",
     "risk_level": "high",
     "required_parameters": ("student_id", "message", "from_", "reference"),
     "requires_approval": True,

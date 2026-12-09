@@ -1,19 +1,78 @@
-"""Durable multi-process worker for governed ActionIntent outbox rows."""
+"""Durable multi-process worker for governed ActionIntent outbox rows.
+
+Ownership model (WP2):
+  - Cross-process exclusivity is enforced by the ``claim_action_outbox`` RPC,
+    which hands out row leases with a per-claim ``lease_token``. Two workers can
+    never own the same row; a stale owner is fenced out of ``renew``/``finalize``.
+  - Within one process, a module-level owner guard refuses a second drainer loop.
+    That keeps a single authoritative owner even if a process is accidentally
+    started with more than one entrypoint.
+  - The web process must never import this module. A dedicated worker process
+    (``python -m workers.action_outbox``) is the only supported launcher.
+"""
 from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import uuid
 from typing import Any
 
 logger = logging.getLogger("kanyoza.action_outbox_worker")
 
+# Process-wide owner guard. The database lease fences ownership *across*
+# processes; this guard fences it *within* one process so at most one drainer
+# loop can run per interpreter. threading.Lock is deliberate: the guard must not
+# bind to a specific asyncio loop (tests create fresh loops per case).
+_owner_guard = threading.Lock()
+_active_owner: str | None = None
+
+
+def _acquire_process_owner(owner_id: str) -> bool:
+    global _active_owner
+    with _owner_guard:
+        # Strictly exclusive: a second loop (even from the same worker instance)
+        # must not run in this interpreter.
+        if _active_owner is not None:
+            return False
+        _active_owner = owner_id
+        return True
+
+
+def _release_process_owner(owner_id: str) -> None:
+    global _active_owner
+    with _owner_guard:
+        if _active_owner == owner_id:
+            _active_owner = None
+
+
+def process_owner_id() -> str | None:
+    """Return the id of the drainer that currently owns this process, if any."""
+    with _owner_guard:
+        return _active_owner
+
+
 class ActionOutboxWorker:
-    def __init__(self, db=None, *, batch_size: int = 20, lease_seconds: int = 120):
+    def __init__(
+        self,
+        db=None,
+        *,
+        batch_size: int = 20,
+        lease_seconds: int = 120,
+        max_concurrency: int = 1,
+        poll_interval: float = 2.0,
+        error_backoff_seconds: float = 5.0,
+    ):
         self.db = db
         self.batch_size = max(1, min(int(batch_size), 100))
         self.lease_seconds = max(30, min(int(lease_seconds), 600))
+        # Serial execution is the safe default; the bound is configurable and
+        # always capped so a misconfiguration cannot exhaust the provider.
+        self.max_concurrency = max(1, min(int(max_concurrency), 16))
+        self.poll_interval = max(0.1, float(poll_interval))
+        self.error_backoff_seconds = max(0.0, float(error_backoff_seconds))
         self.worker_id = f"action-worker:{os.getpid()}:{uuid.uuid4().hex[:12]}"
+        self._stop_event: asyncio.Event | None = None
 
     def _db_client(self):
         if self.db is not None:
@@ -166,25 +225,122 @@ class ActionOutboxWorker:
                 except asyncio.CancelledError:
                     pass
 
-    async def run_once(self) -> dict[str, Any]:
+    async def drain_once(self) -> dict[str, Any]:
+        """Claim and process one bounded batch, then return execution counts.
+
+        Rows run with bounded concurrency. Every claimed row is processed to a
+        terminal/leased outcome by ``process_row``; a stop signal does not abort
+        an already-claimed row, so a deploy cannot abandon a governed action in
+        an ambiguous state (the lease and execution ledger remain authoritative
+        if the process is killed before finalization).
+        """
         rows = await self.claim()
-        results = []
-        for row in rows:
-            results.append(await self.process_row(row))
-        return {"claimed": len(rows), "results": results}
+        if not rows:
+            return {"claimed": 0, "published": 0, "failed": 0, "results": []}
 
-    async def run(self, stop_event: asyncio.Event, interval_seconds: int = 2) -> None:
-        while not stop_event.is_set():
-            try:
-                result = await self.run_once()
-                if result["claimed"]:
-                    logger.info("action outbox processed=%d", result["claimed"])
-            except Exception:
-                logger.exception("action outbox dispatch cycle failed")
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
-            except asyncio.TimeoutError:
-                pass
+        semaphore = asyncio.Semaphore(self.max_concurrency)
 
-async def run(stop_event: asyncio.Event, interval_seconds: int = 2) -> None:
+        async def _bounded(row: dict[str, Any]) -> dict[str, Any]:
+            async with semaphore:
+                return await self.process_row(row)
+
+        tasks = [asyncio.create_task(_bounded(row)) for row in rows]
+        try:
+            results = await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        except Exception:
+            # A single unexpected row failure must not orphan its siblings.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
+        terminal_failures = {"failed", "uncertain", "reconciliation_required", "cancelled"}
+        published = 0
+        failed = 0
+        for result in results:
+            status = str((result or {}).get("status") or "")
+            if status in {"succeeded", "ok", "published"}:
+                published += 1
+            elif status in terminal_failures:
+                failed += 1
+        return {
+            "claimed": len(rows),
+            "published": published,
+            "failed": failed,
+            # Held = non-terminal outcomes (approval_required, governance_required,
+            # in_progress). They are not failures; they are waiting on authority or
+            # another lease holder.
+            "held": len(results) - published - failed,
+            "results": list(results),
+        }
+
+    async def run_once(self) -> dict[str, Any]:
+        return await self.drain_once()
+
+    def request_stop(self) -> None:
+        """Ask a running drainer to finish its current batch and exit."""
+        if self._stop_event is not None:
+            self._stop_event.set()
+
+    async def _wait_for_stop(self, stop_event: asyncio.Event, timeout: float) -> None:
+        events = [stop_event]
+        if self._stop_event is not None and self._stop_event is not stop_event:
+            events.append(self._stop_event)
+        waiters = [asyncio.ensure_future(event.wait()) for event in events]
+        try:
+            await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                if not waiter.done():
+                    waiter.cancel()
+            await asyncio.gather(*waiters, return_exceptions=True)
+
+    async def run(self, stop_event: asyncio.Event, interval_seconds: float | None = None) -> None:
+        """Own this process and drain until ``stop_event`` is set.
+
+        Raises ``RuntimeError`` if another drainer already owns the process. The
+        loop is exception resilient: a failed claim/cycle is logged, backed off
+        within a bounded delay, and retried rather than terminating the worker.
+        """
+        if not _acquire_process_owner(self.worker_id):
+            raise RuntimeError("action outbox drainer already owns this process")
+
+        interval = self.poll_interval if interval_seconds is None else max(0.1, float(interval_seconds))
+        max_backoff = 60.0
+        try:
+            self._stop_event = asyncio.Event()
+            logger.info("action outbox drainer started worker=%s", self.worker_id)
+            while not stop_event.is_set() and not self._stop_event.is_set():
+                delay = interval
+                try:
+                    result = await self.drain_once()
+                    if result["claimed"]:
+                        logger.info(
+                            "action outbox processed=%d published=%d failed=%d",
+                            result["claimed"], result.get("published", 0), result.get("failed", 0),
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("action outbox dispatch cycle failed")
+                    delay = min(max(interval, self.error_backoff_seconds), max_backoff)
+                try:
+                    await self._wait_for_stop(stop_event, delay)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("action outbox stop wait failed")
+        finally:
+            self._stop_event = None
+            _release_process_owner(self.worker_id)
+            logger.info("action outbox drainer stopped worker=%s", self.worker_id)
+
+
+async def run(stop_event: asyncio.Event, interval_seconds: float | None = None) -> None:
     await ActionOutboxWorker().run(stop_event, interval_seconds=interval_seconds)

@@ -7,20 +7,15 @@ from __future__ import annotations
 from typing import Any, Dict, Optional, Tuple
 
 from core.pipeline import PipelineResult, run_action_pipeline
-from core.request_context import RequestContext, get_request_context, set_request_context
+from core.request_context import RequestContext, get_request_context
 
 
 def ensure_context(workspace_id: str) -> RequestContext:
+    """Return the server-bound request context, never a synthetic operator."""
     ctx = get_request_context()
-    if ctx is not None:
-        return ctx
-    ctx = RequestContext(
-        principal_id="api",
-        workspace_id=str(workspace_id),
-        role="operator",
-        permissions=("read", "write"),
-    )
-    set_request_context(ctx)
+    if ctx is None:
+        raise PermissionError("trusted_request_context_required")
+    ctx.assert_workspace(str(workspace_id))
     return ctx
 
 
@@ -41,22 +36,6 @@ def gate_publish(
         ctx=ctx,
         enqueue=False,
     )
-    if result.allowed:
-        # Ensure DecisionGate has an entry (pipeline also issues; belt-and-suspenders)
-        try:
-            from core.decision_gate import DecisionGate, DecisionSource
-            if not (result.metadata or {}).get("decision_gate_id"):
-                gate = DecisionGate()
-                issued = gate.issue(
-                    source=DecisionSource.DIRECTOR_AUTO,
-                    workspace_id=workspace_id,
-                    action_name="publish",
-                    approved=True,
-                    correlation_id=result.correlation_id,
-                    reason=result.reason or "pipeline_allow",
-                )
-                result.decision_id = issued.decision_id
-                result.metadata["decision_gate_id"] = issued.decision_id
-        except Exception:
-            pass
+    if result.allowed and not (result.metadata or {}).get("decision_gate_id"):
+        raise PermissionError("decision_gate_decision_required")
     return result.allowed, result

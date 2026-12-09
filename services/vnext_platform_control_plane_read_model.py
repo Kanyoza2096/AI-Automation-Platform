@@ -73,6 +73,44 @@ def build_platform_control_plane_read_model(workspace_id: str, *, db: Any = None
     if not workspace_id:
         raise ValueError("workspace_id is required")
 
+    readiness: dict[str, Any] | None = None
+    try:
+        from lifecycle import health_registry
+        from services.operational_readiness import (
+            build_operational_readiness,
+            default_worker_specs,
+        )
+        from services.kdo_engineering_worker_heartbeat import engineering_readiness_kwargs
+
+        readiness = build_operational_readiness(
+            health_reports=health_registry.read_snapshot(),
+            worker_specs=default_worker_specs(),
+            **engineering_readiness_kwargs(),
+        )
+    except Exception:
+        readiness = None
+
+    def _public_readiness() -> dict[str, Any] | None:
+        if readiness is None:
+            return None
+        keys = (
+            "schema_version",
+            "generated_at",
+            "authority",
+            "liveness",
+            "api_state",
+            "api_ready",
+            "platform_state",
+            "platform_ready",
+            "reasons",
+            "services",
+            "evidence",
+        )
+        return {
+            **{key: readiness.get(key) for key in keys},
+            "workers": readiness.get("public_workers", []),
+        }
+
     sections: dict[str, dict[str, Any]] = {}
 
     # Situation: runtime status is authoritative runtime state; no synthetic health.
@@ -173,20 +211,39 @@ def build_platform_control_plane_read_model(workspace_id: str, *, db: Any = None
     # Workforce: project durable workforce identities/runs where available.
     identities, identity_error = _query(db, "agent_identities", workspace_id, limit=50, order="created_at")
     runs, runs_error = _query(db, "agent_autonomous_runs", workspace_id, limit=50, order="created_at")
+    workforce_state = "LIVE" if not identity_error and not runs_error else "UNKNOWN"
+    if readiness is not None and not readiness["platform_ready"]:
+        workforce_state = "DEGRADED" if readiness["api_ready"] else "UNKNOWN"
     sections["workforce"] = _truth(
-        "workforce", "durable_workforce_control_plane",
-        {"agentCount": len(identities), "runCount": len(runs), "agents": identities[:10], "runs": runs[:10]},
-        state="LIVE" if not identity_error and not runs_error else "UNKNOWN",
+        "workforce", "durable_workforce_control_plane_and_worker_heartbeats",
+        {
+            "agentCount": len(identities),
+            "runCount": len(runs),
+            "agents": identities[:10],
+            "runs": runs[:10],
+            "workerReadiness": (readiness or {}).get("public_workers", []),
+        },
+        state=workforce_state,
         evidence=[{"table": "agent_identities", "count": len(identities)}, {"table": "agent_autonomous_runs", "count": len(runs)}],
     )
 
-    # Observability: use runtime status only; deeper metrics remain delegated to existing observability APIs.
+    # Observability: runtime status alone is not readiness. Include the
+    # evidence-backed projection and keep unverified surfaces explicit.
+    if readiness is None:
+        observability_state = "UNKNOWN"
+    elif readiness["platform_ready"]:
+        observability_state = "LIVE"
+    elif readiness["api_ready"]:
+        observability_state = "DEGRADED"
+    else:
+        observability_state = "UNKNOWN"
     sections["observability"] = _truth(
-        "observability", "production_runtime_and_observability_surfaces",
+        "observability", "production_runtime_and_operational_readiness",
         {"runtimeAvailable": runtime_status is not None,
+         "readiness": _public_readiness(),
          "deeperMetrics": "EXPOSED_SEPARATELY",
          "incidentProjection": "EXPOSED_SEPARATELY"},
-        state="LIVE" if runtime_status is not None else "UNKNOWN",
+        state=observability_state,
     )
 
     # Security/Tenancy: workspace is backend-derived from RequestContext at the route boundary.

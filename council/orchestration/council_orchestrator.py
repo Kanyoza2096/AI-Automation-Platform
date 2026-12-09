@@ -153,9 +153,25 @@ class CouncilOrchestrator:
         decision: DecisionState,
         actual_outcome: str,
         success_metric: float = 0.5,
+        *,
+        verified: bool = False,
+        outcome_kind: str = "operator_observation",
+        workspace_id: Optional[str] = None,
+        evidence_refs=(),
+        provenance=None,
     ) -> None:
-        """Record real-world outcome for learning."""
-        self.memory.record(proposal_id, decision, actual_outcome, success_metric)
+        """Record an observation; only server-verified business outcomes are trusted."""
+        self.memory.record(
+            proposal_id,
+            decision,
+            actual_outcome,
+            success_metric,
+            verified=verified,
+            outcome_kind=outcome_kind,
+            workspace_id=workspace_id,
+            evidence_refs=evidence_refs,
+            provenance=provenance,
+        )
     
     def get_status(self) -> dict:
         """Get orchestrator status."""

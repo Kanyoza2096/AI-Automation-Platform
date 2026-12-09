@@ -107,11 +107,14 @@ def certify_repository(root: str | Path) -> C104Result:
                "workspace_id" in content and "workspace_id" in sales and
                "workspace_id" in autonomous and "workspace_id" in kernel,
                "Workspace identity is carried through every vertical into the common execution authority"),
-        _check("learning_boundary_is_shared",
+        _check("learning_boundary_is_workspace_scoped",
                "verified_outcome" in autonomous and
-               "outcome_evidence" in autonomous and
-               "learn_by_decision_id" in autonomous,
-               "Autonomous learning accepts verified outcome evidence rather than raw execution transport"),
+               "business_outcome_verified" in autonomous and
+               "server_business_outcome_verifier" in autonomous and
+               "event_workspace != loop_workspace" in autonomous and
+               "learn_by_decision_id" in autonomous and
+               "retained as telemetry only" in autonomous,
+               "Only server-verified business outcomes bound to the same workspace enter decision learning; worker results remain telemetry"),
         _check("no_vertical_direct_provider_calls",
                all(token not in text for text in (content, sales_loop, sales)
                    for token in ("provider_execute", "direct_provider_call", "connector_execute")),

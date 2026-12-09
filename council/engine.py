@@ -27,7 +27,12 @@ class DemocracyEngine:
     
     VERSION = "1.0.0"
     
-    def __init__(self, config: Optional[DemocracyConfig] = None):
+    def __init__(
+        self,
+        config: Optional[DemocracyConfig] = None,
+        workspace_id: Optional[str] = None,
+    ):
+        self.workspace_id = str(workspace_id).strip() if workspace_id else None
         self.config = config or DemocracyConfig()
         self.router = DecisionRouter(self.config)
         self.consensus = ConsensusEngine(self.config)
@@ -202,11 +207,42 @@ class DemocracyEngine:
                 "cached_at": time.monotonic(),
             }
     
-    def record_outcome(self, proposal_id: str, decision: DecisionState, actual_outcome: str, success_metric: float = 0.5) -> None:
-        """Record real-world outcome for learning."""
-        self.memory.record(proposal_id, decision, actual_outcome, success_metric)
-        
-        # Update persona reliability (simplified)
+    def record_outcome(
+        self,
+        proposal_id: str,
+        decision: DecisionState,
+        actual_outcome: str,
+        success_metric: float = 0.5,
+        *,
+        verified: bool = False,
+        outcome_kind: str = "operator_observation",
+        workspace_id: Optional[str] = None,
+        evidence_refs=(),
+        provenance=None,
+    ) -> None:
+        """Store observations; recalibrate only on server-verified business evidence."""
+        self.memory.record(
+            proposal_id,
+            decision,
+            actual_outcome,
+            success_metric,
+            verified=verified,
+            outcome_kind=outcome_kind,
+            workspace_id=workspace_id,
+            evidence_refs=evidence_refs,
+            provenance=provenance,
+        )
+        record = self.memory.get_recent(limit=1)
+        if (
+            not self.workspace_id
+            or not record
+            or record[-1].verified is not True
+            or record[-1].workspace_id != self.workspace_id
+        ):
+            return
+
+        # An authenticated operator report is still an observation, not a
+        # verified label for recalibrating persona reliability.
         for vote in self._cache.get(proposal_id, {}).get("votes", []):
             self.reliability.record_outcome(vote.member, vote.vote, actual_outcome)
     

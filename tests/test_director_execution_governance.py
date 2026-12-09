@@ -295,11 +295,41 @@ async def test_direct_execute_api_returns_unknown_when_action_kernel_receipt_mis
         action_kernel_handler=missing_receipt_handler,
     )
 
-    result = await director.execute_capability("kernel_direct_test", {})
+    result = await director.execute_capability(
+        "kernel_direct_test", {"decision_id": "dec-1"}
+    )
 
     assert result["ok"] is False
     assert result["status"] == "outcome_unknown"
     assert result["error"] == "canonical_action_kernel_receipt_missing"
+
+
+@pytest.mark.asyncio
+async def test_direct_execute_api_requires_decision_for_action_kernel():
+    director = Director(supabase_client=None)
+    calls = []
+
+    async def handler(_params):
+        calls.append(True)
+        return {"ok": True, "status": "executed"}
+
+    director.capabilities["kernel_direct_test"] = Capability(
+        name="kernel_direct_test",
+        sector=Sector.HEALTH,
+        description="kernel direct test",
+        handler=handler,
+        authority=Authority.AUTO,
+        risk=Risk.LOW,
+        governance_mode=ExecutionGovernanceMode.ACTION_KERNEL,
+        action_kernel_handler=handler,
+    )
+
+    result = await director.execute_capability("kernel_direct_test", {})
+
+    assert result["ok"] is False
+    assert result["status"] == "governance_required"
+    assert result["error"] == "decision_context_required"
+    assert calls == []
 
 
 @pytest.mark.asyncio

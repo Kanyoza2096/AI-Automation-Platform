@@ -6,6 +6,7 @@ from services.action_kernel import ActionContract
 
 MANUFACTURING_MAINTENANCE_ACTION_CONTRACT_SPEC = {
     "action_type": "manufacturing_request_maintenance",
+    "decision_action": "manufacturing_request_maintenance",
     "risk_level": "high",
     "required_parameters": ("maintenance_id", "reason"),
     "requires_approval": True,
