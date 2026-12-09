@@ -497,9 +497,13 @@ def create_app(director: Director):
             workspace_id = _workspace_id(request)
             context = getattr(request.state, "request_context", None)
             if workspace_id and not getattr(context, "species_privileges", False):
-                task = await director.hydrate_task(
-                    task_id, workspace_id=workspace_id, mission_id=mission_id,
-                )
+                try:
+                    task = await director.hydrate_task(
+                        task_id, workspace_id=workspace_id, mission_id=mission_id,
+                    )
+                except RuntimeError as exc:
+                    log.warning("Director request-scoped task hydration unavailable: %s", type(exc).__name__)
+                    raise HTTPException(503, "Task state is temporarily unavailable") from exc
         if task is None or not _task_in_workspace(task, request):
             raise HTTPException(404, "Task not found")
         if mission_id is not None and str(getattr(task, "mission_id", "") or "") != str(mission_id):
