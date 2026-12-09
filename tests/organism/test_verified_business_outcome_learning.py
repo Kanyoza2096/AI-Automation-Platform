@@ -10,7 +10,7 @@ from council.models import DecisionState
 
 
 def _trusted_provenance():
-    return {"verified_by": "server_business_outcome_verifier", "observation_id": "obs-1"}
+    return {"verified_by": "server_business_outcome_verifier", "verifier": "business_outcome_verification_service", "objective_id": "objective-1", "metric": "qualified_engagement", "measurement_id": "obs-1", "provider": "test-authoritative-provider", "measured_at": datetime.now(timezone.utc).isoformat()}
 
 
 def test_council_memory_keeps_operator_outcome_as_unverified_observation():
