@@ -89,7 +89,10 @@ def build_scheduled_mission_request(
         "automation_job_idempotency_key": job_key,
         "idempotency_key": idempotency_key,
         "correlation_id": correlation_id,
-        "trigger_source": trigger,
+        # The source describes the scheduled mission class, not the delivery
+        # attempt. Normalising retries keeps the same automation-job request
+        # fingerprint stable across scheduler recovery paths.
+        "trigger_source": "scheduled",
         "scheduled_slot": {
             "date": slot_day.isoformat(),
             "hour": slot_hour,
