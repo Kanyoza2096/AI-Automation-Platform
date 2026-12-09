@@ -25,6 +25,7 @@ Security invariants under test:
 from __future__ import annotations
 
 import pytest
+from datetime import datetime, timezone
 
 from core.autonomous_loop import AutonomousLoop
 from core.decision_gate import DecisionSource, decision_gate
