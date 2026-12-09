@@ -15,6 +15,7 @@ from .contracts import EngineContribution, MissionTaskContext
 
 class ConditionEngineMissionAdapter:
     engine_id = "condition_engine"
+    scope_type = "workspace"
     capabilities = frozenset({"calculate_brand_health"})
     max_concurrency = 1
     timeout_seconds = 20.0
