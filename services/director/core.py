@@ -2377,7 +2377,26 @@ class Director:
                         "reason": "Director restarted while task was executing; automatic retry suppressed",
                     }
                     flagged += 1
-                    await self.store.save_task(task)
+                    try:
+                        persisted = await self.store.save_task(task)
+                    except Exception as exc:
+                        persisted = False
+                        log.warning(
+                            "Director restart hold persistence failed for task=%s error=%s",
+                            task.id,
+                            sanitize_error_message(exc),
+                        )
+                    if not persisted:
+                        # Keep the in-memory task held even when the durable
+                        # acknowledgement is absent. Never resume execution on
+                        # an uncertain restart outcome; report the persistence
+                        # gap so operators do not mistake this for a completed
+                        # durable reconciliation.
+                        errors += 1
+                        log.error(
+                            "Director task %s remains held in memory; durable restart hold was not acknowledged",
+                            task.id,
+                        )
                 self.tasks[task.id] = task
                 restored += 1
             except Exception as exc:
