@@ -1,9 +1,10 @@
 """Workspace-scoped proposal processing for scheduled Director requests.
 
-A processed inbox request becomes a reviewable advisory proposal. This module
-never creates canonical mission tasks, admits a mission, spawns agents, or
-invokes content publication. Mission admission remains a separately approved
-human operation.
+A processed inbox request becomes a reviewable advisory proposal. The processor
+may atomically admit it only when the current workspace policy explicitly
+pre-authorises routine research with approval mode none. That conversion
+creates planned, non-executable task rows and never spawns agents, grants
+execution authority, or invokes content publication.
 """
 from __future__ import annotations
 
