@@ -649,7 +649,7 @@ Therefore the existing V71 tables are private to trusted backend access today, b
 
 The source migration 100 and services/v71_18_workforce_control_plane_persistence.py confirm that V71.18 hydrates the in-memory V71 registries from the durable tables and verifies fingerprints. Its PersistenceReport defaults mutations_durable to false; the inspected adapter does not provide general atomic write-through for all registry mutations.
 
-The existing business onboarding writer also writes agent_identities directly. The prior source audit found an onboarding-provisioned literal fingerprint path that is incompatible with the V71.1/V71.18 canonical SHA-256 fingerprint and can fail subsequent hydration. That writer and the V71 persistence adapter must be reconciled before treating the tables as authoritative for new workload credentials.
+The existing business onboarding writer also writes agent_identities directly. In the inspected staging source at the PR base, it constructs the AgentIdentity and writes identity.fingerprint(), and the reliability regression test asserts the stored fingerprint is not the old onboarding-provisioned literal. Therefore the older Gate 0 audit's literal-fingerprint finding is stale for this source snapshot and must not be treated as a current defect. However, the onboarding path does not create corresponding V71.2 capability permission rows in the inspected path. The direct writer and the V71.18 hydration-only adapter still need a canonical transactional write-through owner before the tables can safely authorize workload credentials.
 
 ### 17.4 Revised target design — extend, do not duplicate
 
