@@ -139,7 +139,17 @@ async def test_missing_director_authorization_fails_closed_before_council():
 async def test_caller_boolean_and_approver_string_do_not_mint_authority():
     kernel = FakeKernel(decision_gate=DecisionGate())
     with pytest.raises(GovernedEngineeringActionError, match="director_decision_id_required"):
-        await director_action(action_kernel=kernel, director_approved=True, director_approved_by="director-1")
+        await execute_council_governed_engineering_action(
+            task=TASK,
+            action_type="run_tests",
+            parameters={},
+            agent_id="test-agent",
+            tool_name="pytest",
+            objective="Run bounded test suite",
+            action_kernel=kernel,
+            director_approved=True,
+            director_approved_by="director-1",
+        )
     assert kernel.calls == []
 
 
@@ -342,8 +352,10 @@ async def test_real_kernel_authorizes_director_decision_without_council():
 async def test_real_kernel_authorizes_director_decision_with_council_audit():
     called = []
     kernel, gate = _governed_kernel(called)
+    store = TeamEventStore()
     result = await director_action(
         action_kernel=kernel,
+        event_store=store,
         council_deliberate=lambda **kwargs: council_decision(),
     )
     assert result["status"] == "succeeded"
@@ -351,17 +363,22 @@ async def test_real_kernel_authorizes_director_decision_with_council_audit():
     assert len(called) == 1
     task_id, kernel_decision_id = called[0]
     assert task_id == "task-a"
-    # The kernel receives a real DecisionGate decision, not the Council id.
+    # Council remains advisory evidence, persisted beside—not inside—the
+    # Director authority record. The Action Kernel receives a real decision.
     assert kernel_decision_id != "council-decision-1"
     bound = gate.get(kernel_decision_id)
     assert bound is not None
     assert bound.action_name == "run_tests"
     assert bound.workspace_id == "workspace-a"
     assert bound.metadata["decision_binding"]["kind"] == "director_handoff"
-    assert bound.metadata["council_decision_id"] == "council-decision-1"
-    assert bound.metadata["council_advisory"]["approved"] is True
+    assert "council_decision_id" not in bound.metadata
+    events = store.list_events(task_id="task-a", tenant_id="tenant-a", workspace_id="workspace-a")
+    approval = next(event for event in events if event["event_type"] == "governed_action_approved")
+    assert approval["payload"]["council_decision_id"] == "council-decision-1"
+    assert approval["payload"]["council_advisory"]["approved"] is True
     assert result["decision_id"] == kernel_decision_id
     assert result["council_decision_id"] == "council-decision-1"
+    assert result["council_advisory"]["approved"] is True
 
 
 @pytest.mark.asyncio
