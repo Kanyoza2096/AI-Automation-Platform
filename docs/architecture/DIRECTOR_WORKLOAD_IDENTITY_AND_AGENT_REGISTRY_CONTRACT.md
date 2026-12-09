@@ -351,3 +351,44 @@ This reuses the platform's existing durable database rather than introducing ano
 - Preserve current human-only mutation fallback and disabled Engineering Worker until all gates are independently reviewed.
 
 **Gate 0 remains PARTIALLY COMPLETE.** This pass narrows the durable-store recommendation and categorizes the indexed legacy authority consumers; it does not establish an exhaustive inventory, select a production key custodian, implement a workload issuer, or authorize runtime/schema changes.
+
+
+## 14. Gate 0.2 — canonical authentication and database-boundary findings
+
+**Inspection baseline:** staging commit 64b4e3699d8b4fe9a9ea931d9fd62487e91b8054. These are source observations, not claims about deployed configuration.
+
+### 14.1 RequestContext is frozen but not deeply immutable
+
+core/request_context.py defines a frozen dataclass, which prevents ordinary field reassignment, but includes mutable Dict values (resource_constraints and metadata). Its authorization helpers also intentionally grant broad compatibility behavior when species_privileges is true: has_permission short-circuits ordinary permissions, while assert_workspace and effective_workspace permit platform/workspace bypass behavior. Therefore:
+
+- Do not use the existing RequestContext object as the sole verified workload-principal proof.
+- Do not set species_privileges, role="species", or a human role to represent an agent.
+- Introduce a separate immutable verified workload principal with immutable nested claims and server-only construction after cryptographic verification.
+- Keep existing RequestContext human and legacy machine semantics unchanged during staged migration; do not globally tighten its compatibility behavior as part of this assignment.
+
+### 14.2 Existing machine classification is not Agent Registry identity
+
+bind_from_auth_identity classifies species credentials and workspace_token / user_api_key methods as principal_type="machine". This is a useful broad principal distinction, but it does not establish a registered autonomous agent, a key binding, a workload session, or Director scopes. Existing workspace API credentials must remain separate from the new agent principal type.
+
+### 14.3 Gateway human envelope is a distinct compatibility path
+
+core/security/deps.py verifies the KCPG HMAC envelope and creates a RequestContext with principal_type="human" and auth_method="supabase_jwt". The inspected verifier checks a five-minute timestamp window and signs timestamp, request ID, workspace, actor ID, role, and optional platform role. The inspected function does not itself persist or consume the request ID as a one-time replay nonce. This does not prove the entire Gateway path lacks replay protection elsewhere; it means the envelope verifier alone is not the workload proof-of-possession/replay mechanism required here.
+
+Preserve this signed Gateway-to-human binding. Do not reuse its shared HMAC secret or actor envelope as an autonomous agent credential. Workload PoP must use separate asymmetric key bindings, audience, session, nonce/JTI handling, and revocation state.
+
+### 14.4 Supabase service-role and RLS boundary
+
+services/supabase.py documents and constructs separate anon/RLS-aware and service-role clients. The service-role client is privileged and bypasses ordinary RLS enforcement. The canonical auth dependency and middleware can resolve/use the service client for trusted backend authentication and workspace validation. Consequently, a registry implementation that uses the service-role client cannot claim that RLS alone enforces tenant isolation.
+
+**Storage direction:** keep the existing KDO Supabase PostgreSQL project as the proposed durable source of truth, using dedicated Agent Registry, grant, key-binding, session/revocation, replay, and audit tables. Do not reuse api_tokens. Before runtime use, establish a least-privilege registry data-access boundary. Preferred: a dedicated PostgreSQL role without BYPASSRLS and with only the required table/function privileges. If the deployment architecture cannot support that role, any service-role access must be isolated behind one narrowly scoped repository, enforce exact workspace/resource predicates in every query, deny by default, and be covered by adversarial cross-workspace tests; RLS remains defense-in-depth, not the service-role boundary. No workload should receive a Supabase service-role key or direct database credential.
+
+### 14.5 Implementation consequences
+
+1. Authentication middleware must distinguish human, legacy machine, and verified agent principals without converting one into another.
+2. Director workload routes must reject legacy master/Python service credentials and kny_ workspace tokens as agent credentials.
+3. Workload authorization must not call RequestContext.has_permission as its complete policy evaluator because its legacy species/role shortcuts are broader than the new scopes.
+4. The verifier/repository boundary must re-check current agent, key, session, grant, and workspace state; a signed JWT alone is insufficient.
+5. Registry/replay-store outage must deny workload reads/dispatch rather than falling back to species privileges, master tokens, Python service tokens, or human Gateway envelopes.
+6. Tests must explicitly cover shallow-mutability hazards, legacy principal confusion, species privilege bypass attempts, Gateway envelope replay assumptions, service-role query scoping, and RLS-independent isolation.
+
+**Gate 0 status:** route map and principal/request-context/database boundary inspection are now source-grounded for the inspected files. The full legacy consumer inventory, deployed Supabase role configuration, key custody, and concrete PoP/replay implementation still require verification before runtime implementation.
