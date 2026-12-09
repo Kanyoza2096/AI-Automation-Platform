@@ -70,8 +70,8 @@ def _decision():
             "objective_id": "objective-1",
             "platform": "facebook",
             "brand_id": "brand-1",
-            "platform_post_id": "page-1_post-9",
         },
+        platform_post_id="page-1_post-9",
     )
 
 
