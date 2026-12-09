@@ -950,7 +950,12 @@ async def test_ooda_withholds_workforce_receipts_and_learns_only_server_verified
             "evidence_refs": ["analytics:verified-business-outcome"],
             "provenance": {
                 "verified_by": "server_business_outcome_verifier",
-                "observation_id": "obs-wp5-business-outcome",
+                "verifier": "business_outcome_verification_service",
+                "objective_id": "objective-wp5",
+                "metric": "qualified_engagement",
+                "measurement_id": "obs-wp5-business-outcome",
+                "provider": "test-authoritative-provider",
+                "measured_at": datetime.now(timezone.utc).isoformat(),
             },
         }
     )
