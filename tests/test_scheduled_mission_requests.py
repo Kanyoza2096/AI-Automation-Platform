@@ -123,3 +123,4 @@ def test_inbox_migration_has_no_executable_sql_after_commit():
     ).read_text(encoding="utf-8")
     tail = migration.split("COMMIT;", 1)[1]
     assert not tail.strip()
+    assert migration.count("COMMIT;") == 1
