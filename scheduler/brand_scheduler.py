@@ -2094,6 +2094,73 @@ class BrandScheduler:
                         return False
                     if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD"}:
                         return False
+                    delegation_enabled = os.getenv(
+                        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false"
+                    ).strip().lower() in {"1", "true", "yes", "on"}
+                    if (
+                        delegation_enabled
+                        and source in {"scheduled", "queued_retry", "dead_letter_retry"}
+                        and today is not None
+                        and hour is not None
+                    ):
+                        if automation_job is None or not idempotency_key:
+                            logger.error(
+                                "[%s] Cannot delegate scheduled slot without its durable automation job",
+                                self.brand.name,
+                            )
+                            return False
+                        try:
+                            from services.director.scheduled_mission_requests import (
+                                build_scheduled_mission_request,
+                            )
+                            request = build_scheduled_mission_request(
+                                workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
+                                brand_id=str(getattr(self.brand, "id", "") or ""),
+                                automation_job_id=str(getattr(automation_job, "id", "") or ""),
+                                job_id=job_id,
+                                automation_job_idempotency_key=str(idempotency_key),
+                                slot_date=today,
+                                slot_hour=int(hour),
+                                timezone_name=self.timezone_name,
+                                platform=_brand_publish_platform(self.brand),
+                                source=source,
+                            )
+                        except Exception as request_error:
+                            logger.error(
+                                "[%s] Scheduled Director request rejected before dispatch: %s",
+                                self.brand.name, request_error,
+                            )
+                            return False
+
+                        # This event is durably persisted before the scheduler
+                        # acknowledges the slot. It records a request only; it
+                        # does not create a mission, run agents, or publish.
+                        if not self._emit(
+                            "director.scheduled_content_mission.requested", request
+                        ):
+                            logger.error(
+                                "[%s] Scheduled Director request was not durably acknowledged; slot remains retryable",
+                                self.brand.name,
+                            )
+                            return False
+
+                        self._fired_slots.add((today, hour, "content"))
+                        self._pipeline_status = {
+                            "status": "delegated",
+                            "current_step": "director_request_received",
+                            "progress": 5,
+                            "topic": "",
+                            "platforms": [],
+                            "job_id": job_id,
+                            "request_id": request["request_id"],
+                        }
+                        logger.info(
+                            "[%s] Scheduled slot delegated to Director inbox request_id=%s job=%s",
+                            self.brand.name, request["request_id"], job_id,
+                        )
+                        _release_publish_resources()
+                        return True
+
                     if automation_job:
                         try:
                             automation_job = _job_call(
