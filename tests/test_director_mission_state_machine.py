@@ -229,6 +229,7 @@ def test_mission_requires_operator_approval_and_verification_before_completion()
             "findings": ["Finding A"],
             "recommendations": ["Recommendation A"],
             "confidence": 0.8,
+            "attempt_id": "attempt-state-test",
         },
     ))
     assert current.state_snapshot["task_results"]["task-a"]["summary"] == "Research completed"
