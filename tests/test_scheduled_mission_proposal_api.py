@@ -117,15 +117,9 @@ def test_scheduled_proposal_detail_cannot_cross_workspace_boundary(monkeypatch):
 
 
 def test_scheduled_proposal_read_requires_authenticated_workspace_identity(monkeypatch):
-    app = _build_app(monkeypatch)
-
-    @app.middleware("http")
-    async def remove_workspace_identity(request, call_next):
-        request.state.request_context.workspace_id = None
-        return await call_next(request)
-
-    response = TestClient(app).get(
+    client = TestClient(_build_app(monkeypatch, workspace_id=None))
+    response = client.get(
         "/scheduled-mission-proposals",
-        headers=HEADERS,
+        headers={"Authorization": "Bearer master-test-token"},
     )
     assert response.status_code == 403
