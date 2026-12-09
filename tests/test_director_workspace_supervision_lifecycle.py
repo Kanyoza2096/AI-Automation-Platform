@@ -149,3 +149,54 @@ async def test_workspace_supervision_keeps_processing_other_workspaces_after_one
     assert result["cycles_committed"] == 1
     assert result["workspace_results"][0]["workspace_id"] == "ws-b"
     assert director._workspace_supervision_failures == 0
+
+
+
+@pytest.mark.asyncio
+async def test_workspace_supervision_hook_runs_in_existing_director_loop(monkeypatch):
+    from services.director.utils import now
+
+    director = Director()
+    director.running = True
+    director.last_plan = now()
+    director._last_detector_run = now()
+    calls = []
+
+    async def observe():
+        calls.append("observe")
+
+    async def refresh_mode():
+        calls.append("refresh_mode")
+
+    async def platform_supervision():
+        calls.append("platform_supervision")
+
+    async def workspace_supervision():
+        calls.append("workspace_supervision")
+
+    async def execute_due():
+        calls.append("execute_due")
+
+    async def check_briefings():
+        calls.append("briefings")
+
+    async def stop_after_iteration(_interval):
+        director.running = False
+
+    monkeypatch.setattr(director, "_observe_async", observe)
+    monkeypatch.setattr(director, "_refresh_cognition_mode", refresh_mode)
+    monkeypatch.setattr(director, "_run_persistent_supervision_if_enabled", platform_supervision)
+    monkeypatch.setattr(director, "_run_workspace_supervision_if_enabled", workspace_supervision)
+    monkeypatch.setattr(director, "_execute_due_async", execute_due)
+    monkeypatch.setattr(director, "_check_briefings", check_briefings)
+    monkeypatch.setattr("services.director.core.asyncio.sleep", stop_after_iteration)
+
+    await director._main_loop()
+
+    assert calls[:5] == [
+        "observe",
+        "refresh_mode",
+        "platform_supervision",
+        "workspace_supervision",
+        "execute_due",
+    ]
