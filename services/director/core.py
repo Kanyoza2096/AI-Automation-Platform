@@ -1432,6 +1432,16 @@ class Director:
     async def assess_workspace_cognition(
         self, *, workspace_id: str, actor: str = "workspace-operator",
     ) -> dict:
+        """Pin one workspace engine for the full assessment so lifecycle cleanup cannot evict it."""
+        with self.workspace_cognition.lease(workspace_id, mode="shadow"):
+            return await self._assess_workspace_cognition_unleased(
+                workspace_id=workspace_id,
+                actor=actor,
+            )
+
+    async def _assess_workspace_cognition_unleased(
+        self, *, workspace_id: str, actor: str = "workspace-operator",
+    ) -> dict:
         """Run one read-only cognition assessment over exactly one authenticated workspace.
 
         This path never mutates the shared platform observation/task projections,
