@@ -42,7 +42,7 @@ The following are intentionally separate follow-on requirements, not implicit be
 ## Rollout sequence
 
 1. Review and merge the code with the feature flag still off.
-2. Apply migration `206_director_scheduled_mission_request_inbox.sql` through the approved database release process.
+2. Apply migration `212_director_scheduled_mission_request_inbox.sql` through the approved database release process.
 3. Verify table/RLS/function grants and run a rolled-back idempotency/tenant-isolation database test in the intended environment.
 4. Confirm EventConsumer can persist a synthetic non-publishing request in a controlled test environment.
 5. Only then, explicitly enable the Scheduler delegation flag for a limited approved rollout. Do not enable it while the inbox migration is absent.
