@@ -160,9 +160,10 @@ def _director_with_capability(*, authority, kernel, mission_id, task_id, workspa
     return director, task
 
 
-def _valid_decision(*, workspace_id: str, mission_id: str, task_id: str):
-    """Mint the exact Director-bound approval required by the real Action Kernel."""
+def _valid_decision(*, workspace_id: str, mission_id: str, task_id: str, db):
+    """Mint the exact Director-bound approval in the isolated WP5 decision store."""
     import hashlib
+    decision_gate.set_supabase(db)
     from services.governed_decision_binding import resolve_or_mint_director_decision
 
     idempotency_key = f"idem-{task_id}"
