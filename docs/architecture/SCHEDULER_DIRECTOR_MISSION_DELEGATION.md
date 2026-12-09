@@ -1,51 +1,63 @@
 # Scheduler-to-Director Mission Delegation
 
-## Purpose
+## Architecture boundary
 
-The Scheduler decides **when** a scheduled content slot is due. It publishes a bounded, tenant-scoped request for Director intake. Director is responsible for deciding what work is required and which specialists should be involved. Swarm Runtime is the execution substrate; the existing Governance and Action Kernel remain the only path to consequential external actions.
+The Scheduler decides **when** a scheduled content slot is due. It creates a durable, tenant-scoped request and does not own content generation, images, quality checks, or publishing. Director decides what proposal is justified and which registered advisory specialists may contribute. Swarm Runtime remains the bounded execution substrate after a separate, valid mission admission. Governance and the Action Kernel remain the only path to consequential external actions.
 
-This change is deliberately a first integration slice. It introduces the durable request contract and inbox, but does **not** claim that a workspace mission is admitted, that agents have run, or that content has been published.
+This implementation adds two safe integration slices: durable request intake and workspace-scoped proposal generation. It deliberately does **not** admit a mission, create canonical Director tasks, spawn runtime agents, or publish content.
 
-## Request flow in this slice
+## Request and proposal flow
 
 1. The brand scheduler obtains or reuses the existing durable `automation_jobs` row for the scheduled slot.
-2. When `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=true`, and only for scheduled slot sources (`scheduled`, `queued_retry`, `dead_letter_retry`), it builds the deterministic `kdo.director.scheduled-content-mission-request.v1` envelope.
-3. The event is published to the existing durable `events` event bus. The scheduler only acknowledges the slot after the event bus confirms persistence.
-4. The EventConsumer validates the envelope and calls the service-role-only `record_director_scheduled_mission_request` RPC.
-5. The RPC verifies the brand belongs to the request's exact workspace and writes a durable inbox receipt. Identical replay returns the original receipt; reuse of the same key with a different fingerprint is rejected.
+2. When `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=true`, and only for scheduled slot sources (`scheduled`, `queued_retry`, `dead_letter_retry`), it creates the deterministic `kdo.director.scheduled-content-mission-request.v1` envelope.
+3. The request event is persisted in the existing durable `events` table before the Scheduler acknowledges the slot. The feature flag defaults to `false`.
+4. EventConsumer validates the request and calls the service-role-only `record_director_scheduled_mission_request` RPC. This receipt is not mission admission.
+5. Director claims the received request with a bounded processing lease. A second consumer cannot process the same live claim concurrently; failed processing releases the lease, and abandoned claims become available after expiry.
+6. Director reads the brand through the exact `workspace_id + brand_id` scope and projects only approved editorial fields. Credentials, social-account tokens, and unrelated metadata are not passed to the planner.
+7. Director constructs a bounded plan using only registered **workspace-scoped** advisory adapter/capability pairs. The current registry includes Content Intelligence research and Condition Engine brand-health analysis. Platform-wide Meta Engine is excluded from workspace proposals. No unregistered creative, image, publishing, or action capability is invented.
+8. Director assesses a candidate specialist roster against each task's exact allowed engine/capability pair. `plan_swarm` bounds the preview by the existing eight-agent, four-parallel-agent, three-per-task, and 12,000 estimated-token limits.
+9. A tenant-scoped proposal is persisted in `director_scheduled_mission_proposals`. It is marked `review_required` or `blocked`, with `authority=none`, `advisory_only=true`, `execution_started=false`, `tasks_created=false`, `mission_admitted=false`, `agents_spawned=false`, and `external_actions_authorized=false`.
+10. Authenticated workspace users can read their proposals through:
+   - `GET /scheduled-mission-proposals`
+   - `GET /scheduled-mission-proposals/{proposal_id}`
 
-The inbox status `received` means only that the request has been safely received for Director intake. It is not a Director mission, a worker-wave admission, or permission to execute a task.
+The `proposal_scope_id` used during roster assessment is an ephemeral correlation label only. It is not written to `director_missions` and is not a canonical mission identifier.
 
-## Safety and tenant boundaries
+## Tenant, replay, and governance controls
 
-- The feature flag defaults to `false`; existing scheduler behaviour remains unchanged until an operator explicitly enables it.
-- Manual jobs are not intercepted by this scheduled-slot path.
-- Requests reject missing, synthetic, or mismatched workspace identity.
-- Idempotency is derived from the existing automation-job slot key. The request ID and correlation ID are deterministic for that workspace/key.
-- Payload fingerprints detect same-key request mutation.
-- The inbox is workspace-scoped, has RLS enabled, and revokes direct access from `PUBLIC`, `anon`, and `authenticated`. Its admission RPC is executable only by `service_role`.
-- No Scheduler recommendation grants mission admission or execution authority.
-- `external_actions_authorized=false` is part of the request contract. Publication must use the existing governed Action Kernel path.
-- No migration is applied, no feature flag is changed, and no live publication is triggered by this change.
+- The Scheduler delegation flag is off by default; the existing Scheduler workflow remains unchanged until explicitly enabled.
+- The inbox is idempotent per workspace and existing automation-job slot key. Request fingerprints detect request mutation.
+- Proposal creation uses a separate service-role-only claim/save/release RPC contract and a durable lease. A duplicate event returns the already persisted proposal instead of regenerating it.
+- Brand identity is rechecked against the exact workspace when a reviewable proposal is committed. A missing or inactive brand creates a blocked record where the request can still be safely archived.
+- The proposal read API always derives workspace scope from the authenticated request context and filters every query by that workspace. It does not accept a workspace ID from the caller's query or body.
+- The proposal's candidate roster contains assignments only. It does not call `runtime.spawn_swarm`, `run_spawned_wave`, or `runtime.execute_agent`.
+- External actions remain unauthorised. The current proposal processor does not call Content Engine generation, Image Engine, social integrations, or the Action Kernel.
+- No Scheduler recommendation or Director proposal grants approval or execution authority.
 
-## Remaining work before full delegation
+## Why mission admission remains separate
 
-The following are intentionally separate follow-on requirements, not implicit behaviour of this intake implementation:
+The existing canonical workspace mission path creates `approval_required` tasks and is protected by the two distinct workspace approvals enforced by the durable admission trigger: strategic-plan approval and mission-admission approval. The existing strategic-plan persistence model is currently platform-scoped, so this processor does not repurpose it as a tenant plan or bypass the existing approval contract.
 
-1. Add a workspace-scoped Director request processor that loads the request and brand policy, produces a bounded plan/task graph, and records evidence in the canonical mission journal.
-2. Resolve workspace strategic-plan and mission-admission approval requirements without weakening the current approval contract.
-3. Establish a dedicated, least-privilege Director workload identity for scheduled mission processing and worker-wave admission. Do not impersonate a human operator or reuse the Scheduler's publishing identity.
-4. Connect admitted workspace missions to Director's dynamic swarm assessment/spawn and bounded concurrent worker-wave runtime.
-5. Project request, mission, task, worker-wave, review, and outcome states into Director Mission Control.
-6. Add an independently governed transition to the existing Action Kernel for any requested external publication.
+The next admission increment must define a tenant-scoped, human-reviewable plan/proposal conversion and preserve the existing distinct-requester/approver requirements. Only after valid approvals can the canonical `stage_director_mission_v2` path create workspace mission/task records. A separate authenticated Director workload identity is still required before automated worker-wave dispatch; a generic service token must never impersonate a signed human operator.
+
+## Remaining work before full scheduled content delegation
+
+1. Add a dedicated text-only content-drafting advisory adapter with no image rendering, publishing, or content-history mutation. Register it explicitly with workspace scope and prove its output contract.
+2. Define a tenant-scoped plan approval surface that converts a reviewed proposal into the canonical Director plan/admission input. Preserve distinct human requester/approver and both approval scopes.
+3. Establish a least-privilege signed Director workload identity for post-approval swarm assessment, agent spawn, and bounded worker-wave dispatch. Do not weaken the human workspace operator API routes.
+4. Dispatch only tasks whose canonical dependencies are ready. Use the existing bounded concurrent worker-wave runner and durable mission journal.
+5. Project proposal → approval → mission → task → worker-wave → evidence → review states into Mission Control.
+6. Keep all external publication behind the existing Guardian/Governance/Action Kernel route with its independent authorisation and receipt checks.
 
 ## Rollout sequence
 
-1. Review and merge the code with the feature flag still off.
-2. Apply migration `212_director_scheduled_mission_request_inbox.sql` through the approved database release process.
-3. Verify table/RLS/function grants and run a rolled-back idempotency/tenant-isolation database test in the intended environment.
-4. Confirm EventConsumer can persist a synthetic non-publishing request in a controlled test environment.
-5. Only then, explicitly enable the Scheduler delegation flag for a limited approved rollout. Do not enable it while the inbox migration is absent.
-6. Keep the publishing path disabled for this intake-only rollout; no test content should be published.
+1. Review and merge the code with `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false`.
+2. Apply migrations in order:
+   - `212_director_scheduled_mission_request_inbox.sql`
+   - `213_director_scheduled_mission_proposals.sql`
+3. Verify RLS, service-role grants, claim/release lease behaviour, idempotent proposal persistence, and workspace isolation using a disposable database.
+4. Confirm proposal intake with controlled non-publishing requests. Verify the exact proposal receipt and inspect it through the workspace-scoped read API.
+5. Only after those checks, explicitly enable the Scheduler delegation flag for an approved limited rollout.
+6. Do not enable external publication as part of proposal intake. No test post should be published.
 
-A successful first-slice verification must report the durable request receipt, not infer mission execution or publication from an event-emission log.
+A successful proposal intake means a durable `review_required` or `blocked` proposal exists for the correct workspace. It does not mean a mission was admitted, agents executed, or a post was published.
