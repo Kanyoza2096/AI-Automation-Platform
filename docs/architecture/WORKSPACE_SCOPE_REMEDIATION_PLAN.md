@@ -64,7 +64,11 @@ Database counts are point-in-time observations, not evidence that a capability i
 
 **Registry lifecycle:** cognition engines are now leased during assessments so cleanup cannot evict an in-flight engine. A complete trusted active-workspace inventory releases idle engines for inactive workspaces and clears their process-local hydration/rate-limit markers. Truncated inventories never trigger release. Lifecycle release is therefore bounded to the currently enumerated active workspace set (maximum 500); if the inventory reaches the cap, cleanup is withheld.
 
-**Still outstanding:** workspace cognition needs a recurring assessment cadence and restart/hydration acceptance; broader non-Facebook connector-health sources; and full operational acceptance. This is not yet a complete workspace operating layer.
+**Recurring cognition cadence (default-off):** a separate `KDO_DIRECTOR_WORKSPACE_COGNITION_ENABLED` opt-in hook now runs inside the existing Director loop. It requires the durable Supabase Director store, enumerates active workspaces from the trusted service-role inventory, and assesses a round-robin batch of at most five every 60 seconds. Each assessment rehydrates only that workspace's durable memory after process/engine recreation, reads only exact-scope traces/observations/tasks, and persists an advisory trace and scoped memory. It validates the response remains workspace-bound and explicitly has no execution authority. Per-workspace failures do not stop the batch; three wholly failed batches open a circuit. The hook does not create tasks/missions, dispatch work, call providers, or invoke Action Kernel. No feature flag was enabled.
+
+**Restart/hydration acceptance:** automated tests now create a fresh Director instance against a shared persistence fixture and prove workspace A's persisted memory hydrates into A while remaining absent from workspace B. This validates the code-level hydration contract; it is not a live Render process-restart test.
+
+**Still outstanding:** broader non-Facebook connector-health sources and full operational acceptance, including controlled runtime verification of recurring assessments and durable restart behavior. This is not yet a complete workspace operating layer.
 
 ### WS-4 — Director task and mission lifecycle
 
@@ -115,7 +119,7 @@ Database counts are point-in-time observations, not evidence that a capability i
 |---|---|
 | WS-1 Content Engine workspace identity | Implemented; all 8 PR validation workflows passed on implementation commit |
 | WS-2 Scope ownership contract | Cognition/trace ownership validation implemented and tested; broader persistence-boundary audit remains |
-| WS-3 Workspace intelligence lifecycle | Partial; isolated engines, authenticated assessment, default-off mission + signed Facebook health supervision, durable scoped receipts, and safe idle-engine release from complete active-workspace inventory implemented; recurring cognition cadence, broader connector sources and operational acceptance remain |
+| WS-3 Workspace intelligence lifecycle | Partial; isolated engines, authenticated assessment, default-off mission + signed Facebook health supervision, bounded recurring cognition cadence, scoped memory hydration and safe idle-engine release implemented; broader connector sources and live operational acceptance remain |
 | WS-4 Director task/mission lifecycle | Planned |
 | WS-5 Specialist engine adapters | Planned |
 | WS-6 Workspace operational context | Planned |
