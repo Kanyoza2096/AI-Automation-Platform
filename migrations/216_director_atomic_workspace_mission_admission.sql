@@ -107,7 +107,53 @@ BEGIN
      WHERE workspace_id = v_workspace
        AND proposal_id = v_proposal_id
      FOR UPDATE;
-    IF NOT FOUND OR v_proposal.status <> 'review_required'
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_proposal_not_found');
+    END IF;
+
+    v_request_id := v_proposal.request_id;
+    v_brand_id := v_proposal.brand_id;
+    v_request_fingerprint := v_proposal.request_fingerprint;
+    v_mission_id := NULLIF(btrim(p_plan->>'mission_id'), '');
+    v_plan_fingerprint := p_plan->>'plan_fingerprint';
+    v_tasks := p_plan->'tasks';
+    v_plan_id := 'wplan_' || md5(v_workspace || '|' || v_proposal_id);
+    v_admission_key := 'wadmit_' || md5(v_workspace || '|' || v_proposal_id);
+
+    -- Return the original durable receipt before checking the proposal's
+    -- post-admission status or the current policy revision. Replays must not
+    -- create a second mission or become invalid merely because policy changed.
+    SELECT * INTO v_existing
+      FROM public.director_workspace_mission_admissions
+     WHERE workspace_id = v_workspace
+       AND idempotency_key = v_admission_key
+     FOR UPDATE;
+    IF FOUND THEN
+        IF v_existing.proposal_id <> v_proposal_id
+           OR v_existing.request_fingerprint <> v_request_fingerprint
+           OR v_existing.mission_id <> v_mission_id
+           OR v_existing.plan_id <> v_plan_id
+           OR p_plan->>'request_id' IS DISTINCT FROM v_request_id
+           OR p_plan->>'brand_id' IS DISTINCT FROM v_brand_id
+           OR NOT EXISTS (
+                SELECT 1 FROM public.director_workspace_mission_plans
+                 WHERE workspace_id = v_workspace
+                   AND plan_id = v_plan_id
+                   AND plan_fingerprint = v_plan_fingerprint
+           ) THEN
+            RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_idempotency_conflict');
+        END IF;
+        RETURN jsonb_build_object(
+            'persisted', true, 'replayed', true,
+            'workspace_id', v_workspace, 'mission_id', v_existing.mission_id,
+            'plan_id', v_existing.plan_id, 'task_ids', v_existing.task_ids,
+            'admission_idempotency_key', v_existing.idempotency_key,
+            'execution_authority_granted', false,
+            'external_action_authority_granted', false
+        );
+    END IF;
+
+    IF v_proposal.status <> 'review_required'
        OR v_proposal.payload->>'workspace_id' IS DISTINCT FROM v_workspace
        OR v_proposal.payload->>'proposal_id' IS DISTINCT FROM v_proposal_id
        OR v_proposal.payload->>'authority' IS DISTINCT FROM 'none'
@@ -128,13 +174,6 @@ BEGIN
        OR v_policy.policy->'approval_modes'->>'scheduled_content_research' IS DISTINCT FROM 'none' THEN
         RETURN jsonb_build_object('persisted', false, 'error', 'workspace_admission_policy_not_current_or_not_authorised');
     END IF;
-
-    v_request_id := v_proposal.request_id;
-    v_brand_id := v_proposal.brand_id;
-    v_request_fingerprint := v_proposal.request_fingerprint;
-    v_mission_id := NULLIF(btrim(p_plan->>'mission_id'), '');
-    v_plan_fingerprint := p_plan->>'plan_fingerprint';
-    v_tasks := p_plan->'tasks';
     IF p_plan->'admission_decision'->>'decision' IS DISTINCT FROM 'auto_admit'
        OR p_plan->'admission_decision'->>'automatic_admission' IS DISTINCT FROM 'true'
        OR p_plan->'admission_decision'->>'approval_mode' IS DISTINCT FROM 'none'
@@ -160,30 +199,6 @@ BEGIN
     v_task_count := jsonb_array_length(v_tasks);
     IF v_task_count < 1 OR v_task_count > LEAST(12, COALESCE((v_policy.policy->>'max_tasks')::INTEGER, 0)) THEN
         RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_task_limit_exceeded');
-    END IF;
-
-    v_plan_id := 'wplan_' || md5(v_workspace || '|' || v_proposal_id);
-    v_admission_key := 'wadmit_' || md5(v_workspace || '|' || v_proposal_id);
-
-    SELECT * INTO v_existing
-      FROM public.director_workspace_mission_admissions
-     WHERE workspace_id = v_workspace
-       AND idempotency_key = v_admission_key
-     FOR UPDATE;
-    IF FOUND THEN
-        IF v_existing.proposal_id <> v_proposal_id
-           OR v_existing.request_fingerprint <> v_request_fingerprint
-           OR v_existing.mission_id <> v_mission_id THEN
-            RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_idempotency_conflict');
-        END IF;
-        RETURN jsonb_build_object(
-            'persisted', true, 'replayed', true,
-            'workspace_id', v_workspace, 'mission_id', v_existing.mission_id,
-            'plan_id', v_existing.plan_id, 'task_ids', v_existing.task_ids,
-            'admission_idempotency_key', v_existing.idempotency_key,
-            'execution_authority_granted', false,
-            'external_action_authority_granted', false
-        );
     END IF;
 
     -- First pass: validate task identity and derive deterministic canonical IDs.
