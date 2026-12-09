@@ -7,6 +7,7 @@ on:
       - "services/director/api.py"
       - "services/director/core.py"
       - "tests/test_director_persistent_supervision_lifecycle.py"
+      - "tests/test_director_workspace_supervision_lifecycle.py"
       - "migrations/197_director_persistent_supervisor_state.sql"
       - "migrations/198_director_supervisor_digest_delimiter.sql"
       - "tests/director/test_supervisory_*.py"
@@ -73,7 +74,8 @@ jobs:
             tests/director/test_supervisory_runner.py \
             tests/security/test_kcpg_signed_context.py \
             tests/director/test_supervisor_state_migration_contract.py \
-            tests/test_director_persistent_supervision_lifecycle.py
+            tests/test_director_persistent_supervision_lifecycle.py \
+            tests/test_director_workspace_supervision_lifecycle.py
 
   supervision-postgres:
     runs-on: ubuntu-22.04
