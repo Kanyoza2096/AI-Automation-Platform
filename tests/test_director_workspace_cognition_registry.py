@@ -54,3 +54,34 @@ def test_registry_rejects_factory_that_returns_wrong_workspace():
     with pytest.raises(ValueError, match="mismatched ownership"):
         registry.get_or_create("workspace-a")
     assert len(registry) == 0
+
+
+
+def test_registry_lease_prevents_release_until_assessment_finishes():
+    registry = WorkspaceCognitionRegistry()
+    with registry.lease("workspace-a") as engine:
+        assert registry.get("workspace-a") is engine
+        assert registry.release("workspace-a") is False
+        assert registry.release_inactive([]) == ()
+    assert registry.release_inactive([]) == ("workspace-a",)
+    assert registry.get("workspace-a") is None
+
+
+def test_registry_reconciliation_keeps_active_workspaces_and_releases_only_inactive():
+    registry = WorkspaceCognitionRegistry()
+    active = registry.get_or_create("workspace-active")
+    registry.get_or_create("workspace-archived")
+
+    released = registry.release_inactive(["workspace-active"])
+
+    assert released == ("workspace-archived",)
+    assert registry.get("workspace-active") is active
+    assert registry.get("workspace-archived") is None
+
+
+def test_registry_reconciliation_rejects_non_collection_or_reserved_active_ids():
+    registry = WorkspaceCognitionRegistry()
+    with pytest.raises(ValueError, match="collection"):
+        registry.release_inactive("workspace-a")
+    with pytest.raises(ValueError, match="concrete authenticated workspace_id"):
+        registry.release_inactive(["platform"])
