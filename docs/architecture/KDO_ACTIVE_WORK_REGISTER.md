@@ -37,6 +37,7 @@
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Unassigned | Historical [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | DEFERRED — historical assignment cancelled 2026-12-01; Phase 3 remains blocked by Phase 1 | 2026-12-06 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; cross-cutting controls remain enforced | 2026-12-06 |
 | KDO-P3-002 | P3 / Phase 3 | Add operator-mediated durable task handoff around the existing engine ownership state transitions, with explicit human attribution and fresh approval | OpenHands roadmap automation | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | IN PROGRESS — owner directed Phase 3 to proceed before live Phase 1 evidence; implementation merged under that direction; Phase 1 gate remains NOT PASSED | 2026-12-06 |
+| KDO-P1-REASSIGN-001 | P1 / Phase 1 | Make durable task ownership changeable through an operator-reachable reassignment route that invalidates prior approval and never executes | OpenHands roadmap automation | `automation/roadmap-20261208-1301` | IN PROGRESS — implementation and focused tests complete; PR CI and live gate evidence pending | 2026-12-08 |
 
 ## 2A. Permanent architecture and coordination
 
@@ -438,3 +439,12 @@ Next owner-dependent inputs: read the four effective Render flag values (includi
 - **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. No change to admission, approval, verification or execution authority; the projection remains read-only and never grants retry authority.
 - **Evidence:** focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. Required staging checks green on merge `fb50ebb7`.
 - **Remaining:** no live failure-injection or recovery acceptance run. Phase 4 acceptance remains deferred while Phase 1 is open; Phase 1 remains NOT PASSED.
+
+
+## 17. KDO-P1-REASSIGN-001 — Operator-reachable mission task reassignment (2026-12-08)
+
+- **Gap:** `task.reassigned` was fully implemented in the mission state machine and projected by health, but no runtime method or route could emit it. Once a task was assigned to an engine, ownership could not change before execution, so an unavailable engine left the task permanently tied to it. Executing tasks already had the separate handoff path.
+- **Change:** `MissionOrchestrationRuntime.reassign_task()` validates the target engine and capability, requires an existing assignment and an `approval_required`/`approved` canonical task, and commits `task.reassigned` with the previous owner in the payload. The state machine advances the durable attempt counter and returns the canonical task to `approval_required`. A same-owner request is a no-op that writes no event. `POST /missions/{mission_id}/orchestration/tasks/{task_id}/reassign` exposes it behind the existing workspace-scoped write authentication.
+- **Boundary:** reassignment never invokes an adapter and grants no execution, approval, admission or verification authority. Tasks that may have executed are refused and must use recovery or handoff. No migration, schema, feature flag, deployment, secret, production data or external action.
+- **Evidence:** seven focused tests passed locally (`tests/test_director_mission_reassignment.py`); the mission runtime, state machine, graph, health, lifecycle, approval, control-plane and swarm integration suites passed 257 tests; `tests/test_director_auth_boundary.py` plus `tests/director` passed 219 tests with 12 skipped and 6 subtests. PR CI is the authoritative gate.
+- **Remaining:** no live route call and no deployed rollout. Phase 1 remains NOT PASSED.
