@@ -228,7 +228,7 @@ class EventConsumer:
 
                 response = await asyncio.to_thread(
                     lambda: supabase.rpc(
-                        "admit_director_scheduled_mission_request",
+                        "record_director_scheduled_mission_request",
                         {"p_request": request},
                     ).execute()
                 )
@@ -242,7 +242,7 @@ class EventConsumer:
                         return False
                 if (
                     not isinstance(receipt, dict)
-                    or receipt.get("accepted") is not True
+                    or receipt.get("received") is not True
                     or receipt.get("request_id") != request.get("request_id")
                 ):
                     logger.error(
