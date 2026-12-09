@@ -278,6 +278,19 @@ class MissionCompletionBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionFailureBody(BaseModel):
+    reason: str = Field(
+        default="",
+        max_length=1000,
+        description=(
+            "Optional operator note appended to the outcome-derived failure "
+            "reason. It never grants execution authority."
+        ),
+    )
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class PersistentSupervisorReconciliationBody(BaseModel):
     expected_version: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -2576,6 +2589,84 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission completion failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission completion could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/fail")
+    async def fail_workspace_mission(
+        mission_id: str,
+        body: MissionFailureBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record mission failure derived from persisted task outcomes.
+
+        The runtime refuses failure while any task can still succeed or be
+        recovered. This route never executes an engine or external action.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import (
+            MissionRuntimeConflict,
+            MissionRuntimeNotFound,
+            MissionTaskNotReady,
+        )
+        from .orchestration.state_machine import MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if current.status == "failed":
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "mission_version": current.version,
+                    "mission_status": "failed",
+                    "failure_derived": False,
+                    "replayed": True,
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                }
+            if current.status in {"completed", "partial", "cancelled"}:
+                raise HTTPException(409, "Mission is already terminal and cannot be marked failed")
+            snapshot = await runtime.fail_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                reason=body.reason,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            task_status = dict(state.get("task_status") or {})
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "failure_derived": snapshot.status == "failed",
+                "failed_task_count": sum(
+                    1 for value in task_status.values() if value == "failed"
+                ),
+                "task_count": len(snapshot.task_ids),
+                "replayed": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (
+            MissionRuntimeConflict,
+            MissionTransitionRejected,
+            MissionTaskNotReady,
+            ValueError,
+            LookupError,
+            PermissionError,
+        ) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission failure derivation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission failure could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/messages")
     async def ask_mission_engine(
