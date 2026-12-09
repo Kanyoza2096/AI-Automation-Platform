@@ -525,6 +525,44 @@ async def test_restore_holds_legacy_task_without_capability_without_rewriting_re
 
 
 @pytest.mark.asyncio
+async def test_restore_keeps_in_flight_task_held_when_durable_hold_is_not_acknowledged():
+    task = _task("ambiguous-unacked", Status.EXECUTING)
+
+    class UnacknowledgedRestoreStore:
+        async def list_tasks(self, limit=200, **kwargs):
+            return [{
+                **asdict(task),
+                "scope_type": "platform",
+                "workspace_id": None,
+            }]
+
+        async def save_task(self, updated):
+            return False
+
+    restarted = Director(supabase_client=None)
+    restarted.store = UnacknowledgedRestoreStore()
+    result = await restarted._restore_tasks()
+
+    restored = restarted.tasks["ambiguous-unacked"]
+    assert result == {"restored": 1, "flagged_for_reconciliation": 1, "errors": 1}
+    assert restored.status == Status.FLAGGED
+    assert restored.result["status"] == "reconciliation_required"
+
+    executed = []
+
+    async def record(task_id):
+        executed.append(task_id)
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(restarted, "_execute_with_semaphore", record)
+        await restarted._execute_due_async()
+    finally:
+        monkeypatch.undo()
+    assert executed == []
+
+
+@pytest.mark.asyncio
 async def test_restore_flags_in_flight_task_to_prevent_duplicate_side_effect():
     director = Director(supabase_client=None)
     in_flight = _task("ambiguous", Status.EXECUTING)
