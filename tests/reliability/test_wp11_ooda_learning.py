@@ -210,41 +210,44 @@ async def test_verified_outcome_without_decision_identity_is_withheld():
 @pytest.mark.asyncio
 async def test_unverified_api_claim_never_mutates_decision_or_ooda():
     gate, decision = _decision()
-    loop = AutonomousLoop()
-    seed_ooda_decision(loop, decision.decision_id)
+    workspace_id = decision.workspace_id
+    loop = AutonomousLoop(workspace_id=workspace_id)
+    seed_ooda_decision(
+        loop, decision.decision_id, workspace_id=workspace_id
+    )
 
     feedback = await record_action_outcome(
         outcome="success",
         decision_id=decision.decision_id,
-        workspace_id="ws-wp11",
+        workspace_id=workspace_id,
         score=1.0,
         source="human_api",
         verified=False,
     )
     assert feedback["recorded"] is False
     assert feedback["verified"] is False
+    assert feedback["learning_eligible"] is False
     assert feedback["reason"] == "unverified_outcome_observation_only"
     assert gate.get(decision.decision_id).outcome is None
 
-    # Even a forged event claiming success is withheld without the verifier flag.
+    # A caller-authored event cannot qualify for learning without the typed
+    # business-outcome classification, evidence and server verifier.
     await loop._handle_outcome_recorded({
+        "workspace_id": workspace_id,
         "outcome": "success",
         "score": 1.0,
         "decision_id": decision.decision_id,
+        "verified_outcome": True,
     })
     assert loop._metrics.verified_outcomes_learned == 0
     assert "outcome" not in loop.intelligence._decision_history[0]
 
-    # Verified evidence path is accepted and linked to the decision.
-    accepted = await record_action_outcome(
-        outcome="success",
-        decision_id=decision.decision_id,
-        workspace_id="ws-wp11",
-        score=1.0,
-        source="action_kernel_receipt",
-        verified=True,
-        evidence_refs=["outbox:act_wp11"],
-        provenance={"mission_id": "mission-wp11", "task_id": "task-wp11"},
+    # Independent business evidence with the server verifier is the positive path.
+    accepted = await _record_business_outcome(
+        decision, outcome="success", score=1.0
     )
     assert accepted["recorded"] is True
+    assert accepted["learning_eligible"] is True
     assert gate.get(decision.decision_id).outcome == "success"
+    await _deliver_business_outcome(loop, decision, outcome="success", score=1.0)
+    assert loop._metrics.verified_outcomes_learned == 1
