@@ -583,7 +583,7 @@ These values are owner-reported; they were not independently read from Render by
 
 ## 27. Phase 1 canonical task execution payload fail-closed — 2026-12-09
 
-- **Task:** `KDO-P1-EXEC-001`; branch `automation/roadmap-20261209-0501`; PR __PR_NUMBER__.
+- **Task:** `KDO-P1-EXEC-001`; branch `automation/roadmap-20261209-0501`; [PR #616](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/616).
 - **Defect:** `MissionOrchestrationRuntime.execute_approved_task` read the canonical task payload as `task_row.get("payload", {}).get("approved_by")`. When a row persisted a NULL or non-mapping payload — the legacy-row shape that `ensure_task_dependencies_ready` and `recovery.assess_execution_recovery` already normalise defensively — that read raised `AttributeError`. `POST /missions/{id}/orchestration/tasks/{task_id}/execute` catches it in the generic handler and answers `503 Native engine execution could not be confirmed`, so a deterministic data-integrity rejection was reported as an unconfirmed execution even though no adapter was invoked.
 - **Change:** the payload is normalised once; a row whose payload is not a mapping now raises `MissionTaskNotReady("canonical_task_payload_invalid")`, which the route maps to `409`. The dependency-set read reuses the validated payload instead of re-reading the raw row. A missing row, a non-`approved` status or a missing `approved_by` keeps the existing `canonical_director_approval_not_persisted` code.
 - **Boundary:** no migration, schema, feature flag, deployment, secret, production data, provider call or external action. No change to approval authority, dispatch order, or the rule that an adapter exception leaves the attempt `outcome_unknown` rather than retryable.
