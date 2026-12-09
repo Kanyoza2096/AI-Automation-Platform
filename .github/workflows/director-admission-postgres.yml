@@ -17,7 +17,9 @@ on:
       - "services/director/workspace_admission_policy_store.py"
       - "tests/test_workspace_admission_policy_store.py"
       - "migrations/214_director_workspace_admission_policy.sql"
+      - "migrations/215_director_workspace_mission_admission_contract.sql"
       - "tests/test_workspace_admission_policy_postgres.py"
+      - "tests/test_workspace_mission_admission_contract_postgres.py"
       - ".github/workflows/director-admission-postgres.yml"
   push:
     branches:
@@ -83,3 +85,4 @@ jobs:
         run: |
           python -m pytest -q tests/test_director_admission_postgres.py
           python -m pytest -q tests/test_workspace_admission_policy_postgres.py
+          python -m pytest -q tests/test_workspace_mission_admission_contract_postgres.py
