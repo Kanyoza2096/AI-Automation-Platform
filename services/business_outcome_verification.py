@@ -150,5 +150,11 @@ async def verify_and_record_business_outcome(
         verified=True, outcome_kind="business_outcome",
         evidence_refs=(evidence_ref,),
         business_verification=capability,
-        metadata={"objective_id": obj_id, "metric": metric, "measured_value": value, "target_value": target},
+        metadata={
+            "objective_id": obj_id,
+            "metric": metric,
+            "measured_value": value,
+            "target_value": target,
+            "measurement_scope": str(measured.get("measurement_scope") or "provider_defined"),
+        },
     )
