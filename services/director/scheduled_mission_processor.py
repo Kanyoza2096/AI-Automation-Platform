@@ -19,6 +19,7 @@ from services.director.orchestration.director_swarm import (
     SwarmAssessmentUnavailable,
     assess_swarm_roster,
 )
+from services.director.orchestration.swarm_planning import SwarmLimits, plan_swarm
 from services.director.scheduled_mission_requests import (
     validate_scheduled_mission_request,
 )
@@ -668,10 +669,13 @@ class ScheduledMissionProposalProcessor:
             # pair allowed for each proposed task. This only records a preview;
             # runtime.spawn_swarm and run_spawned_wave are deliberately not called.
             try:
+                proposal_scope_id = "proposal_" + hashlib.sha256(
+                    request_id.encode("utf-8")
+                ).hexdigest()[:20]
                 assessment = await assess_swarm_roster(
                     gateway=await self._gateway(),
                     workspace_id=workspace_id,
-                    mission_id=request_id,
+                    mission_id=proposal_scope_id,
                     idempotency_prefix="swp_" + hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:12],
                     tasks=[
                         {
@@ -705,6 +709,18 @@ class ScheduledMissionProposalProcessor:
                     request=request, processing_token=token, payload=payload
                 )
 
+            bounded_swarm = plan_swarm(
+                complexity_score=assessment.complexity_score,
+                task_ids=[item["task_id"] for item in tasks],
+                candidates=assessment.candidates,
+                registry=registry,
+                limits=SwarmLimits(
+                    max_agents=8,
+                    max_parallel_agents=4,
+                    max_agents_per_task=3,
+                    max_total_estimated_tokens=12000,
+                ),
+            )
             candidates = [
                 {
                     "agent_id": item.agent_id,
@@ -715,14 +731,32 @@ class ScheduledMissionProposalProcessor:
                     "priority": item.priority,
                     "estimated_tokens": item.estimated_tokens,
                 }
-                for item in assessment.candidates[:8]
+                for item in bounded_swarm.selected
+            ]
+            deferred = [
+                {
+                    "agent_id": item.agent_id,
+                    "task_id": item.task_id,
+                    "engine_id": item.engine_id,
+                    "capability": item.capability,
+                    "role": item.role,
+                    "priority": item.priority,
+                    "estimated_tokens": item.estimated_tokens,
+                }
+                for item in bounded_swarm.deferred
             ]
             swarm_preview = {
+                "proposal_scope_id": proposal_scope_id,
                 "complexity_score": assessment.complexity_score,
                 "rationale": assessment.rationale,
+                "selection_rationale": list(bounded_swarm.rationale),
                 "spawn_recommended": assessment.spawn_recommended,
                 "candidate_count": len(candidates),
+                "deferred_count": len(deferred),
+                "estimated_tokens": bounded_swarm.estimated_tokens,
+                "max_parallel_agents": bounded_swarm.max_parallel_agents,
                 "candidates": candidates,
+                "deferred": deferred,
                 "provider": str(assessment.provider or "")[:120],
                 "model": str(assessment.model or "")[:160],
                 "request_id": str(assessment.request_id or "")[:128],
