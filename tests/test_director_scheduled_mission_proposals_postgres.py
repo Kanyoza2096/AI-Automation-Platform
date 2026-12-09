@@ -77,8 +77,9 @@ def schema():
         conn.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
 
 
-def _seed_request(conn, *, workspace_id="workspace-a", brand_id="brand-a"):
+def _seed_request(conn, *, workspace_id="workspace-a", brand_id=None):
     suffix = uuid.uuid4().hex[:12]
+    brand_id = brand_id or f"brand-{suffix}"
     automation_job_id = f"job-{suffix}"
     job_id = f"pub_20261209_{suffix}"
     job_key = f"{brand_id}-2026-12-09-7-content"
