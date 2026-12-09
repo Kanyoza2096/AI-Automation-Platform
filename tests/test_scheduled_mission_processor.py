@@ -404,6 +404,8 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
                         "request_fingerprint": request["request_fingerprint"],
                         "processing_token": "00000000-0000-4000-8000-000000000001",
                     })
+                if name == "get_director_workspace_admission_policy":
+                    return SimpleNamespace(data={"found": False})
                 if name == "record_director_scheduled_mission_proposal":
                     return SimpleNamespace(data={
                         "persisted": True,
@@ -429,6 +431,7 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
     assert [name for name, _ in client.rpc_calls] == [
         "claim_director_scheduled_mission_request",
         "record_director_scheduled_mission_proposal",
+        "get_director_workspace_admission_policy",
     ]
 
     stored = client.rpc_calls[-1][1]
