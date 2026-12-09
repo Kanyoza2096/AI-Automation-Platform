@@ -77,3 +77,10 @@ The admission contract is risk/policy based, not a universal human-approval gate
 - The converted plan is bound to the authenticated workspace and source proposal. It is marked `admitted_pending_runtime_authority`; it is not executable until the separately designed Director workload identity and runtime authorization contract exist.
 
 This increment is an implementation foundation, not a rollout: it does not alter the existing Brand Scheduler workflow, change feature flags, apply migrations, or authorize publishing.
+
+
+## Durable workspace admission policy (implementation increment)
+
+Migration `214_director_workspace_admission_policy.sql` adds one versioned policy per workspace and an append-only revision audit table. Writes use an optimistic revision check and a narrow service-role-only RPC; the API must derive the workspace and actor from the verified request context. Policy JSON is validated by the same pure evaluator contract before persistence. Missing policy remains fail-closed. The audit actor/reason are supplied only after the API verifies a human workspace owner/admin (or platform super-admin) identity; machine service credentials alone cannot administer policy.
+
+The migration is authored but **not applied**. This increment stores policy configuration only: it does not admit proposals, create missions/tasks, grant execution authority, or authorize publishing.
