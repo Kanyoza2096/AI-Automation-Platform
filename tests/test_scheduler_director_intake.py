@@ -27,7 +27,7 @@ def test_event_consumer_persists_valid_scheduled_request(monkeypatch):
     class FakeRpc:
         def execute(self):
             return SimpleNamespace(data={
-                "accepted": True,
+                "received": True,
                 "replayed": False,
                 "request_id": _request()["request_id"],
                 "status": "received",
@@ -57,7 +57,7 @@ def test_event_consumer_persists_valid_scheduled_request(monkeypatch):
     assert consumer._handle_scheduled_content_mission_request(request) is True
     assert len(calls) == 1
     name, args = calls[0]
-    assert name == "admit_director_scheduled_mission_request"
+    assert name == "record_director_scheduled_mission_request"
     assert args["p_request"]["workspace_id"] == "workspace-a"
     assert "_nerve" not in args["p_request"]
     assert args["p_request"]["governance"]["external_actions_authorized"] is False
@@ -84,7 +84,7 @@ def test_event_consumer_keeps_event_unacknowledged_when_inbox_rpc_rejects(monkey
     class FakeRpc:
         def execute(self):
             return SimpleNamespace(data={
-                "accepted": False,
+                "received": False,
                 "error": "brand_workspace_mismatch",
             })
 
