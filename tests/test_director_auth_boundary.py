@@ -1919,3 +1919,54 @@ def test_native_mission_handoff_acceptance_requires_pending_handoff(monkeypatch)
         },
     )
     assert response.status_code == 409
+
+
+def test_mission_runtime_mutations_require_verified_human_workspace_operator():
+    from fastapi import HTTPException
+    from services.director.api import _require_human_workspace_operator_context
+
+    human = SimpleNamespace(
+        principal_id="human-123",
+        principal_type="human",
+        auth_method="supabase_jwt",
+        workspace_id="ws-a",
+        role="operator",
+        species_privileges=False,
+    )
+    assert _require_human_workspace_operator_context(human, "ws-a") == "human-123"
+
+    machine_token = SimpleNamespace(
+        principal_id="workspace-api-key",
+        principal_type="machine",
+        auth_method="workspace_token",
+        workspace_id="ws-a",
+        role="owner",
+        species_privileges=False,
+    )
+    with pytest.raises(HTTPException) as exc:
+        _require_human_workspace_operator_context(machine_token, "ws-a")
+    assert exc.value.status_code == 403
+
+    service_principal = SimpleNamespace(
+        principal_id="gateway-service",
+        principal_type="machine",
+        auth_method="python_service",
+        workspace_id="ws-a",
+        role="species",
+        species_privileges=True,
+    )
+    with pytest.raises(HTTPException) as exc:
+        _require_human_workspace_operator_context(service_principal, "ws-a")
+    assert exc.value.status_code == 403
+
+    cross_workspace_human = SimpleNamespace(**{
+        **human.__dict__, "workspace_id": "ws-b"
+    })
+    with pytest.raises(HTTPException) as exc:
+        _require_human_workspace_operator_context(cross_workspace_human, "ws-a")
+    assert exc.value.status_code == 403
+
+    viewer = SimpleNamespace(**{**human.__dict__, "role": "viewer"})
+    with pytest.raises(HTTPException) as exc:
+        _require_human_workspace_operator_context(viewer, "ws-a")
+    assert exc.value.status_code == 403
