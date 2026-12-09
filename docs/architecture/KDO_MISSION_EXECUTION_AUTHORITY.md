@@ -110,6 +110,23 @@ This preserves the existing DecisionGate semantics, including the
 secret-authenticated `species_override` contract. It does not add a second
 authorization path, mint decisions, or bypass the Action Kernel.
 
+## Human-only fallback for mission mutations
+
+Until the signed Director workload identity, persistent Agent Registry grants,
+and proof-of-possession/replay controls are implemented, workspace mission
+mutation and dispatch endpoints require a verified human workspace operator
+(`principal_type=human`, `auth_method=supabase_jwt`, matching workspace,
+operator/admin/owner role). The same check protects canonical task approval.
+A workspace API token or the shared species/Gateway service credential alone
+cannot impersonate a human or trigger agent registration, agent execution, or
+worker-wave dispatch. KCPG may still authenticate the service hop, but its
+short-lived signed human actor envelope must resolve to the human principal.
+
+Read-only mission projections and swarm planning remain separate. This is a
+temporary least-privilege boundary, not the final autonomous dispatch identity.
+The future Director workload principal must use its own signed scopes and
+registry grants; it must not be projected as a human actor.
+
 ## Mission Control admission visibility
 
 The read-only Mission Control projection derives its admission summary from the
