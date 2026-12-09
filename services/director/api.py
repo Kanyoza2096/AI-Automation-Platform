@@ -1535,6 +1535,7 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             await _load_canonical_workspace_task(
                 runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
@@ -1553,7 +1554,7 @@ def create_app(director: Director):
                     "mission_version": snapshot.version, "status": "assigned"}
         except HTTPException:
             raise
-        except (ValueError, LookupError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission task assignment failed: %s", type(exc).__name__)
@@ -1629,6 +1630,7 @@ def create_app(director: Director):
         workspace_id = await _require_workspace_mission(request)
         from .orchestration.swarm_planning import SwarmCandidate
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             for task_id in body.task_ids:
                 await _get_workspace_mission_task(
@@ -1671,7 +1673,7 @@ def create_app(director: Director):
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director swarm registration failed: %s", type(exc).__name__)
@@ -1690,6 +1692,7 @@ def create_app(director: Director):
         if len(set(body.task_ids)) != len(body.task_ids):
             raise HTTPException(422, "Duplicate mission task IDs are not allowed")
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         selected_tasks = []
         try:
             for task_id in body.task_ids:
@@ -1769,7 +1772,7 @@ def create_app(director: Director):
             raise HTTPException(503, "Director swarm assessment is temporarily unavailable") from exc
         except SwarmAssessmentError as exc:
             raise HTTPException(422, str(exc)[:200]) from exc
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director swarm assessment/registration failed: %s", type(exc).__name__)
@@ -1786,6 +1789,7 @@ def create_app(director: Director):
         if len(set(body.agent_ids)) != len(body.agent_ids):
             raise HTTPException(422, "Duplicate agent IDs are not allowed")
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             snapshot = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
             agents = snapshot.state_snapshot.get("agents") or {}
@@ -1846,7 +1850,7 @@ def create_app(director: Director):
             return {"accepted": True, **result}
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director bounded worker wave failed: %s", type(exc).__name__)
@@ -2024,6 +2028,7 @@ def create_app(director: Director):
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             snapshot = await runtime.review_task_recovery(
                 mission_id=mission_id,
@@ -2043,7 +2048,7 @@ def create_app(director: Director):
                 "decision": body.decision,
                 "execution_authority_changed": False,
             }
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission recovery review failed: %s", type(exc).__name__)
@@ -2064,6 +2069,7 @@ def create_app(director: Director):
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             reconciliation = await runtime.reconcile_and_record_task_attempt(
                 mission_id=mission_id,
@@ -2087,7 +2093,7 @@ def create_app(director: Director):
                 },
                 "execution_authority_changed": False,
             }
-        except (MissionTaskNotReady, ValueError, LookupError, PermissionError) as exc:
+        except (MissionTaskNotReady, MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission attempt reconciliation failed: %s", type(exc).__name__)
@@ -2106,6 +2112,7 @@ def create_app(director: Director):
         await _load_visible_task(task_id, request, mission_id=mission_id)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             contribution = await runtime.execute_approved_task(
                 mission_id=mission_id,
@@ -2124,7 +2131,7 @@ def create_app(director: Director):
                     "engine_id": contribution.engine_id, "status": contribution.status,
                     "summary": contribution.summary, "confidence": contribution.confidence,
                     "evidence": list(contribution.evidence), "limitations": list(contribution.limitations)}
-        except (MissionTaskNotReady, ValueError, LookupError, PermissionError) as exc:
+        except (MissionTaskNotReady, MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission task execution failed: %s", type(exc).__name__)
@@ -2151,6 +2158,7 @@ def create_app(director: Director):
             raise HTTPException(403, "A trusted signed operator identity is required for task verification")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             _, task_payload = await _get_workspace_mission_task(
                 runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
@@ -2216,7 +2224,7 @@ def create_app(director: Director):
             raise
         except MissionRuntimeNotFound as exc:
             raise HTTPException(404, "Mission not found") from exc
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission task verification failed: %s", type(exc).__name__)
@@ -2291,7 +2299,7 @@ def create_app(director: Director):
             raise HTTPException(404, "Mission not found") from exc
         except MissionRuntimeConflict as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
-        except (MissionTransitionRejected, ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, MissionTransitionRejected, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission task handoff request failed: %s", type(exc).__name__)
@@ -2383,7 +2391,7 @@ def create_app(director: Director):
             raise HTTPException(404, "Mission not found") from exc
         except MissionRuntimeConflict as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
-        except (MissionTransitionRejected, ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, MissionTransitionRejected, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission task handoff acceptance failed: %s", type(exc).__name__)
@@ -2458,6 +2466,7 @@ def create_app(director: Director):
             raise HTTPException(403, "A trusted signed operator identity is required for advisory verification")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             await _get_workspace_mission_task(
                 runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
@@ -2501,7 +2510,7 @@ def create_app(director: Director):
             raise
         except MissionRuntimeNotFound as exc:
             raise HTTPException(404, "Mission not found") from exc
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director advisory task promotion failed: %s", type(exc).__name__)
@@ -2524,7 +2533,7 @@ def create_app(director: Director):
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
-        from .orchestration.state_machine import MissionTransitionRejected
+        from .orchestration.state_machine import MissionRuntimeConflict, MissionTransitionRejected
         try:
             current = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
@@ -2571,7 +2580,7 @@ def create_app(director: Director):
             raise HTTPException(404, "Mission not found") from exc
         except MissionTransitionRejected as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission completion failed: %s", type(exc).__name__)
@@ -2587,6 +2596,7 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             task = await _load_canonical_workspace_task(
                 runtime, task_id=body.task_id, workspace_id=workspace_id, mission_id=mission_id
@@ -2626,7 +2636,7 @@ def create_app(director: Director):
                     )}
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director engine question failed: %s", type(exc).__name__)
@@ -2643,6 +2653,7 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
@@ -2683,7 +2694,7 @@ def create_app(director: Director):
                     "replayed": bool(getattr(contribution, "source_metadata", {}).get("replayed"))}
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director engine answer failed: %s", type(exc).__name__)
@@ -2768,6 +2779,7 @@ def create_app(director: Director):
         if not actor_id:
             raise HTTPException(403, "A trusted human operator identity is required to record a challenge")
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             snapshot = await runtime.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
@@ -2805,7 +2817,7 @@ def create_app(director: Director):
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission challenge failed: %s", type(exc).__name__)
@@ -2828,6 +2840,7 @@ def create_app(director: Director):
         if not actor_id:
             raise HTTPException(403, "A trusted human operator identity is required to record a disagreement")
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             updated = await runtime.detect_disagreement(
                 mission_id=mission_id,
@@ -2864,7 +2877,7 @@ def create_app(director: Director):
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission disagreement failed: %s", type(exc).__name__)
@@ -2885,6 +2898,7 @@ def create_app(director: Director):
         if not actor_id:
             raise HTTPException(403, "A trusted operator identity is required to resolve a disagreement")
         runtime = _get_mission_runtime()
+        from .orchestration.state_machine import MissionRuntimeConflict
         try:
             updated = await runtime.resolve_disagreement(
                 mission_id=mission_id,
@@ -2908,7 +2922,7 @@ def create_app(director: Director):
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except (MissionRuntimeConflict, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
             log.warning("Director mission disagreement resolution failed: %s", type(exc).__name__)
