@@ -217,6 +217,12 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             "plan_fingerprint": "a" * 64,
         }
 
+        stale_before_admission = conn.execute("""
+            SELECT public.persist_director_workspace_mission_admission(%s,%s,%s,%s)
+        """, ("ws-a", "proposal-a", 2, Jsonb(plan))).fetchone()[0]
+        assert stale_before_admission["persisted"] is False
+        assert stale_before_admission["error"] == "workspace_admission_policy_not_current_or_not_authorised"
+
         result = conn.execute("""
             SELECT public.persist_director_workspace_mission_admission(%s,%s,%s,%s)
         """, ("ws-a", "proposal-a", 3, Jsonb(plan))).fetchone()[0]
@@ -266,8 +272,8 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             "SELECT count(*) FROM public.director_mission_events WHERE mission_id='mission-a'"
         ).fetchone()[0] == 1
 
-        stale = conn.execute("""
+        replay_after_policy_revision_change = conn.execute("""
             SELECT public.persist_director_workspace_mission_admission(%s,%s,%s,%s)
         """, ("ws-a", "proposal-a", 2, Jsonb(plan))).fetchone()[0]
-        assert stale["persisted"] is False
-        assert stale["error"] == "workspace_admission_policy_not_current_or_not_authorised"
+        assert replay_after_policy_revision_change["persisted"] is True
+        assert replay_after_policy_revision_change["replayed"] is True
