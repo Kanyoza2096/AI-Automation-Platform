@@ -1347,12 +1347,14 @@ class MissionOrchestrationRuntime:
         task_id: str,
         engine_id: str,
         idempotency_prefix: str,
+        request_fingerprint: str,
     ) -> EngineContribution | None:
         """Return the persisted result of an identical completed attempt.
 
         A retried HTTP execution request must observe the original contribution
         instead of a misleading approval error or a second adapter invocation.
-        Unresolved attempts still fall through to the existing fail-closed path.
+        An attempt identity already bound to different work is a conflict, not a
+        replay. Unresolved attempts still fall through to the fail-closed path.
         """
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         started = await self.store.find_event(
@@ -1372,6 +1374,11 @@ class MissionOrchestrationRuntime:
             or str(start_payload.get("engine_id") or "") != engine_id
             or str(started.get("task_id") or "") != task_id
         ):
+            raise MissionRuntimeConflict("execution_attempt_identity_already_used")
+        # Attempts started before request fingerprints were persisted cannot be
+        # compared, so they keep the previous identity-only replay contract.
+        persisted_fingerprint = str(start_payload.get("request_fingerprint") or "")
+        if persisted_fingerprint and persisted_fingerprint != request_fingerprint:
             raise MissionRuntimeConflict("execution_attempt_identity_already_used")
         completed = await self.store.find_event(
             mission_id=mission_id,
@@ -1429,12 +1436,22 @@ class MissionOrchestrationRuntime:
             or len(idempotency_prefix) > 150
         ):
             raise MissionTransitionRejected("execution_attempt_identity_invalid")
+        objective_value = str(objective)[:4000]
+        bounded_inputs = self._bounded_input_mapping(inputs)
+        request_fingerprint = self._sha256_json({
+            "contract": "director-task-execution/v1",
+            "task_id": task_id,
+            "engine_id": engine_id,
+            "objective_sha256": self._sha256_json(objective_value),
+            "input_sha256": self._sha256_json(bounded_inputs),
+        })
         replayed = await self._replayed_task_execution(
             mission_id=mission_id,
             workspace_id=workspace_id,
             task_id=task_id,
             engine_id=engine_id,
             idempotency_prefix=idempotency_prefix,
+            request_fingerprint=request_fingerprint,
         )
         if replayed is not None:
             return replayed
@@ -1513,8 +1530,8 @@ class MissionOrchestrationRuntime:
             mission_id=mission_id,
             workspace_id=workspace_id,
             capability=capability,
-            objective=str(objective)[:4000],
-            inputs=self._bounded_input_mapping(inputs),
+            objective=objective_value,
+            inputs=bounded_inputs,
             evidence_refs=task_evidence_refs,
             correlation_id=correlation_id,
             attempt_id=idempotency_prefix,
@@ -1536,6 +1553,7 @@ class MissionOrchestrationRuntime:
                     "engine_id": engine_id,
                     "capability": capability,
                     "requested_by": operator_id,
+                    "request_fingerprint": request_fingerprint,
                 },
             )
         except Exception:

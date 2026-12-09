@@ -1094,6 +1094,159 @@ async def test_completed_task_execution_replay_rejects_changed_attempt_engine():
     assert other_engine.calls == []
 
 
+async def _prepare_approved_task(store, registry, *, correlation_id):
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        idempotency_key=f"assign:{correlation_id}",
+        correlation_id=correlation_id,
+    )
+    approved_at = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-replay",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}",
+        correlation_id=correlation_id,
+    )
+    return runtime
+
+
+@pytest.mark.asyncio
+async def test_completed_task_execution_replay_rejects_changed_objective():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    adapter = FakeNativeAdapter("content_intelligence", "Research completed with evidence.")
+    registry.register(adapter)
+    runtime = await _prepare_approved_task(
+        store, registry, correlation_id="corr-replay-objective"
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "workspace growth"},
+        operator_id="operator-replay",
+        idempotency_prefix="execute-replay-objective",
+        correlation_id="corr-replay-objective",
+    )
+    assert len(adapter.calls) == 1
+    durable_version = store.row["version"]
+    durable_events = len(store.events)
+
+    with pytest.raises(MissionRuntimeConflict, match="execution_attempt_identity_already_used"):
+        await runtime.execute_approved_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="content_intelligence",
+            objective="A different objective under the same attempt identity.",
+            inputs={"topic": "workspace growth"},
+            operator_id="operator-replay",
+            idempotency_prefix="execute-replay-objective",
+            correlation_id="corr-replay-objective-retry",
+        )
+
+    assert len(adapter.calls) == 1
+    assert [call.objective for call in adapter.calls] == ["Research the approved task."]
+    assert len(store.events) == durable_events
+    assert store.row["version"] == durable_version
+
+
+@pytest.mark.asyncio
+async def test_completed_task_execution_replay_rejects_changed_inputs():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    adapter = FakeNativeAdapter("content_intelligence", "Research completed with evidence.")
+    registry.register(adapter)
+    runtime = await _prepare_approved_task(
+        store, registry, correlation_id="corr-replay-inputs"
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "workspace growth"},
+        operator_id="operator-replay",
+        idempotency_prefix="execute-replay-inputs",
+        correlation_id="corr-replay-inputs",
+    )
+    assert len(adapter.calls) == 1
+
+    with pytest.raises(MissionRuntimeConflict, match="execution_attempt_identity_already_used"):
+        await runtime.execute_approved_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="content_intelligence",
+            objective="Research the approved task.",
+            inputs={"topic": "workspace retention"},
+            operator_id="operator-replay",
+            idempotency_prefix="execute-replay-inputs",
+            correlation_id="corr-replay-inputs-retry",
+        )
+
+    assert len(adapter.calls) == 1
+    assert adapter.calls[0].inputs == {"topic": "workspace growth"}
+
+
+@pytest.mark.asyncio
+async def test_legacy_task_execution_start_without_request_fingerprint_still_replays():
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    adapter = FakeNativeAdapter("content_intelligence", "Research completed with evidence.")
+    registry.register(adapter)
+    runtime = await _prepare_approved_task(
+        store, registry, correlation_id="corr-replay-legacy"
+    )
+    first = await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "workspace growth"},
+        operator_id="operator-replay",
+        idempotency_prefix="execute-replay-legacy",
+        correlation_id="corr-replay-legacy",
+    )
+    started = next(
+        event for event in store.events
+        if event["idempotency_key"] == "execute-replay-legacy:started"
+    )
+    started["payload"].pop("request_fingerprint", None)
+
+    replayed = await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="content_intelligence",
+        objective="Research the approved task.",
+        inputs={"topic": "workspace growth"},
+        operator_id="operator-replay",
+        idempotency_prefix="execute-replay-legacy",
+        correlation_id="corr-replay-legacy-retry",
+    )
+
+    assert replayed.summary == first.summary
+    assert replayed.source_metadata["replayed"] is True
+    assert len(adapter.calls) == 1
+
+
 @pytest.mark.asyncio
 async def test_unresolved_task_execution_retry_is_not_replayed_as_success():
     class RaisingAdapter(FakeNativeAdapter):
