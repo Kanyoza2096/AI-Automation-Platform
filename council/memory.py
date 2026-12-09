@@ -37,6 +37,10 @@ class OutcomeMemory:
             and outcome_kind == "business_outcome"
             and refs
             and trusted_provenance.get("verified_by") == "server_business_outcome_verifier"
+            and trusted_provenance.get("verifier") == "business_outcome_verification_service"
+            and all(str(trusted_provenance.get(key) or "").strip() for key in (
+                "objective_id", "metric", "measurement_id", "provider", "measured_at"
+            ))
         )
         self._records.append(OutcomeRecord(
             proposal_id=proposal_id,
