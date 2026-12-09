@@ -159,3 +159,20 @@ mission, and journal persistence, idempotent replay, stale-policy rejection,
 and the fact that the legacy two-approval ledger is not used. These migrations
 remain source-only and must not be applied to the live database until separately
 authorised.
+
+
+The proposal processor now invokes the admission store after durable proposal
+persistence and also retries that check when an existing reviewable proposal
+is encountered again. A missing/disabled policy or a policy requiring one or
+two human approvals leaves the proposal review-required and creates no
+mission. Only an explicit current policy revision that pre-authorises
+`scheduled_content_research` with approval mode `none` can invoke migration
+216's atomic RPC. A policy-revision race remains retryable. Invalid policy or
+proposal data fails closed without mission creation.
+
+This integration still does not spawn a worker wave. The created canonical
+tasks remain `planned`; the advisory swarm path may later register read-only
+specialists, while the governed `assign_task` path continues to require
+`approval_required` and a separate approval transition. Thus policy-based
+mission admission is not a substitute for task execution approval or
+Action Kernel authority.
