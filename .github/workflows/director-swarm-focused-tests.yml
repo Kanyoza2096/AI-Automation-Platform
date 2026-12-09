@@ -39,6 +39,7 @@ on:
       - "tests/test_director_worker_wave_observability_api.py"
       - "tests/director/test_worker_wave_task_binding_contract.py"
       - "tests/director/test_mission_task_restart_hydration_contract.py"
+      - "tests/test_director_annotation_integrity.py"
       - "tests/test_director_mission_graph.py"
       - "tests/test_director_worker_wave_reconciliation_api.py"
       - "migrations/191_director_durable_worker_wave_admission.sql"
@@ -90,6 +91,7 @@ on:
       - "tests/test_director_mission_state_machine.py"
       - "tests/test_director_cost_api.py"
       - "tests/test_director_cost_projection.py"
+      - "tests/test_director_annotation_integrity.py"
       - "tests/test_director_mission_runtime.py"
       - "tests/test_director_mission_lifecycle_api.py"
       - "tests/test_director_mission_health.py"
@@ -160,6 +162,7 @@ jobs:
         run: |
           python -m pytest -q tests/director/test_worker_wave_task_binding_contract.py
           python -m pytest -q tests/director/test_mission_task_restart_hydration_contract.py
+          python -m pytest -q tests/test_director_annotation_integrity.py
           python -m pytest -q tests/test_director_mission_graph.py
           python -m pytest -q tests/test_phase23_verified_outcome_unknown.py
           python -m pytest -q tests/test_director_cognition_control_plane.py -k "non_blocking_observers_remain_visible_without_affecting_readiness"

@@ -34,7 +34,7 @@ from collections import Counter, defaultdict, deque
 from dataclasses import asdict
 from datetime import datetime, timezone, timedelta
 from statistics import mean
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from .utils import (
     now,
