@@ -2146,8 +2146,8 @@ class BrandScheduler:
 
                         self._fired_slots.add((today, hour, "content"))
                         self._pipeline_status = {
-                            "status": "delegated",
-                            "current_step": "director_request_received",
+                            "status": "request_pending",
+                            "current_step": "durable_director_event_persisted",
                             "progress": 5,
                             "topic": "",
                             "platforms": [],
@@ -2155,7 +2155,7 @@ class BrandScheduler:
                             "request_id": request["request_id"],
                         }
                         logger.info(
-                            "[%s] Scheduled slot delegated to Director inbox request_id=%s job=%s",
+                            "[%s] Scheduled Director request event persisted request_id=%s job=%s",
                             self.brand.name, request["request_id"], job_id,
                         )
                         _release_publish_resources()
