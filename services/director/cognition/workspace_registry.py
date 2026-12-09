@@ -7,8 +7,9 @@ Callers must pass a workspace ID obtained from an authenticated workspace contex
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from threading import RLock
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Iterator, Optional
 
 from services.director.cognition.engine import DirectorCognitionEngine
 
@@ -30,6 +31,7 @@ class WorkspaceCognitionRegistry:
         self._engine_factory = engine_factory or DirectorCognitionEngine
         self._max_engines = int(max_engines)
         self._engines: Dict[str, DirectorCognitionEngine] = {}
+        self._active_leases: Dict[str, int] = {}
         self._lock = RLock()
 
     @staticmethod
@@ -63,11 +65,56 @@ class WorkspaceCognitionRegistry:
             self._engines[normalized] = engine
             return engine
 
-    def release(self, workspace_id: str) -> bool:
-        """Remove one process-local engine; durable memory must be persisted separately."""
+    @contextmanager
+    def lease(self, workspace_id: str, *, mode: str = "shadow") -> Iterator[DirectorCognitionEngine]:
+        """Pin an engine while a request/cycle is using it.
+
+        Lifecycle reconciliation may release idle engines but cannot evict an
+        engine while a workspace assessment is in progress.
+        """
         normalized = self._normalize_workspace_id(workspace_id)
         with self._lock:
+            engine = self.get_or_create(normalized, mode=mode)
+            self._active_leases[normalized] = self._active_leases.get(normalized, 0) + 1
+        try:
+            yield engine
+        finally:
+            with self._lock:
+                remaining = self._active_leases.get(normalized, 0) - 1
+                if remaining > 0:
+                    self._active_leases[normalized] = remaining
+                else:
+                    self._active_leases.pop(normalized, None)
+
+    def release(self, workspace_id: str) -> bool:
+        """Remove one idle process-local engine; durable memory is persisted separately."""
+        normalized = self._normalize_workspace_id(workspace_id)
+        with self._lock:
+            if self._active_leases.get(normalized, 0):
+                return False
             return self._engines.pop(normalized, None) is not None
+
+    def release_inactive(self, active_workspace_ids) -> tuple[str, ...]:
+        """Release only engines absent from a complete trusted active-workspace inventory.
+
+        Callers must not invoke this with a truncated inventory page.
+        Leased engines are retained until their in-flight assessments finish.
+        """
+        if isinstance(active_workspace_ids, (str, bytes)):
+            raise ValueError("active_workspace_ids_must_be_a_collection")
+        active = {
+            self._normalize_workspace_id(item)
+            for item in active_workspace_ids
+        }
+        with self._lock:
+            stale = [
+                workspace_id for workspace_id in self._engines
+                if workspace_id not in active
+                and not self._active_leases.get(workspace_id, 0)
+            ]
+            for workspace_id in stale:
+                self._engines.pop(workspace_id, None)
+            return tuple(sorted(stale))
 
     def workspace_ids(self) -> tuple[str, ...]:
         with self._lock:
