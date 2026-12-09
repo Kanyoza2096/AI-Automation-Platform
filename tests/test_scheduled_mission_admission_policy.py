@@ -179,3 +179,14 @@ def test_no_approval_mode_requires_explicit_auto_admit_action():
         validate_workspace_admission_policy(_policy(
             approval_modes={"scheduled_content_research": "none", "research_only": "none"}
         ))
+
+def test_plan_conversion_rejects_dependency_cycle():
+    proposal = _proposal()
+    proposal["tasks"][0]["depends_on"] = ["task-b"]
+    decision = evaluate_scheduled_mission_admission(
+        workspace_id="workspace-a", proposal=proposal, policy=_policy()
+    )
+    with pytest.raises(MissionAdmissionPolicyError, match="dependency_cycle"):
+        build_workspace_mission_plan(
+            workspace_id="workspace-a", proposal=proposal, admission_decision=decision
+        )
