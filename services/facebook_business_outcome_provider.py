@@ -87,8 +87,7 @@ class FacebookPostInsightsProvider:
             raise FacebookMeasurementError("decision_platform_binding_required")
 
         brand_id = str(metadata.get("brand_id") or "").strip()
-        post_id = str(metadata.get("platform_post_id") or "").strip()
-        if not brand_id or not post_id:
+        # Publishing records the provider object ID on the governed decision\n        # as part of its verified execution receipt. Read that canonical field\n        # first; metadata fallback supports trusted decision issuers that bind\n        # the post before verification.\n        post_id = str(\n            getattr(decision, "platform_post_id", None)\n            or metadata.get("platform_post_id")\n            or ""\n        ).strip()\n        if not brand_id or not post_id:
             raise FacebookMeasurementError("decision_post_and_brand_binding_required")
 
         # Reconfirm that the exact provider post belongs to this workspace/brand.
