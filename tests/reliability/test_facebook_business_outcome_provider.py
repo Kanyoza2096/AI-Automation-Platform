@@ -137,7 +137,7 @@ async def test_provider_rejects_cross_workspace_decision(monkeypatch):
 async def test_provider_rejects_unbound_or_unsupported_metric(monkeypatch):
     import core.decision_gate as gate_module
 
-    monkeypatch.setattr(gate_module.decision_gate, "get", lambda _id: _decision())
+    monkeypatch.setattr(gate_module.decision_gate, "get", lambda _id, fresh=False: _decision())
     provider = FacebookPostInsightsProvider(supabase_client=_DB([]))
     with pytest.raises(FacebookMeasurementError, match="facebook_metric_not_supported"):
         await provider.fetch_measurement(
