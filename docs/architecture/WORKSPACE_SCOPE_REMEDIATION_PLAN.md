@@ -40,11 +40,14 @@ Database counts are point-in-time observations, not evidence that a capability i
 ### WS-2 — Platform/workspace ownership contract
 
 - Publish a single documented scope contract for observations, decisions, memory, learning, missions, events and receipts.
+- Enforce the cognition-record invariant at persistence boundaries: `workspace` requires a concrete non-reserved `workspace_id`; `platform` and `legacy_unclassified` require `workspace_id = NULL`; conflicting or unknown ownership fails closed.
+- Preserve ambiguous historical payloads as `legacy_unclassified`; never infer platform ownership merely because workspace metadata is absent.
+- Infer trace ownership from task candidates only when every candidate resolves to the same unambiguous scope; conflicting workspace candidates are not assigned to either tenant.
 - Require workspace IDs at workspace ingress boundaries and validate them against authenticated context or a trusted internal resolver.
 - Define which platform aggregates may consume workspace signals and preserve source workspace provenance.
 - Do not rewrite or bulk-relabel existing platform records as workspace records without row-level evidence.
 
-**Acceptance:** contract tests reject missing, conflicting and cross-workspace identities; platform aggregates remain explicitly platform-owned.
+**Acceptance:** contract tests reject missing, conflicting, reserved and cross-workspace identities; legacy records remain unclassified; platform aggregates remain explicitly platform-owned.
 
 ### WS-3 — Workspace intelligence lifecycle
 
@@ -102,8 +105,8 @@ Database counts are point-in-time observations, not evidence that a capability i
 
 | Work package | State |
 |---|---|
-| WS-1 Content Engine workspace identity | In progress |
-| WS-2 Scope ownership contract | Planned |
+| WS-1 Content Engine workspace identity | Implemented; CI passed |
+| WS-2 Scope ownership contract | In progress; persistence validation and regression tests added |
 | WS-3 Workspace intelligence lifecycle | Planned |
 | WS-4 Director task/mission lifecycle | Planned |
 | WS-5 Specialist engine adapters | Planned |
