@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS = (
     "029_decision_outcomes_and_learning.sql",
     "030_production_tenant_security.sql",
-    "211_decision_outcome_evidence_classification.sql",
+    "20261209150400_decision_outcome_evidence_classification.sql",
 )
 
 
