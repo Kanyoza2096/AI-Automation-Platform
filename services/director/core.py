@@ -1229,6 +1229,13 @@ class Director:
         if last_run and current - last_run < 10.0:
             raise RuntimeError("workspace_cognition_assessment_rate_limited")
 
+        def require_store_read_available() -> None:
+            if getattr(self.store, "last_error", None) is not None:
+                raise RuntimeError("workspace_cognition_store_read_unavailable")
+            breaker = getattr(self.store, "circuit_breaker", None)
+            if breaker is not None and getattr(breaker, "is_open", False):
+                raise RuntimeError("workspace_cognition_store_read_unavailable")
+
         engine = self.workspace_cognition.get_or_create(
             scoped_workspace_id, mode="shadow",
         )
@@ -1237,21 +1244,20 @@ class Director:
                 limit=2000, scope_type="workspace",
                 workspace_id=scoped_workspace_id,
             )
+            require_store_read_available()
             engine.load_memory(memory_rows or [])
-            trace_rows = await self.store.list_decision_traces(
-                limit=200, scope_type="workspace",
-                workspace_id=scoped_workspace_id,
-            )
             self._workspace_cognition_hydrated.add(scoped_workspace_id)
         trace_rows = await self.store.list_decision_traces(
             limit=200, scope_type="workspace",
             workspace_id=scoped_workspace_id,
         )
+        require_store_read_available()
 
         observation_rows = await self.store.list_observations(
             limit=500, scope_type="workspace",
             workspace_id=scoped_workspace_id,
         )
+        require_store_read_available()
         observations: Dict[str, Observation] = {}
         for row in observation_rows or []:
             raw = row.get("payload", row) if isinstance(row, dict) else None
@@ -1291,6 +1297,7 @@ class Director:
             limit=500, workspace_id=scoped_workspace_id,
             scope_type="workspace",
         )
+        require_store_read_available()
         tasks: List[Task] = []
         for row in task_rows or []:
             raw = row.get("payload", row) if isinstance(row, dict) else None
