@@ -213,7 +213,8 @@ BEGIN
            OR jsonb_typeof(COALESCE(v_task->'depends_on', '[]'::jsonb)) IS DISTINCT FROM 'array'
            OR jsonb_typeof(COALESCE(v_task->'acceptance_criteria', '[]'::jsonb)) IS DISTINCT FROM 'array'
            OR (v_task->>'estimated_tokens') !~ '^[0-9]+$'
-           OR (v_task->>'estimated_tokens')::INTEGER NOT BETWEEN 100 AND 3000 THEN
+           OR (v_task->>'estimated_tokens')::INTEGER < 100
+           OR (v_task->>'estimated_tokens')::INTEGER > 3000 THEN
             RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_task_contract_invalid');
         END IF;
         IF NOT EXISTS (
