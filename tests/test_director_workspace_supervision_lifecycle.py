@@ -200,3 +200,52 @@ async def test_workspace_supervision_hook_runs_in_existing_director_loop(monkeyp
         "workspace_supervision",
         "execute_due",
     ]
+
+
+
+@pytest.mark.asyncio
+async def test_workspace_supervision_batches_are_rate_limited(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKSPACE_SUPERVISION_ENABLED", "true")
+    director = Director()
+    director.WORKSPACE_SUPERVISION_BATCH_SIZE = 1
+    director.store = SimpleNamespace(
+        supabase=object(),
+        _execute_with_retry=lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        director,
+        "_read_active_workspace_ids_for_supervision",
+        lambda: ["ws-a", "ws-b"],
+    )
+    monkeypatch.setattr(
+        "services.director.orchestration.store.MissionRuntimeStore",
+        _FakeMissionStore,
+    )
+    monkeypatch.setattr(
+        "services.director.supervision.store.PersistentSupervisorStore",
+        _FakeSupervisorStore,
+    )
+    monkeypatch.setattr(
+        "services.director.supervision.observation_adapters.WorkspaceMissionObservationAdapter",
+        _FakeMissionAdapter,
+    )
+    _FakeRunner.identities = []
+    _FakeRunner.adapters = []
+    monkeypatch.setattr(
+        "services.director.supervision.runner.PersistentSupervisionCycleRunner",
+        _FakeRunner,
+    )
+    clock = {"now": 100.0}
+    monkeypatch.setattr("services.director.core.time.monotonic", lambda: clock["now"])
+
+    first = await director._run_workspace_supervision_if_enabled()
+    repeated = await director._run_workspace_supervision_if_enabled()
+    assert first["cycles_attempted"] == 1
+    assert repeated is None
+    assert len(_FakeRunner.identities) == 1
+
+    clock["now"] += director.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS
+    next_window = await director._run_workspace_supervision_if_enabled()
+    assert next_window["cycles_attempted"] == 1
+    assert len(_FakeRunner.identities) == 2
+    assert [item.scope.scope_id for item in _FakeRunner.identities] == ["ws-a", "ws-b"]
