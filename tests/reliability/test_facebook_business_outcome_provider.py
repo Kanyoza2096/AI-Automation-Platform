@@ -86,7 +86,7 @@ async def test_provider_fetches_only_workspace_bound_post_and_account(monkeypatc
         provider_module.requests, "get",
         lambda *_a, **_k: SimpleNamespace(
             status_code=200,
-            json=lambda: {"data": [{"name": "post_impressions", "values": [{"value": 321}]}]},
+            json=lambda: {"data": [{"name": "post_media_view", "values": [{"value": 321}]}]},
         ),
     )
     db = _DB([
@@ -102,7 +102,7 @@ async def test_provider_fetches_only_workspace_bound_post_and_account(monkeypatc
     provider = FacebookPostInsightsProvider(supabase_client=db)
     result = await provider.fetch_measurement(
         workspace_id="ws-1", decision_id="decision-1",
-        objective_id="objective-1", metric="facebook_post_impressions",
+        objective_id="objective-1", metric="facebook_post_media_views",
         since=datetime.now(timezone.utc) - timedelta(hours=1),
     )
 
@@ -128,7 +128,7 @@ async def test_provider_rejects_cross_workspace_decision(monkeypatch):
     with pytest.raises(FacebookMeasurementError, match="governed_decision_workspace_mismatch"):
         await provider.fetch_measurement(
             workspace_id="ws-1", decision_id="decision-1",
-            objective_id="objective-1", metric="facebook_post_impressions",
+            objective_id="objective-1", metric="facebook_post_media_views",
             since=datetime.now(timezone.utc) - timedelta(hours=1),
         )
 
@@ -162,6 +162,6 @@ async def test_provider_rejects_ambiguous_post(monkeypatch):
     with pytest.raises(FacebookMeasurementError, match="ambiguous_published_post"):
         await provider.fetch_measurement(
             workspace_id="ws-1", decision_id="decision-1",
-            objective_id="objective-1", metric="facebook_post_impressions",
+            objective_id="objective-1", metric="facebook_post_media_views",
             since=datetime.now(timezone.utc) - timedelta(hours=1),
         )
