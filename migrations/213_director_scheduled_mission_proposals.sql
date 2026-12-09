@@ -222,6 +222,23 @@ BEGIN
         RETURN jsonb_build_object('persisted', false, 'error', 'scheduled_mission_request_not_found');
     END IF;
 
+    SELECT * INTO v_existing
+      FROM public.director_scheduled_mission_proposals
+     WHERE request_id = p_request_id
+       AND workspace_id = p_workspace_id
+     FOR UPDATE;
+
+    IF FOUND THEN
+        IF v_existing.request_fingerprint <> v_request.request_fingerprint
+           OR v_existing.brand_id <> v_request.brand_id THEN
+            RETURN jsonb_build_object('persisted', false, 'error', 'scheduled_mission_proposal_idempotency_conflict');
+        END IF;
+        RETURN jsonb_build_object(
+            'persisted', true, 'replayed', true,
+            'proposal_id', v_existing.proposal_id, 'status', v_existing.status
+        );
+    END IF;
+
     IF v_request.status <> 'processing'
        OR v_request.processing_token IS DISTINCT FROM p_processing_token THEN
         RETURN jsonb_build_object('persisted', false, 'error', 'scheduled_mission_processing_lease_lost');
