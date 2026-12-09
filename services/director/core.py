@@ -495,6 +495,8 @@ class Director:
     PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS = 60
     WORKSPACE_SUPERVISION_MAX_WORKSPACES = 500
     WORKSPACE_SUPERVISION_BATCH_SIZE = 5
+    WORKSPACE_COGNITION_BATCH_SIZE = 5
+    WORKSPACE_COGNITION_CYCLE_WINDOW_SECONDS = 60
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
@@ -575,6 +577,10 @@ class Director:
         self._workspace_supervision_failures = 0
         self._workspace_supervision_circuit_open = False
         self._workspace_supervision_initialization_failed = False
+        self._workspace_cognition_cursor = 0
+        self._workspace_cognition_last_attempt_monotonic: Optional[float] = None
+        self._workspace_cognition_failures = 0
+        self._workspace_cognition_circuit_open = False
         if self._platform_state_reader is None and supabase_client is not None:
             try:
                 from core.platform_state_reader import PlatformStateReader
@@ -1157,6 +1163,121 @@ class Director:
                 self._workspace_supervision_initialization_failed = True
             return None
 
+    async def _run_workspace_cognition_if_enabled(self) -> Optional[dict]:
+        """Run recurring, bounded, advisory cognition assessments for active workspaces.
+
+        This is deliberately separate from the supervision flag and defaults
+        off. It requires the durable service-role store and uses the same
+        trusted active-workspace inventory as supervision. Assessments only
+        read scoped records and persist scoped traces/memory; they never create
+        tasks, admit missions, dispatch work, or invoke Action Kernel.
+        """
+        enabled = os.environ.get("KDO_DIRECTOR_WORKSPACE_COGNITION_ENABLED", "")
+        if str(enabled).strip().lower() not in {"1", "true", "yes", "on"}:
+            return None
+        if self._workspace_cognition_circuit_open:
+            return None
+        if (
+            getattr(self.store, "durable", False) is not True
+            or not hasattr(self.store, "supabase")
+            or not callable(getattr(self.store, "_execute_with_retry", None))
+        ):
+            log.warning("Workspace cognition cadence requires the durable Supabase Director store")
+            return None
+
+        attempted_at = time.monotonic()
+        last_attempt = self._workspace_cognition_last_attempt_monotonic
+        if (
+            last_attempt is not None
+            and attempted_at - last_attempt < self.WORKSPACE_COGNITION_CYCLE_WINDOW_SECONDS
+        ):
+            return None
+        self._workspace_cognition_last_attempt_monotonic = attempted_at
+
+        try:
+            workspace_ids = await asyncio.to_thread(
+                self._read_active_workspace_ids_for_supervision
+            )
+            if not workspace_ids:
+                self._workspace_cognition_failures = 0
+                return {
+                    "status": "no_active_workspaces",
+                    "assessments_attempted": 0,
+                    "assessments_completed": 0,
+                }
+
+            batch_size = min(self.WORKSPACE_COGNITION_BATCH_SIZE, len(workspace_ids))
+            start = self._workspace_cognition_cursor % len(workspace_ids)
+            selected = [
+                workspace_ids[(start + index) % len(workspace_ids)]
+                for index in range(batch_size)
+            ]
+            self._workspace_cognition_cursor = (start + batch_size) % len(workspace_ids)
+
+            completed: list[dict[str, Any]] = []
+            failures: list[dict[str, str]] = []
+            for workspace_id in selected:
+                digest = hashlib.sha256(workspace_id.encode("utf-8")).hexdigest()[:24]
+                try:
+                    result = await self.assess_workspace_cognition(
+                        workspace_id=workspace_id,
+                        actor="director-workspace-cognition-loop",
+                    )
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("scope_type") != "workspace"
+                        or result.get("workspace_id") != workspace_id
+                        or result.get("advisory_only") is not True
+                        or result.get("execution_authority") is not False
+                    ):
+                        raise RuntimeError("workspace_cognition_assessment_contract_invalid")
+                    completed.append({
+                        "workspace_id": workspace_id,
+                        "prior_trace_count": int(result.get("prior_trace_count") or 0),
+                        "observation_count": int(result.get("observation_count") or 0),
+                    })
+                except Exception as exc:
+                    failures.append({
+                        "workspace_digest": digest,
+                        "reason": sanitize_error_message(exc),
+                    })
+                    log.warning(
+                        "Director workspace cognition assessment failed (%s): %s",
+                        digest,
+                        sanitize_error_message(exc),
+                    )
+
+            if failures and not completed:
+                self._workspace_cognition_failures += 1
+            else:
+                self._workspace_cognition_failures = 0
+            if self._workspace_cognition_failures >= 3:
+                self._workspace_cognition_circuit_open = True
+                log.error("Director workspace cognition cadence circuit opened after repeated batch failures")
+
+            return {
+                "status": "partial" if failures else "completed",
+                "assessments_attempted": len(selected),
+                "assessments_completed": len(completed),
+                "failed_workspace_count": len(failures),
+                "workspace_results": completed,
+            }
+        except Exception as exc:
+            self._workspace_cognition_failures += 1
+            if self._workspace_cognition_failures >= 3:
+                self._workspace_cognition_circuit_open = True
+                log.error(
+                    "Director workspace cognition cadence circuit opened after repeated failures: %s",
+                    sanitize_error_message(exc),
+                )
+            else:
+                log.warning(
+                    "Director workspace cognition cadence failed closed (%d/3): %s",
+                    self._workspace_cognition_failures,
+                    sanitize_error_message(exc),
+                )
+            return None
+
     async def start(self) -> None:
         if self.running:
             return
@@ -1236,6 +1357,7 @@ class Director:
                 # no independent scheduler, worker, or execution authority.
                 await self._run_persistent_supervision_if_enabled()
                 await self._run_workspace_supervision_if_enabled()
+                await self._run_workspace_cognition_if_enabled()
                 self._consecutive_failures = 0
                 if self.last_plan is None or (now() - self.last_plan).total_seconds() >= 1800:
                     await self._build_plan_async()
