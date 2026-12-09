@@ -52,7 +52,7 @@ def _business_provenance(decision_id: str, workspace_id: str = "ws-wp11") -> dic
         "verifier": "business_outcome_verification_service",
         "objective_id": "objective-test",
         "metric": "qualified_engagement",
-        "measurement_id": f"business-observation:{decision_id}",
+        "measurement_id": f"measurement:{decision_id}",
         "provider": "test-authoritative-provider",
         "measured_at": "2026-12-09T00:00:00+00:00",
     }
