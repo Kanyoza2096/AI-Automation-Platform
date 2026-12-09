@@ -1970,8 +1970,6 @@ def test_mission_runtime_mutations_require_verified_human_workspace_operator():
         workspace_id="ws-a",
         role="operator",
         species_privileges=False,
-            principal_type="human",
-            auth_method="supabase_jwt",
     )
     assert _require_human_workspace_operator_context(human, "ws-a") == "human-123"
 
@@ -1982,8 +1980,6 @@ def test_mission_runtime_mutations_require_verified_human_workspace_operator():
         workspace_id="ws-a",
         role="owner",
         species_privileges=False,
-            principal_type="human",
-            auth_method="supabase_jwt",
     )
     with pytest.raises(HTTPException) as exc:
         _require_human_workspace_operator_context(machine_token, "ws-a")
