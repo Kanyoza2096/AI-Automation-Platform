@@ -432,6 +432,46 @@ async def test_hydrate_task_enforces_workspace_and_mission_scope():
     assert restarted.tasks["scoped-task"].workspace_id == "ws-a"
 
 
+@pytest.mark.parametrize(
+    "row_scope,row_workspace,payload_scope,payload_workspace",
+    [
+        ("platform", "ws-a", "workspace", "ws-a"),
+        ("legacy_unclassified", "ws-a", "workspace", "ws-a"),
+        ("workspace", "ws-b", "workspace", "ws-a"),
+        ("workspace", "ws-a", "platform", "ws-a"),
+        ("workspace", "ws-a", "workspace", "ws-b"),
+        ("workspace", None, "workspace", "ws-a"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_hydrate_task_rejects_conflicting_row_or_payload_ownership(
+    row_scope, row_workspace, payload_scope, payload_workspace,
+):
+    task = _task("conflicting-scope")
+    task.workspace_id = "ws-a"
+    task.mission_id = "mission-a"
+    payload = asdict(task)
+    payload["scope_type"] = payload_scope
+    payload["workspace_id"] = payload_workspace
+
+    class ConflictingTaskStore:
+        async def get_task(self, task_id):
+            return {
+                "id": task_id,
+                "scope_type": row_scope,
+                "workspace_id": row_workspace,
+                "payload": payload,
+            }
+
+    restarted = Director(supabase_client=None)
+    restarted.store = ConflictingTaskStore()
+
+    assert await restarted.hydrate_task(
+        "conflicting-scope", workspace_id="ws-a", mission_id="mission-a",
+    ) is None
+    assert "conflicting-scope" not in restarted.tasks
+
+
 @pytest.mark.asyncio
 async def test_startup_restore_rebuilds_persisted_mission_graph():
     director = Director(supabase_client=None)
