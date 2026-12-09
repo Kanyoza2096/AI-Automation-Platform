@@ -42,47 +42,77 @@ def _provenance(decision_id: str, *, mission_id: str = "mission-wp11") -> dict:
     }
 
 
-@pytest.mark.asyncio
-async def test_verified_outcome_with_provenance_updates_decision_and_ooda():
-    gate, decision = _decision()
-    loop = AutonomousLoop()
-    seed_ooda_decision(loop, decision.decision_id)
 
-    feedback = await record_action_outcome(
-        outcome="success",
+def _business_provenance(decision_id: str, workspace_id: str = "ws-wp11") -> dict:
+    return {
+        **_provenance(decision_id),
+        "workspace_id": workspace_id,
+        "verified_by": "server_business_outcome_verifier",
+        "observation_id": f"business-observation:{decision_id}",
+    }
+
+
+async def _record_business_outcome(decision, *, outcome: str, score: float):
+    workspace_id = decision.workspace_id
+    return await record_action_outcome(
+        outcome=outcome,
         decision_id=decision.decision_id,
-        workspace_id="ws-wp11",
-        score=1.0,
-        source="action_kernel_receipt",
-        metadata=_provenance(decision.decision_id),
+        workspace_id=workspace_id,
+        score=score,
+        source="server_business_outcome_verifier",
         verified=True,
-        evidence_refs=["outbox:act_wp11", "ledger:act_wp11"],
+        outcome_kind="business_outcome",
+        evidence_refs=[f"analytics:{decision.decision_id}"],
+        provenance=_business_provenance(decision.decision_id, workspace_id),
     )
 
+
+async def _deliver_business_outcome(loop, decision, *, outcome: str, score: float):
+    workspace_id = decision.workspace_id
+    await loop._handle_outcome_recorded({
+        "workspace_id": workspace_id,
+        "decision_id": decision.decision_id,
+        "correlation_id": decision.correlation_id,
+        "outcome": outcome,
+        "score": score,
+        "outcome_kind": "business_outcome",
+        "verified_outcome": True,
+        "business_outcome_verified": True,
+        "evidence_refs": [f"analytics:{decision.decision_id}"],
+        "provenance": _business_provenance(decision.decision_id, workspace_id),
+    })
+
+
+@pytest.mark.asyncio
+async def test_verified_business_outcome_with_provenance_updates_decision_and_ooda():
+    gate, decision = _decision()
+    workspace_id = decision.workspace_id
+    loop = AutonomousLoop(workspace_id=workspace_id)
+    seed_ooda_decision(
+        loop, decision.decision_id, action="wp11_learning_action",
+        workspace_id=workspace_id,
+    )
+
+    feedback = await _record_business_outcome(decision, outcome="success", score=1.0)
+
     assert feedback["ok"] is True
+    assert feedback["outcome_kind"] == "business_outcome"
+    assert feedback["business_outcome_verified"] is True
+    assert feedback["learning_eligible"] is True
     persisted = gate.get(decision.decision_id)
     assert persisted.outcome == "success"
     assert persisted.outcome_score == 1.0
-    assert persisted.metadata["mission_id"] == "mission-wp11"
-    assert persisted.metadata["task_id"] == "task-wp11"
-    assert persisted.metadata["intent_id"] == "act_wp11"
-    assert persisted.metadata["execution_id"] == "exe_wp11"
-    assert persisted.metadata["workspace_id"] == "ws-wp11"
+    assert persisted.metadata["outcome_kind"] == "business_outcome"
+    assert persisted.metadata["business_outcome_verified"] is True
+    assert persisted.metadata["provenance"]["verified_by"] == "server_business_outcome_verifier"
 
-    learned = await deliver_verified_outcome(
-        loop,
-        decision_id=decision.decision_id,
-        verified=VerifiedOutcome(True, "success", 1.0, "action_kernel_receipt"),
-        correlation_id="corr-wp11",
-    )
+    await _deliver_business_outcome(loop, decision, outcome="success", score=1.0)
 
-    assert learned is True
     assert loop._metrics.verified_outcomes_learned == 1
     entry = loop.intelligence._decision_history[0]
     assert entry["outcome"] == "success"
     assert entry["success"] is True
     assert entry["outcome_score"] == 1.0
-
 
 @pytest.mark.asyncio
 async def test_unverified_claim_is_not_learned():
