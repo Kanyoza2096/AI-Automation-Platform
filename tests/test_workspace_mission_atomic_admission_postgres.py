@@ -90,6 +90,8 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
             CREATE TABLE public.director_scheduled_mission_requests (
                 request_id TEXT PRIMARY KEY,
                 workspace_id TEXT NOT NULL,
+                brand_id TEXT NOT NULL,
+                request_fingerprint TEXT NOT NULL,
                 status TEXT NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
             );
@@ -177,7 +179,7 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
         }
         fingerprint = "b" * 64
         conn.execute("INSERT INTO public.brands VALUES ('brand-a','ws-a','active')")
-        conn.execute("INSERT INTO public.director_scheduled_mission_requests VALUES ('request-a','ws-a','proposal_ready')")
+        conn.execute("INSERT INTO public.director_scheduled_mission_requests (request_id,workspace_id,brand_id,request_fingerprint,status) VALUES ('request-a','ws-a','brand-a',%s,'proposal_ready')", (fingerprint,))
         conn.execute("""
             INSERT INTO public.director_scheduled_mission_proposals
                 (proposal_id,request_id,workspace_id,brand_id,request_fingerprint,status,payload)
