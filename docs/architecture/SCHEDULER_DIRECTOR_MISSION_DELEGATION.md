@@ -85,3 +85,14 @@ This increment is an implementation foundation, not a rollout: it does not alter
 Migration `214_director_workspace_admission_policy.sql` adds one versioned policy per workspace and an append-only revision audit table. Writes use an optimistic revision check and a narrow service-role-only RPC; the API must derive the workspace and actor from the verified request context. Policy JSON is validated by the same pure evaluator contract before persistence. Missing policy remains fail-closed. The audit actor/reason are supplied only after the API verifies a human workspace owner/admin (or platform super-admin) identity; machine service credentials alone cannot administer policy.
 
 The API exposes `GET /workspace/admission-policy` for the authenticated workspace and `PUT /workspace/admission-policy` for verified human owners/admins. Writes are revision-checked, carry a trusted actor ID and mandatory reason, and fail on stale revisions. Reads and writes are always bound to the workspace derived from the request context; clients cannot select another workspace. The migration is authored but **not applied**. This increment stores policy configuration only: it does not admit proposals, create missions/tasks, grant execution authority, or authorize publishing.
+
+
+### Canonical conversion constraints found during implementation review
+
+The existing canonical mission path cannot simply be called by the new policy evaluator:
+
+- `director_missions.plan_id` is currently a non-null foreign key to the platform strategic-plan table. Workspace scheduled missions therefore need a real workspace-scoped plan record and a schema contract that does not misrepresent it as a platform plan.
+- The existing `director_mission_admissions` insert trigger requires both `strategic_plan_approval` and `mission_admission` approvals. That is correct for its existing strategic-plan workflow and must not be weakened to make routine scheduled work pass.
+- `stage_director_mission_v2` delegates to that approval-gated receipt path. Reusing it for policy auto-admission would either incorrectly require the two human approvals or tempt an unsafe trigger bypass.
+
+The next migration must therefore add a separate, explicit workspace scheduled-mission plan/admission receipt contract. Its transaction must validate the persisted policy revision and proposal fingerprint, create workspace-owned plan/task/mission/event records, and write an admission receipt without granting runtime or external-action authority. The existing strategic-plan tables, trigger, and API approval flow remain unchanged. The runtime-facing mission state must remain non-executable until a separate workload-identity and dispatch authorization contract is implemented.
