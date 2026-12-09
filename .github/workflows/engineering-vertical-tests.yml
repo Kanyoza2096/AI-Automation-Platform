@@ -15,6 +15,8 @@ on:
       - "migrations/20261209150400_decision_outcome_evidence_classification.sql"
       - "migrations/20261209150000_business_outcome_measurement_contracts.sql"
       - "services/business_outcome_verification.py"
+      - "services/facebook_business_outcome_provider.py"
+      - "tests/reliability/test_facebook_business_outcome_provider.py"
       - "core/business_outcome_capability.py"
       - "tests/reliability/test_business_outcome_verification.py"
       - "tests/reliability/test_wp_production_schema_migration_snapshot_postgres.py"
