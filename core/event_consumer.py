@@ -240,7 +240,11 @@ class EventConsumer:
                         receipt = json.loads(receipt)
                     except json.JSONDecodeError:
                         return False
-                if not isinstance(receipt, dict) or receipt.get("accepted") is not True:
+                if (
+                    not isinstance(receipt, dict)
+                    or receipt.get("accepted") is not True
+                    or receipt.get("request_id") != request.get("request_id")
+                ):
                     logger.error(
                         "Scheduled Director inbox rejected request_id=%s error=%s",
                         request.get("request_id"),
