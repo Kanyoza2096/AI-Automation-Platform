@@ -235,7 +235,8 @@ def test_proposal_migration_enforces_review_only_authority_and_worker_claims():
     assert "release_director_scheduled_mission_request" in migration
     assert "record_director_scheduled_mission_proposal" in migration
     assert "processing_lease_until" in migration
-    assert "REFERENCES public.brands(workspace_id, id)" in migration
+    assert "p_status = 'review_required' AND NOT EXISTS" in migration
+    assert "b.workspace_id::text = p_workspace_id" in migration
     assert "'proposal_ready'" in migration
     assert "p_payload->>'external_actions_authorized' IS DISTINCT FROM 'false'" in migration
     assert "TO service_role" in migration
