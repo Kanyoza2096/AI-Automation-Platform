@@ -229,6 +229,9 @@ class DecisionTrace:
     meta: Dict[str, Any] = field(default_factory=dict)
     learned_weights: Dict[str, Any] = field(default_factory=dict)
     exploration: Dict[str, Any] = field(default_factory=dict)
+    # Top-level trace ownership remains explicit even when a cycle has no tasks.
+    workspace_id: Optional[str] = None
+    scope_type: str = "legacy_unclassified"
 
     @property
     def candidate_count(self) -> int:
@@ -276,6 +279,8 @@ class DecisionTrace:
             "meta": dict(self.meta),
             "learned_weights": dict(self.learned_weights),
             "exploration": dict(self.exploration),
+            "workspace_id": self.workspace_id,
+            "scope_type": self.scope_type,
         }
 
     @classmethod
@@ -329,6 +334,11 @@ class DecisionTrace:
             meta=dict(raw.get("meta") or {}),
             learned_weights=dict(raw.get("learned_weights") or {}),
             exploration=dict(raw.get("exploration") or {}),
+            workspace_id=(str(raw.get("workspace_id")).strip() if raw.get("workspace_id") else None),
+            scope_type=str(
+                raw.get("scope_type")
+                or ("workspace" if raw.get("workspace_id") else "legacy_unclassified")
+            ),
         )
 
     def to_summary(self) -> Dict[str, Any]:
