@@ -3002,11 +3002,7 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         workspace_id = _workspace_id(request)
         context = getattr(request.state, "request_context", None)
-        if (
-            not workspace_id
-            or context is None
-            or getattr(context, "species_privileges", False)
-        ):
+        if not workspace_id or context is None:
             raise HTTPException(403, "A trusted workspace identity is required")
         try:
             return await director.assess_workspace_cognition(
