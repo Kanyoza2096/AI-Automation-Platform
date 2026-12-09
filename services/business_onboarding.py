@@ -397,9 +397,19 @@ class BusinessOnboardingKernel:
                 "metadata": dict(identity.metadata),
                 "identity_fingerprint": identity.fingerprint(),
             }
-            self.db.table("agent_identities").upsert(
-                row, on_conflict="workspace_id,agent_id"
-            ).execute()
+            # Prefer the dedicated restricted V71 registry connection when
+            # configured. The legacy Supabase path remains during staged rollout;
+            # declared capabilities are metadata and do not create permission grants.
+            registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
+            if registry_dsn:
+                from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+                registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
+                registry_store.verify(ws)
+                registry_store.save_identity(identity)
+            else:
+                self.db.table("agent_identities").upsert(
+                    row, on_conflict="workspace_id,agent_id"
+                ).execute()
             provisioned["workers"].append(aid)
 
         # Rules
