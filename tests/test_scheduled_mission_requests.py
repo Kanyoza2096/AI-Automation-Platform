@@ -110,3 +110,16 @@ def test_inbox_migration_keeps_tenant_and_idempotency_guards():
     assert "record_director_scheduled_mission_request(JSONB)" in migration
     assert "TO service_role" in migration
     assert "ENABLE ROW LEVEL SECURITY" in migration
+
+
+
+def test_inbox_migration_has_no_executable_sql_after_commit():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "212_director_scheduled_mission_request_inbox.sql"
+    ).read_text(encoding="utf-8")
+    tail = migration.split("COMMIT;", 1)[1]
+    assert not tail.strip()
