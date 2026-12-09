@@ -278,6 +278,16 @@ class MissionCompletionBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionAwaitingReviewBody(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+    reason: str = Field(
+        default="",
+        max_length=1000,
+        description="Optional operator note appended to the outcome-derived summary.",
+    )
+
+
 class PersistentSupervisorReconciliationBody(BaseModel):
     expected_version: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -2576,6 +2586,80 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission completion failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission completion could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/awaiting-review")
+    async def awaiting_review_workspace_mission(
+        mission_id: str,
+        body: MissionAwaitingReviewBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record that execution finished and operator verification is pending.
+
+        The status is derived from persisted canonical task outcomes: every task
+        must have stopped executing, at least one must still await verification,
+        and none may have failed or been cancelled. This route never verifies a
+        task, executes an engine or external action, or grants authority.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if current.status == "awaiting_review":
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "mission_version": current.version,
+                    "mission_status": "awaiting_review",
+                    "awaiting_review_derived": False,
+                    "replayed": True,
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                }
+            if current.status in {"completed", "partial", "failed", "cancelled"}:
+                raise HTTPException(409, "Mission is already terminal and cannot await review")
+            snapshot = await runtime.awaiting_review_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                reason=body.reason,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            task_status = dict(state.get("task_status") or {})
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "awaiting_review_derived": snapshot.status == "awaiting_review",
+                "verified_task_count": sum(
+                    1 for value in task_status.values() if value == "verified"
+                ),
+                "pending_verification_count": sum(
+                    1 for value in task_status.values() if value == "completed"
+                ),
+                "task_count": len(snapshot.task_ids),
+                "replayed": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except MissionTransitionRejected as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director awaiting-review derivation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission awaiting-review state could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/messages")
     async def ask_mission_engine(

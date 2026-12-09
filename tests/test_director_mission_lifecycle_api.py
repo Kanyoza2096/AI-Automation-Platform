@@ -444,3 +444,133 @@ def test_verify_mission_task_forwards_auto_complete_and_reports_derived_completi
     assert payload["completion_derived"] is True
     assert payload["adapter_invoked"] is False
     assert calls[0]["auto_complete"] is True
+
+
+def test_awaiting_review_mission_derives_status_from_completed_tasks(monkeypatch):
+    app = _app(monkeypatch)
+    calls = []
+
+    class Runtime:
+        async def load_snapshot(self, **kwargs):
+            return _snapshot(status="running", task_status={"task-a": "completed", "task-b": "verified"})
+
+        async def awaiting_review_mission(self, **kwargs):
+            calls.append(kwargs)
+            return _snapshot(
+                status="awaiting_review",
+                task_status={"task-a": "completed", "task-b": "verified"},
+                version=7,
+                task_ids=("task-a", "task-b"),
+            )
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/awaiting-review",
+        headers=HEADERS,
+        json={
+            "idempotency_key": "awaiting-review-api-001",
+            "correlation_id": "correlation-api-001",
+            "reason": "Engine work finished.",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["mission_status"] == "awaiting_review"
+    assert payload["awaiting_review_derived"] is True
+    assert payload["verified_task_count"] == 1
+    assert payload["pending_verification_count"] == 1
+    assert payload["task_count"] == 2
+    assert payload["adapter_invoked"] is False
+    assert calls == [{
+        "mission_id": "mission-a",
+        "workspace_id": "ws-a",
+        "idempotency_key": "awaiting-review-api-001",
+        "correlation_id": "correlation-api-001",
+        "reason": "Engine work finished.",
+    }]
+
+
+def test_awaiting_review_mission_replay_does_not_append_again(monkeypatch):
+    app = _app(monkeypatch)
+
+    class Runtime:
+        async def load_snapshot(self, **kwargs):
+            return _snapshot(status="awaiting_review", version=9)
+
+        async def awaiting_review_mission(self, **kwargs):
+            raise AssertionError("an already awaiting-review mission must not be committed again")
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/awaiting-review",
+        headers=HEADERS,
+        json={
+            "idempotency_key": "awaiting-review-api-002",
+            "correlation_id": "correlation-api-002",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["replayed"] is True
+    assert response.json()["mission_status"] == "awaiting_review"
+
+
+def test_awaiting_review_mission_rejects_a_terminal_mission(monkeypatch):
+    app = _app(monkeypatch)
+
+    class Runtime:
+        async def load_snapshot(self, **kwargs):
+            return _snapshot(status="completed")
+
+        async def awaiting_review_mission(self, **kwargs):
+            raise AssertionError("a completed mission must not move to awaiting review")
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/awaiting-review",
+        headers=HEADERS,
+        json={
+            "idempotency_key": "awaiting-review-api-003",
+            "correlation_id": "correlation-api-003",
+        },
+    )
+    assert response.status_code == 409
+
+
+def test_awaiting_review_mission_is_operator_gated(monkeypatch):
+    from services.director.orchestration.state_machine import MissionTransitionRejected
+
+    app = _app(monkeypatch)
+
+    class Runtime:
+        async def load_snapshot(self, **kwargs):
+            return _snapshot(status="running", task_status={"task-a": "approved"})
+
+        async def awaiting_review_mission(self, **kwargs):
+            raise MissionTransitionRejected("mission_has_pending_or_failed_task_outcomes")
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/awaiting-review",
+        headers=HEADERS,
+        json={
+            "idempotency_key": "awaiting-review-api-004",
+            "correlation_id": "correlation-api-004",
+        },
+    )
+    assert response.status_code == 409
+    assert "mission_has_pending_or_failed_task_outcomes" in response.json()["detail"]
+
+
+def test_awaiting_review_mission_requires_write_auth(monkeypatch):
+    app = _app(monkeypatch, role="viewer")
+    app.state.director_mission_runtime = SimpleNamespace()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/awaiting-review",
+        headers=HEADERS,
+        json={
+            "idempotency_key": "awaiting-review-api-005",
+            "correlation_id": "correlation-api-005",
+        },
+    )
+    assert response.status_code == 403
