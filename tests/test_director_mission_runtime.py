@@ -4012,5 +4012,5 @@ async def test_policy_admitted_planned_task_allows_advisory_agents_but_not_gover
 
     assert result.authority == "none"
     assert store.task["status"] == "planned"
-    assert store.task["payload"]["execution_authority_granted"] is not True
+    assert store.task["payload"].get("execution_authority_granted") is not True
     assert len(researcher.calls) == 1
