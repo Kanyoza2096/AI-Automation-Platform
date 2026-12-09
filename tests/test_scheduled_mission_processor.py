@@ -434,7 +434,7 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
         "get_director_workspace_admission_policy",
     ]
 
-    stored = client.rpc_calls[-1][1]
+    stored = next(params for name, params in client.rpc_calls if name == "record_director_scheduled_mission_proposal")
     proposal = stored["p_payload"]
     assert stored["p_status"] == "review_required"
     assert proposal["authority"] == "none"
