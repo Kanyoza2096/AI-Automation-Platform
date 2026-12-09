@@ -154,7 +154,7 @@ def test_autonomous_loop_rejects_execution_receipt_as_business_outcome_learning(
 def test_business_outcome_requires_server_verifier_provenance():
     import pytest
 
-    with pytest.raises(ValueError, match="server business-outcome verifier"):
+    with pytest.raises(ValueError, match="verifier-issued verification capability"):
         asyncio.run(record_action_outcome(
             outcome="success",
             workspace_id="ws",
