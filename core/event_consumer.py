@@ -258,6 +258,24 @@ class EventConsumer:
                     bool(receipt.get("replayed")),
                     receipt.get("status"),
                 )
+
+                # The durable inbox receipt is the trigger for Director-owned
+                # planning. The processor creates a tenant-scoped proposal only;
+                # it never admits a mission, spawns runtime agents, or publishes.
+                from services.director.scheduled_mission_processor import (
+                    ScheduledMissionProposalProcessor,
+                )
+                processor = ScheduledMissionProposalProcessor(
+                    director_store=store,
+                    supabase_client=supabase,
+                )
+                processed = await processor.process(request)
+                if not processed:
+                    logger.warning(
+                        "Scheduled Director proposal not yet durable; request remains retryable request_id=%s",
+                        request.get("request_id"),
+                    )
+                    return False
                 return True
 
             return asyncio.run(persist_request())
