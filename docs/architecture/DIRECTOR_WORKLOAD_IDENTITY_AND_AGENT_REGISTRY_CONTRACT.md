@@ -611,3 +611,58 @@ Use dedicated Supabase PostgreSQL tables in the existing KDO project, with RLS e
 The actual project's role attributes, schema exposure, grants, policies, and connection options have not been inspected in this task. Therefore the preferred role design is not yet verified as deployable in the current project. No role, schema, table, policy, or secret has been created.
 
 **Gate status:** protocol semantics are now specified to an implementable level. Key custody and the live database privilege boundary remain explicit blockers requiring verification/approval before runtime code or migrations.
+
+
+## 17. Live KDO database verification — reuse the existing V71 workforce foundation
+
+**Read-only inspection target:** Supabase project KDO, ref kfgutijhrywnxpsjjacd, reported ACTIVE_HEALTHY. No rows containing agent/user payloads were read, and no database writes were performed.
+
+This inspection changes the storage recommendation: **do not create a parallel Agent Registry or parallel capability-grant table. Extend the existing V71 workforce tables.**
+
+### 17.1 Existing durable identity and permission tables
+
+The live database contains public.agent_identities and public.agent_capability_permissions. Their live columns match the source migrations:
+
+- agent_identities: workspace_id, agent_id, name, purpose, agent_class, version, status, declared_capabilities, metadata, identity_fingerprint, created_at, updated_at.
+- agent_capability_permissions: permission_id, workspace_id, agent_id, capability, effect, scope_json, version, permission_fingerprint, created_at.
+
+Live constraints confirm:
+- agent_identities has composite primary key (workspace_id, agent_id) and status check for proposed/active/suspended/retired.
+- agent_capability_permissions has permission_id primary key, allow/deny effect check, and UNIQUE(workspace_id, agent_id, capability, permission_id). That composite uniqueness is effectively redundant with the globally unique permission_id and does not enforce one active grant per capability.
+- There is no foreign-key constraint from agent_capability_permissions to agent_identities.
+- Neither current table has key-binding, session, expiry, revocation, grantor/reason, or policy-revision columns.
+
+The fingerprint columns are integrity fingerprints over application records; they are not signed workload credentials, key possession, or issuer proof.
+
+### 17.2 Live database security posture observed
+
+Read-only catalog inspection found:
+- RLS is enabled on both existing tables, but FORCE ROW LEVEL SECURITY is false.
+- The only policies returned for these tables were service_role SELECT policies.
+- service_role has SELECT/INSERT/UPDATE/DELETE table privileges and rolbypassrls=true; it therefore bypasses the RLS policy boundary.
+- anon and authenticated have no table privileges on these two tables.
+- No custom KDO/Director/Agent PostgreSQL runtime role appeared in the inspected pg_roles query.
+
+Therefore the existing V71 tables are private to trusted backend access today, but the current service-role path is not a least-privilege registry runtime boundary. Do not infer that the SELECT-only policy restricts service_role writes; BYPASSRLS makes that assumption false.
+
+### 17.3 Existing persistence and write-through gap
+
+The source migration 100 and services/v71_18_workforce_control_plane_persistence.py confirm that V71.18 hydrates the in-memory V71 registries from the durable tables and verifies fingerprints. Its PersistenceReport defaults mutations_durable to false; the inspected adapter does not provide general atomic write-through for all registry mutations.
+
+The existing business onboarding writer also writes agent_identities directly. The prior source audit found an onboarding-provisioned literal fingerprint path that is incompatible with the V71.1/V71.18 canonical SHA-256 fingerprint and can fail subsequent hydration. That writer and the V71 persistence adapter must be reconciled before treating the tables as authoritative for new workload credentials.
+
+### 17.4 Revised target design — extend, do not duplicate
+
+Keep these existing tables as the identity and permission domain foundation, after repairing their write-through and integrity gaps:
+
+1. Extend agent_identities with explicit accountable owner/provisioning provenance and monotonic lifecycle revision where required. Preserve the existing composite workspace/agent key and lifecycle vocabulary; do not change existing IDs or statuses casually.
+2. Strengthen agent_capability_permissions with a real composite foreign key to agent_identities, grant lifecycle/expiry/revocation, issuer/approver actor, reason, and policy revision. Preserve explicit allow/deny semantics and define deny precedence.
+3. Add separate companion tables only for genuinely new concerns: registered public-key bindings, workload sessions/revocation, DPoP nonce/JTI replay records, and append-only identity/grant security audit. Reuse agent_workforce_events only if its event semantics, append-only behavior, retention and access controls pass a separate review; its current run_id-oriented schema is not automatically a security audit ledger.
+4. Make registry mutations transactional and durable before any token issuer trusts them. Repair onboarding fingerprint compatibility and add concurrent/multi-process tests.
+5. Establish a least-privilege database access role. Live inspection found no such custom role. Verify whether a non-BYPASSRLS role and a supported connection path can be provisioned; otherwise isolate service-role use behind one repository with explicit scope predicates and adversarial tests. Do not grant any DB credential to agents.
+
+### 17.5 Updated completion gate
+
+The database *table foundation exists*, so the assignment is not to build a second registry from scratch. The implementation target is to harden and extend V71 in place, add only missing credential/session/replay/audit structures, establish a safe data-access boundary, and connect the verified workload principal to the Director's narrow route allowlist.
+
+**Live inspection limitation:** role attributes, grants, table columns, constraints, and RLS policies were inspected through read-only catalog queries. This does not establish the exact Render connection credential currently used by every process, nor does it prove that no out-of-band role or secret exists beyond the inspected role query.
