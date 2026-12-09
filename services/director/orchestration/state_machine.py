@@ -447,7 +447,14 @@ class MissionStateMachine:
             if current.status not in {"admitted", "queued", "running", "awaiting_review"}:
                 raise MissionTransitionRejected("mission_not_accepting_task_cancellation")
             task_id = command.task_id or self._require_text(payload, "task_id")
-            if task_id not in task_ids or task_status.get(task_id) not in {"approval_required", "approved"}:
+            # A blocked or failed attempt already resolved to a known
+            # non-success outcome and has no other outgoing transition. An
+            # operator may close it as cancelled so the mission can derive a
+            # terminal status from persisted outcomes. Cancellation never
+            # re-executes, reassigns or reopens the attempt.
+            if task_id not in task_ids or task_status.get(task_id) not in {
+                "approval_required", "approved", "blocked", "failed"
+            }:
                 raise MissionTransitionRejected("task_not_cancellable_from_current_state")
             if command.actor_type not in {"operator", "system"}:
                 raise MissionTransitionRejected("task_cancellation_requires_operator_or_system")

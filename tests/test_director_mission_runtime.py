@@ -1673,6 +1673,105 @@ async def test_runtime_refuses_to_cancel_task_after_execution_has_started():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("resolved_status", ["blocked", "failed"])
+async def test_runtime_cancels_resolved_non_success_task_and_updates_canonical_status(resolved_status):
+    store = MemoryMissionStore()
+    store.task["status"] = resolved_status
+    store.task["payload"]["status"] = resolved_status
+    store.row["state_snapshot"]["task_status"][store.task_id] = resolved_status
+    store.row["state_snapshot"]["task_assignments"][store.task_id] = {
+        "engine_id": "content_intelligence", "capability": "research.analyze"
+    }
+    callback_calls = []
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=AdapterRegistry(),
+        task_state_callback=lambda *args: callback_calls.append(args),
+    )
+
+    snapshot = await runtime.cancel_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-cancel",
+        reason="Operator closed the resolved non-success attempt",
+        idempotency_key=f"cancel-{resolved_status}-task",
+        correlation_id="corr-cancel-resolved",
+    )
+
+    assert store.task["status"] == "cancelled"
+    assert store.task["payload"]["status"] == "cancelled"
+    assert snapshot.state_snapshot["task_status"][store.task_id] == "cancelled"
+    assert snapshot.status == "awaiting_review"
+    assert store.events[-1]["event_type"] == "task.cancelled"
+    assert store.events[-1]["actor_type"] == "operator"
+    assert store.events[-1]["payload"]["reason"] == "Operator closed the resolved non-success attempt"
+    assert callback_calls == [(
+        store.task_id,
+        "cancelled",
+        None,
+        "Operator closed the resolved non-success attempt",
+    )]
+
+
+@pytest.mark.asyncio
+async def test_runtime_cancel_of_blocked_task_replays_without_a_second_event():
+    store = MemoryMissionStore()
+    store.task["status"] = "blocked"
+    store.task["payload"]["status"] = "blocked"
+    store.row["state_snapshot"]["task_status"][store.task_id] = "blocked"
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=AdapterRegistry(),
+        task_state_callback=lambda *args: None,
+    )
+    kwargs = dict(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-cancel",
+        reason="Close blocked attempt",
+        idempotency_key="cancel-blocked-idempotent",
+        correlation_id="corr-cancel-blocked-idempotent",
+    )
+
+    first = await runtime.cancel_task(**kwargs)
+    second = await runtime.cancel_task(**kwargs)
+
+    assert first.version == second.version
+    assert second.status == "awaiting_review"
+    assert [event["event_type"] for event in store.events].count("task.cancelled") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal_status", ["completed", "verified"])
+async def test_runtime_refuses_to_cancel_terminal_task(terminal_status):
+    store = MemoryMissionStore()
+    store.task["status"] = terminal_status
+    store.task["payload"]["status"] = terminal_status
+    store.row["state_snapshot"]["task_status"][store.task_id] = terminal_status
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=AdapterRegistry(),
+        task_state_callback=lambda *args: None,
+    )
+
+    with pytest.raises(MissionTaskNotReady, match="task_not_cancellable_from_canonical_status"):
+        await runtime.cancel_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            operator_id="operator-cancel",
+            reason="Cannot cancel a terminal task",
+            idempotency_key=f"cancel-{terminal_status}-task",
+            correlation_id="corr-cancel-terminal",
+        )
+
+    assert store.events == []
+    assert store.task["status"] == terminal_status
+
+
+@pytest.mark.asyncio
 async def test_atomic_approval_retry_rejects_durable_timestamp_provenance_mismatch():
     store = MemoryMissionStore()
     registry = AdapterRegistry()

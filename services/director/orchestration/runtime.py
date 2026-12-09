@@ -167,7 +167,7 @@ class MissionOrchestrationRuntime:
             "task.blocked": ("blocked", {"approval_required", "approved", "executing"}),
             "task.verified": ("verified", {"completed"}),
             "task.advisory.verified": ("verified", {"approved"}),
-            "task.cancelled": ("cancelled", {"approval_required", "approved"}),
+            "task.cancelled": ("cancelled", {"approval_required", "approved", "blocked", "failed"}),
             "task.reassigned": ("approval_required", {"approval_required", "approved"}),
             "task.handoff.accepted": ("approval_required", {"executing"}),
         }
@@ -895,7 +895,7 @@ class MissionOrchestrationRuntime:
             if (current.state_snapshot.get("task_status") or {}).get(task_id) == "cancelled":
                 return current
             raise MissionTaskNotReady("cancelled_task_requires_mission_journal_reconciliation")
-        if task_row.get("status") not in {"approval_required", "approved"}:
+        if task_row.get("status") not in {"approval_required", "approved", "blocked", "failed"}:
             raise MissionTaskNotReady("task_not_cancellable_from_canonical_status")
         return await self._commit(
             current,
