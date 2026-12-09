@@ -389,6 +389,15 @@ def test_council_persona_reliability_ignores_unverified_operator_report():
     )
     assert calls == []
 
+    from core.business_outcome_capability import _issue_business_outcome_verification
+    capability = _issue_business_outcome_verification(
+        workspace_id="ws-1", decision_id="proposal-1",
+        objective_id="objective-1", metric="qualified_leads",
+        measured_value=12, target_value=10, measurement_id="business-result-1",
+        provider="test-authoritative-provider",
+        measured_at=datetime.now(timezone.utc).isoformat(),
+        outcome="success", score=0.9, evidence_ref="analytics:business-result-1",
+    )
     engine.record_outcome(
         "proposal-1",
         DecisionState.APPROVED,
@@ -398,6 +407,6 @@ def test_council_persona_reliability_ignores_unverified_operator_report():
         outcome_kind="business_outcome",
         workspace_id="ws-1",
         evidence_refs=("analytics:business-result-1",),
-        provenance=_trusted_provenance(),
+        verification=capability,
     )
     assert calls == [("persona-a", "approve", "success")]
