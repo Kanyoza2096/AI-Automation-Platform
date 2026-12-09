@@ -1829,6 +1829,32 @@ class PublishStep(Step):
                             provider_post_id, exc,
                         )
 
+            # Bind the exact Facebook post to an enabled objective contract.
+            # This is evidence identity only; it does not mark business success
+            # and must never block or retry an already successful publication.
+            objective_id = str(context.get("objective_id") or "").strip()
+            if platform.lower() == "facebook" and objective_id and provider_post_id:
+                try:
+                    from services.facebook_business_outcome_runtime import (
+                        bind_facebook_post_for_measurement,
+                    )
+                    binding_status = bind_facebook_post_for_measurement(
+                        workspace_id=workspace_id,
+                        decision_id=decision_id,
+                        objective_id=objective_id,
+                        brand_id=str(getattr(self._brand, "id", "") or ""),
+                        platform=platform,
+                        platform_post_id=str(provider_post_id),
+                    )
+                    publish_result["business_measurement_binding_status"] = binding_status
+                except Exception as exc:
+                    publish_result["business_measurement_binding_status"] = "failed"
+                    logger.error(
+                        "PostWorkflow: Facebook measurement target binding failed "
+                        "after confirmed publish decision=%s post_id=%s: %s",
+                        decision_id, provider_post_id, exc,
+                    )
+
             context["publish_results"] = {platform: publish_result}
             logger.info(
                 "PostWorkflow: publish succeeded for brand='%s' platform=%s post_id=%s",
