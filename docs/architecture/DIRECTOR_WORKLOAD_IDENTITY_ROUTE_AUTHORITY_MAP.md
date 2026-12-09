@@ -26,7 +26,7 @@ These endpoints are *candidates only after* a workspace-bound query/projection i
 |---|---|---|
 | `GET /missions` | `director:read` | Workspace mission index only; enforce exact workspace from verified workload context. |
 | `GET /missions/{mission_id}/orchestration/timeline`, `/health`, `/control`, `/orchestration/partial-result`, `/orchestration/recovery`, `/orchestration/cost`, `/orchestration/scope-audit`, `/orchestration/worker-waves`, `/orchestration/worker-waves/{wave_id}`, `/orchestration/tasks/{task_id}/evidence`, `/orchestration/collaboration` | `director:read` | Mission and task membership must be checked against the exact workspace. Sanitize secrets and internal credentials. |
-| `GET /missions/graph`, `GET /tasks`, `GET /tasks/{task_id}/recovery-assessment` | `director:read` | Must be workspace-scoped; current graph/task helpers contain legacy platform-privilege branches. |
+| `GET /missions/graph`, `GET /tasks/{task_id}/recovery-assessment` | `director:read` | Must be workspace-scoped; current graph/task helpers contain legacy platform-privilege branches. |
 | `GET /admission/approvals`, `GET /admission/approvals/audit`, `GET /admission/check` | `director:read` only if approved | Workspace-scoped admission metadata may be exposed as evidence. Do not expose approver secrets or allow the read scope to create/revoke approvals. Confirm whether approval data is considered sensitive governance evidence. |
 | `GET /signals` | `director:read` only if approved | Existing code filters by workspace or legacy platform privilege; verify no cross-workspace leakage and that signal payloads are safe. |
 | `GET /proposals`, `GET /proposals/{proposal_id}` | `director:read` only if approved | Verify proposal workspace ownership and sanitize model/tool payloads before workload access. |
@@ -72,11 +72,11 @@ These routes must not accept `director:read` or `director:dispatch` as a substit
 | Route(s) | Required authority |
 |---|---|
 | `POST /admission/approvals`, `POST /admission/approvals/{approval_id}/revoke` | Verified human actor; distinct approver rule remains enforced by AdmissionAuthority. |
-| `POST /tasks/{task_id}/approve`, `POST /tasks/{task_id}/reject` | Verified human workspace operator for the exact task workspace. |
+| `POST /tasks/{task_id}/approve`, `POST /tasks/{task_id}/reject` | **Target:** verified human workspace operator for the exact task workspace. **Current gap:** `_require_workspace_task_operator` checks workspace and rejects `species_privileges`, but does not itself verify `principal_type=human` and `auth_method=supabase_jwt`; add that guard before workload credentials are introduced. |
 | `POST /proposals/{proposal_id}/approve`, `POST /proposals/{proposal_id}/reject` | Verified human decision authority; review current endpoint guards and add explicit human-only dependency if missing. |
 | `POST /strategic-plans`, `PATCH /strategic-plans/{plan_id}/revise` | Current code requires `_trusted_human_actor` and platform scope. Preserve human provenance; workload cannot impersonate creator. |
 | `POST /supervision/cycles/{cycle_id}/reconcile` | Current code uses a supervisor reconciliation operator guard; preserve verified operator requirement. |
-| `POST /missions/{mission_id}/orchestration/tasks/{task_id}/recovery-review`, `/reconcile`, `/handoff`, `/handoff/accept`, and related challenge/disagreement operator actions | Workspace operator/human authority where the helper enforces it; inspect each route's domain-specific state transition before any future service principal support. |
+| `POST /missions/{mission_id}/orchestration/tasks/{task_id}/recovery-review`, `/reconcile`, `/handoff`, `/handoff/accept`, and related challenge/disagreement operator actions | **Target:** human workspace operator where the action changes operator-controlled state. **Current gap:** workspace/operator checks in this source snapshot do not consistently prove a human principal; inspect and strengthen each route before workload support. |
 
 The approval endpoint `POST /admission/approvals` also enforces a distinct approver from the plan creator. This is a policy-specific two-person control, not a universal mission approval requirement.
 
@@ -108,7 +108,7 @@ These are legacy compatibility behaviors, not acceptable workload-identity autho
 ### Inconsistent guards to resolve before route migration
 
 - `GET /engineering-awareness` and `GET /engineering-awareness/ledger` currently accept a workspace `owner` role or legacy species privilege while returning platform repository/deployment metadata. Their target should be explicit platform evidence scope, not an implicit workspace-owner exception.
-- `POST /proposals/{proposal_id}/approve` and `/reject` were not shown using `_trusted_human_actor` in the route-level helper inventory. Inspect their full call paths and add human-only guards before any autonomous principal is introduced.
+- `POST /tasks/{task_id}/approve` and `/reject` use `_require_workspace_task_operator`, which rejects `species_privileges` and checks workspace ownership but does not independently assert a verified human principal in this source snapshot. Add an explicit human identity check before any autonomous principal is introduced.\n- `POST /proposals/{proposal_id}/approve` and `/reject` were not shown using `_trusted_human_actor` in the route-level helper inventory. Inspect their full call paths and add human-only guards before any autonomous principal is introduced.
 - `POST /strategic-plans/{plan_id}/stage` uses `_trusted_actor` rather than `_trusted_human_actor`; it needs explicit actor provenance and a dedicated typed dispatch adapter before a workload may use it.
 - `POST /missions/{mission_id}/orchestration/swarm/assess` includes both model assessment and spawn behavior; it is not a read or harmless advisory route.
 - `POST /capabilities/{cap_name}/execute` is a generic direct capability invocation endpoint, not a governed dispatch boundary.
