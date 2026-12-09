@@ -14,8 +14,8 @@ def _policy(**overrides):
     value = {
         "schema_version": "kdo.director.mission-admission-policy.v1",
         "enabled": True,
-        "auto_admit_actions": ["scheduled_content_draft"],
-        "approval_modes": {"scheduled_content_draft": "none", "content_publish": "dual"},
+        "auto_admit_actions": ["scheduled_content_research"],
+        "approval_modes": {"scheduled_content_research": "none", "content_publish": "dual"},
         "max_estimated_tokens": 6000,
         "max_tasks": 6,
         "allowed_specialists": [
@@ -119,7 +119,7 @@ def test_proposal_cannot_cross_workspace():
 def test_policy_validation_rejects_invalid_approval_mode():
     with pytest.raises(MissionAdmissionPolicyError, match="approval_mode_invalid"):
         validate_workspace_admission_policy(_policy(
-            approval_modes={"scheduled_content_draft": "automatic"}
+            approval_modes={"scheduled_content_research": "automatic"}
         ))
 
 
@@ -165,3 +165,17 @@ def test_proposal_task_ids_must_be_unique():
         build_workspace_mission_plan(
             workspace_id="workspace-a", proposal=proposal, admission_decision=decision
         )
+
+def test_policy_cannot_mark_external_publish_as_no_approval():
+    with pytest.raises(MissionAdmissionPolicyError, match="external_action_cannot_auto_admit"):
+        validate_workspace_admission_policy(_policy(
+            auto_admit_actions=["scheduled_content_research", "content_publish"],
+            approval_modes={"scheduled_content_research": "none", "content_publish": "none"},
+        ))
+
+
+def test_no_approval_mode_requires_explicit_auto_admit_action():
+    with pytest.raises(MissionAdmissionPolicyError, match="auto_action_mode_mismatch"):
+        validate_workspace_admission_policy(_policy(
+            approval_modes={"scheduled_content_research": "none", "research_only": "none"}
+        ))
