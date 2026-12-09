@@ -937,8 +937,23 @@ async def test_ooda_withholds_workforce_receipts_and_learns_only_server_verified
     assert loop._metrics.verified_outcomes_learned == 0
     assert loop.intelligence._decision_history[-1].get("outcome") is None
 
-    # Only the separate server-verified, persisted business-outcome event
+    # Only an event backed by a process-issued verification capability
     # enters OODA learning, with matching tenant/workspace lineage.
+    from core.business_outcome_capability import _issue_business_outcome_verification
+    _issue_business_outcome_verification(
+        workspace_id=workspace_id,
+        decision_id=decision_id,
+        objective_id="objective-wp5",
+        metric="qualified_engagement",
+        measured_value=0.9,
+        target_value=1.0,
+        measurement_id="obs-wp5-business-outcome",
+        provider="test-authoritative-provider",
+        measured_at=datetime.now(timezone.utc).isoformat(),
+        outcome="success",
+        score=0.9,
+        evidence_ref="analytics:verified-business-outcome",
+    )
     await loop._handle_outcome_recorded(
         {
             "workspace_id": workspace_id,
