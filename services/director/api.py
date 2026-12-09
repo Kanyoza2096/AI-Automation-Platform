@@ -201,6 +201,22 @@ class MissionAgentExecuteBody(BaseModel):
     timeout_seconds: float = Field(default=75.0, gt=0, le=180)
 
 
+class MissionAgentOutcomeReconciliationBody(BaseModel):
+    outcome: str = Field(
+        ...,
+        min_length=1,
+        max_length=20,
+        description=(
+            "Terminal resolution for an unresolved agent attempt. Only "
+            "'failed' or 'terminated' are accepted; success requires recorded "
+            "contribution evidence."
+        ),
+    )
+    reason: str = Field(..., min_length=1, max_length=1000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class MissionWorkerWaveBody(BaseModel):
     # Objectives and inputs are derived from canonical persisted mission tasks.
     # Retain these optional fields for client compatibility, but the route never
@@ -2010,6 +2026,76 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director advisory agent execution failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission advisory agent execution could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/agents/{agent_id}/reconcile-outcome")
+    async def reconcile_mission_agent_outcome(
+        mission_id: str,
+        agent_id: str,
+        body: MissionAgentOutcomeReconciliationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Close an agent attempt left unresolved by a restart or unknown dispatch.
+
+        Only a trusted workspace operator can attest that the attempt produced
+        no result. The transition never dispatches an engine, retries provider
+        work or records a contribution, and it cannot report success.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeConflict, MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            agent = dict((current.state_snapshot.get("agents") or {}).get(agent_id) or {})
+            if not agent:
+                raise HTTPException(404, "Mission agent not found")
+            prior_status = str(agent.get("status") or "")
+            if prior_status in {"completed", "failed", "terminated"} and (
+                prior_status != str(body.outcome or "").strip().lower()
+            ):
+                raise HTTPException(409, "Mission agent outcome is already resolved")
+            snapshot = await runtime.reconcile_agent_outcome(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agent_id=agent_id,
+                outcome=body.outcome,
+                operator_id=_trusted_actor(request),
+                reason=body.reason,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+            )
+            resolved = dict((snapshot.state_snapshot.get("agents") or {}).get(agent_id) or {})
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "agent_id": agent_id,
+                "prior_agent_status": prior_status,
+                "agent_status": str(resolved.get("status") or ""),
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "replayed": str(resolved.get("status") or "") == prior_status,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (
+            MissionRuntimeConflict,
+            MissionTransitionRejected,
+            ValueError,
+            LookupError,
+            PermissionError,
+        ) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director agent outcome reconciliation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission agent outcome could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/recovery-review")
     async def review_mission_task_recovery(
