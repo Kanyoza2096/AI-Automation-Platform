@@ -195,7 +195,17 @@ class _PostgresQuery:
             values.append(self.offset_value)
         with psycopg.connect(DSN, row_factory=dict_row) as conn:
             rows = conn.execute(sql, values).fetchall()
-        return _Result(rows)
+        # Supabase/PostgREST returns JSON timestamps as ISO-8601 strings.
+        # psycopg returns native datetime objects, so normalize the shim to
+        # the production client contract before handing rows to the runtime.
+        normalized = [
+            {
+                key: value.isoformat() if isinstance(value, datetime) else value
+                for key, value in row.items()
+            }
+            for row in rows
+        ]
+        return _Result(normalized)
 
 
 class _PostgresRPC:
