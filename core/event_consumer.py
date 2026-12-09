@@ -188,8 +188,81 @@ class EventConsumer:
                 self._release_event_claim(event_id)
                 return
 
+        elif event_name == "director.scheduled_content_mission.requested":
+            if not self._handle_scheduled_content_mission_request(payload):
+                logger.warning(
+                    "Scheduled Director mission request retained for retry event_id=%s",
+                    event_id,
+                )
+                self._release_event_claim(event_id)
+                return
+
         # Mark as processed only after the handler has accepted the event.
         self._mark_processed(event_id)
+
+    def _handle_scheduled_content_mission_request(self, payload: Dict[str, Any]) -> bool:
+        """Persist a tenant-scoped scheduled request; never admit or execute it.
+
+        The durable inbox RPC is service-role-only and verifies brand ownership.
+        An unavailable Director store or migration leaves the source event
+        unacknowledged so EventConsumer can retry it after recovery.
+        """
+        try:
+            from services.director.scheduled_mission_requests import (
+                validate_scheduled_mission_request,
+            )
+
+            request = validate_scheduled_mission_request(payload)
+
+            async def persist_request() -> bool:
+                from services.director import get_director
+
+                director = await get_director()
+                store = getattr(director, "store", None) if director else None
+                supabase = getattr(store, "supabase", None) if store else None
+                if supabase is None:
+                    logger.warning(
+                        "Scheduled Director inbox unavailable: Director service store is not ready"
+                    )
+                    return False
+
+                response = await asyncio.to_thread(
+                    lambda: supabase.rpc(
+                        "admit_director_scheduled_mission_request",
+                        {"p_request": request},
+                    ).execute()
+                )
+                receipt = getattr(response, "data", None)
+                if isinstance(receipt, list):
+                    receipt = receipt[0] if receipt else None
+                if isinstance(receipt, str):
+                    try:
+                        receipt = json.loads(receipt)
+                    except json.JSONDecodeError:
+                        return False
+                if not isinstance(receipt, dict) or receipt.get("accepted") is not True:
+                    logger.error(
+                        "Scheduled Director inbox rejected request_id=%s error=%s",
+                        request.get("request_id"),
+                        (receipt or {}).get("error") if isinstance(receipt, dict) else "receipt_missing",
+                    )
+                    return False
+
+                logger.info(
+                    "Scheduled Director request persisted request_id=%s replayed=%s status=%s",
+                    receipt.get("request_id"),
+                    bool(receipt.get("replayed")),
+                    receipt.get("status"),
+                )
+                return True
+
+            return asyncio.run(persist_request())
+        except Exception as exc:
+            logger.warning(
+                "Scheduled Director request intake failed; event will be retried: %s",
+                str(exc)[:240],
+            )
+            return False
 
     def _release_event_claim(self, event_id: Any) -> None:
         """Release a failed handler claim so the durable event can be retried."""
