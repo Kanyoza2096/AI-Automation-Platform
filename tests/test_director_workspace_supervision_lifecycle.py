@@ -23,6 +23,14 @@ class _FakeMissionAdapter:
         self.timeout_seconds = timeout_seconds
 
 
+class _FakeFacebookAdapter:
+    def __init__(self, supabase_client, *, workspace_id, provenance_verifier, max_records):
+        self.supabase_client = supabase_client
+        self.workspace_id = workspace_id
+        self.provenance_verifier = provenance_verifier
+        self.max_records = max_records
+
+
 class _FakeRunner:
     identities = []
     adapters = []
@@ -85,7 +93,7 @@ async def test_workspace_supervision_uses_exact_workspace_scope_and_bounded_batc
     )
     monkeypatch.setattr(
         "services.director.supervision.observation_adapters.TenantFacebookHealthObservationAdapter",
-        _FakeMissionAdapter,
+        _FakeFacebookAdapter,
     )
     monkeypatch.setattr(
         "core.event_provenance_runtime.build_durable_event_provenance_verifier",
@@ -119,7 +127,8 @@ async def test_workspace_supervision_uses_exact_workspace_scope_and_bounded_batc
     assert [adapter.workspace_id for adapter in _FakeRunner.facebook_adapters] == [
         "ws-a", "ws-b", "ws-c", "ws-d",
     ]
-    assert all(adapter.timeout_seconds == 8.0 for adapter in _FakeRunner.facebook_adapters)
+    assert all(adapter.max_records == 25 for adapter in _FakeRunner.facebook_adapters)
+    assert all(adapter.provenance_verifier is not None for adapter in _FakeRunner.facebook_adapters)
     assert second["workspace_results"][0]["workspace_id"] == "ws-c"
 
 
@@ -268,3 +277,80 @@ async def test_workspace_supervision_batches_are_rate_limited(monkeypatch):
     assert next_window["cycles_attempted"] == 1
     assert len(_FakeRunner.identities) == 2
     assert [item.scope.scope_id for item in _FakeRunner.identities] == ["ws-a", "ws-b"]
+
+
+
+@pytest.mark.asyncio
+async def test_workspace_supervision_releases_only_inactive_idle_cognition_engines(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKSPACE_SUPERVISION_ENABLED", "true")
+    director = Director()
+    director.WORKSPACE_SUPERVISION_BATCH_SIZE = 1
+    director.store = SimpleNamespace(
+        supabase=object(),
+        _execute_with_retry=lambda *_args, **_kwargs: None,
+    )
+    director.workspace_cognition.get_or_create("ws-archived")
+    director.workspace_cognition.get_or_create("ws-active")
+    director._workspace_cognition_hydrated["ws-archived"] = 123
+    director._workspace_cognition_assessment_times["ws-archived"] = 99.0
+    monkeypatch.setattr(
+        director,
+        "_read_active_workspace_ids_for_supervision",
+        lambda: ["ws-active"],
+    )
+    monkeypatch.setattr(
+        "services.director.orchestration.store.MissionRuntimeStore",
+        _FakeMissionStore,
+    )
+    monkeypatch.setattr(
+        "services.director.supervision.store.PersistentSupervisorStore",
+        _FakeSupervisorStore,
+    )
+    monkeypatch.setattr(
+        "services.director.supervision.observation_adapters.WorkspaceMissionObservationAdapter",
+        _FakeMissionAdapter,
+    )
+    monkeypatch.setattr(
+        "services.director.supervision.observation_adapters.TenantFacebookHealthObservationAdapter",
+        _FakeFacebookAdapter,
+    )
+    monkeypatch.setattr(
+        "core.event_provenance_runtime.build_durable_event_provenance_verifier",
+        lambda: object(),
+    )
+    monkeypatch.setattr(
+        "services.director.supervision.runner.PersistentSupervisionCycleRunner",
+        _FakeRunner,
+    )
+
+    result = await director._run_workspace_supervision_if_enabled()
+
+    assert result["cycles_attempted"] == 1
+    assert director.workspace_cognition.workspace_ids() == ("ws-active",)
+    assert "ws-archived" not in director._workspace_cognition_hydrated
+    assert "ws-archived" not in director._workspace_cognition_assessment_times
+
+
+@pytest.mark.asyncio
+async def test_workspace_supervision_never_releases_from_truncated_inventory(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKSPACE_SUPERVISION_ENABLED", "true")
+    director = Director()
+    director.WORKSPACE_SUPERVISION_BATCH_SIZE = 1
+    director.store = SimpleNamespace(
+        supabase=object(),
+        _execute_with_retry=lambda *_args, **_kwargs: None,
+    )
+    director.workspace_cognition.get_or_create("ws-beyond-inventory")
+    inventory = [f"ws-{index}" for index in range(director.WORKSPACE_SUPERVISION_MAX_WORKSPACES)]
+    monkeypatch.setattr(director, "_read_active_workspace_ids_for_supervision", lambda: inventory)
+    monkeypatch.setattr("services.director.orchestration.store.MissionRuntimeStore", _FakeMissionStore)
+    monkeypatch.setattr("services.director.supervision.store.PersistentSupervisorStore", _FakeSupervisorStore)
+    monkeypatch.setattr("services.director.supervision.observation_adapters.WorkspaceMissionObservationAdapter", _FakeMissionAdapter)
+    monkeypatch.setattr("services.director.supervision.observation_adapters.TenantFacebookHealthObservationAdapter", _FakeFacebookAdapter)
+    monkeypatch.setattr("core.event_provenance_runtime.build_durable_event_provenance_verifier", lambda: object())
+    monkeypatch.setattr("services.director.supervision.runner.PersistentSupervisionCycleRunner", _FakeRunner)
+
+    result = await director._run_workspace_supervision_if_enabled()
+
+    assert result["workspace_inventory_capped"] is True
+    assert "ws-beyond-inventory" in director.workspace_cognition.workspace_ids()
