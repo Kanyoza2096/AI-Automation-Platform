@@ -218,13 +218,12 @@ async def test_full_canonical_lifecycle_yields_verified_receipt_and_ooda_success
         workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
     )
 
-    # 3. DecisionGate approval (independent authorization authority).
-    decision = _valid_decision(
-        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
-    )
-
     calls: list[int] = []
     db = DurableOutboxSubstrate()
+    # 3. DecisionGate approval in the same isolated durable substrate.
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id, db=db
+    )
     kernel = build_governed_kernel(
         gate=decision_gate, calls=calls, db=db, action_type=ACTION
     )
@@ -375,12 +374,11 @@ async def test_denied_admission_blocks_execution_before_handler():
     workspace_id = "ws-denied"
     mission_id = "mission-denied"
     task_id = "task-denied"
-    decision = _valid_decision(
-        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
-    )
-
     calls: list[int] = []
     db = DurableOutboxSubstrate()
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id, db=db
+    )
     kernel = build_governed_kernel(gate=decision_gate, calls=calls, db=db)
 
     # No mission admission is registered.
@@ -413,12 +411,11 @@ async def test_admitted_mission_but_task_outside_admission_is_denied():
     workspace_id = "ws-scope"
     mission_id = "mission-scope"
     task_id = "task-outside"
-    decision = _valid_decision(
-        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
-    )
-
     calls: list[int] = []
     db = DurableOutboxSubstrate()
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id, db=db
+    )
     kernel = build_governed_kernel(gate=decision_gate, calls=calls, db=db)
 
     store = InMemoryMissionAuthorityStore()
@@ -535,12 +532,11 @@ async def test_uncertain_outcome_is_not_verified_as_success():
     workspace_id = "ws-uncertain"
     mission_id = "mission-uncertain"
     task_id = "task-uncertain"
-    decision = _valid_decision(
-        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
-    )
-
     calls: list[int] = []
     db = DurableOutboxSubstrate()
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id, db=db
+    )
     # Provider "success" without a concrete object ID is uncertain, not success.
     kernel = build_governed_kernel(
         gate=decision_gate, calls=calls, db=db, handler_result={"ok": True}
@@ -590,12 +586,11 @@ async def test_terminal_failure_is_truthfully_reported_and_learned_as_failure():
     workspace_id = "ws-failure"
     mission_id = "mission-failure"
     task_id = "task-failure"
-    decision = _valid_decision(
-        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id
-    )
-
     calls: list[int] = []
     db = DurableOutboxSubstrate()
+    decision = _valid_decision(
+        workspace_id=workspace_id, mission_id=mission_id, task_id=task_id, db=db
+    )
     kernel = build_governed_kernel(
         gate=decision_gate,
         calls=calls,
