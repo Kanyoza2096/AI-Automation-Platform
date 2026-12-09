@@ -319,17 +319,27 @@ async def test_full_canonical_lifecycle_yields_verified_receipt_and_ooda_success
     assert verified.verified is True
     assert verified.outcome == "success"
 
-    loop = AutonomousLoop()
-    seed_ooda_decision(loop, decision.decision_id, action=ACTION)
+    loop = AutonomousLoop(workspace_id=workspace_id)
+    seed_ooda_decision(
+        loop, decision.decision_id, action=ACTION, workspace_id=workspace_id
+    )
 
     feedback = await record_action_outcome(
         outcome="success",
         decision_id=decision.decision_id,
         workspace_id=workspace_id,
-        score=1.0,
-        source="action_kernel_receipt",
+        score=None,
+        source="server_execution_receipt_verifier",
         verified=True,
+        outcome_kind="execution_receipt",
         evidence_refs=(f"action_kernel:{kernel_result['execution_id']}",),
+        provenance={
+            "verified_by": "server_execution_receipt_verifier",
+            "mission_id": mission_id,
+            "task_id": task_id,
+            "intent_id": kernel_result["intent_id"],
+            "execution_id": kernel_result["execution_id"],
+        },
         metadata={
             "mission_id": mission_id,
             "task_id": task_id,
@@ -338,16 +348,20 @@ async def test_full_canonical_lifecycle_yields_verified_receipt_and_ooda_success
         },
     )
     assert feedback["ok"] is True
-    assert decision_gate.get(decision.decision_id).outcome == "success"
+    persisted_decision = decision_gate.get(decision.decision_id)
+    assert persisted_decision.outcome == "success"
+    assert persisted_decision.metadata["verified_execution"] is True
+    assert persisted_decision.metadata["business_outcome_verified"] is False
 
+    # Execution receipts must not be promoted to business outcomes in OODA.
     learned = await deliver_verified_outcome(
         loop,
         decision_id=decision.decision_id,
         verified=verified,
         correlation_id=f"corr-{task_id}",
     )
-    assert learned is True
-    assert loop._metrics.verified_outcomes_learned == 1
+    assert learned is False
+    assert loop._metrics.verified_outcomes_learned == 0
 
 
 # ---------------------------------------------------------------------------
@@ -613,27 +627,33 @@ async def test_terminal_failure_is_truthfully_reported_and_learned_as_failure():
     assert verified.verified is True
     assert verified.outcome == "failure"
 
-    loop = AutonomousLoop()
-    seed_ooda_decision(loop, decision.decision_id, action=ACTION)
-    feedback = await record_action_outcome(
+    loop = AutonomousLoop(workspace_id=workspace_id)
+    seed_ooda_decision(
+        loop, decision.decision_id, action=ACTION, workspace_id=workspace_id
+    )
+    observation = await record_action_outcome(
         outcome="failure",
         decision_id=decision.decision_id,
         workspace_id=workspace_id,
         score=0.0,
-        source="action_kernel_receipt",
-        verified=True,
-        evidence_refs=(f"action_kernel:{kernel_result['execution_id']}",),
+        source="action_kernel_terminal_failure",
+        verified=False,
+        outcome_kind="decision_outcome",
+        metadata={
+            "execution_id": kernel_result["execution_id"],
+            "task_id": task_id,
+            "mission_id": mission_id,
+        },
     )
-    assert feedback["ok"] is True
-    assert decision_gate.get(decision.decision_id).outcome == "failure"
+    assert observation["verified"] is False
+    assert decision_gate.get(decision.decision_id).outcome is None
 
+    # A terminal provider failure is execution telemetry, not measured business failure.
     learned = await deliver_verified_outcome(
         loop, decision_id=decision.decision_id, verified=verified
     )
-    assert learned is True
-    entry = loop.intelligence._decision_history[-1]
-    assert entry["outcome"] == "failure"
-    assert entry["success"] is False
+    assert learned is False
+    assert loop._metrics.verified_outcomes_learned == 0
 
 
 # ---------------------------------------------------------------------------
@@ -710,16 +730,18 @@ async def test_mission_runtime_executes_agent_task_once_with_evidence_and_replay
     assert verified.verified is True
     assert verified.outcome == "success"
     decision_id = stable_id("dec", "runtime", store.mission_id)
-    loop = AutonomousLoop()
-    seed_ooda_decision(loop, decision_id, action=store.capability)
+    loop = AutonomousLoop(workspace_id=store.workspace_id)
+    seed_ooda_decision(
+        loop, decision_id, action=store.capability, workspace_id=store.workspace_id
+    )
     learned = await deliver_verified_outcome(
         loop,
         decision_id=decision_id,
         verified=verified,
         correlation_id="corr-runtime",
     )
-    assert learned is True
-    assert loop._metrics.verified_outcomes_learned == 1
+    assert learned is False
+    assert loop._metrics.verified_outcomes_learned == 0
 
 
 @pytest.mark.asyncio
@@ -759,15 +781,16 @@ async def test_mission_runtime_partial_outcome_is_truthful_not_success():
     assert verified.outcome != "success"
 
     decision_id = stable_id("dec", "runtime", store.mission_id)
-    loop = AutonomousLoop()
-    seed_ooda_decision(loop, decision_id, action=store.capability)
+    loop = AutonomousLoop(workspace_id=store.workspace_id)
+    seed_ooda_decision(
+        loop, decision_id, action=store.capability, workspace_id=store.workspace_id
+    )
     learned = await deliver_verified_outcome(
         loop, decision_id=decision_id, verified=verified
     )
-    assert learned is True
-    entry = loop.intelligence._decision_history[-1]
-    assert entry["outcome"] == "partial"
-    assert entry["success"] is False
+    assert learned is False
+    assert loop._metrics.verified_outcomes_learned == 0
+    assert loop.intelligence._decision_history[-1].get("outcome") is None
 
 
 @pytest.mark.asyncio
