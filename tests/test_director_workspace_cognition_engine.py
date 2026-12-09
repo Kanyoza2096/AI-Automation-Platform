@@ -67,6 +67,11 @@ def test_workspace_engine_accepts_only_its_exact_workspace_inputs():
     assert cycle.trace.scope_type == "workspace"
     assert cycle.trace.workspace_id == "workspace-a"
 
+    from services.director.cognition.trace import DecisionTrace
+    restored = DecisionTrace.from_dict(cycle.trace.to_dict())
+    assert restored.scope_type == "workspace"
+    assert restored.workspace_id == "workspace-a"
+
     with pytest.raises(ValueError, match="scope mismatch"):
         engine_a.build_cycle(
             tasks=[_task("task-b", "workspace-b")],
@@ -142,3 +147,11 @@ def test_workspace_engine_requires_a_concrete_workspace_identifier():
     for reserved in ("platform", "unbound", "legacy_unclassified"):
         with pytest.raises(ValueError, match="concrete workspace_id"):
             DirectorCognitionEngine(workspace_id=reserved)
+
+
+def test_workspace_memory_rejects_reserved_scope_sentinels():
+    memory = DecisionMemory()
+    trace = SimpleNamespace(candidates=[])
+    for reserved in ("platform", "unbound", "legacy_unclassified"):
+        with pytest.raises(ValueError, match="concrete workspace_id"):
+            memory.record_trace(trace, scope_type="workspace", workspace_id=reserved)
