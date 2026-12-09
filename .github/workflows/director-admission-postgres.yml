@@ -18,8 +18,10 @@ on:
       - "tests/test_workspace_admission_policy_store.py"
       - "migrations/214_director_workspace_admission_policy.sql"
       - "migrations/215_director_workspace_mission_admission_contract.sql"
+      - "migrations/216_director_atomic_workspace_mission_admission.sql"
       - "tests/test_workspace_admission_policy_postgres.py"
       - "tests/test_workspace_mission_admission_contract_postgres.py"
+      - "tests/test_workspace_mission_atomic_admission_postgres.py"
       - ".github/workflows/director-admission-postgres.yml"
   push:
     branches:
