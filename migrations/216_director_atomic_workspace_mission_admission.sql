@@ -6,6 +6,12 @@ BEGIN;
 ALTER TABLE public.director_missions
     ALTER COLUMN plan_id DROP NOT NULL;
 
+ALTER TABLE public.director_scheduled_mission_proposals
+    DROP CONSTRAINT IF EXISTS director_scheduled_mission_proposals_status_check;
+ALTER TABLE public.director_scheduled_mission_proposals
+    ADD CONSTRAINT director_scheduled_mission_proposals_status_check
+    CHECK (status IN ('review_required', 'blocked', 'admitted'));
+
 CREATE OR REPLACE FUNCTION public.guard_director_mission_state_update()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -128,6 +134,20 @@ BEGIN
     v_mission_id := NULLIF(btrim(p_plan->>'mission_id'), '');
     v_plan_fingerprint := p_plan->>'plan_fingerprint';
     v_tasks := p_plan->'tasks';
+    IF p_plan->'admission_decision'->>'decision' IS DISTINCT FROM 'auto_admit'
+       OR p_plan->'admission_decision'->>'automatic_admission' IS DISTINCT FROM 'true'
+       OR p_plan->'admission_decision'->>'execution_authority_granted' IS DISTINCT FROM 'false'
+       OR p_plan->'admission_decision'->>'external_action_authority_granted' IS DISTINCT FROM 'false' THEN
+        RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_admission_decision_invalid');
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM public.brands b
+         WHERE b.id::text = v_brand_id
+           AND b.workspace_id::text = v_workspace
+           AND lower(COALESCE(b.status, '')) = 'active'
+    ) THEN
+        RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_brand_not_active');
+    END IF;
     IF v_mission_id IS NULL OR length(v_mission_id) > 128
        OR p_plan->>'request_id' IS DISTINCT FROM v_request_id
        OR p_plan->>'brand_id' IS DISTINCT FROM v_brand_id
@@ -170,6 +190,13 @@ BEGIN
         v_task_id := NULLIF(btrim(v_task->>'task_id'), '');
         v_engine := NULLIF(btrim(v_task->>'engine_id'), '');
         v_capability := NULLIF(btrim(v_task->>'capability'), '');
+        IF NOT EXISTS (
+            SELECT 1
+              FROM jsonb_array_elements(COALESCE(v_proposal.payload->'tasks', '[]'::jsonb)) proposed(value)
+             WHERE proposed.value->>'task_id' = v_task_id
+        ) THEN
+            RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_task_not_in_proposal');
+        END IF;
         IF v_task_id IS NULL OR length(v_task_id) > 128
            OR v_id_map ? v_task_id
            OR v_engine IS NULL OR v_capability IS NULL
@@ -194,6 +221,10 @@ BEGIN
         v_id_map := v_id_map || jsonb_build_object(v_task_id, v_canonical_id);
     END LOOP;
 
+    IF (SELECT count(*) FROM jsonb_array_elements(COALESCE(v_proposal.payload->'tasks', '[]'::jsonb)))
+       <> v_task_count THEN
+        RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_task_set_mismatch');
+    END IF;
     IF v_tokens > COALESCE((v_policy.policy->>'max_estimated_tokens')::BIGINT, 0) THEN
         RETURN jsonb_build_object('persisted', false, 'error', 'workspace_mission_token_budget_exceeded');
     END IF;
@@ -329,6 +360,13 @@ BEGIN
     IF v_event ? 'error' THEN
         RAISE EXCEPTION 'workspace_mission_initial_event_failed:%', v_event->>'error';
     END IF;
+
+    UPDATE public.director_scheduled_mission_requests
+       SET status = 'admitted',
+           updated_at = v_now
+     WHERE workspace_id = v_workspace
+       AND request_id = v_request_id
+       AND status = 'proposal_ready';
 
     UPDATE public.director_scheduled_mission_proposals
        SET status = 'admitted',
