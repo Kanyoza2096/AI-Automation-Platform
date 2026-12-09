@@ -5,10 +5,21 @@ on:
     paths:
       - "scheduler/brand_scheduler.py"
       - "services/director/scheduled_mission_requests.py"
+      - "services/director/scheduled_mission_processor.py"
+      - "services/director/api.py"
+      - "services/director/orchestration/contracts.py"
+      - "services/director/orchestration/director_swarm.py"
+      - "services/director/orchestration/native_adapters.py"
+      - "services/director/orchestration/condition_engine_adapter.py"
+      - "services/director/orchestration/meta_engine_adapter.py"
       - "core/event_consumer.py"
       - "migrations/212_director_scheduled_mission_request_inbox.sql"
+      - "migrations/213_director_scheduled_mission_proposals.sql"
       - "tests/test_scheduled_mission_requests.py"
+      - "tests/test_scheduled_mission_processor.py"
+      - "tests/test_scheduled_mission_proposal_api.py"
       - "tests/test_scheduler_director_intake.py"
+      - "tests/test_director_swarm_assessment.py"
       - "services/job_service.py"
       - "repositories/knowledge_repository.py"
       - "services/knowledge_base.py"
@@ -59,6 +70,10 @@ jobs:
           python -m py_compile scheduler/brand_scheduler.py
           python -m py_compile core/event_consumer.py
           python -m py_compile services/director/scheduled_mission_requests.py
+          python -m py_compile services/director/scheduled_mission_processor.py
+          python -m py_compile services/director/api.py
+          python -m py_compile services/director/orchestration/director_swarm.py
+          python -m py_compile services/director/orchestration/contracts.py
           python -m py_compile services/job_service.py
           python -m py_compile repositories/knowledge_repository.py
           python -m py_compile services/knowledge_base.py
@@ -74,4 +89,7 @@ jobs:
           tests/test_knowledge_repository_fail_closed.py
           tests/test_new_nature_bible_teaching_style.py
           tests/test_scheduled_mission_requests.py
+          tests/test_scheduled_mission_processor.py
+          tests/test_scheduled_mission_proposal_api.py
           tests/test_scheduler_director_intake.py
+          tests/test_director_swarm_assessment.py
