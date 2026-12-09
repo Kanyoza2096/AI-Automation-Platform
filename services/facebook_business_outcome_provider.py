@@ -26,8 +26,8 @@ class FacebookMeasurementError(RuntimeError):
 
 # Contract metric -> Graph API metric. Keep this allowlist explicit.
 _METRICS = {
-    "facebook_post_impressions": "post_impressions",
-    "facebook_post_engaged_users": "post_engaged_users",
+    "facebook_post_media_views": "post_media_view",
+    "facebook_post_unique_media_viewers": "post_total_media_view_unique",
     "facebook_post_clicks": "post_clicks",
     "facebook_post_reactions_like_total": "post_reactions_like_total",
 }
@@ -48,7 +48,7 @@ class FacebookPostInsightsProvider:
     """
 
     provider_name = "facebook_graph_post_insights"
-    graph_version = "v22.0"
+    graph_version = "v27.0"
 
     def __init__(self, *, supabase_client: Any, timeout_seconds: float = 15.0):
         if supabase_client is None:
