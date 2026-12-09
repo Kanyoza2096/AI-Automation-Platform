@@ -77,7 +77,86 @@ BEGIN
        OR v_brand IS NULL OR v_request_id IS NULL
        OR v_automation_job_id IS NULL OR v_job_id IS NULL
        OR v_automation_key IS NULL OR v_idempotency_key IS NULL
-       OR v_correlation IS NULL OR v_fingerprint !~ '^[0-9a-f]{64}$'
+       OR v_correlation IS NULL OR v_fingerprint IS NULL
+       OR v_fingerprint !~ '^[0-9a-f]{64}
+       OR length(v_idempotency_key) > 190
+       OR v_idempotency_key <> 'scheduled-content:' || v_automation_key THEN
+        RETURN jsonb_build_object('accepted', false, 'error', 'request_identity_invalid');
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM public.brands b
+        WHERE b.id::text = v_brand AND b.workspace_id::text = v_workspace
+    ) THEN
+        RETURN jsonb_build_object('accepted', false, 'error', 'brand_workspace_mismatch');
+    END IF;
+
+    -- Bind the request to the canonical automation job row; do not trust
+    -- Scheduler-supplied job/workspace identifiers independently.
+    IF NOT EXISTS (
+        SELECT 1 FROM public.automation_jobs j
+        WHERE j.id::text = v_automation_job_id
+          AND j.workspace_id::text = v_workspace
+          AND j.brand_id::text = v_brand
+          AND j.job_id::text = v_job_id
+          AND j.idempotency_key::text = v_automation_key
+          AND upper(j.status::text) NOT IN ('PUBLISHED', 'FAILED', 'CANCELLED')
+    ) THEN
+        RETURN jsonb_build_object('accepted', false, 'error', 'automation_job_scope_or_state_mismatch');
+    END IF;
+
+    INSERT INTO public.director_scheduled_mission_requests (
+        request_id, workspace_id, brand_id, automation_job_id, job_id,
+        automation_job_idempotency_key, idempotency_key,
+        request_fingerprint, correlation_id, payload, status
+    ) VALUES (
+        v_request_id, v_workspace, v_brand, v_automation_job_id, v_job_id,
+        v_automation_key, v_idempotency_key,
+        v_fingerprint, v_correlation, p_request, 'received'
+    )
+    ON CONFLICT DO NOTHING
+    RETURNING * INTO v_inserted;
+
+    IF FOUND THEN
+        RETURN jsonb_build_object(
+            'accepted', true, 'replayed', false,
+            'request_id', v_inserted.request_id, 'status', v_inserted.status
+        );
+    END IF;
+
+    SELECT * INTO v_existing
+    FROM public.director_scheduled_mission_requests
+    WHERE workspace_id = v_workspace AND idempotency_key = v_idempotency_key
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('accepted', false, 'error', 'request_identity_conflict');
+    END IF;
+
+    IF v_existing.request_id <> v_request_id
+       OR v_existing.request_fingerprint <> v_fingerprint
+       OR v_existing.brand_id <> v_brand
+       OR v_existing.automation_job_id <> v_automation_job_id THEN
+        RETURN jsonb_build_object('accepted', false, 'error', 'idempotency_fingerprint_conflict');
+    END IF;
+
+    RETURN jsonb_build_object(
+        'accepted', true, 'replayed', true,
+        'request_id', v_existing.request_id, 'status', v_existing.status
+    );
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.admit_director_scheduled_mission_request(JSONB)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admit_director_scheduled_mission_request(JSONB)
+    TO service_role;
+
+COMMENT ON TABLE public.director_scheduled_mission_requests IS
+    'Tenant-scoped durable scheduler-to-Director request inbox. Received requests are not mission admission or execution authority.';
+
+COMMIT;
+
        OR length(v_idempotency_key) > 190
        OR v_idempotency_key <> 'scheduled-content:' || v_automation_key THEN
         RETURN jsonb_build_object('accepted', false, 'error', 'request_identity_invalid');
