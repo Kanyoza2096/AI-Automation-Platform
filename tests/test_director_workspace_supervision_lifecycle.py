@@ -26,12 +26,15 @@ class _FakeMissionAdapter:
 class _FakeRunner:
     identities = []
     adapters = []
+    facebook_adapters = []
 
-    def __init__(self, *, store, workspace_missions, **kwargs):
+    def __init__(self, *, store, workspace_missions, facebook_health=None, **kwargs):
         self.store = store
         self.adapter = workspace_missions
+        self.facebook_adapter = facebook_health
         self.kwargs = kwargs
         type(self).adapters.append(workspace_missions)
+        type(self).facebook_adapters.append(facebook_health)
 
     async def run_cycle(self, identity):
         type(self).identities.append(identity)
@@ -80,8 +83,17 @@ async def test_workspace_supervision_uses_exact_workspace_scope_and_bounded_batc
         "services.director.supervision.observation_adapters.WorkspaceMissionObservationAdapter",
         _FakeMissionAdapter,
     )
+    monkeypatch.setattr(
+        "services.director.supervision.observation_adapters.TenantFacebookHealthObservationAdapter",
+        _FakeMissionAdapter,
+    )
+    monkeypatch.setattr(
+        "core.event_provenance_runtime.build_durable_event_provenance_verifier",
+        lambda: object(),
+    )
     _FakeRunner.identities = []
     _FakeRunner.adapters = []
+    _FakeRunner.facebook_adapters = []
     monkeypatch.setattr(
         "services.director.supervision.runner.PersistentSupervisionCycleRunner",
         _FakeRunner,
@@ -104,6 +116,10 @@ async def test_workspace_supervision_uses_exact_workspace_scope_and_bounded_batc
         "ws-a", "ws-b", "ws-c", "ws-d",
     ]
     assert all(adapter.timeout_seconds == 8.0 for adapter in _FakeRunner.adapters)
+    assert [adapter.workspace_id for adapter in _FakeRunner.facebook_adapters] == [
+        "ws-a", "ws-b", "ws-c", "ws-d",
+    ]
+    assert all(adapter.timeout_seconds == 8.0 for adapter in _FakeRunner.facebook_adapters)
     assert second["workspace_results"][0]["workspace_id"] == "ws-c"
 
 
