@@ -50,6 +50,19 @@ class PostgresAgentRegistryRepository:
         try:
             with connection:
                 with connection.cursor() as cursor:
+                    # Reject accidental use of postgres/service_role or any
+                    # other BYPASSRLS connection before touching registry data.
+                    cursor.execute(
+                        """SELECT r.rolbypassrls,
+                                  pg_has_role(current_user, 'kdo_agent_registry_writer', 'member')
+                             FROM pg_roles AS r
+                            WHERE r.rolname = current_user"""
+                    )
+                    role_state = cursor.fetchone()
+                    if not role_state or role_state[0] or not role_state[1]:
+                        raise RegistryPersistenceUnavailable(
+                            "database login must be NOBYPASSRLS and a member of kdo_agent_registry_writer"
+                        )
                     # RLS policies use this transaction-local setting. It cannot
                     # leak to a later transaction on a pooled/reused connection.
                     cursor.execute("SELECT set_config('app.workspace_id', %s, true)", (workspace,))
