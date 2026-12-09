@@ -309,6 +309,15 @@ class DirectorCognitionEngine:
             if not matches_engine_scope(task)
         ]
         if out_of_scope_tasks or out_of_scope_observations or out_of_scope_universe:
+            if self.scope_type == "platform" and any(
+                getattr(item, "workspace_id", None)
+                for item in (
+                    out_of_scope_tasks + out_of_scope_observations + out_of_scope_universe
+                )
+            ):
+                raise ValueError(
+                    "workspace cognition requires an isolated workspace engine"
+                )
             raise ValueError(
                 f"Director cognition engine scope mismatch: expected {self.scope_type}"
                 + (f" workspace {self.workspace_id}" if self.workspace_id else "")
