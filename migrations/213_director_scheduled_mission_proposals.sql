@@ -227,7 +227,7 @@ BEGIN
         RETURN jsonb_build_object('persisted', false, 'error', 'scheduled_mission_processing_lease_lost');
     END IF;
 
-    IF NOT EXISTS (
+    IF p_status = 'review_required' AND NOT EXISTS (
         SELECT 1 FROM public.brands b
          WHERE b.id::text = v_request.brand_id
            AND b.workspace_id::text = p_workspace_id
