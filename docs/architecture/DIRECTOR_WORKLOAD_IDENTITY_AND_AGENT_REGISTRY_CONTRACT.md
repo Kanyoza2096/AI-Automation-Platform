@@ -280,3 +280,74 @@ Do not begin runtime implementation until these decisions are reviewed and recor
 - Human-only orchestration mutation fallback: remains active pending complete workload identity implementation.
 
 **Conclusion:** This document establishes the contract and implementation gates only. It does not claim that autonomous workload identity is implemented, and it does not authorize changing production authentication or enabling Engineering Worker.
+
+
+## 13. Gate 0 follow-up — identity consumer and durable-store evidence
+
+**Inspection baseline:** `staging` commit `64b4e3699d8b4fe9a9ea931d9fd62487e91b8054` (the PR base at the time of this pass).  
+**Method:** GitHub code search plus direct reads of `core/request_context.py`, `core/security/deps.py`, `core/species_auth.py`, `core/api_tokens.py`, `services/supabase.py`, migrations `167` and `208`, and the existing Gate 0 audit.  
+**Scope note:** Search results are a focused index-backed inventory, not a proof that dynamic imports, generated code, unindexed files, runtime configuration, or every indirect call path have been exhausted.
+
+### 13.1 Search inventory snapshot
+
+The code-search index returned:
+
+- `species_privileges`: 74 matching files.
+- `is_species`: 35 matching files.
+- Combined `MASTER_API_TOKEN PYTHON_SERVICE_TOKEN` query: 29 matching files.
+
+These counts include runtime source, tests, documentation, and historical/archive material. They are not counts of independently exploitable routes or distinct privilege checks.
+
+Confirmed runtime areas include:
+
+| Area | Representative source | What the legacy flag currently influences |
+|---|---|---|
+| Canonical identity binding | `core/species_auth.py`, `core/request_context.py`, `core/security/deps.py`, `middleware/request_context_middleware.py` | Converts shared master/Python service identity to a broad machine context; binds workspace and compatibility privilege fields |
+| Permission evaluation | `core/request_context.py`, `core/pipeline.py`, `core/decision_gate.py` | Broad permission shortcut and human-only exclusion rules |
+| Workspace isolation | `core/tenant_guard.py`, `core/workspace_context.py`, `api/routers/workspaces.py`, `api/routers/posts.py` | Cross-workspace/platform targeting exceptions; these must become explicit platform-resource grants, not generic agent privileges |
+| Platform/control-plane route guards | `core/security/deps.py`, `routes/species_routes.py`, `routes/code_intel_routes.py`, `routes/rule_routes.py`, `routes/circulation_routes.py`, `routes/meta_routes.py`, `routes/event_api.py`, `plugins/github_connector/routes/admin.py`, `routes/command_center_routes.py` | Shared platform operator gate; each route family needs its own principal/scope mapping |
+| Director and mission authority | `services/director/api.py`, Director API and mission tests | Platform-wide read/write fallback and local shared-secret authentication; must converge on canonical principal verification and exact route scopes |
+| Human-only / sensitive workflows | `services/v71_7_human_takeover.py`, `core/decision_gate.py`, `routes/email_triage_routes.py`, `api/routers/knowledge.py` | Explicitly rejects machine/species identities for human approval or takeover; preserve these restrictions |
+| Observability / provenance | `core/event_provenance.py`, `api/routers/monitoring.py`, `services/intelligence_authorization_replay.py` | Records actor classification/legacy privilege state; migrate audit fields without losing historical interpretation |
+| Compatibility / tests | `tests/security/*`, `tests/tenancy/*`, Director API tests, provenance tests | Regression assumptions that must be updated with each bounded migration |
+
+The search also found direct shared-secret consumers outside canonical SpeciesAuth, including `services/director/api.py`, `routes/council_routes.py`, and `core/socket_server.py`. The older Gate 0 audit additionally records local authentication in Council/Event API paths and a conditional fail-open concern in `products/shared/auth.py`; those findings still require route-mount and runtime-configuration verification before any claim about live exposure.
+
+### 13.2 Semantic migration rule
+
+Do not replace the boolean mechanically. Each consumer must be assigned one of these semantics:
+
+1. **Human platform grant:** verified Supabase human identity plus explicit platform role/permission. Human approval and takeover remain human-only.
+2. **Gateway actor envelope:** retain the existing signed, short-lived human-actor binding; it must not become a generic workload credential.
+3. **Workspace service credential:** retain `kny_` token purpose, exact workspace and resource constraints. It does not acquire platform scope.
+4. **Platform service principal:** explicit service identity with only named service scopes (for example event publishing or health observation); no implied superuser role.
+5. **Autonomous agent principal:** registered agent with signed workload proof, active grants and exact workspace/platform scope.
+6. **Workspace-boundary exception:** replace only with an explicit resource-scope check; do not grant broad permission as a side effect of allowing a platform operator to select a workspace.
+
+Every migration slice must state which semantic replaces the old branch, and include negative tests for cross-workspace access, human impersonation, privilege escalation, and legacy compatibility.
+
+### 13.3 Durable registry store — evidence-based direction
+
+The repository already has a shared Supabase/PostgreSQL service boundary:
+
+- `services/supabase.py` provides the canonical anon and service-role clients.
+- `core/api_tokens.py` uses the persistent `public.api_tokens` table for opaque, hashed workspace credentials.
+- Migrations `167` and `208` explicitly model credential purpose and resource constraints. Migration `167` states that human platform authority is deliberately not representable in this machine-token schema.
+- The existing `api_tokens` table is therefore **not** the Agent Registry and must not be overloaded with agent identity, grants, public-key bindings, sessions or replay state.
+- V71.1/V71.2 and V71.21 registries are process-local; V8.3's SQLite default is in-memory. Neither is suitable as durable production authority.
+
+**Recommended canonical store:** the existing KDO Supabase PostgreSQL project, through dedicated registry/grant/key-binding/session/audit tables and a narrowly permissioned backend repository/service layer. Keep this as a design decision only until schema ownership, RLS policies, service-role access, transaction boundaries, append-only audit behavior, retention, backup/recovery and concurrency semantics are reviewed. Do not store private signing keys in PostgreSQL.
+
+This reuses the platform's existing durable database rather than introducing another database or promoting `api_tokens` into a different credential type. It is a recommendation, not authorization to create or apply migrations.
+
+### 13.4 Remaining Gate 0 blockers
+
+- Complete tracked-source inventory with exact branch checkout/grep, including every read/write and indirect wrapper; reconcile index results and classify archive/docs/tests separately.
+- Finish exact Director route-to-scope map and inspect the no-workspace authentication fallback.
+- Confirm Gateway proof-of-possession support and choose a concrete protocol; do not assume the current HMAC human actor envelope is agent DPoP.
+- Select durable nonce/JTI/session replay semantics and outage behavior.
+- Review Supabase RLS, transaction and audit design before proposing registry migrations.
+- Verify live runtime principal bindings and scheduled/background actor inventory without exporting secrets.
+- Preserve current human-only mutation fallback and disabled Engineering Worker until all gates are independently reviewed.
+
+**Gate 0 remains PARTIALLY COMPLETE.** This pass narrows the durable-store recommendation and categorizes the indexed legacy authority consumers; it does not establish an exhaustive inventory, select a production key custodian, implement a workload issuer, or authorize runtime/schema changes.
