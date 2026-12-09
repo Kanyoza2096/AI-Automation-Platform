@@ -1027,10 +1027,12 @@ class Director:
                 SupervisorScope,
             )
             from services.director.supervision.observation_adapters import (
+                TenantFacebookHealthObservationAdapter,
                 WorkspaceMissionObservationAdapter,
             )
             from services.director.supervision.runner import PersistentSupervisionCycleRunner
             from services.director.supervision.store import PersistentSupervisorStore
+            from core.event_provenance_runtime import build_durable_event_provenance_verifier
 
             policy_version = str(
                 os.environ.get("KDO_DIRECTOR_WORKSPACE_SUPERVISION_POLICY_VERSION", "supervision/v1")
@@ -1054,9 +1056,27 @@ class Director:
                     workspace_id=workspace_id,
                     timeout_seconds=8.0,
                 )
+                # The verifier uses public keys only. If provenance policy is
+                # absent or invalid, the adapter records an unavailable source;
+                # it never treats unsigned connector events as trusted health.
+                try:
+                    provenance_verifier = build_durable_event_provenance_verifier()
+                except Exception as exc:
+                    provenance_verifier = None
+                    log.warning(
+                        "Workspace connector-health provenance verifier unavailable: %s",
+                        sanitize_error_message(exc),
+                    )
+                facebook_health = TenantFacebookHealthObservationAdapter(
+                    self.store.supabase,
+                    workspace_id=workspace_id,
+                    provenance_verifier=provenance_verifier,
+                    max_records=25,
+                )
                 runner = PersistentSupervisionCycleRunner(
                     store=supervisor_store,
                     workspace_missions=adapter,
+                    facebook_health=facebook_health,
                     read_timeout_seconds=8.0,
                     cycle_window_seconds=self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS,
                     max_receipts=100,
