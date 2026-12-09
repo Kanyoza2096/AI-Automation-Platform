@@ -637,8 +637,8 @@ class MissionRuntimeStore:
         query = (
             self._store.supabase.table("director_missions")
             .select(
-                "mission_id,scope_type,workspace_id,plan_id,workspace_plan_id,"
-                "workspace_admission_idempotency_key,task_ids,status,phase,version,created_at,updated_at"
+                "mission_id,scope_type,workspace_id,plan_id,task_ids,status,phase,"
+                "version,created_at,updated_at"
             )
             .eq("scope_type", "workspace")
             .eq("workspace_id", workspace_id)
