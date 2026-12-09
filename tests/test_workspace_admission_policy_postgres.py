@@ -78,6 +78,22 @@ def test_workspace_admission_policy_migration_and_revision_rpc():
             """, (json.dumps(policy),))
         conn.execute("RESET ROLE")
 
+        trigger_present = conn.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_trigger
+                 WHERE tgrelid = 'public.director_workspace_admission_policy_audit'::regclass
+                   AND tgname = 'director_workspace_admission_policy_audit_append_only_guard'
+                   AND NOT tgisinternal
+            )
+        """).fetchone()[0]
+        assert trigger_present
+        with pytest.raises(psycopg.Error, match="director_workspace_admission_policy_audit_append_only"):
+            conn.execute("""
+                UPDATE public.director_workspace_admission_policy_audit
+                   SET reason = 'tampered'
+                 WHERE workspace_id = 'workspace-policy-test'
+            """)
+
         audit = conn.execute("""
             SELECT revision, actor_id, reason
               FROM public.director_workspace_admission_policy_audit
