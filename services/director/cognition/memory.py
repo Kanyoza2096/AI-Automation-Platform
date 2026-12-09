@@ -225,21 +225,41 @@ class DecisionMemory:
                 self._records.pop(oldest, None)
         self._records[record.record_id] = record
 
-    def record_trace(self, trace: Any) -> Tuple[OutcomeRecord, ...]:
-        """Record selected task candidates as pending decisions."""
+    def record_trace(
+        self,
+        trace: Any,
+        *,
+        scope_type: str = "platform",
+        workspace_id: Optional[str] = None,
+    ) -> Tuple[OutcomeRecord, ...]:
+        """Record selected candidates only inside this engine's ownership scope."""
+        if scope_type not in {"platform", "workspace"}:
+            raise ValueError("invalid Director memory write scope")
+        normalized_workspace = str(workspace_id or "").strip() or None
+        if scope_type == "workspace" and normalized_workspace is None:
+            raise ValueError("workspace_id is required for workspace memory writes")
+        if scope_type == "platform" and normalized_workspace is not None:
+            raise ValueError("platform memory cannot carry workspace_id")
+
         created: List[OutcomeRecord] = []
         for candidate in getattr(trace, "candidates", ()) or ():
             if not getattr(candidate, "selected", False) or getattr(candidate, "kind", "") != "task":
                 continue
-            candidate_scope = str(getattr(candidate, "scope_type", "legacy_unclassified") or "legacy_unclassified")
-            candidate_workspace = getattr(candidate, "workspace_id", None)
-            # Workspace and legacy candidates must not enter process-global memory.
-            if candidate_scope != "platform" or candidate_workspace:
+            candidate_scope = str(
+                getattr(candidate, "scope_type", "legacy_unclassified") or "legacy_unclassified"
+            )
+            candidate_workspace = (
+                str(getattr(candidate, "workspace_id", "") or "").strip() or None
+            )
+            if candidate_scope != scope_type or candidate_workspace != normalized_workspace:
                 continue
             task_id = getattr(candidate, "task_id", None)
             if not task_id:
                 continue
-            record_id = f"task:{task_id}"
+            record_id = (
+                f"task:{normalized_workspace}:{task_id}"
+                if normalized_workspace else f"task:{task_id}"
+            )
             if record_id in self._records:
                 continue
             record = OutcomeRecord(
@@ -269,8 +289,8 @@ class DecisionMemory:
                 duration_ms=0.0,
                 error_class=None,
                 goal_ids=tuple(str(item) for item in (getattr(candidate, "goal_ids", ()) or ())),
-                workspace_id=None,
-                scope_type="platform",
+                workspace_id=normalized_workspace,
+                scope_type=scope_type,
             )
             self._put(record)
             created.append(record)
