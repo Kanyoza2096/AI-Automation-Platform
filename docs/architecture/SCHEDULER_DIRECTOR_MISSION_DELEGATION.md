@@ -4,7 +4,7 @@
 
 The Scheduler decides **when** a scheduled content slot is due. It creates a durable, tenant-scoped request and does not own content generation, images, quality checks, or publishing. Director decides what proposal is justified and which registered advisory specialists may contribute. Swarm Runtime remains the bounded execution substrate after a separate, valid mission admission. Governance and the Action Kernel remain the only path to consequential external actions.
 
-This implementation adds two safe integration slices: durable request intake and workspace-scoped proposal generation. It deliberately does **not** admit a mission, create canonical Director tasks, spawn runtime agents, or publish content.
+This implementation adds durable request intake, workspace-scoped proposal generation, and explicit workspace-policy auto-admission for routine research. Eligible proposals can become canonical workspace missions with planned, non-executable tasks. The processor does **not** spawn runtime agents, dispatch worker waves, or publish content.
 
 ## Request and proposal flow
 
@@ -16,7 +16,7 @@ This implementation adds two safe integration slices: durable request intake and
 6. Director reads the brand through the exact `workspace_id + brand_id` scope and projects only approved editorial fields. Credentials, social-account tokens, and unrelated metadata are not passed to the planner.
 7. Director constructs a bounded plan using only registered **workspace-scoped** advisory adapter/capability pairs. The current registry includes Content Intelligence research and Condition Engine brand-health analysis. Platform-wide Meta Engine is excluded from workspace proposals. No unregistered creative, image, publishing, or action capability is invented.
 8. Director assesses a candidate specialist roster against each task's exact allowed engine/capability pair. `plan_swarm` bounds the preview by the existing eight-agent, four-parallel-agent, three-per-task, and 12,000 estimated-token limits.
-9. A tenant-scoped proposal is persisted in `director_scheduled_mission_proposals`. It is marked `review_required` or `blocked`, with `authority=none`, `advisory_only=true`, `execution_started=false`, `tasks_created=false`, `mission_admitted=false`, `agents_spawned=false`, and `external_actions_authorized=false`.
+9. A tenant-scoped proposal is persisted in `director_scheduled_mission_proposals`. It remains `review_required` or `blocked` unless the current workspace policy explicitly pre-authorises `scheduled_content_research` with approval mode `none`. In that one case, the processor atomically creates a workspace plan, admission receipt, canonical mission, planned tasks, and initial journal event. Admission still leaves execution authority, agent spawning, worker dispatch, and external actions false.
 10. Authenticated workspace users can read their proposals through:
    - `GET /scheduled-mission-proposals`
    - `GET /scheduled-mission-proposals/{proposal_id}`
@@ -40,30 +40,31 @@ The current canonical workspace strategic-plan path has two distinct approval sc
 
 The scheduled-content path must preserve the existing Brand Scheduler's pre-authorised routine publishing behaviour. It must not inherit the strategic-plan approval gates merely because its work is represented as a Director mission. Admission must evaluate the operation against tenant policy and existing granted authority: routine, bounded, reversible work may be admitted automatically when explicitly covered by policy; actions outside that authority are escalated for the approval level required by their risk. Single- and dual-human approval remain available for operations whose policy requires them. No approval is inferred from a proposal or from a scheduler event.
 
-The current proposal processor is intentionally non-executing. Before it can become an execution path, the next increment must define a tenant-scoped mission-plan/proposal conversion and a policy decision contract. The existing strategic-plan persistence model is platform-scoped, so it must not be reused as tenant storage. Any use of the existing `stage_director_mission_v2` path must respect its current approval contract; an appropriately governed automated-admission path must be added explicitly rather than weakening or bypassing that contract. A separate least-privilege Director workload identity is still required before automated worker-wave dispatch; a generic service token must never impersonate a signed human operator.
+The proposal processor may now perform the explicit policy-based admission described below. The workspace plan and admission receipt are separate from the platform strategic-plan path; the legacy two-approval trigger and `stage_director_mission_v2` contract remain unchanged. A separate least-privilege Director workload identity is still required before automated agent spawning or worker-wave dispatch; a generic service token must never impersonate a signed human operator.
 
 ## Remaining work before full scheduled content delegation
 
 1. Add a dedicated text-only content-drafting adapter with no image rendering, publishing, or content-history mutation. Register it explicitly with workspace scope and prove its output contract.
-2. Persist workspace admission policies and admission receipts, then atomically convert an eligible tenant proposal into canonical workspace mission/task records. The pure policy evaluator and plan converter now exist; durable persistence, policy administration, and the transactional conversion RPC remain outstanding.
-3. Establish a least-privilege signed Director workload identity for policy-authorised swarm assessment, agent spawn, and bounded worker-wave dispatch. Do not weaken the human workspace operator API routes.
-4. Dispatch only tasks whose canonical dependencies are ready. Use the existing bounded concurrent worker-wave runner and durable mission journal.
-5. Project proposal → approval → mission → task → worker-wave → evidence → review states into Mission Control.
-6. Keep all external publication behind the existing Guardian/Governance/Action Kernel route with its independent authorisation and receipt checks.
+2. Establish a least-privilege signed Director workload identity and registry-backed grants for policy-authorised swarm assessment, agent registration, and bounded worker-wave dispatch. Do not weaken the human workspace operator API routes.
+3. Connect automated dispatch only after identity, exact workspace/task/agent scope, capability grants, budget, dependency readiness, and durable wave admission are verified. Use the existing bounded concurrent worker-wave runner and durable mission journal.
+4. Complete Mission Control visibility for proposal → admission decision → workspace plan → mission → task → worker-wave → evidence → review. The backend now exposes the workspace-native objective and correct policy auto-admission status; remaining UI and runtime progress integration still need proof.
+5. Keep all external publication behind the existing Guardian/Governance/Action Kernel route with its independent authorisation and receipt checks.
 
 ## Rollout sequence
 
 1. Review and merge the code with `KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED=false`.
-2. Apply migrations in order:
+2. If separately authorised, apply migrations in order:
    - `212_director_scheduled_mission_request_inbox.sql`
    - `213_director_scheduled_mission_proposals.sql`
    - `214_director_workspace_admission_policy.sql`
+   - `215_director_workspace_mission_admission_contract.sql`
+   - `216_director_atomic_workspace_mission_admission.sql`
 3. Verify RLS, service-role grants, claim/release lease behaviour, idempotent proposal persistence, and workspace isolation using a disposable database.
 4. Confirm proposal intake with controlled non-publishing requests. Verify the exact proposal receipt and inspect it through the workspace-scoped read API.
 5. Only after those checks, explicitly enable the Scheduler delegation flag for an approved limited rollout.
 6. Do not enable external publication as part of proposal intake. No test post should be published.
 
-A successful proposal intake means a durable `review_required` or `blocked` proposal exists for the correct workspace. It does not mean a mission was admitted, agents executed, or a post was published.
+A successful intake may produce a durable `review_required`, `blocked`, or policy-admitted proposal for the correct workspace. A policy-admitted mission has canonical planned tasks, but that does not mean agents were spawned, worker execution occurred, or a post was published.
 
 
 ## Policy-based admission and tenant-scoped plan conversion (implemented foundation)
@@ -74,8 +75,8 @@ The admission contract is risk/policy based, not a universal human-approval gate
 - Automatic admission is possible only when the workspace explicitly pre-authorises the action, sets its approval mode to `none`, and the proposal stays within task, specialist, and token limits.
 - A policy can require one or two human approvals for an action category. Those approvals remain distinct from mission planning.
 - Content publishing, external communications, financial commitments, destructive changes, and privilege changes are never authorised by the mission-admission decision. They remain separate governed actions.
-- The policy evaluator and deterministic workspace mission-plan converter are pure functions. They produce no database writes, canonical tasks, agent spawns, or execution authority. Durable workspace policy storage, owner-controlled policy administration, and atomic persistence of the workspace-owned plan/mission plus its admission receipt remain outstanding.
-- The converted plan is bound to the authenticated workspace and source proposal. It is marked `admitted_pending_runtime_authority`; it is not executable until the separately designed Director workload identity and runtime authorization contract exist.
+- The pure evaluator and plan converter are paired with durable workspace policy storage, owner-controlled policy administration, and an atomic workspace plan/admission/mission/task/journal persistence RPC.
+- The converted plan is bound to the authenticated workspace and source proposal. The canonical tasks remain `planned`; mission admission does not spawn agents, dispatch worker waves, or grant external-action authority. The separate Director workload identity and runtime-dispatch contract remain outstanding.
 
 This increment is an implementation foundation, not a rollout: it does not alter the existing Brand Scheduler workflow, change feature flags, apply migrations, or authorize publishing.
 
@@ -84,7 +85,7 @@ This increment is an implementation foundation, not a rollout: it does not alter
 
 Migration `214_director_workspace_admission_policy.sql` adds one versioned policy per workspace and an append-only revision audit table. Writes use an optimistic revision check and a narrow service-role-only RPC; the API must derive the workspace and actor from the verified request context. Policy JSON is validated by the same pure evaluator contract before persistence. Missing policy remains fail-closed. The audit actor/reason are supplied only after the API verifies a human workspace owner/admin (or platform super-admin) identity; machine service credentials alone cannot administer policy.
 
-The API exposes `GET /workspace/admission-policy` for the authenticated workspace and `PUT /workspace/admission-policy` for verified human owners/admins. Writes are revision-checked, carry a trusted actor ID and mandatory reason, and fail on stale revisions. Reads and writes are always bound to the workspace derived from the request context; clients cannot select another workspace. The migration is authored but **not applied**. This increment stores policy configuration only: it does not admit proposals, create missions/tasks, grant execution authority, or authorize publishing.
+The API exposes `GET /workspace/admission-policy` for the authenticated workspace and `PUT /workspace/admission-policy` for verified human owners/admins. Writes are revision-checked, carry a trusted actor ID and mandatory reason, and fail on stale revisions. Reads and writes are always bound to the workspace derived from the request context; clients cannot select another workspace. Migrations remain authored but **not applied**. Policy storage alone does not admit proposals, create missions/tasks, grant execution authority, or authorize publishing; those steps are performed only by the separately described atomic admission path.
 
 
 ### Canonical conversion constraints found during implementation review
@@ -95,7 +96,7 @@ The existing canonical mission path cannot simply be called by the new policy ev
 - The existing `director_mission_admissions` insert trigger requires both `strategic_plan_approval` and `mission_admission` approvals. That is correct for its existing strategic-plan workflow and must not be weakened to make routine scheduled work pass.
 - `stage_director_mission_v2` delegates to that approval-gated receipt path. Reusing it for policy auto-admission would either incorrectly require the two human approvals or tempt an unsafe trigger bypass.
 
-The next migration must therefore add a separate, explicit workspace scheduled-mission plan/admission receipt contract. Its transaction must validate the persisted policy revision and proposal fingerprint, create workspace-owned plan/task/mission/event records, and write an admission receipt without granting runtime or external-action authority. The existing strategic-plan tables, trigger, and API approval flow remain unchanged. The runtime-facing mission state must remain non-executable until a separate workload-identity and dispatch authorization contract is implemented.
+Migrations 215-216 now implement the separate workspace plan/admission receipt contract and its atomic persistence transaction. They validate the persisted policy revision and proposal fingerprint, create workspace-owned plan/task/mission/event records, and write an admission receipt without granting runtime or external-action authority. The existing strategic-plan tables, trigger, and API approval flow remain unchanged. Automated agent dispatch still requires the separate workload-identity and dispatch authorization contract.
 
 
 ## Workspace-native mission persistence boundary (schema foundation)
@@ -118,13 +119,7 @@ receipts. Both new tables have RLS enabled and are inaccessible to browser
 roles; the service role receives read access only. The plan payload check
 requires advisory/non-executable state markers.
 
-**This is a schema foundation, not the atomic conversion implementation.**
-No RPC writes these tables yet, no canonical task rows are created, and no
-mission is admitted by this migration. The transactional conversion remains
-blocked until the runtime task-status contract is extended with a state that
-means “mission admitted but not executable” without being interpreted as a
-second human approval requirement or as a dispatch-ready task. Do not apply
-migration 215 or enable Scheduler delegation yet.
+Migration 215 is the schema foundation; migration 216 adds the atomic conversion RPC. Together they are covered by isolated PostgreSQL integration tests. They remain source-only and must not be applied until separately authorised. The resulting task state is `planned`: admitted but not executable through governed task assignment.
 
 
 ## Atomic workspace-native mission admission (implementation increment)
