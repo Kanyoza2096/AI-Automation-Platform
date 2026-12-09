@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -263,20 +264,31 @@ async def test_measurable_outcome_links_to_objective_and_workspace():
         reason="wp13 measurable outcome",
     )
 
+    from core.business_outcome_capability import _issue_business_outcome_verification
+    capability = _issue_business_outcome_verification(
+        workspace_id=WORKSPACE,
+        decision_id=decision.decision_id,
+        objective_id="objective-org",
+        metric="qualified_pipeline_growth",
+        measured_value=0.87,
+        target_value=1.0,
+        measurement_id="pipeline-growth-wp13",
+        provider="test-authoritative-provider",
+        measured_at=datetime.now(timezone.utc).isoformat(),
+        outcome="success",
+        score=0.87,
+        evidence_ref="analytics:objective-org:measured-pipeline-growth",
+    )
     feedback = await record_action_outcome(
         outcome="success",
         decision_id=decision.decision_id,
         workspace_id=WORKSPACE,
         score=0.87,
-        source="server_business_outcome_verifier",
+        source="trusted_business_outcome_verifier",
         outcome_kind="business_outcome",
         verified=True,
         evidence_refs=("analytics:objective-org:measured-pipeline-growth",),
-        provenance={
-            "verified_by": "server_business_outcome_verifier",
-            "objective_id": "objective-org",
-            "measurement_id": "pipeline-growth-wp13",
-        },
+        business_verification=capability,
         metadata={
             "objective_id": "objective-org",
             "mission_id": "mission-org",

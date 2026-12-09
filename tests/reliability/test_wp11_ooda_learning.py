@@ -6,6 +6,7 @@ used.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -48,27 +49,62 @@ def _business_provenance(decision_id: str, workspace_id: str = "ws-wp11") -> dic
         **_provenance(decision_id),
         "workspace_id": workspace_id,
         "verified_by": "server_business_outcome_verifier",
-        "observation_id": f"business-observation:{decision_id}",
+        "verifier": "business_outcome_verification_service",
+        "objective_id": "objective-test",
+        "metric": "qualified_engagement",
+        "measurement_id": f"measurement:{decision_id}",
+        "provider": "test-authoritative-provider",
+        "measured_at": "2026-12-09T00:00:00+00:00",
     }
 
 
 async def _record_business_outcome(decision, *, outcome: str, score: float):
+    from core.business_outcome_capability import _issue_business_outcome_verification
     workspace_id = decision.workspace_id
+    evidence_ref = f"analytics:{decision.decision_id}"
+    capability = _issue_business_outcome_verification(
+        workspace_id=workspace_id,
+        decision_id=decision.decision_id,
+        objective_id="objective-test",
+        metric="qualified_engagement",
+        measured_value=score,
+        target_value=1.0,
+        measurement_id=f"measurement:{decision.decision_id}",
+        provider="test-authoritative-provider",
+        measured_at="2026-12-09T00:00:00+00:00",
+        outcome=outcome,
+        score=score,
+        evidence_ref=evidence_ref,
+    )
     return await record_action_outcome(
         outcome=outcome,
         decision_id=decision.decision_id,
         workspace_id=workspace_id,
         score=score,
-        source="server_business_outcome_verifier",
+        source="trusted_business_outcome_verifier",
         verified=True,
         outcome_kind="business_outcome",
-        evidence_refs=[f"analytics:{decision.decision_id}"],
-        provenance=_business_provenance(decision.decision_id, workspace_id),
+        evidence_refs=[evidence_ref],
+        business_verification=capability,
     )
 
-
 async def _deliver_business_outcome(loop, decision, *, outcome: str, score: float):
+    from core.business_outcome_capability import _issue_business_outcome_verification
     workspace_id = decision.workspace_id
+    capability = _issue_business_outcome_verification(
+        workspace_id=workspace_id,
+        decision_id=decision.decision_id,
+        objective_id="objective-test",
+        metric="qualified_engagement",
+        measured_value=score,
+        target_value=1.0,
+        measurement_id=f"measurement:{decision.decision_id}",
+        provider="test-authoritative-provider",
+        measured_at="2026-12-09T00:00:00+00:00",
+        outcome=outcome,
+        score=score,
+        evidence_ref=f"analytics:{decision.decision_id}",
+    )
     await loop._handle_outcome_recorded({
         "workspace_id": workspace_id,
         "decision_id": decision.decision_id,
@@ -79,7 +115,7 @@ async def _deliver_business_outcome(loop, decision, *, outcome: str, score: floa
         "verified_outcome": True,
         "business_outcome_verified": True,
         "evidence_refs": [f"analytics:{decision.decision_id}"],
-        "provenance": _business_provenance(decision.decision_id, workspace_id),
+        "provenance": capability.provenance(),
     })
 
 

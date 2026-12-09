@@ -54,8 +54,8 @@ def test_action_outbox_migrations_drop_unfenced_claim_and_issue_per_intent_token
             "045_action_execution_kernel.sql",
             "047_action_outbox_lease_fencing.sql",
             "058_v67_outbox_lease_heartbeat.sql",
-            "206_retire_legacy_unfenced_action_outbox_claim.sql",
-            "207_action_outbox_per_intent_lease_tokens.sql",
+            "20261209150100_retire_legacy_unfenced_action_outbox_claim.sql",
+            "20261209150200_action_outbox_per_intent_lease_tokens.sql",
         ):
             sql = (ROOT / "migrations" / name).read_text(encoding="utf-8")
             sql = "\n".join(

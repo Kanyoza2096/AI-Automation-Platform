@@ -2071,6 +2071,10 @@ class AutonomousLoop:
         ):
             logger.debug("Outcome withheld from learning: not a verified business outcome")
             return
+        from core.business_outcome_capability import is_registered_business_outcome_event
+        if not is_registered_business_outcome_event(payload):
+            logger.warning("Business outcome withheld from learning: no process-issued verifier capability")
+            return
         evidence_refs = payload.get("evidence_refs")
         provenance = payload.get("provenance")
         if (
@@ -2078,6 +2082,10 @@ class AutonomousLoop:
             or not evidence_refs
             or not isinstance(provenance, dict)
             or provenance.get("verified_by") != "server_business_outcome_verifier"
+            or provenance.get("verifier") != "business_outcome_verification_service"
+            or not all(str(provenance.get(key) or "").strip() for key in (
+                "objective_id", "metric", "measurement_id", "provider", "measured_at"
+            ))
         ):
             logger.warning("Business outcome withheld from learning: authoritative evidence envelope missing")
             return

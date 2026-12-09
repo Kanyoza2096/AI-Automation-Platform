@@ -32,6 +32,7 @@ async def record_action_outcome(
     evidence_refs: Sequence[str] = (),
     provenance: Optional[Mapping[str, Any]] = None,
     outcome_kind: str = "decision_outcome",
+    business_verification: Any = None,
 ) -> Dict[str, Any]:
     """Record an outcome.
 
@@ -53,11 +54,6 @@ async def record_action_outcome(
             raise ValueError("Outcome score must be between 0 and 1")
     if verified and outcome_kind == "execution_receipt" and (outcome != "success" or score is not None):
         raise ValueError("Execution receipt may verify success only and cannot set a business score")
-    if verified and outcome_kind == "business_outcome":
-        verifier = str((provenance or {}).get("verified_by") or "")
-        if verifier != "server_business_outcome_verifier":
-            raise ValueError("Business outcomes require the server business-outcome verifier")
-
     # Validate workspace ownership BEFORE mutating the decision.
     # Otherwise a cross-workspace feedback request could mutate the decision
     # and only then raise PermissionError.
@@ -76,8 +72,21 @@ async def record_action_outcome(
     if verified and outcome_kind == "business_outcome":
         if ws in {"", "default", "platform"}:
             raise ValueError("Verified business outcomes require an explicit tenant workspace")
+        from core.business_outcome_capability import BusinessOutcomeVerification
+        if not isinstance(business_verification, BusinessOutcomeVerification):
+            raise ValueError("Business outcomes require a verifier-issued verification capability")
+        if not business_verification.is_valid_for(workspace_id=ws, decision_id=str(dec_id or "")):
+            raise PermissionError("Business outcome verification capability lineage mismatch")
         if candidate is None or candidate.workspace_id != ws:
             raise PermissionError("Business outcome workspace must exactly match an existing governed decision")
+        if outcome != business_verification.outcome or score != business_verification.score:
+            raise ValueError("Business outcome does not match its verified measurement")
+        if clean_refs != (business_verification.evidence_ref,):
+            raise ValueError("Business outcome evidence must match its verified measurement")
+        trusted_provenance = business_verification.provenance()
+        source = "trusted_business_outcome_verifier"
+    else:
+        trusted_provenance = dict(provenance or {})
     if verified:
         if candidate is None or not dec_id:
             raise ValueError("Verified outcomes require an existing governed decision")
@@ -136,7 +145,7 @@ async def record_action_outcome(
                 "verified": True,
                 "outcome_kind": outcome_kind,
                 "evidence_refs": list(clean_refs),
-                "provenance": dict(provenance or {}),
+                "provenance": trusted_provenance,
                 "metadata": metadata or {},
             }).execute()
     except Exception as exc:
@@ -159,7 +168,7 @@ async def record_action_outcome(
             "verified_execution": outcome_kind == "execution_receipt",
             "business_outcome_verified": outcome_kind == "business_outcome",
             "evidence_refs": list(clean_refs),
-            "provenance": dict(provenance or {}),
+            "provenance": trusted_provenance,
         },
     )
     # Bus event for timeline + Dreams collectors
@@ -183,7 +192,7 @@ async def record_action_outcome(
                     "verified_execution": bool(verified and outcome_kind == "execution_receipt"),
                     "business_outcome_verified": bool(verified and outcome_kind == "business_outcome"),
                     "evidence_refs": list(clean_refs),
-                    "provenance": dict(provenance or {}),
+                    "provenance": trusted_provenance,
                 },
                 source="outcome_feedback",
                 workspace_id=ws,
@@ -203,7 +212,7 @@ async def record_action_outcome(
             score,
             decision,
             evidence_refs=clean_refs,
-            provenance=provenance,
+            verification=business_verification,
         )
 
         # Organism outcome counters represent measured business outcomes, not
@@ -243,6 +252,7 @@ async def _nudge_council(
     *,
     evidence_refs: Sequence[str] = (),
     provenance: Optional[Mapping[str, Any]] = None,
+    verification: Any = None,
 ) -> None:
     try:
         from core.organism import organism_registry
@@ -277,10 +287,7 @@ async def _nudge_council(
                     outcome_kind="business_outcome",
                     workspace_id=workspace_id,
                     evidence_refs=evidence_refs,
-                    provenance={
-                        **dict(provenance or {}),
-                        "verified_by": "server_business_outcome_verifier",
-                    },
+                    verification=verification,
                 )
             except Exception as exc:
                 logger.debug("Council verified outcome memory write failed: %s", exc)

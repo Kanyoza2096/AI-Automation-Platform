@@ -25,6 +25,7 @@ Security invariants under test:
 from __future__ import annotations
 
 import pytest
+from datetime import datetime, timezone
 
 from core.autonomous_loop import AutonomousLoop
 from core.decision_gate import DecisionSource, decision_gate
@@ -936,8 +937,45 @@ async def test_ooda_withholds_workforce_receipts_and_learns_only_server_verified
     assert loop._metrics.verified_outcomes_learned == 0
     assert loop.intelligence._decision_history[-1].get("outcome") is None
 
-    # Only the separate server-verified, persisted business-outcome event
+    # A complete-looking provenance dictionary is still caller data.
+    await loop._handle_outcome_recorded({
+        "workspace_id": workspace_id,
+        "decision_id": decision_id,
+        "outcome": "success",
+        "score": 0.9,
+        "outcome_kind": "business_outcome",
+        "verified_outcome": True,
+        "business_outcome_verified": True,
+        "evidence_refs": ["analytics:verified-business-outcome"],
+        "provenance": {
+            "verified_by": "server_business_outcome_verifier",
+            "verifier": "business_outcome_verification_service",
+            "objective_id": "objective-wp5",
+            "metric": "qualified_engagement",
+            "measurement_id": "obs-wp5-business-outcome",
+            "provider": "test-authoritative-provider",
+            "measured_at": datetime.now(timezone.utc).isoformat(),
+        },
+    })
+    assert loop._metrics.verified_outcomes_learned == 0
+
+    # Only an event backed by a process-issued verification capability
     # enters OODA learning, with matching tenant/workspace lineage.
+    from core.business_outcome_capability import _issue_business_outcome_verification
+    capability = _issue_business_outcome_verification(
+        workspace_id=workspace_id,
+        decision_id=decision_id,
+        objective_id="objective-wp5",
+        metric="qualified_engagement",
+        measured_value=0.9,
+        target_value=1.0,
+        measurement_id="obs-wp5-business-outcome",
+        provider="test-authoritative-provider",
+        measured_at=datetime.now(timezone.utc).isoformat(),
+        outcome="success",
+        score=0.9,
+        evidence_ref="analytics:verified-business-outcome",
+    )
     await loop._handle_outcome_recorded(
         {
             "workspace_id": workspace_id,
@@ -948,10 +986,7 @@ async def test_ooda_withholds_workforce_receipts_and_learns_only_server_verified
             "verified_outcome": True,
             "business_outcome_verified": True,
             "evidence_refs": ["analytics:verified-business-outcome"],
-            "provenance": {
-                "verified_by": "server_business_outcome_verifier",
-                "observation_id": "obs-wp5-business-outcome",
-            },
+            "provenance": capability.provenance(),
         }
     )
     assert loop._metrics.verified_outcomes_learned == 1

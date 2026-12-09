@@ -11,4 +11,7 @@ python -m pytest -q \
   tests/test_phase23_verified_outcome_unknown.py \
   tests/test_director_outcome_verification.py \
   tests/test_v71_44_coordinated_verification_outcome_closure.py \
-  tests/test_business_outcome_learning.py
+  tests/test_business_outcome_learning.py \
+  tests/reliability/test_business_outcome_verification.py \
+  tests/organism/test_verified_business_outcome_learning.py \
+  tests/organism/test_outcome_feedback.py
