@@ -1343,7 +1343,7 @@ class Director:
             world_model=world_model, goal_gaps=goal_gaps,
             task_universe={task.id: task for task in tasks},
             forecast=forecast, advance_authority_hysteresis=False,
-            record_runtime_state=False,
+            record_runtime_state=True,
         )
 
         persisted_trace = cycle.trace.to_dict()
