@@ -76,6 +76,7 @@ DECLARE
     v_tokens BIGINT := 0;
     v_task_count INTEGER;
     v_ids JSONB := '[]'::jsonb;
+    v_task_status JSONB := '{}'::jsonb;
     v_id_map JSONB := '{}'::jsonb;
     v_task_rows JSONB := '[]'::jsonb;
     v_payload JSONB;
@@ -322,16 +323,39 @@ BEGIN
         v_ids
     );
 
+    SELECT COALESCE(jsonb_object_agg(task_id, 'planned'::jsonb), '{}'::jsonb)
+      INTO v_task_status
+      FROM jsonb_array_elements_text(v_ids) AS task_id;
+
     v_state := jsonb_build_object(
         'task_ids', v_ids,
-        'active_reasoning_round', 0,
-        'unresolved_disagreements', '[]'::jsonb,
-        'selected_engines', '[]'::jsonb,
+        'task_status', v_task_status,
         'task_assignments', '{}'::jsonb,
         'engine_progress', '{}'::jsonb,
-        'agents', '{}'::jsonb,
         'task_results', '{}'::jsonb,
+        'task_reconciliations', '{}'::jsonb,
+        'evidence_refs', '[]'::jsonb,
+        'unresolved_disagreements', '[]'::jsonb,
+        'pending_handoffs', '{}'::jsonb,
+        'pending_questions', '{}'::jsonb,
+        'reconciled_questions', '[]'::jsonb,
+        'agents', '{}'::jsonb,
+        'active_reasoning_round', 0,
+        'selected_engines', '[]'::jsonb,
         'budget', jsonb_build_object(
+            'max_rounds', 3,
+            'rounds_used', 0,
+            'tokens_used', 0,
+            'provider_calls', 0,
+            'input_tokens', 0,
+            'output_tokens', 0,
+            'cached_tokens', 0,
+            'reasoning_tokens', 0,
+            'max_tokens', (v_policy.policy->>'max_estimated_tokens')::BIGINT,
+            'max_provider_calls', NULL,
+            'cost_usd', 0.0,
+            'max_cost_usd', NULL,
+            'exhausted', false,
             'estimated_tokens', v_tokens,
             'max_estimated_tokens', (v_policy.policy->>'max_estimated_tokens')::BIGINT
         ),
