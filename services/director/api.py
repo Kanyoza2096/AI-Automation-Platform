@@ -76,6 +76,8 @@ from .orchestration.mission_control_projection import (
     summarize_consultations,
     summarize_execution_lifecycle,
     summarize_objective,
+    summarize_workspace_objective,
+    summarize_mission_admission,
     summarize_recommendation,
     summarize_recovery_history,
     summarize_task_graph,
@@ -1015,7 +1017,36 @@ def create_app(director: Director):
                 }
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
             plan_id = getattr(snapshot, "plan_id", None)
-            if plan_id:
+            admission_projection = summarize_mission_admission(
+                events, plan_id=plan_id
+            )
+            workspace_plan_id = admission_projection.get("workspace_plan_id")
+            if workspace_plan_id:
+                try:
+                    workspace_plan = await runtime.store.get_workspace_mission_plan(
+                        workspace_id=workspace_id,
+                        plan_id=workspace_plan_id,
+                    )
+                    objective = summarize_workspace_objective(
+                        (workspace_plan or {}).get("plan_payload"),
+                        plan_id=workspace_plan_id,
+                        reason=(
+                            "workspace_plan_projection_unavailable"
+                            if workspace_plan is None
+                            else None
+                        ),
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "Mission control workspace plan projection failed: %s",
+                        type(exc).__name__,
+                    )
+                    objective = summarize_workspace_objective(
+                        None,
+                        plan_id=workspace_plan_id,
+                        reason="workspace_plan_projection_unavailable",
+                    )
+            elif plan_id:
                 try:
                     plan = await director.load_strategic_plan(plan_id)
                     objective = summarize_objective(plan, plan_id=plan_id)
@@ -1047,6 +1078,7 @@ def create_app(director: Director):
                 "mission_id": mission_id,
                 "workspace_id": workspace_id,
                 "plan_id": plan_id,
+                "workspace_plan_id": workspace_plan_id,
                 "mission_version": snapshot.version,
                 "mission_status": snapshot.status,
                 "mission_phase": snapshot.phase,
@@ -1073,14 +1105,7 @@ def create_app(director: Director):
                 "events": events,
                 "admission": {
                     "recommendation_is_not_admission": True,
-                    "strategic_plan_approval_required": True,
-                    "mission_admission_approval_required": True,
-                    "recommendation_to_strategic_plan": "separate_governed_action",
-                    "strategic_plan_to_mission_admission": "separate_governed_action",
-                    "approval_endpoint": "/admission/approvals",
-                    "check_endpoint": "/admission/check",
-                    "read_only": True,
-                    "execution_authority_granted": False,
+                    **admission_projection,
                 },
                 "read_only": True,
                 "automatic_retry_permitted": False,
