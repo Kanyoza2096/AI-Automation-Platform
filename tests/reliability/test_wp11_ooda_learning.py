@@ -153,34 +153,40 @@ async def test_cross_workspace_outcome_is_rejected_before_decision_mutation():
 
 
 @pytest.mark.asyncio
-async def test_failure_and_partial_outcomes_are_learned_truthfully():
+async def test_measured_business_failure_and_partial_outcomes_are_learned_truthfully():
     _, failure_decision = _decision()
-    failure_loop = AutonomousLoop()
-    seed_ooda_decision(failure_loop, failure_decision.decision_id)
-
-    failure_learned = await deliver_verified_outcome(
-        failure_loop,
-        decision_id=failure_decision.decision_id,
-        verified=VerifiedOutcome(True, "failure", 0.0, "action_kernel_terminal_failure"),
+    failure_loop = AutonomousLoop(workspace_id=failure_decision.workspace_id)
+    seed_ooda_decision(
+        failure_loop, failure_decision.decision_id, workspace_id=failure_decision.workspace_id
     )
 
-    assert failure_learned is True
+    failure_feedback = await _record_business_outcome(
+        failure_decision, outcome="failure", score=0.0
+    )
+    assert failure_feedback["learning_eligible"] is True
+    await _deliver_business_outcome(
+        failure_loop, failure_decision, outcome="failure", score=0.0
+    )
+
     failure_entry = failure_loop.intelligence._decision_history[0]
     assert failure_entry["outcome"] == "failure"
     assert failure_entry["success"] is False
     assert failure_entry["outcome_score"] == 0.0
 
     _, partial_decision = _decision()
-    partial_loop = AutonomousLoop()
-    seed_ooda_decision(partial_loop, partial_decision.decision_id)
-
-    partial_learned = await deliver_verified_outcome(
-        partial_loop,
-        decision_id=partial_decision.decision_id,
-        verified=VerifiedOutcome(True, "partial", 0.5, "runtime_contribution_partial"),
+    partial_loop = AutonomousLoop(workspace_id=partial_decision.workspace_id)
+    seed_ooda_decision(
+        partial_loop, partial_decision.decision_id, workspace_id=partial_decision.workspace_id
     )
 
-    assert partial_learned is True
+    partial_feedback = await _record_business_outcome(
+        partial_decision, outcome="partial", score=0.5
+    )
+    assert partial_feedback["learning_eligible"] is True
+    await _deliver_business_outcome(
+        partial_loop, partial_decision, outcome="partial", score=0.5
+    )
+
     partial_entry = partial_loop.intelligence._decision_history[0]
     assert partial_entry["outcome"] == "partial"
     assert partial_entry["success"] is False
