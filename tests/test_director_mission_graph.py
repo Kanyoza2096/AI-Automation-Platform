@@ -502,6 +502,20 @@ async def test_hydrate_task_uses_canonical_row_ownership_for_legacy_payload():
 
 
 @pytest.mark.asyncio
+async def test_hydrate_task_surfaces_store_unavailability_instead_of_missing_task():
+    class UnavailableTaskStore:
+        async def get_task(self, task_id):
+            raise RuntimeError("database unavailable")
+
+    restarted = Director(supabase_client=None)
+    restarted.store = UnavailableTaskStore()
+
+    with pytest.raises(RuntimeError, match="director_task_hydration_unavailable"):
+        await restarted.hydrate_task("task-a", workspace_id="ws-a")
+    assert "task-a" not in restarted.tasks
+
+
+@pytest.mark.asyncio
 async def test_startup_restore_rebuilds_persisted_mission_graph():
     director = Director(supabase_client=None)
     prerequisite = _task("persisted-a", Status.COMPLETED)
