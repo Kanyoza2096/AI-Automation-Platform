@@ -20,7 +20,7 @@ Security invariants under test:
 - a valid decision executes the handler exactly once, and replay never repeats
   the side effect;
 - receipts and mission events link mission, task, intent and workspace;
-- OODA learns only verified outcomes, never an unverified claim.
+- Execution receipts and workforce transport remain telemetry; OODA learns only separately verified business outcomes.
 """
 from __future__ import annotations
 
@@ -161,14 +161,34 @@ def _director_with_capability(*, authority, kernel, mission_id, task_id, workspa
 
 
 def _valid_decision(*, workspace_id: str, mission_id: str, task_id: str):
-    return decision_gate.issue(
-        source=DecisionSource.DIRECTOR_AUTO,
+    """Mint the exact Director-bound approval required by the real Action Kernel."""
+    import hashlib
+    from services.governed_decision_binding import resolve_or_mint_director_decision
+
+    idempotency_key = f"idem-{task_id}"
+    consumption_key = "act_" + hashlib.sha256(
+        f"{workspace_id}|{idempotency_key}".encode()
+    ).hexdigest()[:24]
+    action_parameters = {"mission_id": mission_id, "task_id": task_id}
+    return resolve_or_mint_director_decision(
+        decision_gate,
+        director_approval_id=f"wp5-persisted-approval:{mission_id}:{task_id}",
         workspace_id=workspace_id,
         action_name=ACTION,
         approved=True,
-        parameter_digest=decision_gate.canonical_parameter_digest(
-            {"mission_id": mission_id, "task_id": task_id}
-        ),
+        approved_by="operator-wp5",
+        source=DecisionSource.DIRECTOR_AUTO,
+        risk_level="high",
+        reason="persisted_wp5_mission_task_approval",
+        parameter_digest=decision_gate.canonical_parameter_digest(action_parameters),
+        consumption_key=consumption_key,
+        correlation_id=f"director-wp5:{mission_id}:{task_id}",
+        metadata={
+            "mission_id": mission_id,
+            "task_id": task_id,
+            "tenant_id": f"tenant:{workspace_id}",
+            "approval_record_source": "wp5_test_operator_mission_approval",
+        },
     )
 
 
