@@ -896,6 +896,8 @@ class DecisionGate:
             raise DecisionGateError("published_object_decision_not_found")
         if decision.workspace_id != workspace:
             raise DecisionGateError("published_object_workspace_mismatch")
+        if decision.approved is not True:
+            raise DecisionGateError("published_object_decision_not_approved")
 
         metadata = dict(decision.metadata or {})
         if str(metadata.get("brand_id") or "").strip() != brand:
