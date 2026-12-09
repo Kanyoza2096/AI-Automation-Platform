@@ -2281,7 +2281,7 @@ class Director:
 
         payload_workspace_id = str(raw.get("workspace_id") or "").strip()
         payload_scope = str(raw.get("scope_type") or "").strip().lower()
-        if payload_workspace_id != scoped_workspace_id:
+        if payload_workspace_id and payload_workspace_id != scoped_workspace_id:
             return None
         if payload_scope and payload_scope != "workspace":
             return None
