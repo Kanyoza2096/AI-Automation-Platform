@@ -219,8 +219,9 @@ class DemocracyEngine:
         workspace_id: Optional[str] = None,
         evidence_refs=(),
         provenance=None,
+        verification=None,
     ) -> None:
-        """Store observations; recalibrate only on server-verified business evidence."""
+        """Store observations; recalibrate only on capability-verified business evidence."""
         self.memory.record(
             proposal_id,
             decision,
@@ -231,6 +232,7 @@ class DemocracyEngine:
             workspace_id=workspace_id,
             evidence_refs=evidence_refs,
             provenance=provenance,
+            verification=verification,
         )
         record = self.memory.get_recent(limit=1)
         if (
