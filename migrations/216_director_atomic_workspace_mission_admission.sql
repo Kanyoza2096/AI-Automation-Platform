@@ -1,4 +1,5 @@
 -- Atomic conversion of an eligible workspace proposal into a tenant plan,
+-- SQL token bounds are explicit comparisons to keep PostgreSQL parsing unambiguous.
 -- admission receipt, canonical planned tasks, mission aggregate and first journal event.
 -- This path is separate from the legacy strategic-plan approval ledger.
 BEGIN;
