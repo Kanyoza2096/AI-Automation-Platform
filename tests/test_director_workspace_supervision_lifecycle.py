@@ -86,8 +86,11 @@ async def test_workspace_supervision_uses_exact_workspace_scope_and_bounded_batc
         "services.director.supervision.runner.PersistentSupervisionCycleRunner",
         _FakeRunner,
     )
+    clock = {"now": 100.0}
+    monkeypatch.setattr("services.director.core.time.monotonic", lambda: clock["now"])
 
     first = await director._run_workspace_supervision_if_enabled()
+    clock["now"] += director.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS
     second = await director._run_workspace_supervision_if_enabled()
 
     assert first["cycles_attempted"] == 2
