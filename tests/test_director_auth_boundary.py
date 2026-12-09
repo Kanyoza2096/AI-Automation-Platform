@@ -1914,7 +1914,7 @@ def test_native_mission_handoff_requires_trusted_human_principal(
     )
 
     assert response.status_code == 403
-    assert response.json()["detail"] == "Authenticated human operator identity is required"
+    assert response.json()["detail"] == "A verified human workspace operator is required"
 
 
 def test_native_mission_handoff_acceptance_requires_pending_handoff(monkeypatch):
