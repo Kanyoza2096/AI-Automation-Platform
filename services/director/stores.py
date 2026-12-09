@@ -478,7 +478,9 @@ class AsyncSupabaseStore:
             lambda: self.supabase.table("director_tasks")
             .select("*").eq("id", task_id).limit(1).execute(),
         )
-        return dict(result.data[0]) if result and result.data else None
+        if result is None:
+            raise RuntimeError("director_task_read_unavailable")
+        return dict(result.data[0]) if result.data else None
 
     async def list_tasks(
         self, limit: int = 200, *, workspace_id: Optional[str] = None,
@@ -499,7 +501,9 @@ class AsyncSupabaseStore:
             "list Director tasks by ownership scope",
             lambda: query.order("created_at", desc=True).limit(limit).execute(),
         )
-        return [dict(row) for row in (result.data or [])] if result else []
+        if result is None:
+            raise RuntimeError("director_task_list_unavailable")
+        return [dict(row) for row in (result.data or [])]
 
     async def list_workspace_tasks(self, *, workspace_id: str, limit: int = 2000) -> List[dict]:
         """Read canonical task rows for one workspace only.
