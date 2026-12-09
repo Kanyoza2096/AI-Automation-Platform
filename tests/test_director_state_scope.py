@@ -234,3 +234,20 @@ async def test_save_observation_updates_existing_numeric_database_id():
     assert len(update_calls) == 1
     assert update_calls[0]["id"] == 42
     assert "id" not in update_calls[0]["payload"]
+
+
+@pytest.mark.asyncio
+async def test_durable_task_reads_distinguish_unavailable_from_empty(monkeypatch):
+    from services.director.stores import AsyncSupabaseStore
+
+    store = AsyncSupabaseStore(object())
+
+    async def unavailable(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(store, "_execute_with_retry", unavailable)
+
+    with pytest.raises(RuntimeError, match="director_task_read_unavailable"):
+        await store.get_task("task-a")
+    with pytest.raises(RuntimeError, match="director_task_list_unavailable"):
+        await store.list_tasks(scope_type="platform")
