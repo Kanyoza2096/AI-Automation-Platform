@@ -525,7 +525,7 @@ async def test_restore_holds_legacy_task_without_capability_without_rewriting_re
 
 
 @pytest.mark.asyncio
-async def test_restore_keeps_in_flight_task_held_when_durable_hold_is_not_acknowledged():
+async def test_restore_keeps_in_flight_task_held_when_durable_hold_is_not_acknowledged(monkeypatch):
     task = _task("ambiguous-unacked", Status.EXECUTING)
 
     class UnacknowledgedRestoreStore:
@@ -553,12 +553,8 @@ async def test_restore_keeps_in_flight_task_held_when_durable_hold_is_not_acknow
     async def record(task_id):
         executed.append(task_id)
 
-    monkeypatch = pytest.MonkeyPatch()
-    try:
-        monkeypatch.setattr(restarted, "_execute_with_semaphore", record)
-        await restarted._execute_due_async()
-    finally:
-        monkeypatch.undo()
+    monkeypatch.setattr(restarted, "_execute_with_semaphore", record)
+    await restarted._execute_due_async()
     assert executed == []
 
 
