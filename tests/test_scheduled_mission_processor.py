@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import hashlib
 
 import pytest
 
@@ -241,3 +242,207 @@ def test_proposal_migration_enforces_review_only_authority_and_worker_claims():
     assert "p_payload->>'external_actions_authorized' IS DISTINCT FROM 'false'" in migration
     assert "TO service_role" in migration
     assert "ENABLE ROW LEVEL SECURITY" in migration
+
+
+
+@pytest.mark.asyncio
+async def test_processor_persists_review_only_proposal_and_roster_preview_without_spawning():
+    request = _request()
+    research_id = "smtask_" + hashlib.sha256(
+        f"workspace-a|{request['request_id']}|research".encode("utf-8")
+    ).hexdigest()[:20]
+    health_id = "smtask_" + hashlib.sha256(
+        f"workspace-a|{request['request_id']}|health".encode("utf-8")
+    ).hexdigest()[:20]
+
+    plan_data = {
+        "summary": "Review the scheduled objective using research and brand-health evidence.",
+        "rationale": "Two workspace-safe advisory capabilities provide complementary evidence.",
+        "success_criteria": ["Relevant sources are gathered", "Brand-health observations are reviewed"],
+        "tasks": [
+            {
+                "step_id": "research",
+                "title": "Gather relevant evidence",
+                "objective": "Gather evidence relevant to the scheduled objective.",
+                "engine_id": "content_intelligence",
+                "capability": "research.analyze",
+                "sector": "research",
+                "depends_on": [],
+                "acceptance_criteria": ["Sources are relevant"],
+                "rationale": "Ground the analysis.",
+                "estimated_tokens": 1000,
+            },
+            {
+                "step_id": "health",
+                "title": "Review brand-health observations",
+                "objective": "Assess existing brand-health observations.",
+                "engine_id": "condition_engine",
+                "capability": "calculate_brand_health",
+                "sector": "brand_health",
+                "depends_on": [],
+                "acceptance_criteria": ["Observation freshness is stated"],
+                "rationale": "Add a second evidence stream.",
+                "estimated_tokens": 900,
+            },
+        ],
+    }
+    swarm_data = {
+        "complexity_score": 0.65,
+        "rationale": "Two complementary advisory specialists are justified.",
+        "spawn_recommended": True,
+        "assignments": [
+            {
+                "task_id": research_id,
+                "engine_id": "content_intelligence",
+                "capability": "research.analyze",
+                "role": "Evidence researcher",
+                "priority": 10,
+                "estimated_tokens": 1000,
+            },
+            {
+                "task_id": health_id,
+                "engine_id": "condition_engine",
+                "capability": "calculate_brand_health",
+                "role": "Brand health assessor",
+                "priority": 8,
+                "estimated_tokens": 900,
+            },
+        ],
+    }
+
+    class FakeGateway:
+        def __init__(self):
+            self.calls = []
+
+        async def complete_async_structured(self, prompt, **kwargs):
+            self.calls.append((prompt, kwargs))
+            data = plan_data if "registered_workspace_advisory_adapters" in prompt else swarm_data
+            return SimpleNamespace(
+                ok=True,
+                data=data,
+                provider="test-provider",
+                model="test-model",
+                request_id=f"test-{len(self.calls)}",
+            )
+
+    class FakeRegistry:
+        def describe(self):
+            return [
+                {
+                    "engine_id": "content_intelligence",
+                    "capabilities": ["research.analyze"],
+                    "scope_type": "workspace",
+                    "authority": "none",
+                },
+                {
+                    "engine_id": "condition_engine",
+                    "capabilities": ["calculate_brand_health"],
+                    "scope_type": "workspace",
+                    "authority": "none",
+                },
+                {
+                    "engine_id": "meta_engine",
+                    "capabilities": ["platform.health.snapshot"],
+                    "scope_type": "platform",
+                    "authority": "none",
+                },
+            ]
+
+        def get(self, engine_id):
+            capabilities = {
+                "content_intelligence": {"research.analyze"},
+                "condition_engine": {"calculate_brand_health"},
+            }
+            return SimpleNamespace(capabilities=capabilities[engine_id])
+
+    class Query:
+        def __init__(self, name):
+            self.name = name
+            self.filters = {}
+
+        def select(self, *_args, **_kwargs):
+            return self
+
+        def eq(self, key, value):
+            self.filters[key] = value
+            return self
+
+        def limit(self, *_args, **_kwargs):
+            return self
+
+        def execute(self):
+            if self.name == "director_scheduled_mission_proposals":
+                rows = []
+            else:
+                rows = [{
+                    **_brand(),
+                    "posting_schedule": {"timezone": "Africa/Blantyre"},
+                }]
+            rows = [
+                row for row in rows
+                if all(row.get(key) == value for key, value in self.filters.items())
+            ]
+            return SimpleNamespace(data=rows)
+
+    class FakeSupabase:
+        def __init__(self):
+            self.rpc_calls = []
+
+        def table(self, name):
+            return Query(name)
+
+        def rpc(self, name, params):
+            self.rpc_calls.append((name, params))
+
+            def execute():
+                if name == "claim_director_scheduled_mission_request":
+                    return SimpleNamespace(data={
+                        "claimed": True,
+                        "request_id": request["request_id"],
+                        "workspace_id": "workspace-a",
+                        "brand_id": "brand-a",
+                        "request_fingerprint": request["request_fingerprint"],
+                        "processing_token": "00000000-0000-4000-8000-000000000001",
+                    })
+                if name == "record_director_scheduled_mission_proposal":
+                    return SimpleNamespace(data={
+                        "persisted": True,
+                        "replayed": False,
+                        "proposal_id": params["p_proposal_id"],
+                        "status": params["p_status"],
+                    })
+                pytest.fail(f"Unexpected RPC: {name}")
+
+            return SimpleNamespace(execute=execute)
+
+    gateway = FakeGateway()
+    client = FakeSupabase()
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=client,
+        gateway=gateway,
+        registry_factory=lambda **_kwargs: FakeRegistry(),
+    )
+
+    assert await processor.process(request) is True
+    assert len(gateway.calls) == 2
+    assert [name for name, _ in client.rpc_calls] == [
+        "claim_director_scheduled_mission_request",
+        "record_director_scheduled_mission_proposal",
+    ]
+
+    stored = client.rpc_calls[-1][1]
+    proposal = stored["p_payload"]
+    assert stored["p_status"] == "review_required"
+    assert proposal["authority"] == "none"
+    assert proposal["advisory_only"] is True
+    assert proposal["execution_started"] is False
+    assert proposal["tasks_created"] is False
+    assert proposal["mission_admitted"] is False
+    assert proposal["agents_spawned"] is False
+    assert proposal["external_actions_authorized"] is False
+    assert proposal["swarm_preview"]["candidate_count"] == 2
+    assert proposal["swarm_preview"]["runtime_spawned"] is False
+    assert proposal["tasks"][1]["inputs_preview"] == {"brand_id": "brand-a"}
+    assert all(task["scope_type"] == "workspace" for task in proposal["tasks"])
+    assert all("meta_engine" != item["engine_id"] for item in proposal["swarm_preview"]["candidates"])
