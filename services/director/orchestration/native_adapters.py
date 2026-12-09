@@ -12,6 +12,7 @@ class ContentIntelligenceMissionAdapter:
     """Read-only research adapter over the existing Content Intelligence Engine."""
 
     engine_id = "content_intelligence"
+    scope_type = "workspace"
     capabilities = frozenset({"research.analyze"})
     max_concurrency = 2
     timeout_seconds = 75.0
