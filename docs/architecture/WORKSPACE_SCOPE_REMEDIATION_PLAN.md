@@ -58,7 +58,7 @@ Database counts are point-in-time observations, not evidence that a capability i
 - Preserve platform cognition as a separate shared supervisory layer; never mix tenant evidence into global learning without an explicitly approved, privacy-safe aggregate.
 - Add workspace-specific supervisor identities and cycles to the existing supervision runner.
 
-**Acceptance:** two-workspace tests demonstrate strict input separation and independent memory/calibration. Registry primitive is implemented but not wired into Director startup or request handling. Authenticated observation collection, durable restart hydration, bounded lifecycle/release integration and workspace supervision receipts remain required before WS-3 is complete.
+**Acceptance:** two-workspace tests demonstrate strict input separation and independent memory/calibration. A request-triggered `POST /workspace/cognition/assessment` path now uses trusted authenticated workspace context, hydrates that workspace's persisted memory/traces/observations/tasks with exact scope filters, and persists workspace-owned traces and memory. The response is advisory-only and has no execution authority. This is not continuous observation collection or a continuously operating workspace Director. Authenticated observer collection, workspace supervision cycles/receipts, lifecycle-driven registry release, and operational restart/supervision acceptance remain required before WS-3 is complete.
 
 ### WS-4 — Director task and mission lifecycle
 
