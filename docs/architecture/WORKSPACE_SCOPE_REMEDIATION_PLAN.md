@@ -68,7 +68,9 @@ Database counts are point-in-time observations, not evidence that a capability i
 
 **Restart/hydration acceptance:** automated tests now create a fresh Director instance against a shared persistence fixture and prove workspace A's persisted memory hydrates into A while remaining absent from workspace B. This validates the code-level hydration contract; it is not a live Render process-restart test.
 
-**Still outstanding:** broader non-Facebook connector-health sources and full operational acceptance, including controlled runtime verification of recurring assessments and durable restart behavior. This is not yet a complete workspace operating layer.
+**WS-3 closure boundary:** the code package is complete for the currently available trusted sources: workspace mission/event history and the signed Facebook connector-health producer. We deliberately do not generalize trust to other connector types because the repository currently has no corresponding signed producer contract for them. Other connector-health rows remain outside this adapter until their own producer identity, signed provenance, evidence binding and tests exist. This is a source-coverage boundary, not a reason to fabricate or accept unsigned observations.
+
+**Operational activation remains separate:** both workspace supervision and recurring cognition are default-off. This PR does not enable their Render flags or claim live workspace cycles. The code-level restart/hydration and multi-workspace isolation contracts are tested; live recurring cycles and a real process restart remain an explicit operational acceptance step after separate authorization.
 
 ### WS-4 — Director task and mission lifecycle
 
@@ -117,10 +119,10 @@ Database counts are point-in-time observations, not evidence that a capability i
 
 | Work package | State |
 |---|---|
-| WS-1 Content Engine workspace identity | Implemented; all 8 PR validation workflows passed on implementation commit |
-| WS-2 Scope ownership contract | Cognition/trace ownership validation implemented and tested; broader persistence-boundary audit remains |
-| WS-3 Workspace intelligence lifecycle | Partial; isolated engines, authenticated assessment, default-off mission + signed Facebook health supervision, bounded recurring cognition cadence, scoped memory hydration and safe idle-engine release implemented; broader connector sources and live operational acceptance remain |
-| WS-4 Director task/mission lifecycle | Planned |
+| WS-1 Content Engine workspace identity | **Code complete**; all three AI Gateway paths use the Brand workspace ID; missing ownership fails closed |
+| WS-2 Platform/workspace ownership contract | **Code complete for Director cognition persistence**; task, observation, decision, trace and memory paths enforce exact scope; verified learning remains explicitly platform-owned; ambiguous legacy cognition records remain unclassified |
+| WS-3 Workspace intelligence lifecycle | **Code complete within declared source coverage**; isolated cognition, authenticated assessment, bounded default-off supervision and cognition cadence, signed Facebook health evidence, scoped durable hydration and safe registry lifecycle are implemented and covered by focused tests. Runtime activation is intentionally separate and remains off |
+| WS-4 Director task/mission lifecycle | Separate follow-on work; not part of this WS-1–WS-3 closure |
 | WS-5 Specialist engine adapters | Planned |
 | WS-6 Workspace operational context | Planned |
 | WS-7 Operational acceptance | Planned |
