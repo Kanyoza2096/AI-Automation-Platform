@@ -27,21 +27,20 @@ class OutcomeMemory:
         workspace_id: Optional[str] = None,
         evidence_refs=(),
         provenance=None,
+        verification=None,
     ) -> None:
-        """Store an observation; verification must come from the server verifier."""
+        """Store an observation; only a process-issued capability is trusted."""
+        from core.business_outcome_capability import BusinessOutcomeVerification
         refs = tuple(str(ref).strip() for ref in (evidence_refs or ()) if str(ref).strip())
-        trusted_provenance = dict(provenance or {})
         trusted = bool(
             verified is True
             and bool(str(workspace_id or "").strip())
             and outcome_kind == "business_outcome"
-            and refs
-            and trusted_provenance.get("verified_by") == "server_business_outcome_verifier"
-            and trusted_provenance.get("verifier") == "business_outcome_verification_service"
-            and all(str(trusted_provenance.get(key) or "").strip() for key in (
-                "objective_id", "metric", "measurement_id", "provider", "measured_at"
-            ))
+            and isinstance(verification, BusinessOutcomeVerification)
+            and verification.is_valid_for(workspace_id=str(workspace_id), decision_id=str(proposal_id))
+            and refs == (verification.evidence_ref,)
         )
+        trusted_provenance = verification.provenance() if trusted else {}
         self._records.append(OutcomeRecord(
             proposal_id=proposal_id,
             decision=decision,
