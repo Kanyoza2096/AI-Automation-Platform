@@ -115,7 +115,7 @@ def registry_row(**overrides):
         "certification_fingerprint": "a" * 64,
         "live_provider_verified": True,
         "certified_at": "2026-11-08T09:00:00+00:00",
-        "expires_at": "2027-12-08T09:00:00+00:00",
+        "expires_at": "2026-12-10T09:00:00+00:00",
         "evidence_ref": "cert-evidence-a",
         "generation": 1,
         "reason": "certified",
