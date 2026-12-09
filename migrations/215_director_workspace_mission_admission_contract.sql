@@ -67,6 +67,37 @@ REVOKE ALL ON TABLE public.director_workspace_mission_admissions
 GRANT SELECT ON TABLE public.director_workspace_mission_plans TO service_role;
 GRANT SELECT ON TABLE public.director_workspace_mission_admissions TO service_role;
 
+-- Replace the post-182 scope check so legacy workspace missions retain
+-- their original references while new workspace-native missions use the new
+-- pair. Platform recovery missions remain planless.
+ALTER TABLE public.director_missions
+    DROP CONSTRAINT IF EXISTS director_missions_scope_contract;
+ALTER TABLE public.director_missions
+    ADD CONSTRAINT director_missions_scope_contract CHECK (
+        (
+            scope_type = 'workspace'
+            AND workspace_id IS NOT NULL
+            AND (
+                (plan_id IS NOT NULL AND admission_idempotency_key IS NOT NULL
+                 AND workspace_plan_id IS NULL
+                 AND workspace_admission_idempotency_key IS NULL)
+                OR
+                (plan_id IS NULL AND admission_idempotency_key IS NULL
+                 AND workspace_plan_id IS NOT NULL
+                 AND workspace_admission_idempotency_key IS NOT NULL)
+            )
+        )
+        OR
+        (
+            scope_type = 'platform'
+            AND workspace_id IS NULL
+            AND plan_id IS NULL
+            AND admission_idempotency_key IS NULL
+            AND workspace_plan_id IS NULL
+            AND workspace_admission_idempotency_key IS NULL
+        )
+    );
+
 -- Add a distinct reference for workspace-native plans/receipts. Existing
 -- strategic-plan rows and their two-approval FK/trigger remain unchanged.
 ALTER TABLE public.director_missions
