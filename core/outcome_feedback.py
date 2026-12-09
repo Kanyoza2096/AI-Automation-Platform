@@ -212,7 +212,7 @@ async def record_action_outcome(
             score,
             decision,
             evidence_refs=clean_refs,
-            provenance=trusted_provenance,
+            verification=business_verification,
         )
 
         # Organism outcome counters represent measured business outcomes, not
@@ -252,6 +252,7 @@ async def _nudge_council(
     *,
     evidence_refs: Sequence[str] = (),
     provenance: Optional[Mapping[str, Any]] = None,
+    verification: Any = None,
 ) -> None:
     try:
         from core.organism import organism_registry
@@ -286,10 +287,7 @@ async def _nudge_council(
                     outcome_kind="business_outcome",
                     workspace_id=workspace_id,
                     evidence_refs=evidence_refs,
-                    provenance={
-                        **dict(provenance or {}),
-                        "verified_by": "server_business_outcome_verifier",
-                    },
+                    verification=verification,
                 )
             except Exception as exc:
                 logger.debug("Council verified outcome memory write failed: %s", exc)
