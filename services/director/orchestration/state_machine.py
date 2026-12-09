@@ -478,6 +478,7 @@ class MissionStateMachine:
             ):
                 raise MissionTransitionRejected("task_start_attempt_identity_mismatch")
             task_status[task_id] = "executing"
+            assignments[task_id] = {**assignments[task_id], "attempt_id": attempt_id}
             event_task_id = task_id
             next_status, next_phase = "running", "execution"
 
@@ -509,6 +510,14 @@ class MissionStateMachine:
                 raise MissionTransitionRejected("task_result_actor_invalid")
             if command.actor_type == "engine" and assignments[task_id].get("engine_id") != command.actor_id:
                 raise MissionTransitionRejected("task_result_engine_assignment_mismatch")
+            if task_status.get(task_id) == "executing":
+                # Bind the result to the attempt that holds the executing claim.
+                # A superseded attempt (for example after an accepted handoff and
+                # a fresh start) must not overwrite the canonical outcome.
+                active_attempt = str(assignments[task_id].get("attempt_id") or "").strip()
+                result_attempt = str(payload.get("attempt_id") or "").strip()
+                if active_attempt and result_attempt != active_attempt:
+                    raise MissionTransitionRejected("task_result_attempt_identity_mismatch")
             task_status[task_id] = {
                 "task.completed": "completed",
                 "task.failed": "failed",

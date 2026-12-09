@@ -1544,6 +1544,7 @@ class MissionOrchestrationRuntime:
                 task_id=task_id,
                 payload={
                     "reason": contribution.summary[:1000] or contribution.status,
+                    "attempt_id": idempotency_prefix,
                     **self._usage_metadata(contribution),
                 },
             )
@@ -1580,6 +1581,7 @@ class MissionOrchestrationRuntime:
                 "limitations": self._bounded_texts(contribution.limitations),
                 "confidence": contribution.confidence,
                 "completed_at": contribution.finished_at.isoformat(),
+                "attempt_id": idempotency_prefix,
                 **self._usage_metadata(contribution),
             },
         )

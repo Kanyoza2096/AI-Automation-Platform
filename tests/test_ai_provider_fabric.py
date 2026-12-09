@@ -916,7 +916,7 @@ def test_director_mission_state_machine_requires_governed_approval_and_verificat
     snapshot = started.next_snapshot
     completed = machine.prepare(snapshot, command(
         "task.completed", actor_type="engine", actor_id="content_intelligence", key="complete-1",
-        payload={"summary": "Evidence-backed research completed."},
+        payload={"summary": "Evidence-backed research completed.", "attempt_id": "attempt-1"},
     ))
     snapshot = completed.next_snapshot
     verified = machine.prepare(snapshot, command(
