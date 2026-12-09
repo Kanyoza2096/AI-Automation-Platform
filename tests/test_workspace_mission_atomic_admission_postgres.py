@@ -244,11 +244,14 @@ def test_atomic_workspace_admission_persists_plan_receipt_mission_tasks_and_even
 
         mission = conn.execute("""
             SELECT scope_type,workspace_id,plan_id,workspace_plan_id,
-                   workspace_admission_idempotency_key,version,status
+                   workspace_admission_idempotency_key,version,status,state_snapshot
               FROM public.director_missions WHERE mission_id='mission-a'
         """).fetchone()
-        assert mission == ("workspace","ws-a",None,result["plan_id"],
-                           result["admission_idempotency_key"],1,"admitted")
+        assert mission[:7] == ("workspace","ws-a",None,result["plan_id"],
+                                result["admission_idempotency_key"],1,"admitted")
+        assert mission[7]["task_status"] == {task_id: "planned"}
+        assert mission[7]["budget"]["max_tokens"] == 4000
+        assert mission[7]["budget"]["tokens_used"] == 0
 
         assert conn.execute(
             "SELECT count(*) FROM public.director_mission_events WHERE mission_id='mission-a'"
