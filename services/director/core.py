@@ -493,6 +493,8 @@ class Director:
     MAX_CONCURRENT_EXECUTIONS = 5
     DETECTOR_INTERVAL_SECONDS = 6 * 3600
     PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS = 60
+    WORKSPACE_SUPERVISION_MAX_WORKSPACES = 500
+    WORKSPACE_SUPERVISION_BATCH_SIZE = 5
 
     def __init__(self, supabase_client=None, interval: int = 60, strategic_planner=None, platform_state_reader=None):
         self.store = AsyncSupabaseStore(supabase_client) if supabase_client else InMemoryStore()
@@ -568,6 +570,10 @@ class Director:
         self._persistent_supervision_circuit_open = False
         self._persistent_supervision_failures = 0
         self._persistent_supervision_last_attempt_monotonic: Optional[float] = None
+        self._workspace_supervision_cursor = 0
+        self._workspace_supervision_failures = 0
+        self._workspace_supervision_circuit_open = False
+        self._workspace_supervision_initialization_failed = False
         if self._platform_state_reader is None and supabase_client is not None:
             try:
                 from core.platform_state_reader import PlatformStateReader
@@ -923,6 +929,188 @@ class Director:
                     self._persistent_supervision_initialization_failed = True
             return None
 
+    def _read_active_workspace_ids_for_supervision(self) -> List[str]:
+        """Read a bounded list of active workspace IDs from the trusted store.
+
+        This is an internal service-role inventory, not a caller-selected scope.
+        Every downstream adapter is still constructed for one exact workspace
+        and independently validates the scope on every read.
+        """
+        supabase = getattr(self.store, "supabase", None)
+        if supabase is None:
+            raise RuntimeError("canonical_supabase_director_store_required")
+        response = (
+            supabase.table("workspaces")
+            .select("id")
+            .eq("status", "active")
+            .order("id")
+            .range(0, self.WORKSPACE_SUPERVISION_MAX_WORKSPACES - 1)
+            .execute()
+        )
+        rows = getattr(response, "data", None)
+        if not isinstance(rows, list):
+            raise RuntimeError("active_workspace_inventory_invalid")
+        workspace_ids: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise RuntimeError("active_workspace_inventory_row_invalid")
+            workspace_id = str(row.get("id") or "").strip()
+            if (
+                not workspace_id
+                or workspace_id.lower() in {"platform", "unbound", "legacy_unclassified"}
+                or len(workspace_id) > 256
+            ):
+                raise RuntimeError("active_workspace_inventory_identity_invalid")
+            if workspace_id not in seen:
+                seen.add(workspace_id)
+                workspace_ids.append(workspace_id)
+        return workspace_ids
+
+    async def _run_workspace_supervision_if_enabled(self) -> Optional[dict]:
+        """Run a bounded batch of read-only workspace supervision cycles.
+
+        This opt-in hook reuses the Director loop. Each cycle reads only the
+        exact workspace's canonical mission/event timeline and commits durable
+        workspace-scoped supervision receipts. It never admits missions,
+        dispatches tasks, invokes providers, or calls Action Kernel.
+        """
+        enabled = os.environ.get("KDO_DIRECTOR_WORKSPACE_SUPERVISION_ENABLED", "")
+        if str(enabled).strip().lower() not in {"1", "true", "yes", "on"}:
+            return None
+        if self._workspace_supervision_initialization_failed or self._workspace_supervision_circuit_open:
+            return None
+
+        try:
+            if (
+                not hasattr(self.store, "supabase")
+                or not callable(getattr(self.store, "_execute_with_retry", None))
+            ):
+                raise RuntimeError("canonical_supabase_director_store_required")
+
+            workspace_ids = await asyncio.to_thread(
+                self._read_active_workspace_ids_for_supervision
+            )
+            if not workspace_ids:
+                self._workspace_supervision_failures = 0
+                return {
+                    "status": "no_active_workspaces",
+                    "cycles_attempted": 0,
+                    "cycles_committed": 0,
+                }
+
+            batch_size = min(
+                self.WORKSPACE_SUPERVISION_BATCH_SIZE,
+                len(workspace_ids),
+            )
+            start = self._workspace_supervision_cursor % len(workspace_ids)
+            selected = [
+                workspace_ids[(start + index) % len(workspace_ids)]
+                for index in range(batch_size)
+            ]
+            self._workspace_supervision_cursor = (start + batch_size) % len(workspace_ids)
+
+            from services.director.orchestration.store import MissionRuntimeStore
+            from services.director.supervision.contracts import (
+                ScopeType,
+                SupervisorIdentity,
+                SupervisorScope,
+            )
+            from services.director.supervision.observation_adapters import (
+                WorkspaceMissionObservationAdapter,
+            )
+            from services.director.supervision.runner import PersistentSupervisionCycleRunner
+            from services.director.supervision.store import PersistentSupervisorStore
+
+            policy_version = str(
+                os.environ.get("KDO_DIRECTOR_WORKSPACE_SUPERVISION_POLICY_VERSION", "supervision/v1")
+            ).strip()
+            if not policy_version or len(policy_version) > 80:
+                raise RuntimeError("workspace_supervision_policy_version_invalid")
+
+            supervisor_store = PersistentSupervisorStore(self.store)
+            mission_store = MissionRuntimeStore(self.store)
+            results: list[dict[str, Any]] = []
+            failures: list[dict[str, str]] = []
+            for workspace_id in selected:
+                workspace_digest = hashlib.sha256(workspace_id.encode("utf-8")).hexdigest()[:24]
+                identity = SupervisorIdentity(
+                    scope=SupervisorScope(ScopeType.WORKSPACE, workspace_id),
+                    supervisor_id=f"director-workspace-supervisor-{workspace_digest}",
+                    policy_version=policy_version,
+                )
+                adapter = WorkspaceMissionObservationAdapter(
+                    mission_store,
+                    workspace_id=workspace_id,
+                    timeout_seconds=8.0,
+                )
+                runner = PersistentSupervisionCycleRunner(
+                    store=supervisor_store,
+                    workspace_missions=adapter,
+                    read_timeout_seconds=8.0,
+                    cycle_window_seconds=self.PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS,
+                    max_receipts=100,
+                )
+                try:
+                    result = await runner.run_cycle(identity)
+                    results.append({
+                        "workspace_id": workspace_id,
+                        "status": str(result.get("status") or "unknown")
+                        if isinstance(result, dict) else "unknown",
+                        "cycle_id": result.get("cycle_id")
+                        if isinstance(result, dict) else None,
+                    })
+                except Exception as exc:
+                    failures.append({
+                        "workspace_id": workspace_id,
+                        "reason": sanitize_error_message(exc),
+                    })
+                    log.warning(
+                        "Director workspace supervision failed for one workspace (%s): %s",
+                        workspace_digest,
+                        sanitize_error_message(exc),
+                    )
+
+            if failures and not results:
+                self._workspace_supervision_failures += 1
+            else:
+                self._workspace_supervision_failures = 0
+            if self._workspace_supervision_failures >= 3:
+                self._workspace_supervision_circuit_open = True
+                log.error("Director workspace supervision circuit opened after repeated batch failures")
+
+            committed = sum(1 for item in results if item["status"] == "committed")
+            summary = {
+                "status": "partial" if failures else "completed",
+                "cycles_attempted": len(selected),
+                "cycles_committed": committed,
+                "workspace_results": results,
+                "failed_workspace_count": len(failures),
+                "workspace_inventory_capped": len(workspace_ids) >= self.WORKSPACE_SUPERVISION_MAX_WORKSPACES,
+            }
+            log.info(
+                "Director workspace supervision batch: attempted=%d committed=%d failed=%d",
+                len(selected), committed, len(failures),
+            )
+            return summary
+        except Exception as exc:
+            self._workspace_supervision_failures += 1
+            if self._workspace_supervision_failures >= 3:
+                self._workspace_supervision_circuit_open = True
+                log.error(
+                    "Director workspace supervision circuit opened after repeated failures: %s",
+                    sanitize_error_message(exc),
+                )
+            else:
+                log.warning(
+                    "Director workspace supervision failed closed (%d/3): %s",
+                    self._workspace_supervision_failures,
+                    sanitize_error_message(exc),
+                )
+            if not hasattr(self.store, "supabase"):
+                self._workspace_supervision_initialization_failed = True
+            return None
+
     async def start(self) -> None:
         if self.running:
             return
@@ -998,9 +1186,10 @@ class Director:
             try:
                 await self._observe_async()
                 await self._refresh_cognition_mode()
-                # Reuse this loop; persistent supervision has no independent
-                # task, timer, event subscription or workspace-enumeration path.
+                # Reuse this loop; both supervision paths are opt-in and have
+                # no independent scheduler, worker, or execution authority.
                 await self._run_persistent_supervision_if_enabled()
+                await self._run_workspace_supervision_if_enabled()
                 self._consecutive_failures = 0
                 if self.last_plan is None or (now() - self.last_plan).total_seconds() >= 1800:
                     await self._build_plan_async()
