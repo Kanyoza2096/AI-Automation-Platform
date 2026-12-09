@@ -39,10 +39,6 @@ CREATE TABLE IF NOT EXISTS public.director_scheduled_mission_proposals (
         CHECK (jsonb_typeof(payload) = 'object'),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT director_scheduled_mission_proposals_scope_brand_fk
-        FOREIGN KEY (workspace_id, brand_id)
-        REFERENCES public.brands(workspace_id, id)
-        ON DELETE RESTRICT,
     CONSTRAINT director_scheduled_mission_proposals_workspace_request_key
         UNIQUE (workspace_id, request_id)
 );
