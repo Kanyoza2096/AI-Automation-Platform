@@ -283,6 +283,15 @@ def test_workspace_bound_autonomous_loop_learns_verified_business_outcome_only()
     loop.intelligence = Learner()
     loop._metrics = SimpleNamespace(verified_outcomes_learned=0)
 
+    from core.business_outcome_capability import _issue_business_outcome_verification
+    _issue_business_outcome_verification(
+        workspace_id="ws-1", decision_id="decision-business-1",
+        objective_id="objective-1", metric="qualified_engagement",
+        measured_value=0.9, target_value=1.0, measurement_id="business-result-1",
+        provider="test-authoritative-provider",
+        measured_at=datetime.now(timezone.utc).isoformat(),
+        outcome="success", score=0.9, evidence_ref="analytics:business-result-1",
+    )
     asyncio.run(loop._handle_outcome_recorded({
         "workspace_id": "ws-1",
         "decision_id": "decision-business-1",
