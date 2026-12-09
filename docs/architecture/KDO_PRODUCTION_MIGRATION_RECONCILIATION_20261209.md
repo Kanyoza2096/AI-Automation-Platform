@@ -50,8 +50,9 @@ The three failed Outbox rows are intentionally untouched. They are not to be con
 
 - `scripts/verify_migrations.py` and `scripts/bootstrap_migrations.py` track filenames in their own `schema_migrations` table. They are not the active project's managed Supabase migration ledger and must not be run blindly against production.
 - The managed Supabase migration operation is the candidate execution path after review. A production migration call has **not** been made.
-- CI PostgreSQL integration tests use disposable PostgreSQL. They validate SQL behavior against test fixtures, not the actual KDO production schema or its grants/policies.
-- The production-schema snapshot still needs a disposable-database rehearsal with the observed existing columns, constraints, indexes, RLS policies, overloads, and row counts.
+- CI PostgreSQL integration tests use disposable PostgreSQL. The new production-shaped snapshot test materially improves fidelity, but remains a reconstructed fixture: it is not a live production rehearsal and cannot prove every project-specific owner, grant, extension, policy or operational dependency.
+- Added `tests/reliability/test_wp_production_schema_migration_snapshot_postgres.py`, which reconstructs the observed production table shapes, indexes, constraints, RLS policies, claim-function overloads and representative production row counts (133 decisions; 591 Outbox rows with 588 succeeded / 3 failed; 0 outcomes) in disposable PostgreSQL. It applies the five-migration chain in order, checks that existing row counts/statuses remain unchanged, verifies the old claim overload is removed, checks per-intent lease fencing and DecisionGate grants/consumption, and confirms WP11 legacy defaults and forged-provenance rejection.
+- CI at PR head `8ee2242a25b91d84ba377a168ca09e537d8ae7e3`: `architect-remediation`, `Engineering Vertical Focused Tests`, and `Backend GitHub Connector Contract CI` all completed successfully. Focused PostgreSQL/engineering suite: **1,207 passed, 1 skipped, 2 warnings**. The Daytona image build completed successfully without publishing an image.
 - After application, verify the managed migration ledger and re-query exact columns, function overloads, grants, RLS policies, and row counts before considering the database accepted.
 
 ## Rollout gates
