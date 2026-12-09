@@ -15,6 +15,9 @@ class FakeCursor:
     def execute(self, query, params=None):
         self.calls.append((query, params))
 
+    def fetchone(self):
+        return (False, True)
+
     def fetchall(self):
         return []
 
@@ -57,11 +60,12 @@ def test_each_transaction_pins_workspace_locally_and_closes_connection():
 
     assert repository.list_identities("workspace-a") == []
 
-    assert connection.cursor_instance.calls[0] == (
+    assert "rolbypassrls" in connection.cursor_instance.calls[0][0]
+    assert connection.cursor_instance.calls[1] == (
         "SELECT set_config('app.workspace_id', %s, true)",
         ("workspace-a",),
     )
-    query, params = connection.cursor_instance.calls[1]
+    query, params = connection.cursor_instance.calls[2]
     assert "WHERE workspace_id = %s" in query
     assert params == ("workspace-a",)
     assert connection.committed is True
