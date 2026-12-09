@@ -54,7 +54,7 @@ def _business_provenance(decision_id: str, workspace_id: str = "ws-wp11") -> dic
         "metric": "qualified_engagement",
         "measurement_id": f"business-observation:{decision_id}",
         "provider": "test-authoritative-provider",
-        "measured_at": datetime.now(timezone.utc).isoformat(),
+        "measured_at": "2026-12-09T00:00:00+00:00",
     }
 
 
@@ -71,7 +71,7 @@ async def _record_business_outcome(decision, *, outcome: str, score: float):
         target_value=1.0,
         measurement_id=f"measurement:{decision.decision_id}",
         provider="test-authoritative-provider",
-        measured_at=datetime.now(timezone.utc).isoformat(),
+        measured_at="2026-12-09T00:00:00+00:00",
         outcome=outcome,
         score=score,
         evidence_ref=evidence_ref,
