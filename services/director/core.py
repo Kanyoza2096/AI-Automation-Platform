@@ -1243,8 +1243,10 @@ class Director:
                 workspace_id=scoped_workspace_id,
             )
             self._workspace_cognition_hydrated.add(scoped_workspace_id)
-        else:
-            trace_rows = []
+        trace_rows = await self.store.list_decision_traces(
+            limit=200, scope_type="workspace",
+            workspace_id=scoped_workspace_id,
+        )
 
         observation_rows = await self.store.list_observations(
             limit=500, scope_type="workspace",
