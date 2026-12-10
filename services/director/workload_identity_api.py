@@ -239,6 +239,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         runtime = _runtime_for_request(request)
         thumbprint = public_jwk_thumbprint(body.public_jwk)
         grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
+        if grant.environment != runtime["environment"]:
+            raise HTTPException(403, "Registered workload session belongs to a different environment")
         try:
             nonce = issue_dpop_nonce(
                 runtime["replay_store"], key_thumbprint=thumbprint,
@@ -251,6 +253,10 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     @router.post("/workload/token")
     async def workload_token(body: WorkloadTokenBody, request: Request):
         runtime = _runtime_for_request(request)
+        thumbprint = public_jwk_thumbprint(body.public_jwk)
+        grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
+        if grant.environment != runtime["environment"]:
+            raise HTTPException(403, "Registered workload session belongs to a different environment")
         try:
             token = runtime["token_issuer"].issue(
                 workspace_id=body.workspace_id,
@@ -289,6 +295,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         if (
             grant.session_id != principal.session_id
             or grant.environment != principal.environment
+            or grant.environment != runtime["environment"]
             or not principal.scopes.issubset(grant.granted_scopes)
         ):
             raise HTTPException(403, "Workload token no longer matches active registry grants")
@@ -435,6 +442,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             if (
                 grant.session_id != principal.session_id
                 or grant.environment != principal.environment
+                or grant.environment != runtime["environment"]
                 or not principal.scopes.issubset(grant.granted_scopes)
             ):
                 return JSONResponse({"detail": "Workload token has been revoked or narrowed by current registry policy"}, status_code=403)
