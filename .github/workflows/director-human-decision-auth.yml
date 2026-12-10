@@ -10,6 +10,7 @@ on:
       - "tests/test_director_mission_approval_auth.py"
       - "tests/test_director_recovery_api.py"
       - "tests/test_director_mission_control_api.py"
+      - "tests/test_director_admission_api.py"
       - ".github/workflows/director-human-decision-auth.yml"
   pull_request:
     branches:
@@ -20,6 +21,7 @@ on:
       - "tests/test_director_mission_approval_auth.py"
       - "tests/test_director_recovery_api.py"
       - "tests/test_director_mission_control_api.py"
+      - "tests/test_director_admission_api.py"
       - ".github/workflows/director-human-decision-auth.yml"
 
 permissions:
@@ -52,3 +54,4 @@ jobs:
           python -m pytest -q tests/test_director_mission_approval_auth.py
           python -m pytest -q tests/test_director_recovery_api.py
           python -m pytest -q tests/test_director_mission_control_api.py
+          python -m pytest -q tests/test_director_admission_api.py
