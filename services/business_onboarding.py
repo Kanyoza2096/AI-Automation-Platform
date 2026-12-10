@@ -95,7 +95,7 @@ def _persist_onboarding_default_denials(registry_store, identity, plan_id: str) 
         elif any(
             (row.get(key) if key != "scope_json" else (
                 row.get(key) if isinstance(row.get(key), str) else
-                __import__("json").dumps(row.get(key) or {}, sort_keys=True, separators=(",", ":"))
+                json.dumps(row.get(key) or {}, sort_keys=True, separators=(",", ":"))
             )) != value
             for key, value in expected.items()
         ):
