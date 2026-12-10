@@ -1521,6 +1521,7 @@ def test_condition_engine_brand_health_snapshot_is_locked_and_workspace_scoped(m
         impressions=1000,
         reach=900,
         topic="education",
+        metadata={"workspace_id": "workspace-condition-1"},
         correlation_id="condition-observation-1",
     ).normalize()
     engine._observations["brand-condition-1"].append(observation)
@@ -1544,6 +1545,58 @@ def test_condition_engine_brand_health_snapshot_is_locked_and_workspace_scoped(m
     )
     assert published[-1][0] == "brand_health_updated"
     assert published[-1][1]["workspace_id"] == "workspace-condition-1"
+
+
+
+def test_condition_engine_workspace_health_excludes_foreign_and_unattributed_observations_without_mutating_shared_state():
+    import services.condition_engine.core as condition_core
+    from services.condition_engine.models import Observation
+
+    engine = condition_core.AutonomousConditionEngine(supabase_client=None)
+    brand_id = "brand-workspace-isolation"
+    rows = [
+        Observation(post_id="post-a", brand_id=brand_id, likes=80, impressions=100,
+                    metadata={"workspace_id": "workspace-a"}, correlation_id="obs-a").normalize(),
+        Observation(post_id="post-b", brand_id=brand_id, likes=2, impressions=100,
+                    metadata={"workspace_id": "workspace-b"}, correlation_id="obs-b").normalize(),
+        Observation(post_id="post-legacy", brand_id=brand_id, likes=99, impressions=100,
+                    metadata={}, correlation_id="obs-legacy").normalize(),
+    ]
+    engine._observations[brand_id].extend(rows)
+    before_baselines = copy.deepcopy(engine._baselines)
+    before_trends = copy.deepcopy(engine._trends)
+    before_health = copy.deepcopy(engine._brand_health)
+
+    result = engine.calculate_brand_health(
+        brand_id, emit_event=False, workspace_id="workspace-a"
+    )
+
+    assert result["observation_count"] == 1
+    assert [item["ref"] for item in result["observation_refs"]] == ["condition-observation:obs-a"]
+    assert result["provenance_status"] == "workspace_metadata_matched"
+    assert result["non_matching_workspace_observations_excluded"] == 2
+    assert engine._baselines == before_baselines
+    assert engine._trends == before_trends
+    assert engine._brand_health == before_health
+
+
+def test_condition_engine_workspace_health_fails_closed_for_unattributed_history():
+    import services.condition_engine.core as condition_core
+    from services.condition_engine.models import Observation
+
+    engine = condition_core.AutonomousConditionEngine(supabase_client=None)
+    brand_id = "brand-unattributed"
+    engine._observations[brand_id].append(
+        Observation(post_id="legacy-post", brand_id=brand_id, likes=12,
+                    correlation_id="legacy-observation").normalize()
+    )
+    result = engine.calculate_brand_health(
+        brand_id, emit_event=False, workspace_id="workspace-a"
+    )
+    assert result["status"] == "unknown"
+    assert result["observation_count"] == 0
+    assert result["observation_refs"] == []
+    assert result["non_matching_workspace_observations_excluded"] == 1
 
 
 @pytest.mark.asyncio

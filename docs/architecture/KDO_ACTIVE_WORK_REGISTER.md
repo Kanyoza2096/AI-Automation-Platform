@@ -459,3 +459,15 @@ This entry supersedes earlier WS-4 notes above where source status or acceptance
 - No worker-wave was created or reconciled. No Engineering Worker activation, feature-flag change, automatic retry, external side effect, production data mutation or manual deployment/restart was performed.
 
 **WS-4 is not complete.** Close WS-4E only after a real authenticated workspace task is available and successfully read after restart, plus the remaining authorized concurrency/reconciliation acceptance. Do not synthesize production mission/task/wave records or activate dormant execution infrastructure merely to make the checklist pass. Preserve `outcome_unknown` holds.
+
+
+## WS-5 implementation checkpoint — Condition Engine workspace evidence
+
+- **Owner:** ChatGPT (sole active engineering owner).
+- **Branch / PR:** `fix/ws5-condition-engine-workspace-evidence` / [PR #634](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/634).
+- **Baseline finding:** the Condition Engine native adapter already exists at `services/director/orchestration/condition_engine_adapter.py`, is registered by `registry_factory.py`, and is wired through Director API/core initialization. Do not duplicate this adapter.
+- **Gap found:** the adapter verifies brand-to-workspace ownership and passes `workspace_id`, but `calculate_brand_health` previously ignored that argument when selecting in-memory observations and used brand-global baseline/trend/cluster state. EngagementTracker places workspace identity in each observation's metadata, so the scoped calculation must enforce an exact metadata match.
+- **Implementation in PR #634:** workspace requests now include only observations whose metadata `workspace_id` exactly matches the requested workspace. Legacy/unattributed and foreign-workspace observations are excluded. Workspace health metrics are computed from a local snapshot and do not mutate shared brand-global baseline, trend, cluster, or health caches. Unscoped legacy calls retain existing behavior.
+- **Regression coverage:** updated the existing scoped snapshot fixture to carry workspace metadata; added tests for foreign/non-matching workspace observation exclusion, fail-closed empty results, and shared-cache immutability.
+- **Safety:** no action executor, plan execution, publishing, external side effect, feature-flag change, worker activation, or production data mutation.
+- **Status:** IN PROGRESS — PR #634 open; all five required CI workflows were running at last check. Merge/deployment and WS-5 completion are not claimed.
