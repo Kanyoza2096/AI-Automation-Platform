@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS public.agent_workload_key_bindings (
     creation_reason text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     revoked_at timestamptz,
+    revoked_by text,
+    revocation_reason text,
     PRIMARY KEY (workspace_id, agent_id, key_thumbprint),
     UNIQUE (workspace_id, key_id),
     UNIQUE (workspace_id, key_thumbprint),
@@ -26,8 +28,8 @@ CREATE TABLE IF NOT EXISTS public.agent_workload_key_bindings (
     CHECK (length(key_id) > 0 AND length(key_thumbprint) > 0),
     CHECK (length(created_by) > 0 AND length(creation_reason) > 0),
     CHECK (expires_at > valid_from),
-    CHECK ((status = 'active' AND revoked_at IS NULL)
-        OR (status = 'revoked' AND revoked_at IS NOT NULL))
+    CHECK ((status = 'active' AND revoked_at IS NULL AND revoked_by IS NULL AND revocation_reason IS NULL)
+        OR (status = 'revoked' AND revoked_at IS NOT NULL AND length(revoked_by) > 0 AND length(revocation_reason) > 0))
 );
 
 CREATE TABLE IF NOT EXISTS public.agent_workload_sessions (
@@ -43,6 +45,8 @@ CREATE TABLE IF NOT EXISTS public.agent_workload_sessions (
     creation_reason text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     revoked_at timestamptz,
+    revoked_by text,
+    revocation_reason text,
     PRIMARY KEY (workspace_id, session_id),
     UNIQUE (workspace_id, agent_id, session_id),
     FOREIGN KEY (workspace_id, agent_id, key_thumbprint)
@@ -90,11 +94,15 @@ AS $function$
 BEGIN
     IF OLD.status <> 'active'
        OR NEW.revoked_at IS NULL
+       OR nullif(current_setting('app.actor_id', true), '') IS NULL
+       OR nullif(current_setting('app.revocation_reason', true), '') IS NULL
        OR (to_jsonb(NEW) - 'status' - 'revoked_at')
           IS DISTINCT FROM (to_jsonb(OLD) - 'status' - 'revoked_at') THEN
         RAISE EXCEPTION 'workload key/session records are immutable except one-way revocation';
     END IF;
     NEW.revoked_at := now();
+    NEW.revoked_by := current_setting('app.actor_id', true);
+    NEW.revocation_reason := current_setting('app.revocation_reason', true);
     NEW.status := 'revoked';
     RETURN NEW;
 END;
