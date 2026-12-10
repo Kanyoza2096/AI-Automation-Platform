@@ -143,6 +143,55 @@ def test_plan_conversion_requires_auto_admission_and_is_deterministic():
     assert first["external_actions_authorized"] is False
 
 
+def test_plan_conversion_preserves_bounded_text_drafting_inputs():
+    proposal = _proposal()
+    proposal["tasks"].append({
+        "task_id": "task-draft",
+        "title": "Draft caption",
+        "description": "Write a concise Facebook caption.",
+        "engine_id": "content_drafting",
+        "capability": "content.draft_text",
+        "depends_on": ["task-a"],
+        "acceptance_criteria": ["One text-only caption is returned"],
+        "estimated_tokens": 900,
+        "allowed_specialists": [{
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+        }],
+        "inputs_preview": {
+            "topic": "Responsible AI adoption",
+            "brief": "Write a concise caption about responsible AI adoption.",
+            "brand_name": "Brand A",
+            "audience": "Existing customers",
+            "voice": "Warm and practical",
+            "platform": "facebook",
+            "source_material": "",
+            "access_token": "must-not-pass",
+        },
+    })
+    policy = _policy(allowed_specialists=[
+        {"engine_id": "content_intelligence", "capability": "research.analyze"},
+        {"engine_id": "condition_engine", "capability": "calculate_brand_health"},
+        {"engine_id": "content_drafting", "capability": "content.draft_text"},
+    ])
+    decision = evaluate_scheduled_mission_admission(
+        workspace_id="workspace-a", proposal=proposal, policy=policy
+    )
+    plan = build_workspace_mission_plan(
+        workspace_id="workspace-a", proposal=proposal, admission_decision=decision
+    )
+    draft = next(task for task in plan["tasks"] if task["capability"] == "content.draft_text")
+    assert draft["inputs_preview"] == {
+        "topic": "Responsible AI adoption",
+        "brief": "Write a concise caption about responsible AI adoption.",
+        "brand_name": "Brand A",
+        "audience": "Existing customers",
+        "voice": "Warm and practical",
+        "platform": "facebook",
+        "source_material": "",
+    }
+
+
 def test_plan_conversion_rejects_human_review_decision():
     decision = {
         "decision": "approval_required",
