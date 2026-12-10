@@ -2077,3 +2077,81 @@ def test_machine_operator_cannot_stage_strategic_plan_as_human(monkeypatch):
 
     assert response.status_code == 403, response.text
     assert load_calls == []
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        (
+            "/missions/mission-machine/orchestration/tasks/machine-task/verify",
+            {
+                "verification_ref": "evidence:verified",
+                "idempotency_key": "machine-verify-001",
+                "correlation_id": "machine-verify-correlation",
+            },
+        ),
+        (
+            "/missions/mission-machine/orchestration/tasks/machine-task/promote-advisory",
+            {
+                "verification_ref": "evidence:verified",
+                "agent_id": "agent-123",
+                "idempotency_key": "machine-promote-001",
+                "correlation_id": "machine-promote-correlation",
+            },
+        ),
+    ],
+)
+def test_machine_workspace_owner_cannot_attest_task_verification(monkeypatch, path, payload):
+    from types import SimpleNamespace
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Risk, Sector, Status, Task
+
+    director = Director(supabase_client=None)
+    task = Task(
+        id="machine-task",
+        sector=Sector.CONTENT,
+        description="machine cannot attest verification",
+        capability="self_diagnostic",
+        authority=Authority.SUGGEST,
+        risk=Risk.LOW,
+        status=Status.COMPLETED,
+        workspace_id="ws-machine",
+        mission_id="mission-machine",
+    )
+    director.tasks[task.id] = task
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def machine_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-machine",
+            principal_id="agent-123",
+            role="owner",
+            permissions=("read", "write", "admin", "owner"),
+            species_privileges=False,
+            principal_type="machine",
+            auth_method="workspace_token",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class ForbiddenRuntime:
+        async def load_snapshot(self, **kwargs):
+            raise AssertionError("machine verification must be rejected before runtime access")
+
+        async def verify_task(self, **kwargs):
+            raise AssertionError("machine verification must not be recorded")
+
+        async def promote_advisory_task(self, **kwargs):
+            raise AssertionError("machine advisory promotion must not be recorded")
+
+    app.state.director_mission_runtime = ForbiddenRuntime()
+    response = TestClient(app).post(
+        path,
+        headers={"Authorization": "Bearer valid-machine-token"},
+        json=payload,
+    )
+
+    assert response.status_code == 403, response.text
+    assert task.status == Status.COMPLETED
