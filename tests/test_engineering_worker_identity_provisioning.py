@@ -1,0 +1,253 @@
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from services.director import workload_identity_api as api
+from services.v71_19_agent_registry_postgres_repository import (
+    PostgresAgentRegistryRepository,
+    RegistryRecordConflict,
+)
+from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+
+class RecordingRepository:
+    def __init__(self, *, duplicate=False):
+        self.calls = []
+        self.duplicate = duplicate
+
+    def create_engineering_worker_identity(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.duplicate:
+            raise RegistryRecordConflict("already exists")
+
+
+def _client(monkeypatch, repository, *, operator=("workspace-a", "human-owner", "owner")):
+    async def bind_verified_human(request):
+        request.state.request_context = SimpleNamespace(
+            principal_type="human",
+            auth_method="supabase_jwt",
+            species_privileges=False,
+            workspace_id=operator[0],
+            principal_id=operator[1],
+            role=operator[2],
+            metadata={"authority_source": "verified_kcpg_hmac"},
+        )
+        request.state.auth_identity = None
+
+    monkeypatch.setattr(api, "require_auth_context", bind_verified_human)
+    monkeypatch.setattr(api, "_registry_for_request", lambda _request: repository)
+    app = FastAPI()
+    api.install_director_workload_identity(app, redis_client=object())
+    return TestClient(app)
+
+
+def test_engineering_worker_identity_is_proposed_and_has_no_authority(monkeypatch):
+    repository = RecordingRepository()
+    client = _client(monkeypatch, repository)
+    response = client.post(
+        "/workload/identities/engineering-worker",
+        json={
+            "worker_id": "kdo-engineering-worker-primary-01",
+            "reason": "Register the isolated staging worker identity",
+        },
+    )
+
+    assert response.status_code == 201
+    payload = response.json()
+    identity = repository.calls[0]["identity"]
+    assert payload["status"] == "proposed"
+    assert payload["agent_id"] == identity.agent_id
+    import hashlib
+    assert identity.agent_id == "kdo-engineering-worker-" + hashlib.sha256(
+        b"workspace-a"
+    ).hexdigest()[:20]
+    assert payload["worker_id"] == "kdo-engineering-worker-primary-01"
+    assert identity.workspace_id == "workspace-a"
+    assert identity.agent_class == "engineering_worker"
+    assert identity.status == AgentStatus.PROPOSED
+    assert identity.declared_capabilities == ()
+    assert identity.metadata["worker_id"] == payload["worker_id"]
+    assert repository.calls[0]["actor_id"] == "human-owner"
+    assert payload["permission_grants_created"] == 0
+    assert payload["workload_keys_created"] == 0
+    assert payload["workload_sessions_created"] == 0
+    assert payload["execution_authority"] is False
+    assert payload["publishing_authority"] is False
+    assert payload["director_authority"] is False
+
+
+def test_engineering_worker_identity_rejects_non_owner_admin(monkeypatch):
+    repository = RecordingRepository()
+    client = _client(
+        monkeypatch, repository,
+        operator=("workspace-a", "human-viewer", "viewer"),
+    )
+    response = client.post(
+        "/workload/identities/engineering-worker",
+        json={
+            "worker_id": "kdo-engineering-worker-primary-01",
+            "reason": "Register the isolated staging worker identity",
+        },
+    )
+    assert response.status_code == 403
+    assert repository.calls == []
+
+
+def test_engineering_worker_identity_duplicate_is_conflict_not_replacement(monkeypatch):
+    repository = RecordingRepository(duplicate=True)
+    client = _client(monkeypatch, repository)
+    response = client.post(
+        "/workload/identities/engineering-worker",
+        json={
+            "worker_id": "kdo-engineering-worker-primary-01",
+            "reason": "Register the isolated staging worker identity",
+        },
+    )
+    assert response.status_code == 409
+    assert len(repository.calls) == 1
+
+
+def test_engineering_worker_identity_rejects_invalid_worker_id_and_extra_fields(monkeypatch):
+    repository = RecordingRepository()
+    client = _client(monkeypatch, repository)
+    invalid_id = client.post(
+        "/workload/identities/engineering-worker",
+        json={"worker_id": "other-worker", "reason": "Register a worker identity"},
+    )
+    extra = client.post(
+        "/workload/identities/engineering-worker",
+        json={
+            "worker_id": "kdo-engineering-worker-primary-01",
+            "reason": "Register the isolated staging worker identity",
+            "status": "active",
+        },
+    )
+    assert invalid_id.status_code == 422
+    assert extra.status_code == 422
+    assert repository.calls == []
+
+
+class FakeCursor:
+    def __init__(self, rowcount=1):
+        self.calls = []
+        self.rowcount = rowcount
+
+    def execute(self, query, params=None):
+        self.calls.append((query, params))
+
+    def fetchone(self):
+        return (False, True, False, True, True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class FakeConnection:
+    def __init__(self, rowcount=1):
+        self.cursor_instance = FakeCursor(rowcount)
+        self.committed = False
+        self.closed = False
+
+    def cursor(self):
+        return self.cursor_instance
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, *_args):
+        self.committed = exc_type is None
+        return False
+
+    def close(self):
+        self.closed = True
+
+
+def _identity():
+    identity = AgentIdentity(
+        agent_id="kdo-engineering-worker-abc123",
+        workspace_id="workspace-a",
+        name="KDO Engineering Worker",
+        purpose="Workspace-bound dedicated Engineering worker",
+        agent_class="engineering_worker",
+        status=AgentStatus.PROPOSED,
+        declared_capabilities=(),
+        metadata={"worker_id": "kdo-engineering-worker-primary-01", "authority": "none"},
+    )
+    return AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+
+
+def test_repository_atomically_writes_proposed_identity_and_audit_without_grants():
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    repository.create_engineering_worker_identity(
+        identity=_identity(), actor_id="human-owner",
+        worker_id="kdo-engineering-worker-primary-01",
+        reason="Register the isolated staging worker identity",
+    )
+
+    calls = connection.cursor_instance.calls
+    assert len(calls) == 4
+    identity_sql, identity_params = calls[2]
+    audit_sql, audit_params = calls[3]
+    assert "INSERT INTO public.agent_identities" in identity_sql
+    assert "ON CONFLICT (workspace_id, agent_id) DO NOTHING" in identity_sql
+    assert identity_params[0:2] == ("workspace-a", "kdo-engineering-worker-abc123")
+    assert identity_params[6] == "proposed"
+    assert identity_params[7] == "[]"
+    assert "INSERT INTO public.agent_workload_identity_audit" in audit_sql
+    assert "'engineering_worker_identity_proposed'" in audit_sql
+    assert audit_params[0:3] == ("workspace-a", "kdo-engineering-worker-abc123", "human-owner")
+    assert connection.committed is True
+    assert connection.closed is True
+
+
+def test_repository_duplicate_rolls_back_before_audit_insert():
+    connection = FakeConnection(rowcount=0)
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    with pytest.raises(RegistryRecordConflict, match="already exists"):
+        repository.create_engineering_worker_identity(
+            identity=_identity(), actor_id="human-owner",
+            worker_id="kdo-engineering-worker-primary-01",
+            reason="Register the isolated staging worker identity",
+        )
+    assert len(connection.cursor_instance.calls) == 3
+    assert connection.committed is False
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        AgentIdentity(
+            agent_id="bad", workspace_id="workspace-a", name="Bad",
+            purpose="Bad identity", agent_class="engineering_worker",
+            status=AgentStatus.ACTIVE,
+            metadata={"worker_id": "kdo-engineering-worker-primary-01"},
+        ),
+        AgentIdentity(
+            agent_id="bad", workspace_id="workspace-a", name="Bad",
+            purpose="Bad identity", agent_class="engineering_worker",
+            status=AgentStatus.PROPOSED, declared_capabilities=("director:dispatch",),
+            metadata={"worker_id": "kdo-engineering-worker-primary-01"},
+        ),
+    ],
+)
+def test_repository_rejects_active_or_capability_bearing_identity(identity):
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+    with pytest.raises(ValueError, match="authority-free"):
+        repository.create_engineering_worker_identity(
+            identity=identity, actor_id="human-owner",
+            worker_id="kdo-engineering-worker-primary-01",
+            reason="Register the isolated staging worker identity",
+        )
+    assert connection.cursor_instance.calls == []

@@ -165,6 +165,64 @@ class PostgresAgentRegistryRepository:
                     "agent identity already exists; a registration cannot overwrite it"
                 )
 
+    def create_engineering_worker_identity(
+        self, *, identity: Any, actor_id: str, worker_id: str, reason: str,
+    ) -> None:
+        """Atomically register a proposed Engineering Worker identity and audit it.
+
+        This operation intentionally creates no capability grants, workload keys,
+        sessions, or execution authority. Activation is a separate governed step.
+        """
+        from services.v71_1_agent_identity import AgentStatus
+
+        workspace = str(getattr(identity, "workspace_id", "") or "").strip()
+        agent = str(getattr(identity, "agent_id", "") or "").strip()
+        actor = str(actor_id or "").strip()
+        worker = str(worker_id or "").strip()
+        why = str(reason or "").strip()
+        if not all((workspace, agent, actor, worker)) or len(why) < 8:
+            raise ValueError("workspace, agent, actor, worker and a meaningful reason are required")
+        if (
+            identity.status != AgentStatus.PROPOSED
+            or identity.agent_class != "engineering_worker"
+            or identity.declared_capabilities
+            or identity.identity_fingerprint != identity.fingerprint()
+            or str(dict(identity.metadata).get("worker_id", "")).strip() != worker
+        ):
+            raise ValueError("Engineering Worker identity must be proposed, fingerprint-valid, and authority-free")
+
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """INSERT INTO public.agent_identities
+                       (workspace_id, agent_id, name, purpose, agent_class, version, status,
+                        declared_capabilities, metadata, identity_fingerprint, updated_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, now())
+                   ON CONFLICT (workspace_id, agent_id) DO NOTHING""",
+                (workspace, agent, identity.name, identity.purpose, identity.agent_class,
+                 identity.version, identity.status.value, self._json([]),
+                 self._json(dict(identity.metadata)), identity.identity_fingerprint),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict(
+                    "Engineering Worker identity already exists; refusing replacement"
+                )
+            cursor.execute(
+                """INSERT INTO public.agent_workload_identity_audit
+                       (workspace_id, agent_id, actor_id, event_type, reason, details)
+                   VALUES (%s, %s, %s, 'engineering_worker_identity_proposed', %s, %s::jsonb)""",
+                (workspace, agent, actor, why, self._json({
+                    "worker_id": worker,
+                    "identity_status": "proposed",
+                    "declared_capabilities": [],
+                    "permission_grants_created": 0,
+                    "workload_keys_created": 0,
+                    "workload_sessions_created": 0,
+                    "execution_authority": False,
+                    "publishing_authority": False,
+                    "director_authority": False,
+                })),
+            )
+
     def update_identity(self, identity: Any, *, expected_fingerprint: str) -> None:
         """Update only the exact identity revision that was read by the caller."""
         if not identity.identity_fingerprint or identity.identity_fingerprint != identity.fingerprint():
