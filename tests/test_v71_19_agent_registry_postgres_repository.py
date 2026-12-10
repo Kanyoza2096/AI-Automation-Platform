@@ -1,4 +1,5 @@
 import pytest
+from types import SimpleNamespace
 
 from services.v71_19_agent_registry_postgres_repository import (
     PostgresAgentRegistryRepository,
@@ -9,7 +10,13 @@ from services.v71_19_agent_registry_postgres_repository import (
 class FakeCursor:
     def __init__(self):
         self.calls = []
-        self.description = None
+        self.description = [
+            SimpleNamespace(name=name) for name in (
+                "workspace_id", "agent_id", "name", "purpose", "agent_class",
+                "version", "status", "declared_capabilities", "metadata",
+                "identity_fingerprint", "created_at", "updated_at",
+            )
+        ]
         self.rowcount = 1
 
     def execute(self, query, params=None):
