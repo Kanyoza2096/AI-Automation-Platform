@@ -228,3 +228,101 @@ def test_ineligible_stale_dead_letter_slot_returns_held_signal():
 
     assert job is None
     assert signal == "STALE_HELD"
+
+
+def test_abandoned_created_scheduled_slot_uses_same_job_evidence_gated_recovery():
+    from types import SimpleNamespace
+
+    from models.automation_job import JobStatus
+    from scheduler.brand_scheduler import BrandScheduler
+
+    original = SimpleNamespace(
+        id="row-created",
+        job_id="pub-created",
+        idempotency_key="brand-a-2026-12-08-20-content",
+        status=JobStatus.CREATED,
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    )
+    recovered = SimpleNamespace(
+        id="row-created",
+        job_id="pub-created",
+        idempotency_key=original.idempotency_key,
+        status=JobStatus.QUEUED,
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    )
+
+    class JobServiceStub:
+        called = None
+
+        async def find_by_idempotency_key(self, key, *, brand_id, workspace_id):
+            assert key == original.idempotency_key
+            assert brand_id == "brand-a"
+            assert workspace_id == "workspace-a"
+            return original
+
+        async def recover_unstarted_created_scheduled_job(self, **kwargs):
+            self.called = kwargs
+            return recovered
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
+    scheduler._job_service = JobServiceStub()
+
+    job, signal = scheduler._get_or_create_automation_job(
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        slot_date="2026-12-08",
+        slot_hour=20,
+        job_id="scheduled-recovery",
+        source="scheduled",
+    )
+
+    assert job is recovered
+    assert signal == original.idempotency_key
+    assert scheduler._job_service.called == {
+        "job_id": "pub-created",
+        "brand_id": "brand-a",
+        "workspace_id": "workspace-a",
+        "idempotency_key": original.idempotency_key,
+    }
+
+
+def test_created_slot_stays_held_when_recovery_has_no_proof():
+    from types import SimpleNamespace
+
+    from models.automation_job import JobStatus
+    from scheduler.brand_scheduler import BrandScheduler
+
+    existing = SimpleNamespace(
+        id="row-created",
+        job_id="pub-created",
+        idempotency_key="brand-a-2026-12-08-20-content",
+        status=JobStatus.CREATED,
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+    )
+
+    class JobServiceStub:
+        async def find_by_idempotency_key(self, *_args, **_kwargs):
+            return existing
+
+        async def recover_unstarted_created_scheduled_job(self, **_kwargs):
+            return None
+
+    scheduler = BrandScheduler.__new__(BrandScheduler)
+    scheduler.brand = SimpleNamespace(id="brand-a", name="Brand A")
+    scheduler._job_service = JobServiceStub()
+
+    job, signal = scheduler._get_or_create_automation_job(
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        slot_date="2026-12-08",
+        slot_hour=20,
+        job_id="scheduled-recovery",
+        source="scheduled",
+    )
+
+    assert job is None
+    assert signal == "CREATED_HELD"
