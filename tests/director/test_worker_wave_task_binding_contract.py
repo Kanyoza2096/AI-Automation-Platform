@@ -227,5 +227,29 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
         self.assertEqual(set(kwargs), {"task_id", "workspace_id", "mission_id"})
 
 
+    def test_worker_wave_forwards_only_server_persisted_drafting_inputs(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "run_mission_worker_wave"
+        )
+        constants = {
+            node.value for node in ast.walk(route)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        for field in (
+            "inputs_preview", "topic", "brief", "brand_name", "audience",
+            "voice", "source_material",
+        ):
+            self.assertIn(field, constants)
+        self.assertIn("preview_inputs", {
+            target.id
+            for node in ast.walk(route)
+            if isinstance(node, ast.Assign)
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        })
+
+
 if __name__ == "__main__":
     unittest.main()
