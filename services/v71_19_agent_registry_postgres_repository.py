@@ -145,7 +145,7 @@ class PostgresAgentRegistryRepository:
                 """INSERT INTO public.agent_capability_permissions
                        (permission_id, workspace_id, agent_id, capability, effect,
                         scope_json, version, permission_fingerprint)
-                   VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (permission_id) DO UPDATE SET
                        agent_id = EXCLUDED.agent_id, capability = EXCLUDED.capability,
                        effect = EXCLUDED.effect, scope_json = EXCLUDED.scope_json,
