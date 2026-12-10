@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS public.agent_workload_key_bindings (
     revoked_at timestamptz,
     PRIMARY KEY (workspace_id, agent_id, key_thumbprint),
     UNIQUE (workspace_id, key_id),
+    UNIQUE (workspace_id, key_thumbprint),
     FOREIGN KEY (workspace_id, agent_id)
         REFERENCES public.agent_identities (workspace_id, agent_id) ON DELETE RESTRICT,
     CHECK (length(workspace_id) > 0 AND length(agent_id) > 0),
@@ -35,7 +36,7 @@ CREATE TABLE IF NOT EXISTS public.agent_workload_sessions (
     session_id text NOT NULL,
     key_thumbprint text NOT NULL,
     environment text NOT NULL,
-    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'closed')),
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
     valid_from timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL,
     created_by text NOT NULL,
@@ -55,7 +56,7 @@ CREATE TABLE IF NOT EXISTS public.agent_workload_sessions (
     CHECK (length(created_by) > 0 AND length(creation_reason) > 0),
     CHECK (expires_at > valid_from),
     CHECK ((status = 'active' AND revoked_at IS NULL)
-        OR (status <> 'active' AND revoked_at IS NOT NULL))
+        OR (status = 'revoked' AND revoked_at IS NOT NULL))
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_workload_keys_active
@@ -71,8 +72,39 @@ REVOKE ALL ON TABLE public.agent_workload_key_bindings FROM PUBLIC, anon, authen
 REVOKE ALL ON TABLE public.agent_workload_sessions FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.agent_workload_key_bindings FROM kdo_agent_registry_writer;
 REVOKE ALL ON TABLE public.agent_workload_sessions FROM kdo_agent_registry_writer;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_workload_key_bindings TO kdo_agent_registry_writer;
-GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_workload_sessions TO kdo_agent_registry_writer;
+GRANT SELECT, INSERT ON TABLE public.agent_workload_key_bindings TO kdo_agent_registry_writer;
+GRANT SELECT, INSERT ON TABLE public.agent_workload_sessions TO kdo_agent_registry_writer;
+-- The runtime may revoke, but cannot rewrite key/session bindings or reactivate records.
+GRANT UPDATE (revoked_at) ON TABLE public.agent_workload_key_bindings TO kdo_agent_registry_writer;
+GRANT UPDATE (revoked_at) ON TABLE public.agent_workload_sessions TO kdo_agent_registry_writer;
+
+CREATE OR REPLACE FUNCTION public.kdo_v71_20_revoke_workload_binding()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $
+BEGIN
+    IF OLD.status <> 'active'
+       OR NEW.revoked_at IS NULL
+       OR (to_jsonb(NEW) - 'status' - 'revoked_at')
+          IS DISTINCT FROM (to_jsonb(OLD) - 'status' - 'revoked_at') THEN
+        RAISE EXCEPTION 'workload key/session records are immutable except one-way revocation';
+    END IF;
+    NEW.status := 'revoked';
+    RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS kdo_v71_20_key_binding_revoke
+    ON public.agent_workload_key_bindings;
+CREATE TRIGGER kdo_v71_20_key_binding_revoke
+    BEFORE UPDATE ON public.agent_workload_key_bindings
+    FOR EACH ROW EXECUTE FUNCTION public.kdo_v71_20_revoke_workload_binding();
+
+DROP TRIGGER IF EXISTS kdo_v71_20_session_revoke
+    ON public.agent_workload_sessions;
+CREATE TRIGGER kdo_v71_20_session_revoke
+    BEFORE UPDATE ON public.agent_workload_sessions
+    FOR EACH ROW EXECUTE FUNCTION public.kdo_v71_20_revoke_workload_binding();
 
 ALTER TABLE public.agent_workload_key_bindings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.agent_workload_key_bindings FORCE ROW LEVEL SECURITY;
