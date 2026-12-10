@@ -99,6 +99,7 @@ jobs:
             services/director/workload_issuer_service.py \
             services/director/api.py \
             services/business_onboarding.py \
+            tests/test_business_onboarding_recovery.py \
             main.py
       - name: Run focused registry and workload identity tests
         run: python -m pytest -q tests/test_v71_19_agent_registry_postgres_repository.py tests/test_director_workload_grant_resolver.py tests/test_director_workload_identity.py tests/test_director_workload_identity_api.py tests/test_director_authority_api.py tests/test_director_verification_harness.py tests/test_business_onboarding_recovery.py
