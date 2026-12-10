@@ -174,10 +174,10 @@ def test_canonical_director_app_installs_workload_identity_boundary():
     redis = object()
     app = create_app(SimpleNamespace(VERSION="test"), redis_client=redis)
 
-    workload_paths = {
-        getattr(route, "path", None)
-        for route in app.routes
-    }
+    # FastAPI's newer router implementation can retain included routers
+    # lazily instead of flattening them into app.routes. OpenAPI resolves the
+    # effective route table and verifies the endpoints are actually mounted.
+    workload_paths = set(app.openapi()["paths"])
     assert {
         "/workload/nonce",
         "/workload/token",
