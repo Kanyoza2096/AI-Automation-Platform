@@ -27,6 +27,10 @@ class RegistryPersistenceUnavailable(RuntimeError):
     """Raised when durable registry storage is not configured or unavailable."""
 
 
+class RegistryRecordConflict(RegistryPersistenceUnavailable):
+    """Raised when a create/update conflicts with an existing registry version."""
+
+
 class PostgresAgentRegistryRepository:
     """Small transactional repository for the existing V71 identity/grant tables."""
 
@@ -121,7 +125,8 @@ class PostgresAgentRegistryRepository:
             columns = [item.name for item in cursor.description]
             return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
-    def save_identity(self, identity: Any) -> None:
+    def create_identity(self, identity: Any) -> None:
+        """Insert a new identity only; never overwrite a previously registered agent."""
         workspace = str(identity.workspace_id)
         with self._transaction(workspace) as cursor:
             cursor.execute(
@@ -129,22 +134,40 @@ class PostgresAgentRegistryRepository:
                        (workspace_id, agent_id, name, purpose, agent_class, version,
                         status, declared_capabilities, metadata, identity_fingerprint, updated_at)
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, now())
-                   ON CONFLICT (workspace_id, agent_id) DO UPDATE SET
-                       name = EXCLUDED.name, purpose = EXCLUDED.purpose,
-                       agent_class = EXCLUDED.agent_class, version = EXCLUDED.version,
-                       status = EXCLUDED.status,
-                       declared_capabilities = EXCLUDED.declared_capabilities,
-                       metadata = EXCLUDED.metadata,
-                       identity_fingerprint = EXCLUDED.identity_fingerprint,
-                       updated_at = now()
-                   WHERE agent_identities.workspace_id = %s""",
+                   ON CONFLICT (workspace_id, agent_id) DO NOTHING""",
                 (workspace, identity.agent_id, identity.name, identity.purpose,
                  identity.agent_class, identity.version, identity.status.value,
                  self._json(list(identity.declared_capabilities)),
-                 self._json(dict(identity.metadata)), identity.identity_fingerprint, workspace),
+                 self._json(dict(identity.metadata)), identity.identity_fingerprint),
             )
             if cursor.rowcount != 1:
-                raise RegistryPersistenceUnavailable("identity write did not affect exactly one workspace row")
+                raise RegistryRecordConflict(
+                    "agent identity already exists; a registration cannot overwrite it"
+                )
+
+    def update_identity(self, identity: Any, *, expected_fingerprint: str) -> None:
+        """Update only the exact identity revision that was read by the caller."""
+        workspace = str(identity.workspace_id)
+        expected = str(expected_fingerprint or "").strip()
+        if not expected:
+            raise ValueError("expected_fingerprint is required for identity updates")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """UPDATE public.agent_identities
+                      SET name = %s, purpose = %s, agent_class = %s, version = %s,
+                          status = %s, declared_capabilities = %s::jsonb,
+                          metadata = %s::jsonb, identity_fingerprint = %s, updated_at = now()
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND identity_fingerprint = %s""",
+                (identity.name, identity.purpose, identity.agent_class, identity.version,
+                 identity.status.value, self._json(list(identity.declared_capabilities)),
+                 self._json(dict(identity.metadata)), identity.identity_fingerprint,
+                 workspace, identity.agent_id, expected),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict(
+                    "agent identity changed or disappeared; refusing stale status update"
+                )
 
     def save_permission(self, permission: Any) -> None:
         workspace = str(permission.workspace_id)
