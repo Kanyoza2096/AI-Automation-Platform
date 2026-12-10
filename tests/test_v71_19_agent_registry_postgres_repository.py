@@ -340,6 +340,9 @@ def test_identity_status_update_uses_compare_and_swap_fingerprint():
 
     query, params = connection.cursor_instance.calls[2]
     assert query.lstrip().startswith("UPDATE public.agent_identities")
+    assert "SET status = %s" in query
+    assert "SET name" not in query
+    assert "declared_capabilities =" not in query
     assert "AND identity_fingerprint = %s" in query
     assert params[-1] == "old-fingerprint"
     assert connection.committed is True
