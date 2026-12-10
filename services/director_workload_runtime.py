@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from core.director_workload_identity import (
     ALLOWED_DIRECTOR_SCOPES,
     WorkloadGrant,
+    WorkloadIdentityError,
     WorkloadKeyUnavailable,
     public_jwk_thumbprint,
 )
@@ -293,8 +294,58 @@ class PostgresDirectorWorkloadGrantResolver:
             return None
 
 
+class DirectorWorkloadRequestAuthenticator:
+    """Verify a DPoP-bound workload token against live grants for one request."""
+
+    def __init__(self, *, token_verifier: Any, grant_resolver: Any, dpop_verifier: Any):
+        self.token_verifier = token_verifier
+        self.grant_resolver = grant_resolver
+        self.dpop_verifier = dpop_verifier
+
+    def verify_request(
+        self, *, access_token: str, proof: str, method: str,
+        target_uri: str, workspace_id: str,
+    ):
+        principal = self.token_verifier.verify(access_token)
+        workspace = str(workspace_id or "").strip()
+        if not workspace or principal.workspace_id != workspace:
+            raise WorkloadIdentityError("workload_workspace_mismatch")
+        if principal.actor_type != "agent" or "director:swarm" not in principal.scopes:
+            raise WorkloadIdentityError("director_swarm_scope_required")
+
+        grant = self.grant_resolver.resolve_active_grant(
+            workspace_id=workspace,
+            agent_id=principal.agent_id,
+            key_thumbprint=principal.confirmation_thumbprint,
+        )
+        if grant is None:
+            raise WorkloadIdentityError("active_workload_grant_required")
+        if (
+            grant.workspace_id != workspace
+            or grant.agent_id != principal.agent_id
+            or grant.session_id != principal.session_id
+            or grant.environment != principal.environment
+            or grant.key_thumbprint != principal.confirmation_thumbprint
+            or grant.agent_status != "active"
+            or grant.session_status != "active"
+            or not principal.scopes.issubset(grant.granted_scopes)
+            or "director:swarm" not in grant.granted_scopes
+        ):
+            raise WorkloadIdentityError("workload_grant_binding_mismatch")
+
+        self.dpop_verifier.verify(
+            access_token=access_token,
+            principal=principal,
+            proof=proof,
+            method=method,
+            target_uri=target_uri,
+        )
+        return principal
+
+
 __all__ = [
     "DIRECTOR_SIGNING_KEY_ID",
+    "DirectorWorkloadRequestAuthenticator",
     "PostgresDirectorWorkloadGrantResolver",
     "VaultDirectorWorkloadKeyProvider",
 ]
