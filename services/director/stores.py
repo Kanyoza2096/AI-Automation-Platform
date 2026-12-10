@@ -480,6 +480,24 @@ class AsyncSupabaseStore:
         )
         return dict(result.data[0]) if result and result.data else None
 
+    async def get_workspace_task(self, *, task_id: str, workspace_id: str) -> Optional[dict]:
+        """Fetch one canonical task using database-enforced workspace ownership."""
+        scoped_workspace_id = str(workspace_id or "").strip()
+        scoped_task_id = str(task_id or "").strip()
+        if not scoped_workspace_id or not scoped_task_id:
+            raise ValueError("task_id and workspace_id are required")
+        result = await self._execute_with_retry(
+            "get canonical Director workspace task",
+            lambda: self.supabase.table("director_tasks").select("*")
+            .eq("id", scoped_task_id)
+            .eq("scope_type", "workspace")
+            .eq("workspace_id", scoped_workspace_id)
+            .limit(1).execute(),
+        )
+        if result is None:
+            raise RuntimeError("workspace_task_read_unavailable")
+        return dict(result.data[0]) if result.data else None
+
     async def list_tasks(
         self, limit: int = 200, *, workspace_id: Optional[str] = None,
         scope_type: str = "platform",
@@ -1251,6 +1269,29 @@ class InMemoryStore:
 
     async def get_task(self, task_id: str) -> Optional[dict]:
         return self.tasks.get(task_id)
+
+    async def get_workspace_task(self, *, task_id: str, workspace_id: str) -> Optional[dict]:
+        """Fetch one task only when its canonical in-memory row is workspace-owned."""
+        scoped_workspace_id = str(workspace_id or "").strip()
+        scoped_task_id = str(task_id or "").strip()
+        if not scoped_workspace_id or not scoped_task_id:
+            raise ValueError("task_id and workspace_id are required")
+        row = self.tasks.get(scoped_task_id)
+        if not isinstance(row, dict):
+            return None
+        if (
+            row.get("scope_type") != "workspace"
+            or str(row.get("workspace_id") or "") != scoped_workspace_id
+            or str(row.get("id") or "") != scoped_task_id
+        ):
+            return None
+        return {
+            "id": scoped_task_id,
+            "scope_type": "workspace",
+            "workspace_id": scoped_workspace_id,
+            "status": row.get("status"),
+            "payload": row,
+        }
 
     async def list_tasks(
         self, limit: int = 200, *, workspace_id: Optional[str] = None,
