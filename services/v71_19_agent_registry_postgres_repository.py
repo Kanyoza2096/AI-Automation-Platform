@@ -249,7 +249,7 @@ class PostgresAgentRegistryRepository:
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("workload key already exists or conflicts with a registered key")
 
-    def revoke_workload_key(self, *, workspace_id: str, agent_id: str, key_thumbprint: str,
+    def revoke_workload_key(self, *, workspace_id: str, key_thumbprint: str,
                             revoked_by: str, reason: str) -> None:
         workspace = str(workspace_id or "").strip()
         actor, reason = str(revoked_by or "").strip(), str(reason or "").strip()
@@ -260,9 +260,8 @@ class PostgresAgentRegistryRepository:
             cursor.execute(
                 """UPDATE public.agent_workload_key_bindings
                       SET revoked_at = now()
-                    WHERE workspace_id = %s AND agent_id = %s
-                      AND key_thumbprint = %s AND status = 'active'""",
-                (workspace, str(agent_id), str(key_thumbprint)),
+                    WHERE workspace_id = %s AND key_thumbprint = %s AND status = 'active'""",
+                (workspace, str(key_thumbprint)),
             )
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("active workload key not found; refusing ambiguous revocation")
