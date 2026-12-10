@@ -2320,7 +2320,8 @@ class Director:
             return None
         if mission_id is not None and str(task.mission_id or "") != str(mission_id):
             return None
-        self.tasks[task.id] = task
+        # Request-hydrated workspace tasks are returned to their caller only.
+        # Never insert them into the shared platform scheduling/cognition map.
         return task
 
     async def _restore_tasks(self) -> dict:
@@ -3429,13 +3430,16 @@ class Director:
             "cognition": self.cognition.summary(),
         }
 
-    async def add_task_dependency(self, task_id: str, dependency_id: str) -> dict:
+    async def add_task_dependency(
+        self, task_id: str, dependency_id: str, *,
+        task: Optional[Task] = None, dependency: Optional[Task] = None,
+    ) -> dict:
         if task_id == dependency_id:
             raise ValueError("a task cannot depend on itself")
         async with self._dependency_lock:
-            task = self.tasks.get(task_id)
-            dependency = self.tasks.get(dependency_id)
-            if task is None or dependency is None:
+            task = task or self.tasks.get(task_id)
+            dependency = dependency or self.tasks.get(dependency_id)
+            if task is None or dependency is None or task.id != task_id or dependency.id != dependency_id:
                 raise KeyError("task and dependency must both exist")
             if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
                 raise ValueError("dependencies can only be changed before execution")
@@ -3522,7 +3526,11 @@ class Director:
                 if current in visited:
                     continue
                 visited.add(current)
-                current_task = self.tasks.get(current)
+                current_task = (
+                    task if current == task_id else
+                    dependency if current == dependency_id else
+                    self.tasks.get(current)
+                )
                 if current_task is not None:
                     stack.extend(getattr(current_task, "depends_on", []) or [])
 
@@ -3578,11 +3586,14 @@ class Director:
                 "changed": True,
             }
 
-    async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
+    async def evaluate_task_success_criteria(
+        self, task_id: str, max_age_seconds: int = 300, *,
+        task: Optional[Task] = None,
+    ) -> dict:
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or not 1 <= max_age_seconds <= 86400:
             raise ValueError("max_age_seconds must be an integer between 1 and 86400")
-        task = self.tasks.get(task_id)
-        if task is None:
+        task = task or self.tasks.get(task_id)
+        if task is None or task.id != task_id:
             raise KeyError("task not found")
         criteria = list(getattr(task, "success_criteria", []) or [])
         if not criteria:
@@ -3807,8 +3818,11 @@ class Director:
             "edges": edges,
         }
 
-    def assess_task_recovery(self, task_id: str) -> dict:
-        task = self.tasks.get(task_id)
+    def assess_task_recovery(
+        self, task_id: str, *, task: Optional[Task] = None,
+        dependency_tasks: Optional[Mapping[str, Task]] = None,
+    ) -> dict:
+        task = task or self.tasks.get(task_id)
         if task is None:
             raise KeyError("task not found")
 
@@ -3818,7 +3832,11 @@ class Director:
         unsuccessful_dependencies = []
         pending_dependencies = []
         for dependency_id in list(getattr(task, "depends_on", []) or []):
-            dependency = self.tasks.get(dependency_id)
+            dependency = (
+                dependency_tasks.get(dependency_id)
+                if dependency_tasks is not None
+                else self.tasks.get(dependency_id)
+            )
             if dependency is None:
                 missing_dependencies.append(dependency_id)
                 dependencies.append({"task_id": dependency_id, "status": "missing"})
@@ -3935,6 +3953,8 @@ class Director:
             Status.INEFFECTIVE, Status.BLOCKED,
         }
         for tid, task in list(self.tasks.items()):
+            if not self._is_platform_task(task):
+                continue
             if task.status not in (Status.PLANNED, Status.APPROVED) or tid in self._executing:
                 continue
             dependencies = list(getattr(task, "depends_on", []) or [])
@@ -4143,6 +4163,10 @@ class Director:
         task = self.tasks.get(task_id)
         if not task:
             raise KeyError(f"Task {task_id} not found")
+        if not self._is_platform_task(task):
+            # Workspace missions are owned by MissionOrchestrationRuntime.
+            # The legacy Director executor must never dispatch tenant tasks.
+            return task
 
         runnable_states = {Status.PLANNED, Status.APPROVED, Status.APPROVED_PENDING_EXECUTION}
         if task.status not in runnable_states:
@@ -4952,8 +4976,10 @@ class Director:
             + mission_priority * 0.25
         )
 
-    def approve(self, task_id: str, actor: str = "admin") -> Task:
-        task = self.tasks.get(task_id)
+    def approve(
+        self, task_id: str, actor: str = "admin", *, task: Optional[Task] = None,
+    ) -> Task:
+        task = task or self.tasks.get(task_id)
         if task is None:
             raise KeyError(f"Task {task_id} not found")
         if task.status == Status.APPROVED and task.approved_by == actor:
@@ -4965,8 +4991,11 @@ class Director:
         task.approved_by = actor
         return task
 
-    def reject(self, task_id: str, actor: str = "admin", reason: str = "") -> Task:
-        task = self.tasks.get(task_id)
+    def reject(
+        self, task_id: str, actor: str = "admin", reason: str = "", *,
+        task: Optional[Task] = None,
+    ) -> Task:
+        task = task or self.tasks.get(task_id)
         if task is None:
             raise KeyError(f"Task {task_id} not found")
         task.status = Status.CANCELLED
