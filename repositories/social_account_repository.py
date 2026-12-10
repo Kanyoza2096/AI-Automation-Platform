@@ -310,9 +310,9 @@ class SocialAccountRepository(Repository[SocialAccount]):
                 "Failed to find social account for workspace %s, brand %s and platform %s: %s",
                 workspace_id, brand_id, platform, exc,
             )
+            if isinstance(exc, DatabaseQueryError):
+                raise
             if self._production:
-                if isinstance(exc, DatabaseQueryError):
-                    raise
                 raise DatabaseQueryError(
                     message="Failed to query workspace-scoped social account",
                     cause=exc,
