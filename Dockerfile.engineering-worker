@@ -10,6 +10,6 @@ RUN useradd -m -u 1000 botuser && chown -R botuser:botuser /app
 USER botuser
 ENV PORT=10000
 ENV KDO_ENGINEERING_WORKER_ENABLED=false
-ENV KDO_ENGINEERING_HEALTH_FILE=/tmp/kdo-engineering-health.json
+ENV KDO_ENGINEERING_HEALTH_EVIDENCE_FILE=/tmp/kdo-engineering-health.json
 EXPOSE 10000
 CMD ["python", "-m", "services.kdo_engineering_worker_web"]
