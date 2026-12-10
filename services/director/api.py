@@ -391,17 +391,6 @@ def create_app(director: Director, *, redis_client=None):
 
     app = FastAPI(title="Kanyoza Director", version=director.VERSION)
 
-    # Install the workload-token endpoints and DPoP authorization boundary on
-    # the canonical Director ASGI application itself. Defining the installer
-    # module is not sufficient: without this call the mounted /director app
-    # would never enforce workload principals or expose its enrollment/token
-    # endpoints. Keep this boundary local to the Director sub-application so
-    # its route allowlist is evaluated against Director-relative paths.
-    from services.director.workload_identity_api import (
-        install_director_workload_identity,
-    )
-
-    install_director_workload_identity(app, redis_client=redis_client)
     security = HTTPBearer(auto_error=False)
 
     def _authenticate(credentials, request) -> bool:
