@@ -116,8 +116,11 @@ class AnalyticsRepository(Repository[dict]):
             return False
 
     def record_post_published(
-        self, topic: str, platform: str, post_id: str, *, workspace_id: str | None = None,
+        self, topic: str, platform: str, post_id: str, *, workspace_id: str,
     ) -> None:
+        workspace_id = str(workspace_id or "").strip()
+        if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+            raise ValueError("concrete workspace_id is required for published-post analytics")
         self.save({
             "event": "post_published",
             "topic": topic,
@@ -127,8 +130,11 @@ class AnalyticsRepository(Repository[dict]):
         })
 
     def record_message(
-        self, sender_id: str, direction: str, *, workspace_id: str | None = None,
+        self, sender_id: str, direction: str, *, workspace_id: str,
     ) -> None:
+        workspace_id = str(workspace_id or "").strip()
+        if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+            raise ValueError("concrete workspace_id is required for message analytics")
         self.save({
             "event": "message",
             "sender_id": sender_id,
