@@ -67,6 +67,11 @@ CREATE INDEX IF NOT EXISTS idx_agent_workload_sessions_active
     ON public.agent_workload_sessions
        (workspace_id, agent_id, key_thumbprint, environment, expires_at)
     WHERE status = 'active';
+-- One active session per agent/key binding; the resolver still rejects
+-- ambiguous state defensively if legacy/manual data violates this invariant.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_workload_one_active_session
+    ON public.agent_workload_sessions (workspace_id, agent_id, key_thumbprint)
+    WHERE status = 'active';
 
 REVOKE ALL ON TABLE public.agent_workload_key_bindings FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON TABLE public.agent_workload_sessions FROM PUBLIC, anon, authenticated;
