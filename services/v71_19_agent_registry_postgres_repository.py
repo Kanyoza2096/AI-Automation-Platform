@@ -364,6 +364,29 @@ class PostgresAgentRegistryRepository:
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("active workload session not found; refusing ambiguous revocation")
 
+    def revoke_workload_session_by_id(
+        self, *, workspace_id: str, session_id: str, revoked_by: str, reason: str
+    ) -> None:
+        """Revoke one workspace-unique session with actor attribution atomically."""
+        workspace = str(workspace_id or "").strip()
+        sid = str(session_id or "").strip()
+        actor, reason = str(revoked_by or "").strip(), str(reason or "").strip()
+        if not all((workspace, sid, actor, reason)):
+            raise ValueError("workspace_id, session_id, revoked_by and reason are required")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                "SELECT set_config('app.actor_id', %s, true), set_config('app.revocation_reason', %s, true)",
+                (actor, reason),
+            )
+            cursor.execute(
+                """UPDATE public.agent_workload_sessions
+                      SET revoked_at = now()
+                    WHERE workspace_id = %s AND session_id = %s AND status = 'active'""",
+                (workspace, sid),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("active workload session not found; refusing ambiguous revocation")
+
     @staticmethod
     def _rows(cursor) -> list[dict[str, Any]]:
         columns = [item.name for item in cursor.description]
