@@ -39,13 +39,27 @@ class AnalyticsRepository(Repository[dict]):
             logger.warning("Analytics storage health probe failed")
             return False
 
-    def find_by_id(self, record_id: str) -> Optional[dict]:
+    def find_by_id(
+        self, record_id: str, *, workspace_id: str | None = None,
+    ) -> Optional[dict]:
+        if workspace_id is not None and not str(workspace_id).strip():
+            raise ValueError("workspace_id must be a concrete value when supplied")
         client = self._get_client()
         if client is None:
-            return None
+            return next((
+                row for row in self._buffer
+                if row.get("id") == record_id
+                and (workspace_id is None or row.get("workspace_id") == workspace_id)
+            ), None)
         try:
-            result = client.table(self.TABLE).select("*").eq("id", record_id).maybe_single().execute()
-            return result.data if result else None
+            query = client.table(self.TABLE).select("*").eq("id", record_id)
+            if workspace_id is not None:
+                query = query.eq("workspace_id", workspace_id)
+            result = query.maybe_single().execute()
+            row = result.data if result else None
+            if workspace_id is not None and row and row.get("workspace_id") != workspace_id:
+                return None
+            return row
         except Exception as e:
             logger.error("Failed to find analytics event %s: %s", record_id, e)
             return None
@@ -85,12 +99,17 @@ class AnalyticsRepository(Repository[dict]):
             logger.error("Failed to save analytics event: %s", e)
         return entity
 
-    def delete(self, record_id: str) -> bool:
+    def delete(self, record_id: str, *, workspace_id: str | None = None) -> bool:
+        if workspace_id is not None and not str(workspace_id).strip():
+            raise ValueError("workspace_id must be a concrete value when supplied")
         client = self._get_client()
         if client is None:
             return False
         try:
-            client.table(self.TABLE).delete().eq("id", record_id).execute()
+            query = client.table(self.TABLE).delete().eq("id", record_id)
+            if workspace_id is not None:
+                query = query.eq("workspace_id", workspace_id)
+            query.execute()
             return True
         except Exception as e:
             logger.error("Failed to delete analytics event %s: %s", record_id, e)
@@ -138,7 +157,10 @@ class AnalyticsRepository(Repository[dict]):
             if workspace_id is not None:
                 query = query.eq("workspace_id", workspace_id)
             result = query.order("recorded_at", desc=True).limit(limit).execute()
-            return result.data if result and result.data else buffered_rows()
+            rows = result.data if result and result.data else buffered_rows()
+            if workspace_id is not None:
+                rows = [row for row in rows if row.get("workspace_id") == workspace_id]
+            return rows
         except Exception as e:
             logger.error("Failed to get recent analytics events: %s", e)
             return buffered_rows()
