@@ -171,3 +171,12 @@ specialists, while the governed `assign_task` path continues to require
 `approval_required` and a separate approval transition. Thus policy-based
 mission admission is not a substitute for task execution approval or
 Action Kernel authority.
+
+
+## First content-drafting capability increment
+
+The native registry now includes `content_drafting` / `content.draft_text` as a workspace-scoped advisory adapter. It calls the existing structured AI Gateway with a bounded editorial brief and returns a text contribution to the Director mission journal. It does not call the legacy PostWorkflow or Content Engine's multimodal generation method; it does not render images, mutate content history, create scheduled posts, or publish.
+
+The capability is merely registered. A workspace policy must explicitly include this exact engine/capability pair before a task may be planned for it. Registration does not auto-expand existing workspace policy, admit missions, spawn agents, or authorize dispatch. The adapter's output remains an unapproved draft contribution; downstream editorial validation and the existing Guardian/Governance/Action Kernel publishing path remain separate.
+
+This increment does not change the existing scheduler intake or plan schema, apply migrations, enroll workload keys, alter workspace admission policy, enable feature flags, or dispatch agents. The remaining workload identity, durable grant, bounded dispatch, and Mission Control integration work is still required.
