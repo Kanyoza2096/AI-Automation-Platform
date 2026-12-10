@@ -2244,29 +2244,41 @@ class Director:
             return existing
         if not workspace_id:
             return None
+        scoped_reader = getattr(self.store, "get_workspace_task", None)
+        if not callable(scoped_reader):
+            raise RuntimeError("workspace_task_read_unavailable")
         try:
-            record = await self.store.get_task(task_id)
+            record = await scoped_reader(task_id=task_id, workspace_id=str(workspace_id))
         except Exception as exc:
-            log.warning("Director task hydration failed for %s: %s", task_id, sanitize_error_message(exc))
+            log.warning("Director workspace task hydration unavailable for %s: %s", task_id, sanitize_error_message(exc))
+            raise RuntimeError("workspace_task_read_unavailable") from exc
+        if record is None:
             return None
         if not isinstance(record, dict):
+            raise RuntimeError("workspace_task_record_invalid")
+        if (
+            record.get("scope_type") != "workspace"
+            or str(record.get("workspace_id") or "") != str(workspace_id)
+            or str(record.get("id") or "") != str(task_id)
+        ):
             return None
         raw = record.get("payload", record)
         if isinstance(raw, str):
             try:
                 raw = json.loads(raw)
-            except (TypeError, ValueError):
-                return None
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError("workspace_task_record_invalid") from exc
         if not isinstance(raw, dict):
-            return None
-        record_workspace = str(record.get("workspace_id") or raw.get("workspace_id") or "")
-        if record_workspace != str(workspace_id):
+            raise RuntimeError("workspace_task_record_invalid")
+        if (
+            str(raw.get("id") or "") != str(task_id)
+            or raw.get("scope_type") != "workspace"
+            or str(raw.get("workspace_id") or "") != str(workspace_id)
+        ):
             return None
         record_mission = str(raw.get("mission_id") or "")
         if mission_id is not None and record_mission != str(mission_id):
             return None
-        if isinstance(record.get("scope_type"), str):
-            raw["scope_type"] = record["scope_type"]
         if not raw.get("capability"):
             return None
         try:
