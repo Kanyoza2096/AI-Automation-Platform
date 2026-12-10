@@ -101,7 +101,8 @@ class AgentIdentityRegistry:
         identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
         # Commit to the durable store before publishing the new in-memory state.
         if self.persistence is not None:
-            self.persistence.save_identity(identity)
+            create = getattr(self.persistence, "create_identity", None)
+            (create or self.persistence.save_identity)(identity)
         self._agents[aid] = identity
         return identity
 
@@ -130,7 +131,11 @@ class AgentIdentityRegistry:
         updated = current.with_status(status)
         updated = AgentIdentity(**{**updated.__dict__, "identity_fingerprint": updated.fingerprint()})
         if self.persistence is not None:
-            self.persistence.save_identity(updated)
+            update = getattr(self.persistence, "update_identity", None)
+            if update is not None:
+                update(updated, expected_fingerprint=current.identity_fingerprint)
+            else:
+                self.persistence.save_identity(updated)
         self._agents[agent_id] = updated
         return updated
 
