@@ -423,7 +423,13 @@ class BusinessOnboardingKernel:
 
         workers = plan.get("workers", [])
         registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
-        configured_backend = "postgres_v71" if workers and registry_dsn else ("supabase_legacy" if workers else "none")
+        if workers and not registry_dsn:
+            # Worker identities and their default-deny permissions must share
+            # the restricted registry persistence plane. Never fall back to
+            # the general Supabase client, which cannot preserve the same
+            # permission guarantees or least-privilege boundary.
+            raise RuntimeError("onboarding_registry_store_required")
+        configured_backend = "postgres_v71" if workers else "none"
         existing = self._read_one(
             "business_onboarding_plans", workspace_id=ws, plan_id=plan_id
         )
@@ -443,14 +449,10 @@ class BusinessOnboardingKernel:
                 )
             recorded_backend = provisioned.get("registry_backend", configured_backend)
             if recorded_backend != configured_backend:
-                # Do not silently move an in-flight saga between persistence
-                # systems after a restart or environment change.
-                if recorded_backend == "postgres_v71" and not registry_dsn:
-                    raise RuntimeError("onboarding_registry_backend_unavailable")
-                if recorded_backend == "supabase_legacy" and registry_dsn:
-                    configured_backend = "supabase_legacy"
-                else:
-                    raise RuntimeError("onboarding_registry_backend_changed")
+                # Do not resume a legacy Supabase-backed saga: it may contain
+                # identities without matching explicit DENY rows. Manual
+                # reconciliation is required before it can be resumed.
+                raise RuntimeError("onboarding_registry_backend_changed")
             configured_backend = recorded_backend
         else:
             if configured_backend == "postgres_v71":
@@ -549,11 +551,7 @@ class BusinessOnboardingKernel:
                         raise ValueError("onboarding_agent_identity_conflict")
                     _persist_onboarding_default_denials(registry_store, identity, plan_id)
                 else:
-                    current = self._read_one("agent_identities", workspace_id=ws, agent_id=aid)
-                    if current is None:
-                        self.db.table("agent_identities").insert(row).execute()
-                    elif not self._same_fields(current, row, tuple(row.keys())):
-                        raise ValueError("onboarding_agent_identity_conflict")
+                    raise RuntimeError("onboarding_registry_store_required")
                 if aid not in provisioned.setdefault("workers", []):
                     provisioned["workers"].append(aid)
                     self._save_checkpoint(ws, plan_id, provisioned)
