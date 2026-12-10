@@ -710,6 +710,14 @@ class MissionOrchestrationRuntime:
             str(task_payload.get("engine_id") or "") == "content_drafting"
             and str(task_payload.get("capability") or "") == "content.draft_text"
         ):
+            allowed = task_payload.get("allowed_specialists") or []
+            if not isinstance(allowed, (list, tuple)) or not any(
+                isinstance(pair, Mapping)
+                and str(pair.get("engine_id") or "") == "content_drafting"
+                and str(pair.get("capability") or "") == "content.draft_text"
+                for pair in allowed
+            ):
+                raise MissionTaskNotReady("mission_task_advisory_specialist_not_allowed")
             return await self._advisory_dependency_context(
                 snapshot=current, mission_id=mission_id, workspace_id=workspace_id,
                 task_id=task_id, task_payload=task_payload,
