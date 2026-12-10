@@ -89,4 +89,4 @@ def test_onboarding_brand_is_paused_until_explicit_activation(monkeypatch):
     assert result["status"] == "ready"
     assert result["activation_allowed"] is False
     assert db.rows["brands"][0]["status"] == "paused"
-    assert db.rows["business_automation_rules"] == []
+    assert db.rows.get("business_automation_rules", []) == []
