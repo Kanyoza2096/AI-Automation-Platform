@@ -158,11 +158,11 @@ def test_analytics_repository_filters_recent_reads_and_buffer_fallback_by_worksp
     repository = AnalyticsRepository()
     client = FakeSupabase()
     repository._client = client
-    repository._buffer.extend([
+    client.rows = [
         {"event": "post_published", "workspace_id": "workspace-a"},
         {"event": "message", "workspace_id": "workspace-b"},
         {"event": "message", "workspace_id": "workspace-a"},
-    ])
+    ]
 
     rows = repository.get_recent(workspace_id="workspace-a")
 
@@ -185,3 +185,18 @@ def test_analytics_repository_rejects_blank_workspace_filter():
     repository = AnalyticsRepository()
     with pytest.raises(ValueError, match="workspace_id"):
         repository.get_recent(workspace_id=" ")
+
+
+
+def test_analytics_repository_filters_workspace_buffer_fallback():
+    from repositories.analytics_repository import AnalyticsRepository
+
+    repository = AnalyticsRepository()
+    repository._buffer.extend([
+        {"event": "post_published", "workspace_id": "workspace-a"},
+        {"event": "message", "workspace_id": "workspace-b"},
+    ])
+
+    assert repository.get_recent(workspace_id="workspace-a") == [
+        {"event": "post_published", "workspace_id": "workspace-a"},
+    ]
