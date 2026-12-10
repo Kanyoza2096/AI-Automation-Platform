@@ -313,6 +313,24 @@ class BusinessOnboardingKernel:
         playbook = load_playbook(profile.business_type)
         return build_business_plan(profile, playbook)
 
+    def _read_one(self, table: str, **filters: str) -> dict[str, Any] | None:
+        query = self.db.table(table).select("*")
+        for key, value in filters.items():
+            query = query.eq(key, value)
+        result = query.maybe_single().execute()
+        data = getattr(result, "data", None)
+        return dict(data) if isinstance(data, dict) else None
+
+    @staticmethod
+    def _same_fields(existing: dict[str, Any], expected: dict[str, Any], fields: tuple[str, ...]) -> bool:
+        return all(existing.get(field) == expected.get(field) for field in fields)
+
+    def _save_checkpoint(self, workspace_id: str, plan_id: str, provisioned: dict[str, Any],
+                         *, status: str = "provisioning") -> None:
+        self.db.table("business_onboarding_plans").update({
+            "status": status, "provisioned": provisioned,
+        }).eq("workspace_id", workspace_id).eq("plan_id", plan_id).execute()
+
     def provision(
         self,
         workspace_id: str,
@@ -320,24 +338,52 @@ class BusinessOnboardingKernel:
         *,
         activate: bool = False,
     ) -> dict[str, Any]:
-        ws = str(workspace_id)
+        """Provision as a resumable saga; each resource is insert-once and verified on replay.
+
+        The plan row is the saga coordinator. Supabase and the separate V71
+        registry are not one transaction, so recovery is reconciliation rather
+        than a claim of cross-database atomicity. Provisioning never activates
+        workers or enables automation rules.
+        """
+        ws = str(workspace_id or "").strip()
         profile = plan["business_profile"]
-        plan_id = str(plan["plan_id"])
+        plan_id = str(plan["plan_id"] or "").strip()
+        if not ws or not plan_id:
+            raise ValueError("workspace_id and plan_id are required")
 
-        # Idempotency: replay by plan_id
-        existing = (
-            self.db.table("business_onboarding_plans")
-            .select("*")
-            .eq("workspace_id", ws)
-            .eq("plan_id", plan_id)
-            .maybe_single()
-            .execute()
+        existing = self._read_one(
+            "business_onboarding_plans", workspace_id=ws, plan_id=plan_id
         )
-        if getattr(existing, "data", None):
-            return {"plan": existing.data, "replayed": True}
+        if existing:
+            stored_plan = existing.get("plan")
+            if stored_plan != plan:
+                raise ValueError("onboarding_plan_id_conflict")
+            if existing.get("status") in {"ready", "needs_connectors", "active"}:
+                return {"plan": existing, "replayed": True}
+            if existing.get("status") not in {"provisioning", "failed"}:
+                raise ValueError("onboarding_plan_not_resumable")
+            provisioned = dict(existing.get("provisioned") or {})
+        else:
+            workers = plan.get("workers", [])
+            registry_store = None
+            registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
+            if workers and registry_dsn:
+                from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+                registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
+                registry_store.verify(ws)
+            self.db.table("business_onboarding_plans").insert({
+                "plan_id": plan_id,
+                "workspace_id": ws,
+                "business_type": profile["business_type"],
+                "profile": profile,
+                "plan": plan,
+                "status": "provisioning",
+                "provisioned": {"workers": [], "rules": [], "brand": None},
+            }).execute()
+            provisioned = {"workers": [], "rules": [], "brand": None}
 
-        # Validate the dedicated registry path before creating any onboarding
-        # records, so an invalid DSN/role cannot leave a half-provisioned plan.
+        # Resolve the registry on every attempt. This prevents a retry from
+        # silently changing persistence paths after an environment change.
         workers = plan.get("workers", [])
         registry_store = None
         registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
@@ -346,14 +392,109 @@ class BusinessOnboardingKernel:
             registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
             registry_store.verify(ws)
 
-        self.db.table("business_onboarding_plans").insert({
-            "plan_id": plan_id,
-            "workspace_id": ws,
-            "business_type": profile["business_type"],
-            "profile": profile,
-            "plan": plan,
-            "status": "provisioning",
-        }).execute()
+        stage = "brand"
+        try:
+            slug = re.sub(r"[^a-z0-9]+", "-", profile.get("business_type", "business").lower()).strip("-") or "business"
+            brand_id = "onboard_" + uuid.uuid5(uuid.NAMESPACE_URL, f"kdo:onboarding:{ws}:{plan_id}").hex[:16]
+            brand = {
+                "id": brand_id,
+                "workspace_id": ws,
+                "name": profile.get("business_type", "Business").replace("_", " ").title(),
+                "slug": f"{slug}-{brand_id[-6:]}",
+                "tone": "professional, warm",
+                "language": "en",
+                "audience_description": profile.get("audience") or "",
+                "topic_categories": plan.get("content_pillars", []),
+                "custom_topics": {},
+                "posting_schedule": {"timezone": "UTC", "max_posts_per_day": 3},
+                "status": "active",
+                "metadata": {"onboarding_plan_id": plan_id},
+            }
+            current_brand = self._read_one("brands", id=brand_id)
+            if current_brand:
+                if not self._same_fields(current_brand, brand, (
+                    "id", "workspace_id", "name", "slug", "metadata"
+                )):
+                    raise ValueError("onboarding_brand_resource_conflict")
+            else:
+                self.db.table("brands").insert(brand).execute()
+            provisioned["brand"] = brand_id
+            self._save_checkpoint(ws, plan_id, provisioned)
+
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            for worker in workers:
+                stage = f"worker:{worker['role']}"
+                aid = f"{worker['role']}:{ws}"
+                identity = AgentIdentity(
+                    agent_id=aid, workspace_id=ws,
+                    name=worker["role"].replace("_", " ").title(),
+                    purpose=str(worker["purpose"]), agent_class="business_worker",
+                    version="1", status=AgentStatus.PROPOSED,
+                    declared_capabilities=tuple(sorted({
+                        str(cap) for cap in worker.get("capabilities", []) if str(cap).strip()
+                    })),
+                    metadata={"onboarding_plan_id": plan_id, "role": worker["role"]},
+                )
+                identity = AgentIdentity(**{
+                    **identity.__dict__, "identity_fingerprint": identity.fingerprint(),
+                })
+                row = {
+                    "workspace_id": ws, "agent_id": aid, "name": identity.name,
+                    "purpose": identity.purpose, "agent_class": identity.agent_class,
+                    "version": identity.version, "status": identity.status.value,
+                    "declared_capabilities": list(identity.declared_capabilities),
+                    "metadata": dict(identity.metadata),
+                    "identity_fingerprint": identity.identity_fingerprint,
+                }
+                if registry_store is not None:
+                    current = registry_store.get_agent_identity(workspace_id=ws, agent_id=aid)
+                    if current is None:
+                        registry_store.create_identity(identity)
+                    elif not self._same_fields(current, row, tuple(row.keys())):
+                        raise ValueError("onboarding_agent_identity_conflict")
+                else:
+                    current = self._read_one("agent_identities", workspace_id=ws, agent_id=aid)
+                    if current is None:
+                        self.db.table("agent_identities").insert(row).execute()
+                    elif not self._same_fields(current, row, tuple(row.keys())):
+                        raise ValueError("onboarding_agent_identity_conflict")
+                if aid not in provisioned.setdefault("workers", []):
+                    provisioned["workers"].append(aid)
+                    self._save_checkpoint(ws, plan_id, provisioned)
+
+            for rule in plan.get("rules", []):
+                stage = f"rule:{rule['id']}"
+                rid = f"{plan_id}:{rule['id']}"
+                expected = {
+                    "rule_id": rid, "workspace_id": ws, "name": rule["name"],
+                    "enabled": False, "condition": {}, "action": rule["action"],
+                    "parameters": {"trigger": rule["trigger"], "onboarding_plan_id": plan_id},
+                    "risk": rule.get("risk", "medium"), "version": 1,
+                }
+                current = self._read_one("business_automation_rules", rule_id=rid)
+                if current is None:
+                    self.db.table("business_automation_rules").insert(expected).execute()
+                elif not self._same_fields(current, expected, tuple(expected.keys())):
+                    raise ValueError("onboarding_rule_resource_conflict")
+                if rid not in provisioned.setdefault("rules", []):
+                    provisioned["rules"].append(rid)
+                    self._save_checkpoint(ws, plan_id, provisioned)
+
+            status = "needs_connectors" if plan.get("connectors") else "ready"
+            self._save_checkpoint(ws, plan_id, provisioned, status=status)
+            return {
+                "plan_id": plan_id, "status": status, "provisioned": provisioned,
+                "required_connectors": plan.get("connectors", []),
+                "activation_allowed": False,
+            }
+        except Exception:
+            # Preserve completed checkpoints and leave a resumable failed plan.
+            try:
+                provisioned["recovery"] = {"last_failed_stage": stage}
+                self._save_checkpoint(ws, plan_id, provisioned, status="failed")
+            except Exception:
+                logger.exception("business onboarding could not persist failure checkpoint plan_id=%s", plan_id)
+            raise
 
         provisioned = {"workers": [], "rules": [], "brand": None}
 
