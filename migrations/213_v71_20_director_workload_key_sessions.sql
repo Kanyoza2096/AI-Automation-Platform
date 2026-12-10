@@ -59,8 +59,8 @@ CREATE TABLE IF NOT EXISTS public.agent_workload_sessions (
     CHECK (length(environment) > 0),
     CHECK (length(created_by) > 0 AND length(creation_reason) > 0),
     CHECK (expires_at > valid_from),
-    CHECK ((status = 'active' AND revoked_at IS NULL)
-        OR (status = 'revoked' AND revoked_at IS NOT NULL))
+    CHECK ((status = 'active' AND revoked_at IS NULL AND revoked_by IS NULL AND revocation_reason IS NULL)
+        OR (status = 'revoked' AND revoked_at IS NOT NULL AND length(revoked_by) > 0 AND length(revocation_reason) > 0))
 );
 
 CREATE INDEX IF NOT EXISTS idx_agent_workload_keys_active
