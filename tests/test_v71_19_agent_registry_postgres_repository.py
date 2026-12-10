@@ -195,8 +195,11 @@ def test_permission_repository_writes_scope_as_json_text():
         effect=PermissionEffect.ALLOW,
         scope={"sources": ["approved"]},
         version="1",
-        permission_fingerprint="fingerprint",
     )
+    permission = AgentCapabilityPermission(**{
+        **permission.__dict__,
+        "permission_fingerprint": permission.fingerprint(),
+    })
 
     repository.save_permission(permission)
 
@@ -283,8 +286,11 @@ def test_identity_repository_create_is_insert_only():
         agent_id="a1", workspace_id="workspace-a", name="Research",
         purpose="Research tasks", status=AgentStatus.PROPOSED,
         declared_capabilities=("research",),
-        identity_fingerprint="fingerprint",
     )
+    identity = AgentIdentity(**{
+        **identity.__dict__,
+        "identity_fingerprint": identity.fingerprint(),
+    })
 
     repository.create_identity(identity)
 
@@ -305,8 +311,11 @@ def test_identity_repository_refuses_duplicate_create():
     identity = AgentIdentity(
         agent_id="a1", workspace_id="workspace-a", name="Research",
         purpose="Research tasks", status=AgentStatus.PROPOSED,
-        identity_fingerprint="fingerprint",
     )
+    identity = AgentIdentity(**{
+        **identity.__dict__,
+        "identity_fingerprint": identity.fingerprint(),
+    })
 
     with pytest.raises(RegistryRecordConflict, match="already exists"):
         repository.create_identity(identity)
@@ -321,8 +330,11 @@ def test_identity_status_update_uses_compare_and_swap_fingerprint():
     identity = AgentIdentity(
         agent_id="a1", workspace_id="workspace-a", name="Research",
         purpose="Research tasks", status=AgentStatus.ACTIVE,
-        identity_fingerprint="new-fingerprint",
     )
+    identity = AgentIdentity(**{
+        **identity.__dict__,
+        "identity_fingerprint": identity.fingerprint(),
+    })
 
     repository.update_identity(identity, expected_fingerprint="old-fingerprint")
 
@@ -343,8 +355,11 @@ def test_identity_status_update_rejects_stale_fingerprint():
     identity = AgentIdentity(
         agent_id="a1", workspace_id="workspace-a", name="Research",
         purpose="Research tasks", status=AgentStatus.ACTIVE,
-        identity_fingerprint="new-fingerprint",
     )
+    identity = AgentIdentity(**{
+        **identity.__dict__,
+        "identity_fingerprint": identity.fingerprint(),
+    })
 
     with pytest.raises(RegistryRecordConflict, match="changed or disappeared"):
         repository.update_identity(identity, expected_fingerprint="stale-fingerprint")
