@@ -472,3 +472,28 @@ def test_v71_19_migration_on_disposable_postgres():
                 pg_has_role('service_role', 'kdo_agent_registry_writer', 'member')
         """).fetchone()
         assert privileges == (True, False, True, True, True, False, False)
+
+
+
+@pytest.mark.parametrize(
+    "role_state",
+    [
+        (True, True, False, True, True),   # elevated login attributes
+        (False, False, False, True, True), # not a writer-role member
+        (False, True, True, True, True),   # inherits service_role
+        (False, True, False, False, True), # has another role membership
+        (False, True, False, True, False), # writer role inherits another role
+    ],
+)
+def test_registry_repository_rejects_unsafe_database_login(role_state):
+    connection = FakeConnection()
+    connection.cursor_instance.fetchone = lambda: role_state
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+
+    with pytest.raises(RegistryPersistenceUnavailable, match="least-privilege"):
+        repository.verify("workspace-a")
+
+    # The workspace GUC must not be set after an identity-role check fails.
+    assert len(connection.cursor_instance.calls) == 1
+    assert connection.closed is True
+    assert connection.committed is False
