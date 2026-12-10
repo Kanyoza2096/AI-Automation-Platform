@@ -32,12 +32,16 @@ on:
       - "services/v71_1_agent_identity.py"
       - "services/v71_2_agent_capability_permissions.py"
       - "services/v71_19_agent_registry_postgres_repository.py"
+      - "services/director/workload_identity_api.py"
+      - "services/director/api.py"
+      - "main.py"
       - "core/director_workload_identity.py"
       - "core/director_workload_grant_resolver.py"
       - "migrations/212_v71_19_agent_registry_writer_rls.sql"
       - "migrations/213_v71_20_director_workload_key_sessions.sql"
       - "tests/test_v71_19_agent_registry_postgres_repository.py"
       - "tests/test_director_workload_grant_resolver.py"
+      - "tests/test_director_workload_identity_api.py"
       - "tests/test_director_workload_identity.py"
       - ".github/workflows/v71-agent-registry-tests.yml"
 
@@ -81,9 +85,9 @@ jobs:
             services/v71_2_agent_capability_permissions.py \
             services/v71_19_agent_registry_postgres_repository.py \
             core/director_workload_identity.py \
-            core/director_workload_grant_resolver.py \\
-            services/director/workload_identity_api.py \\
-            services/director/api.py \\
+            core/director_workload_grant_resolver.py \
+            services/director/workload_identity_api.py \
+            services/director/api.py \
             main.py
       - name: Run focused registry and workload identity tests
         run: python -m pytest -q tests/test_v71_19_agent_registry_postgres_repository.py tests/test_director_workload_grant_resolver.py tests/test_director_workload_identity.py tests/test_director_workload_identity_api.py
