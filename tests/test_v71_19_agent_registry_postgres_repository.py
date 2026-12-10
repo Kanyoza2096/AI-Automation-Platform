@@ -103,9 +103,6 @@ def test_migration_keeps_legacy_service_role_access_until_consumer_cutover():
     from pathlib import Path
 
     migration = Path("migrations/212_v71_19_agent_registry_writer_rls.sql").read_text()
-    workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
-    workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
-    workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
     assert "CREATE ROLE kdo_agent_registry_writer NOLOGIN NOBYPASSRLS" in migration
     assert "FORCE ROW LEVEL SECURITY" in migration
     assert "current_setting('app.workspace_id', true)" in migration
@@ -415,6 +412,7 @@ def test_v71_19_migration_on_disposable_postgres():
     import psycopg
 
     migration = Path("migrations/212_v71_19_agent_registry_writer_rls.sql").read_text()
+    workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("DROP TABLE IF EXISTS public.agent_identities CASCADE")
         conn.execute("DROP TABLE IF EXISTS public.agent_capability_permissions CASCADE")
