@@ -12,9 +12,10 @@ This is a migration target, not a claim that the existing routes already enforce
 
 - `director:read` is limited to workspace-filtered, explicitly allowlisted read projections. It does not imply platform-wide read access.
 - `director:dispatch` may submit one typed, idempotent request to the canonical governed admission boundary. It is not a general POST permission.
+- `director:swarm:execute` is a separate, environment-granted scope limited to `POST /missions/{mission_id}/orchestration/swarm/assess` and `POST /missions/{mission_id}/orchestration/worker-wave`. It runs only registered advisory adapters for canonical, admitted workspace tasks; it grants no approval, publishing, Action Kernel, or external-action authority.
 - A Director workload identity never receives human role, approval, platform super-admin, workspace-owner, or service-owner semantics.
 - Admission approval/revocation, task/proposal approval/rejection, and any other human decision remain human-only.
-- Execution, worker-wave spawning, handler invocation, verification that changes authoritative task state, remediation, publishing, and platform mutation are denied to the initial Director workload.
+- Direct agent execution, manual roster injection, task lifecycle mutation, verification that changes authoritative task state, remediation, publishing, and platform mutation remain denied. Only the bounded `swarm/assess` plus `worker-wave` path is allowlisted under the separate `director:swarm:execute` grant.
 - Existing human and signed KCPG actor flows remain separate and unchanged during migration.
 - Unknown or not-yet-classified routes deny workload credentials by default.
 
@@ -80,11 +81,13 @@ These routes must not accept `director:read` or `director:dispatch` as a substit
 
 The approval endpoint `POST /admission/approvals` also enforces a distinct approver from the plan creator. This is a policy-specific two-person control, not a universal mission approval requirement.
 
-## 5. Execution, mutation, and platform-control routes — deny to initial Director workload
+## 5. Execution, mutation, and platform-control routes
 
-Even when authenticated and workspace-scoped, these routes exceed the initial Director scopes:
+The narrow Swarm exception is limited to `POST /missions/{mission_id}/orchestration/swarm/assess` and `POST /missions/{mission_id}/orchestration/worker-wave`, and only with the separate `director:swarm:execute` scope plus exact live workspace grants. These routes operate on admitted missions, canonical workspace task rows, registered advisory adapters, bounded concurrency and the durable mission journal. They do not approve tasks or authorize external actions.
 
-- Mission swarm orchestration: `POST /missions/{mission_id}/orchestration/swarm/plan`, `/swarm/spawn`, `/swarm/assess`, `/worker-wave`, `/worker-waves/{wave_id}/reconcile`, `/worker-waves/reconcile-stale`, `/agents/{agent_id}/execute`.
+The following remain denied to workload principals, even when authenticated and workspace-scoped:
+
+- Mission swarm orchestration: `POST /missions/{mission_id}/orchestration/swarm/plan`, `/swarm/spawn`, `/worker-waves/{wave_id}/reconcile`, `/worker-waves/reconcile-stale`, `/agents/{agent_id}/execute`.
 - Task lifecycle/execution: `POST /missions/{mission_id}/orchestration/tasks/{task_id}/assign`, `/execute`, `/verify`, `/promote-advisory`, `/complete`, and the task dependency/verification/handoff mutations.
 - Capability control: `POST /capabilities/{cap_name}/toggle`, `POST /capabilities/{cap_name}/execute`. The latter directly invokes a capability and must never be reachable through `director:dispatch`.
 - Platform cognition/control: `POST /platform/cognition/assessment`, `POST /platform/cognition/authority/mode`, `POST /observe`, `/plan`, `/start`, `/stop`, `POST /detectors/run`.
