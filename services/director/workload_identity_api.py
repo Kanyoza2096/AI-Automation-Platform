@@ -156,10 +156,20 @@ def _runtime_for_request(request: Request) -> dict[str, Any]:
 def _human_workspace_operator(request: Request) -> tuple[str, str]:
     context = getattr(request.state, "request_context", None)
     identity = getattr(request.state, "auth_identity", None)
+    metadata = getattr(context, "metadata", None) if context is not None else None
+    # Direct backend requests carry the validated SpeciesAuth identity.
+    # Requests proxied by KCPG authenticate with the gateway service credential,
+    # then replace the machine context with a human RequestContext only after
+    # verifying the signed actor envelope in core.security.deps. That trusted
+    # context intentionally has no raw auth_identity object.
+    directly_verified = bool(getattr(identity, "valid", False))
+    gateway_verified = (
+        isinstance(metadata, Mapping)
+        and metadata.get("authority_source") == "verified_kcpg_hmac"
+    )
     if (
         context is None
-        or identity is None
-        or not bool(getattr(identity, "valid", False))
+        or not (directly_verified or gateway_verified)
         or str(getattr(context, "principal_type", "") or "").lower() != "human"
         or str(getattr(context, "auth_method", "") or "").lower() != "supabase_jwt"
         or bool(getattr(context, "species_privileges", False))
