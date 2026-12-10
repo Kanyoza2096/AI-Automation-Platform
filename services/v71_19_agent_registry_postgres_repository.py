@@ -176,14 +176,10 @@ class PostgresAgentRegistryRepository:
         with self._transaction(workspace) as cursor:
             cursor.execute(
                 """UPDATE public.agent_identities
-                      SET name = %s, purpose = %s, agent_class = %s, version = %s,
-                          status = %s, declared_capabilities = %s::jsonb,
-                          metadata = %s::jsonb, identity_fingerprint = %s, updated_at = now()
+                      SET status = %s, identity_fingerprint = %s, updated_at = now()
                     WHERE workspace_id = %s AND agent_id = %s
                       AND identity_fingerprint = %s""",
-                (identity.name, identity.purpose, identity.agent_class, identity.version,
-                 identity.status.value, self._json(list(identity.declared_capabilities)),
-                 self._json(dict(identity.metadata)), identity.identity_fingerprint,
+                (identity.status.value, identity.identity_fingerprint,
                  workspace, identity.agent_id, expected),
             )
             if cursor.rowcount != 1:
