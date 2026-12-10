@@ -18,6 +18,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
+from starlette.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from core.director_workload_identity import (
@@ -332,8 +333,10 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 version=str(identity_row["version"]),
                 status=AgentStatus(str(identity_row["status"])),
                 declared_capabilities=tuple(declared),
-                metadata=identity_row["metadata"] if isinstance(identity_row["metadata"], dict)
-                    else json.loads(identity_row["metadata"]),
+                metadata=(
+                    identity_row["metadata"] if isinstance(identity_row["metadata"], dict)
+                    else json.loads(identity_row["metadata"]) if identity_row["metadata"] else {}
+                ),
                 identity_fingerprint=str(identity_row["identity_fingerprint"]),
             )
             if identity.status != AgentStatus.ACTIVE or identity.identity_fingerprint != identity.fingerprint():
@@ -430,51 +433,52 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             r"/workload/(?:keys/[^/]+/revoke|sessions/[^/]+/revoke)", path
         ):
             return await call_next(request)
-        policy = _route_policy(request.method.upper(), path)
-        if policy is None:
-            raise HTTPException(403, "This Director route is not available to workload principals")
-        runtime = _runtime_for_request(request)
         try:
+            policy = _route_policy(request.method.upper(), path)
+            if policy is None:
+                return JSONResponse({"detail": "This Director route is not available to workload principals"}, status_code=403)
+            runtime = _runtime_for_request(request)
             principal = runtime["token_verifier"].verify(token)
-        except WorkloadIdentityError as exc:
-            raise HTTPException(401, "Workload token rejected") from exc
-        grant = _live_grant(
-            runtime, principal.workspace_id, principal.agent_id,
-            principal.confirmation_thumbprint,
-        )
-        if (
-            grant.session_id != principal.session_id
-            or grant.environment != principal.environment
-            or not principal.scopes.issubset(grant.granted_scopes)
-        ):
-            raise HTTPException(403, "Workload token has been revoked or narrowed by current registry policy")
-        if policy not in principal.scopes:
-            raise HTTPException(403, "Workload token lacks the required Director scope")
-        if not (request.method.upper() == "POST" and path == "/workload/resource-nonce"):
-            proof = request.headers.get("dpop", "")
-            if not proof:
-                raise HTTPException(401, "DPoP proof is required")
-            target_path = (request.scope.get("root_path", "") or "") + request.url.path
-            target = runtime["public_origin"] + (target_path if target_path.startswith("/") else "/" + target_path)
-            try:
+            grant = _live_grant(
+                runtime, principal.workspace_id, principal.agent_id,
+                principal.confirmation_thumbprint,
+            )
+            if (
+                grant.session_id != principal.session_id
+                or grant.environment != principal.environment
+                or not principal.scopes.issubset(grant.granted_scopes)
+            ):
+                return JSONResponse({"detail": "Workload token has been revoked or narrowed by current registry policy"}, status_code=403)
+            if policy not in principal.scopes:
+                return JSONResponse({"detail": "Workload token lacks the required Director scope"}, status_code=403)
+            if not (request.method.upper() == "POST" and path == "/workload/resource-nonce"):
+                proof = request.headers.get("dpop", "")
+                if not proof:
+                    return JSONResponse({"detail": "DPoP proof is required"}, status_code=401)
+                target_path = (request.scope.get("root_path", "") or "") + request.url.path
+                target = runtime["public_origin"] + (target_path if target_path.startswith("/") else "/" + target_path)
                 runtime["dpop_verifier"].verify(
                     access_token=token, principal=principal, proof=proof,
                     method=request.method, target_uri=target,
                 )
-            except WorkloadIdentityError as exc:
-                raise HTTPException(401, "DPoP proof rejected") from exc
-            except WorkloadReplayStoreUnavailable as exc:
-                raise HTTPException(503, "DPoP replay protection is unavailable") from exc
-        request.state.workload_principal = principal
-        request.state.auth_identity = SimpleNamespace(valid=True)
-        request.state.request_context = SimpleNamespace(
-            workspace_id=principal.workspace_id,
-            principal_id=principal.agent_id,
-            principal_type="agent",
-            auth_method="workload_token",
-            role="operator",
-            platform_role="",
-            species_privileges=False,
-        )
+            request.state.workload_principal = principal
+            request.state.auth_identity = SimpleNamespace(valid=True)
+            request.state.request_context = SimpleNamespace(
+                workspace_id=principal.workspace_id,
+                principal_id=principal.agent_id,
+                principal_type="agent",
+                auth_method="workload_token",
+                role="operator",
+                platform_role="",
+                species_privileges=False,
+            )
+        except WorkloadIdentityError:
+            return JSONResponse({"detail": "Workload token or DPoP proof rejected"}, status_code=401)
+        except (WorkloadReplayStoreUnavailable, RegistryPersistenceUnavailable, WorkloadKeyUnavailable):
+            return JSONResponse({"detail": "Workload identity dependencies are unavailable"}, status_code=503)
+        except HTTPException as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+        except Exception:
+            return JSONResponse({"detail": "Workload authorization failed closed"}, status_code=503)
         return await call_next(request)
 
