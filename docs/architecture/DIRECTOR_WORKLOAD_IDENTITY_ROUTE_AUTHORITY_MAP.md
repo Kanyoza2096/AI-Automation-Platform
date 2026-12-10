@@ -141,3 +141,18 @@ For every route enabled for a workload scope, add tests proving:
 - every authorization decision has structured reason codes and correlation/audit references.
 
 **Current conclusion:** the initial Director workload has workspace-scoped read and typed governed-admission scopes, plus a separate `director:swarm` scope for exactly the bounded advisory assessment and worker-wave routes above. It still has **zero authority for governed task execution, task approval/assignment/verification/completion, direct capability execution, publishing, or platform control**. Every other endpoint denies by default.
+
+
+## 8. Engineering Worker identity registration (separate from Director workload)
+
+POST /workload/identities/engineering-worker is an owner/admin-only registry-administration route. It is not a Director workload-token route and does not accept workload principals.
+
+- Requires a verified human Supabase JWT or verified KCPG signed human actor envelope, with exact workspace owner/admin role.
+- Accepts only the dedicated worker process identifier and a meaningful audit reason; the Agent Registry agent_id is generated deterministically from the workspace and is distinct from both the process worker_id and API token ID.
+- Creates one immutable, workspace-scoped identity in proposed state, with no declared capabilities.
+- Atomically appends engineering_worker_identity_proposed to the existing workspace-scoped identity audit table.
+- Creates zero capability permission rows, workload keys, workload sessions, or grants. It grants no Director, execution, publishing, or platform authority.
+- Duplicate registration returns conflict and never overwrites an existing identity.
+- Activation and any capability grants remain a separate governed lifecycle decision. A proposed identity is not evidence that the Engineering Worker is ready or authorized to poll/execute jobs.
+
+The repository uses only the restricted KDO_AGENT_REGISTRY_DATABASE_URL writer connection; no service-role or Engineering build-queue database fallback is permitted. The migration extends the existing audit event allowlist without broadening table privileges.
