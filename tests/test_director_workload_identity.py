@@ -269,7 +269,7 @@ def test_issuer_rejects_unregistered_public_key(issuer, keys, clock):
     )
     jwk = {"kty": "OKP", "crv": "Ed25519", "x": _b64u_encode(raw)}
     with pytest.raises(WorkloadIdentityError, match="workload_binding_inactive_or_mismatched"):
-        issue_token(issuer, private, jwk)
+        issue_token(issuer, other, jwk)
 
 
 @pytest.mark.parametrize(
