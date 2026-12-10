@@ -77,6 +77,7 @@ def test_canonical_path_prefers_brand_bound_social_account_when_available():
 
     assert result["status"] == "error"
     assert result["error_code"] == "execution_ledger_unavailable"
+    lookup.assert_called_once_with("brand-1", "linkedin", workspace_id="ws-1")
     create.assert_called_once_with(account)
     plugin.publish.assert_not_called()
 
