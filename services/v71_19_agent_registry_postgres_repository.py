@@ -246,6 +246,53 @@ class PostgresAgentRegistryRepository:
             )
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("active workload key not found; refusing ambiguous revocation")
+            # Revoke every session bound to this key in the same transaction.
+            cursor.execute(
+                """UPDATE public.agent_workload_sessions
+                      SET revoked_at = now()
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND key_thumbprint = %s AND status = 'active'""",
+                (workspace, str(agent_id), str(key_thumbprint)),
+            )
+
+    def register_workload_binding(
+        self, *, workspace_id: str, agent_id: str, key_id: str,
+        key_thumbprint: str, public_jwk: Mapping[str, Any],
+        key_expires_at: Any, session_id: str, environment: str,
+        session_expires_at: Any, created_by: str, creation_reason: str,
+    ) -> None:
+        """Atomically enroll one public key and its first bounded session."""
+        from core.director_workload_identity import public_jwk_thumbprint
+        workspace, agent = str(workspace_id or "").strip(), str(agent_id or "").strip()
+        kid, thumbprint = str(key_id or "").strip(), str(key_thumbprint or "").strip()
+        sid, env = str(session_id or "").strip(), str(environment or "").strip()
+        actor, reason = str(created_by or "").strip(), str(creation_reason or "").strip()
+        if not all((workspace, agent, kid, thumbprint, sid, env, actor, reason)):
+            raise ValueError("workspace, agent, key, session, environment, actor and reason are required")
+        if public_jwk_thumbprint(public_jwk) != thumbprint:
+            raise ValueError("public JWK thumbprint mismatch")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """INSERT INTO public.agent_workload_key_bindings
+                       (workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
+                        expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (workspace, agent, kid, thumbprint, self._json(dict(public_jwk)),
+                 key_expires_at, actor, reason),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("workload key already exists or conflicts with a registered key")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_sessions
+                       (workspace_id, agent_id, session_id, key_thumbprint, environment,
+                        expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (workspace, agent, sid, thumbprint, env, session_expires_at, actor, reason),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("workload session conflicts; entire enrollment rolled back")
 
     def create_workload_session(
         self, *, workspace_id: str, agent_id: str, session_id: str,
@@ -274,7 +321,7 @@ class PostgresAgentRegistryRepository:
         with self._transaction(workspace) as cursor:
             cursor.execute(
                 """UPDATE public.agent_workload_sessions
-                      SET status = 'revoked', revoked_at = now()
+                      SET revoked_at = now()
                     WHERE workspace_id = %s AND agent_id = %s
                       AND session_id = %s AND status = 'active'""",
                 (workspace, str(agent_id), str(session_id)),
