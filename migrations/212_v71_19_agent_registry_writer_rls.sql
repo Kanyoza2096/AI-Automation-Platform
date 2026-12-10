@@ -24,7 +24,28 @@ BEGIN
 END
 $$;
 
+-- Fail closed if a pre-existing role name has unsafe attributes.
+DO $
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_roles
+     WHERE rolname = 'kdo_agent_registry_writer'
+       AND (rolcanlogin OR rolsuper OR rolbypassrls OR NOT rolinherit)
+  ) THEN
+    RAISE EXCEPTION 'kdo_agent_registry_writer must remain NOLOGIN, NOSUPERUSER, NOBYPASSRLS, INHERIT';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
+     AND pg_has_role('service_role', 'kdo_agent_registry_writer', 'member') THEN
+    RAISE EXCEPTION 'service_role must not inherit kdo_agent_registry_writer';
+  END IF;
+END
+$;
+
+REVOKE ALL ON SCHEMA public FROM kdo_agent_registry_writer;
 GRANT USAGE ON SCHEMA public TO kdo_agent_registry_writer;
+REVOKE ALL ON TABLE public.agent_identities FROM kdo_agent_registry_writer;
+REVOKE ALL ON TABLE public.agent_capability_permissions FROM kdo_agent_registry_writer;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_identities TO kdo_agent_registry_writer;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_capability_permissions TO kdo_agent_registry_writer;
 
