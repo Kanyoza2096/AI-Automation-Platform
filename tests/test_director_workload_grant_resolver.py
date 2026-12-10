@@ -36,7 +36,7 @@ def _identity(status=AgentStatus.ACTIVE):
 def _permission(pid, capability, effect=PermissionEffect.ALLOW, scope=None):
     item = AgentCapabilityPermission(
         permission_id=pid, workspace_id="workspace-a", agent_id="agent-a",
-        capability=capability, effect=effect, scope=scope or {"environment": "staging"},
+        capability=capability, effect=effect, scope={"environment": "staging"} if scope is None else scope,
     )
     return AgentCapabilityPermission(**{**item.__dict__, "permission_fingerprint": item.fingerprint()})
 
