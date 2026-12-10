@@ -60,3 +60,32 @@ def test_social_account_resolution_rejects_missing_or_synthetic_workspace(worksp
             "brand-a", "facebook", workspace_id=workspace_id,
         )
     assert client.filters == []
+
+
+
+def test_social_account_resolution_rejects_ambiguous_workspace_brand_platform_matches():
+    from core.errors import DatabaseQueryError
+
+    client = FakeSupabase(rows=[{"id": "a"}, {"id": "b"}])
+    repository = SocialAccountRepository(supabase_client=client)
+
+    with pytest.raises(DatabaseQueryError, match="Ambiguous"):
+        repository.find_by_brand_and_platform(
+            "brand-a", "facebook", workspace_id="workspace-a",
+        )
+
+
+def test_social_account_resolution_rechecks_returned_account_scope():
+    from types import SimpleNamespace
+
+    client = FakeSupabase(rows=[{"id": "foreign-row"}])
+    repository = SocialAccountRepository(supabase_client=client)
+    repository._decrypt_entity = lambda row: SimpleNamespace(
+        workspace_id="workspace-b",
+        brand_id="brand-a",
+        platform="facebook",
+    )
+
+    assert repository.find_by_brand_and_platform(
+        "brand-a", "facebook", workspace_id="workspace-a",
+    ) is None
