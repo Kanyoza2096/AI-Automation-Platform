@@ -48,7 +48,7 @@ The proposal processor may now perform the explicit policy-based admission descr
 2. Establish a least-privilege signed Director workload identity and registry-backed grants for policy-authorised swarm assessment, agent registration, and bounded worker-wave dispatch. Do not weaken the human workspace operator API routes.
 3. Connect automated dispatch only after identity, exact workspace/task/agent scope, capability grants, budget, dependency readiness, and durable wave admission are verified. Use the existing bounded concurrent worker-wave runner and durable mission journal.
 4. Complete Mission Control visibility for proposal → admission decision → workspace plan → mission → task → worker-wave → evidence → review. The backend now exposes the workspace-native objective and correct policy auto-admission status; remaining UI and runtime progress integration still need proof.
-5. Keep all external publication behind the existing Guardian/Governance/Action Kernel route with its independent authorisation and receipt checks.
+5. Keep all external publication behind the existing Guardian/Governance/Action Kernel route with its independent authorisation and receipt checks. The new Swarm scope authorizes advisory adapter execution only; it does not grant publishing authority.
 
 ## Rollout sequence
 
