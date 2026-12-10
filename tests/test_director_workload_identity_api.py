@@ -166,22 +166,25 @@ def test_private_signing_key_is_required_only_in_isolated_issuer(monkeypatch):
     with pytest.raises(WorkloadKeyUnavailable):
         _IsolatedWorkloadSigningKeyProvider("active-key")
 
-def test_canonical_director_app_installs_workload_identity_boundary(monkeypatch):
+def test_canonical_director_app_installs_workload_identity_boundary():
     from types import SimpleNamespace
 
-    import services.director.workload_identity_api as workload_api
     from services.director.api import create_app
 
-    calls = []
     redis = object()
-
-    def install(app, *, redis_client=None):
-        calls.append((app, redis_client))
-
-    monkeypatch.setattr(
-        workload_api, "install_director_workload_identity", install
-    )
-
     app = create_app(SimpleNamespace(VERSION="test"), redis_client=redis)
 
-    assert calls == [(app, redis)]
+    workload_paths = {
+        getattr(route, "path", None)
+        for route in app.routes
+    }
+    assert {
+        "/workload/nonce",
+        "/workload/token",
+        "/workload/resource-nonce",
+        "/workload/keys",
+        "/workload/keys/{key_thumbprint}/revoke",
+        "/workload/sessions/{session_id}/revoke",
+    }.issubset(workload_paths)
+    assert app.state.kdo_director_workload_redis is redis
+    assert app.state.kdo_director_workload_runtime is None
