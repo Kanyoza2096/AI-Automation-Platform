@@ -4,7 +4,7 @@
 
 **Repository:** Kanyoza2096/AI-Automation-Platform  
 **Operational branch reported by project owner:** `staging`  
-**Last updated:** 2026-12-06  
+**Last updated:** 2026-12-10  
 **Update rule:** Every agent must update this file when it claims, completes, blocks or hands off work. Never turn an assumption into a verified fact.
 
 ## Permanent architecture and coordination mandate
@@ -87,6 +87,7 @@ Add newest entries first. Include links/SHAs and exact test/deployment evidence.
 
 | Date (UTC) | Task / milestone | Commit or PR | Tests / runtime evidence | Result |
 |---|---|---|---|---|
+| 2026-12-10 | Phase 1 canonical assignment capability (`KDO-P1-ASSIGN-001`) | commit `97e31210c9da260975a9f6c76bf163ab66ec89c7`, branch `automation/roadmap-20261210-0501` | New assignment-capability suite 5 passed; focused Phase 1 regression set 226 passed; all Director suites 1111 passed, 19 skipped, 6 subtests. | Assignment and advisory spawn now reject a capability that contradicts the canonical task payload. No migration, flag, secret, production data, deployment or external action. Live Phase 1 gate remains NOT PASSED. |
 | 2026-12-06 | Implementation queue clearance | [PR #489](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/489), [#421](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/421), [#363](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/363), [#367](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/367), [#366](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/366), [#485](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/485) | Focused suites: provider fabric 51; event consumer 18; heal consumer 23; gateway/publishing 54; v2 HTTP admission 2; worker process 10. All required checks green on each rebased head. | Merged under owner direction while runtime testing is deferred. #489 recursive structured-output validation; #421 stale-backlog diagnostics; #363 fail-closed heal dispatch; #367 `content_review` gateway allowlist; #366 v2 admission HTTP harness; #485 worker process contract. No migration, flag, secret, production data or deployment change. |
 | 2026-12-06 | Phase 4 lifecycle-bound mission health evidence (`KDO-P4-HEALTH-001`) | [PR #482](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/482), branch `agent-c/phase4-mission-health-followup` | Focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. All required checks green on the rebased head. | Merged under owner direction. Health-gated completion now requires complete task lifecycle evidence while preserving operator-attested verification, paged journal reads and canonical reason codes. No migration, flag, secret, production data or external action. Phase 4 acceptance remains deferred while Phase 1 is open. |
 | 2026-12-06 | Phase 1 restart mission-graph ownership (`KDO-P1-GRAPH-001`) | [PR #558](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/558), branch `automation/roadmap-20261205-2100` | Two new mission-graph regression tests plus the focused Phase 1 set passed locally; PR CI is the merge gate. | Merged under owner direction. Row ownership now fills missing legacy payload scope and contradictory ownership still fails closed. No migration, flag, secret, production data or external action. Live Phase 1 gate remains NOT PASSED. |
@@ -579,3 +580,13 @@ These values are owner-reported; they were not independently read from Render by
 - **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. The projection remains read-only and never grants retry authority.
 - **Evidence:** focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. Required staging checks green on merge `fb50ebb7`.
 - **Remaining:** no live failure-injection or recovery acceptance run. Phase 4 acceptance remains deferred while Phase 1 is open; Phase 1 remains **NOT PASSED**.
+
+
+## 27. Phase 1 canonical assignment capability — 2026-12-10
+
+- **Task:** `KDO-P1-ASSIGN-001`; branch `automation/roadmap-20261210-0501`; implementation commit `97e31210c9da260975a9f6c76bf163ab66ec89c7`.
+- **Defect:** the admitted task payload records the capability the mission was staged for, but `assign_task` and `spawn_agent` validated only the caller-supplied capability against the adapter. The assignment then became the execution authority: `execute_approved_task` and `execute_agent` run the persisted assignment capability, so an assignment could contradict the canonical task and record a contribution for a capability the mission never admitted.
+- **Change:** `MissionOrchestrationRuntime._declared_task_capability()` reads the canonical task payload. `assign_task` and workspace-scoped `spawn_agent` raise `MissionTransitionRejected("task_capability_assignment_mismatch")` before any event commit when a declared capability differs from the supplied capability. Rows with no declared capability remain assignable for backward compatibility.
+- **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. No change to admission, approval, verification, execution authority or adapter invocation. Platform missions without a canonical workspace row keep their existing behavior.
+- **Evidence:** new `tests/test_director_mission_assignment_capability.py` 5 passed (assign mismatch, assign match, spawn mismatch, spawn match, legacy row); focused Phase 1 regression set 226 passed; full `tests/director` + `tests/test_director_*.py` suite 1111 passed, 19 skipped, 6 subtests.
+- **Remaining:** no live route call and no deployed rollout. The swarm spawn path still commits selected agents one at a time, so a later candidate rejection can leave earlier agents spawned; that partial-write behavior is unchanged and is not covered here. Phase 1 remains **NOT PASSED**.
