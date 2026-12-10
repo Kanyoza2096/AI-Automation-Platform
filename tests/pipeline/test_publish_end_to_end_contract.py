@@ -60,6 +60,16 @@ def test_internal_publish_decision_is_bounded_to_low_risk_and_trusted_triggers()
     assert d.workspace_id == "ws-safe"
     assert d.metadata["trigger_source"] == "manual"
     assert d.metadata["action_parameter_digest"] == decision_gate.canonical_parameter_digest(action_parameters)
+    decision_gate.require_for_action(
+        d.decision_id, action_name="publish", workspace_id="ws-safe",
+        parameters=action_parameters,
+    )
+    mismatched_parameters = {**action_parameters, "caption": "tampered"}
+    with pytest.raises(DecisionGateError, match="parameter binding"):
+        decision_gate.require_for_action(
+            d.decision_id, action_name="publish", workspace_id="ws-safe",
+            parameters=mismatched_parameters,
+        )
 
     retry = issue_internal_publish_decision(
         workspace_id="ws-safe",
