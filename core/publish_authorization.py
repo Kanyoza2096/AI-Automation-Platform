@@ -128,6 +128,7 @@ def issue_internal_publish_decision(
     correlation_id: str | None = None,
     brand_id: str | None = None,
     platform: str = "facebook",
+    action_parameters: Mapping[str, Any] | None = None,
 ) -> Decision:
     """Issue a bounded server-side publish authorization for trusted triggers.
 
@@ -163,6 +164,10 @@ def issue_internal_publish_decision(
             else None
         ),
         platform_global_action=(ws == "platform"),
+        parameter_digest=(
+            decision_gate.canonical_parameter_digest(action_parameters)
+            if action_parameters is not None else None
+        ),
         metadata={
             "trigger_source": trigger,
             "brand_id": brand_id,
