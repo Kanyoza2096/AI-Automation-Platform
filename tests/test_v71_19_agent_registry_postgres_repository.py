@@ -202,3 +202,49 @@ def test_permission_registry_does_not_mutate_memory_when_deny_persistence_fails(
     with pytest.raises(RuntimeError, match="database unavailable"):
         permissions.deny(permission_id="p1", agent_id="a1", capability="research")
     assert permissions.list_permissions() == ()
+
+
+
+def test_v71_18_reads_identity_and_permissions_from_restricted_registry_repository():
+    from services.v71_18_workforce_control_plane_persistence import WorkforceControlPlanePersistence
+
+    class FakeRegistryRepository:
+        def list_identities(self, workspace_id):
+            assert workspace_id == "w1"
+            return [{"agent_id": "a1"}]
+
+        def list_permissions(self, workspace_id):
+            assert workspace_id == "w1"
+            return [{"permission_id": "p1"}]
+
+    class FakeQuery:
+        def __init__(self, table, calls):
+            self.table_name = table
+            self.calls = calls
+
+        def select(self, _columns):
+            return self
+
+        def eq(self, _column, _workspace):
+            return self
+
+        def execute(self):
+            self.calls.append(self.table_name)
+            return type("Result", (), {"data": []})()
+
+    class FakeDb:
+        def __init__(self):
+            self.calls = []
+
+        def table(self, table):
+            return FakeQuery(table, self.calls)
+
+    db = FakeDb()
+    persistence = WorkforceControlPlanePersistence(
+        workspace_id="w1", db=db, registry_repository=FakeRegistryRepository()
+    )
+
+    assert persistence._rows("agent_identities") == [{"agent_id": "a1"}]
+    assert persistence._rows("agent_capability_permissions") == [{"permission_id": "p1"}]
+    assert persistence._rows("agent_memories") == []
+    assert db.calls == ["agent_memories"]
