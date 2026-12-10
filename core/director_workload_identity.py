@@ -549,6 +549,10 @@ class RedisDPoPReplayStore:
             binding, nonce_key, _ = self._keys(
                 key_thumbprint, session_id, purpose, nonce
             )
+            # Never use UpstashRedisClient.set(), which may silently fall back
+            # to process-local memory. DPoP replay protection must be shared.
+            if hasattr(self.redis, "set_distributed"):
+                return bool(self.redis.set_distributed(nonce_key, binding, ex=int(ttl_seconds), nx=True))
             return bool(self.redis.set(nonce_key, binding, ex=int(ttl_seconds), nx=True))
         except Exception as exc:
             raise WorkloadReplayStoreUnavailable("could not persist DPoP nonce") from exc
@@ -567,14 +571,21 @@ class RedisDPoPReplayStore:
             binding, nonce_key, proof_key = self._keys(
                 key_thumbprint, session_id, purpose, nonce, proof_jti
             )
-            result = self.redis.eval(
-                self._CONSUME_SCRIPT,
-                2,
-                nonce_key,
-                proof_key,
-                binding,
-                int(ttl_seconds),
-            )
+            if hasattr(self.redis, "eval"):
+                result = self.redis.eval(
+                    self._CONSUME_SCRIPT, 2, nonce_key, proof_key, binding, int(ttl_seconds)
+                )
+            elif hasattr(self.redis, "_cmd"):
+                # UpstashRedisClient exposes strict REST command dispatch via
+                # _cmd; unlike its ordinary set/get methods this path never
+                # falls back to process-local memory.
+                response = self.redis._cmd(
+                    "EVAL", self._CONSUME_SCRIPT, "2", nonce_key, proof_key,
+                    binding, str(int(ttl_seconds))
+                )
+                result = response.get("result") if isinstance(response, dict) else None
+            else:
+                raise WorkloadReplayStoreUnavailable("Redis client has no atomic EVAL capability")
             return int(result or 0) == 1
         except Exception as exc:
             raise WorkloadReplayStoreUnavailable(
