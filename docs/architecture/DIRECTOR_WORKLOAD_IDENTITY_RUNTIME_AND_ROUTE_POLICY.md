@@ -45,15 +45,17 @@ Only these Director routes accept workload principals. Platform-wide `/director/
 |---|---|---|---|
 | GET | `/director/missions` | `director:read` | Read missions through the existing workspace-scoped query |
 | POST | `/director/strategic-plans/{plan_id}/stage` | `director:dispatch` | Submit typed parameters to existing governed mission admission; stages approval tasks and does not execute them |
+| POST | `/director/missions/{mission_id}/orchestration/swarm/assess` | `director:swarm` | Bounded advisory roster assessment and registration using the persisted task specialist allowlist |
+| POST | `/director/missions/{mission_id}/orchestration/worker-wave` | `director:swarm` | Run only already registered advisory specialists through the bounded durable wave runner |
 | POST | `/director/workload/resource-nonce` | `director:read` | Obtain a one-time resource proof nonce after live grant verification |
 
-Every other Director route is denied to workload principals, including approvals/rejections, platform authority changes, worker/agent execution, task completion, publishing, deployment, remediation, connector calls and arbitrary tools. The route policy is an explicit allowlist, not a method-based GET/POST heuristic.
+Every other Director route is denied to workload principals, including direct swarm preview/spawn, task assignment/execution/approval/verification/completion, wave reconciliation, platform authority changes, publishing, deployment, remediation, connector calls and arbitrary tools. The two `director:swarm` routes remain advisory-only and cannot invoke governed external actions. The route policy is an explicit allowlist, not a method-based GET/POST heuristic.
 
 The existing admission engine continues to decide whether a staged mission requires approval based on its configured governance policy. Workload identity does not itself approve or execute a mission. There is no universal human approval rule added by this integration.
 
 ## Scope grants
 
-Only `director:read` and `director:dispatch` are recognized. An agent must declare the exact capability in its V71.1 identity and hold an explicit V71.2 ALLOW permission whose scope explicitly names the environment, for example:
+Only `director:read`, `director:dispatch`, and the separately granted `director:swarm` scope are recognized. An agent must declare the exact capability in its V71.1 identity and hold an explicit V71.2 ALLOW permission whose scope explicitly names the environment, for example:
 
 ```json
 {"environment": "staging"}

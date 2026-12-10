@@ -632,3 +632,22 @@ def test_redis_replay_adapter_fails_closed_on_store_errors():
             nonce="nonce",
             ttl_seconds=60,
         )
+
+
+
+def test_issuer_can_mint_only_the_separately_granted_advisory_swarm_scope(
+    issuer, verifier, dpop_key, grant
+):
+    private, jwk = dpop_key
+    from dataclasses import replace
+
+    issuer.grant_resolver.grant = replace(
+        grant,
+        granted_scopes=frozenset({"director:read", "director:swarm"}),
+    )
+    token = issue_token(
+        issuer, private, jwk, scopes={"director:read", "director:swarm"}
+    )
+    principal = verifier.verify(token)
+    assert principal.scopes == frozenset({"director:read", "director:swarm"})
+    assert "director:dispatch" not in principal.scopes

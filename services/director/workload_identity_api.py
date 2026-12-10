@@ -204,6 +204,14 @@ def _route_policy(method: str, path: str) -> str | None:
         return "director:read"
     if method == "POST" and path == "/workload/resource-nonce":
         return "director:read"
+    if method == "POST" and re.fullmatch(
+        r"/missions/[^/]{1,128}/orchestration/swarm/assess", path
+    ):
+        return "director:swarm"
+    if method == "POST" and re.fullmatch(
+        r"/missions/[^/]{1,128}/orchestration/worker-wave", path
+    ):
+        return "director:swarm"
     if method == "POST" and re.fullmatch(r"/strategic-plans/[^/]{1,128}/stage", path):
         return "director:dispatch"
     return None
