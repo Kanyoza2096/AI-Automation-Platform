@@ -3793,7 +3793,6 @@ def create_app(director: Director):
     ):
         """Return scoped recovery guidance; this endpoint never retries tasks."""
         await _require_auth(request, credentials)
-        await _load_visible_task(task_id, request)
         task = await _load_visible_task(task_id, request)
         dependency_tasks = None
         if getattr(task, "workspace_id", None):
