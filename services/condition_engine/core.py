@@ -1086,18 +1086,36 @@ class AutonomousConditionEngine:
         emit_event: bool = True,
         workspace_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Calculate a locked, snapshot-based brand health view.
+        """Calculate a locked brand-health snapshot.
 
-        Mission adapters can request an advisory-only calculation with
-        emit_event=False so a read does not emit a platform-scoped event.
+        Workspace reads use only observations carrying an exact workspace_id
+        in their ingestion metadata. They calculate from a local snapshot and
+        do not update platform-shared baselines, trends, clusters, or caches.
         """
+        if workspace_id is not None and not str(workspace_id).strip():
+            raise ValueError("condition_engine_workspace_id_required")
+
         with self._lock:
-            observations = list(self._observations.get(brand_id, []))
+            brand_history = list(self._observations.get(brand_id, []))
+            if workspace_id is not None:
+                observations = [
+                    item for item in brand_history
+                    if isinstance(item.metadata, dict)
+                    and str(item.metadata.get("workspace_id") or "").strip() == str(workspace_id).strip()
+                ]
+                # Do not allow legacy/unattributed observations into a workspace
+                # calculation. Their ownership is unknown, not implicitly local.
+                scoped = True
+            else:
+                observations = brand_history
+                scoped = False
+
             observation_refs = [
                 {
                     "ref": f"condition-observation:{item.correlation_id}",
                     "post_id": item.post_id,
                     "observed_at": item.timestamp.isoformat() if item.timestamp else None,
+                    **({"workspace_id": str(workspace_id)} if scoped else {}),
                 }
                 for item in observations[-10:]
                 if item.correlation_id
@@ -1106,6 +1124,7 @@ class AutonomousConditionEngine:
                 observations[-1].timestamp.isoformat()
                 if observations and observations[-1].timestamp else None
             )
+
             if not observations:
                 health = {
                     "score": 50.0,
@@ -1115,11 +1134,59 @@ class AutonomousConditionEngine:
                     "latest_observed_at": None,
                     "observation_refs": [],
                 }
-                self._brand_health[brand_id] = health
+            elif scoped:
+                # Compute exclusively from the already-filtered snapshot. The
+                # legacy helpers read and update brand-global state, so they
+                # must not be used for a workspace-scoped advisory request.
+                metrics = ["engagement", "engagement_rate", "click_through_rate"]
+                component_scores = {}
+                for metric in metrics:
+                    values = [
+                        float(self._metric_value(item, metric))
+                        for item in observations
+                        if self._metric_value(item, metric) is not None
+                    ][-self.config.baseline_window:]
+                    baseline_mean = safe_mean(values)
+                    recent = values[-10:]
+                    recent_average = safe_mean(recent)
+                    performance = clamp(recent_average / baseline_mean / 2) * 100 if baseline_mean > 0 else 50
+
+                    trend_values = values[-5:]
+                    velocity = (
+                        0.0 if len(trend_values) < 2 or trend_values[0] == 0
+                        else (trend_values[-1] - trend_values[0]) / abs(trend_values[0])
+                    )
+                    direction = (
+                        "rising" if len(trend_values) >= 3 and velocity >= self.config.strong_positive_velocity
+                        else "falling" if len(trend_values) >= 3 and velocity <= self.config.strong_negative_velocity
+                        else "stable"
+                    )
+                    trend_score = 85 if direction == "rising" else 25 if direction == "falling" else 50
+                    component_scores[metric] = {
+                        "performance": round(performance, 2),
+                        "trend": round(trend_score, 2),
+                        "combined": round(performance * 0.6 + trend_score * 0.4, 2),
+                    }
+
+                weights = {"engagement": 0.4, "engagement_rate": 0.3, "click_through_rate": 0.3}
+                overall = sum(component_scores[m]["combined"] * weights[m] for m in metrics)
+                score = round(clamp(overall, 0, 100), 2)
+                status = "healthy" if score >= 80 else "stable" if score >= 60 else "watch" if score >= 40 else "weak" if score >= 20 else "critical"
+                health = {
+                    "score": score,
+                    "status": status,
+                    "components": component_scores,
+                    "updated_at": iso_now(),
+                    "observation_count": len(observations),
+                    "latest_observed_at": latest_observed_at,
+                    "observation_refs": observation_refs,
+                    "workspace_id": str(workspace_id),
+                    "provenance_status": "workspace_metadata_matched",
+                    "unattributed_observations_excluded": len(brand_history) - len(observations),
+                }
             else:
                 metrics = ["engagement", "engagement_rate", "click_through_rate"]
                 component_scores = {}
-
                 for metric in metrics:
                     baseline = self._calculate_baseline(brand_id, metric)
                     trend = self._calculate_trend(brand_id, metric)
@@ -1137,7 +1204,6 @@ class AutonomousConditionEngine:
                 overall = sum(component_scores[m]["combined"] * weights[m] for m in metrics)
                 score = round(clamp(overall, 0, 100), 2)
                 status = "healthy" if score >= 80 else "stable" if score >= 60 else "watch" if score >= 40 else "weak" if score >= 20 else "critical"
-
                 health = {
                     "score": score,
                     "status": status,
