@@ -63,7 +63,8 @@ class WorkloadKeyProvider(Protocol):
 
 class DPoPReplayStore(Protocol):
     def issue_nonce(
-        self, *, key_thumbprint: str, session_id: str, nonce: str, ttl_seconds: int
+        self, *, key_thumbprint: str, session_id: str, purpose: str,
+        nonce: str, ttl_seconds: int
     ) -> bool: ...
 
     def consume_nonce_and_claim_proof(
@@ -71,6 +72,7 @@ class DPoPReplayStore(Protocol):
         *,
         key_thumbprint: str,
         session_id: str,
+        purpose: str,
         nonce: str,
         proof_jti: str,
         ttl_seconds: int,
@@ -268,6 +270,7 @@ class WorkloadKeyPossessionVerifier:
             consumed = self.replay_store.consume_nonce_and_claim_proof(
                 key_thumbprint=thumbprint,
                 session_id=session_id,
+                purpose="issuance",
                 nonce=nonce,
                 proof_jti=proof_jti,
                 ttl_seconds=DPOP_REPLAY_TTL_SECONDS,
@@ -522,11 +525,16 @@ class RedisDPoPReplayStore:
         self.prefix = prefix.rstrip(":")
 
     @staticmethod
-    def _binding(key_thumbprint: str, session_id: str) -> str:
-        return hashlib.sha256(f"{key_thumbprint}|{session_id}".encode()).hexdigest()
+    def _binding(key_thumbprint: str, session_id: str, purpose: str) -> str:
+        return hashlib.sha256(
+            f"{key_thumbprint}|{session_id}|{purpose}".encode()
+        ).hexdigest()
 
-    def _keys(self, key_thumbprint: str, session_id: str, nonce: str, proof_jti: str = ""):
-        binding = self._binding(key_thumbprint, session_id)
+    def _keys(
+        self, key_thumbprint: str, session_id: str, purpose: str,
+        nonce: str, proof_jti: str = ""
+    ):
+        binding = self._binding(key_thumbprint, session_id, purpose)
         tag = "{" + binding + "}"
         nonce_digest = hashlib.sha256(nonce.encode()).hexdigest()
         nonce_key = f"{self.prefix}:{tag}:nonce:{nonce_digest}"
@@ -534,10 +542,13 @@ class RedisDPoPReplayStore:
         return binding, nonce_key, proof_key
 
     def issue_nonce(
-        self, *, key_thumbprint: str, session_id: str, nonce: str, ttl_seconds: int
+        self, *, key_thumbprint: str, session_id: str, purpose: str,
+        nonce: str, ttl_seconds: int
     ) -> bool:
         try:
-            binding, nonce_key, _ = self._keys(key_thumbprint, session_id, nonce)
+            binding, nonce_key, _ = self._keys(
+                key_thumbprint, session_id, purpose, nonce
+            )
             return bool(self.redis.set(nonce_key, binding, ex=int(ttl_seconds), nx=True))
         except Exception as exc:
             raise WorkloadReplayStoreUnavailable("could not persist DPoP nonce") from exc
@@ -547,13 +558,14 @@ class RedisDPoPReplayStore:
         *,
         key_thumbprint: str,
         session_id: str,
+        purpose: str,
         nonce: str,
         proof_jti: str,
         ttl_seconds: int,
     ) -> bool:
         try:
             binding, nonce_key, proof_key = self._keys(
-                key_thumbprint, session_id, nonce, proof_jti
+                key_thumbprint, session_id, purpose, nonce, proof_jti
             )
             result = self.redis.eval(
                 self._CONSUME_SCRIPT,
@@ -575,15 +587,21 @@ def issue_dpop_nonce(
     *,
     key_thumbprint: str,
     session_id: str,
+    purpose: str = "resource",
     ttl_seconds: int = DPOP_NONCE_TTL_SECONDS,
 ) -> str:
-    if not key_thumbprint or not session_id or not 1 <= ttl_seconds <= DPOP_NONCE_TTL_SECONDS:
+    if (
+        not key_thumbprint or not session_id
+        or purpose not in {"issuance", "resource"}
+        or not 1 <= ttl_seconds <= DPOP_NONCE_TTL_SECONDS
+    ):
         raise WorkloadIdentityError("invalid_dpop_nonce_binding")
     for _ in range(3):
         nonce = secrets.token_urlsafe(32)
         if replay_store.issue_nonce(
             key_thumbprint=key_thumbprint,
             session_id=session_id,
+            purpose=purpose,
             nonce=nonce,
             ttl_seconds=ttl_seconds,
         ):
@@ -665,6 +683,7 @@ class DPoPVerifier:
             consumed = self.replay_store.consume_nonce_and_claim_proof(
                 key_thumbprint=thumbprint,
                 session_id=principal.session_id,
+                purpose="resource",
                 nonce=nonce,
                 proof_jti=proof_jti,
                 ttl_seconds=DPOP_REPLAY_TTL_SECONDS,
