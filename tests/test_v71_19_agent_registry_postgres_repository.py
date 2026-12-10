@@ -610,8 +610,8 @@ def test_register_workload_binding_inserts_key_and_session_atomically():
         created_by="human-1", creation_reason="Approved Director workload enrollment",
     )
     calls = connection.cursor_instance.calls
-    assert "INSERT INTO public.agent_workload_key_bindings" in calls[3][0]
-    assert "INSERT INTO public.agent_workload_sessions" in calls[4][0]
-    assert calls[3][1][0:4] == ("workspace-a", "agent-a", "key-a", thumbprint)
-    assert calls[4][1][0:5] == ("workspace-a", "agent-a", "session-a", thumbprint, "staging")
+    assert "INSERT INTO public.agent_workload_key_bindings" in calls[2][0]
+    assert "INSERT INTO public.agent_workload_sessions" in calls[3][0]
+    assert calls[2][1][0:4] == ("workspace-a", "agent-a", "key-a", thumbprint)
+    assert calls[3][1][0:5] == ("workspace-a", "agent-a", "session-a", thumbprint, "staging")
     assert connection.committed and connection.closed
