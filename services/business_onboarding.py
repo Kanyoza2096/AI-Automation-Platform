@@ -367,6 +367,10 @@ class BusinessOnboardingKernel:
             if existing.get("status") not in {"provisioning", "failed"}:
                 raise ValueError("onboarding_plan_not_resumable")
             provisioned = dict(existing.get("provisioned") or {})
+            if workers and "registry_backend" not in provisioned:
+                raise RuntimeError(
+                    "onboarding_registry_backend_unrecorded_requires_manual_reconciliation"
+                )
             recorded_backend = provisioned.get("registry_backend", configured_backend)
             if recorded_backend != configured_backend:
                 # Do not silently move an in-flight saga between persistence
