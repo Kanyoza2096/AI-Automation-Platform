@@ -415,7 +415,7 @@ def _require_human_workspace_operator_context(context, workspace_id: str) -> str
     return principal_id[:128]
 
 
-def create_app(director: Director):
+def create_app(director: Director, *, redis_client=None):
     """Create FastAPI app with full authentication."""
     from fastapi import FastAPI, HTTPException
     from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -430,6 +430,9 @@ def create_app(director: Director):
             return False
         context = getattr(request.state, "request_context", None)
         identity = getattr(request.state, "auth_identity", None)
+        workload = getattr(request.state, "workload_principal", None)
+        if workload is not None:
+            return bool(identity is not None and getattr(identity, "valid", False))
         if context is not None and getattr(context, "workspace_id", None):
             # A workspace context is not proof of authentication by itself.
             # Canonical middleware binds both objects after validating the
@@ -585,7 +588,7 @@ def create_app(director: Director):
         # KCPG authenticates with the species service credential, then binds
         # the actual human actor through the shared, short-lived HMAC envelope.
         # Never infer the human actor from unsigned X-User headers.
-        if request is not None and any(
+        if request is not None and not getattr(request.state, "workload_principal", None) and any(
             request.headers.get(name)
             for name in (
                 "X-KCPG-Context-Timestamp",
@@ -5196,6 +5199,9 @@ def create_app(director: Director):
                 for item in snapshot.capabilities
             ],
         }
+
+    from .workload_identity_api import install_director_workload_identity
+    install_director_workload_identity(app, redis_client=redis_client)
 
     return app
 
