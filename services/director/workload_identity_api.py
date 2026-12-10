@@ -37,6 +37,7 @@ from core.director_workload_grant_resolver import PostgresDirectorWorkloadGrantR
 from services.v71_19_agent_registry_postgres_repository import (
     PostgresAgentRegistryRepository,
     RegistryPersistenceUnavailable,
+    RegistryRecordConflict,
 )
 
 
@@ -237,7 +238,10 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     @router.post("/workload/nonce")
     async def workload_issuance_nonce(body: WorkloadNonceBody, request: Request):
         runtime = _runtime_for_request(request)
-        thumbprint = public_jwk_thumbprint(body.public_jwk)
+        try:
+            thumbprint = public_jwk_thumbprint(body.public_jwk)
+        except WorkloadIdentityError as exc:
+            raise HTTPException(422, "Registered Ed25519 public JWK is required") from exc
         grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
         if grant.environment != runtime["environment"]:
             raise HTTPException(403, "Registered workload session belongs to a different environment")
@@ -253,7 +257,10 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     @router.post("/workload/token")
     async def workload_token(body: WorkloadTokenBody, request: Request):
         runtime = _runtime_for_request(request)
-        thumbprint = public_jwk_thumbprint(body.public_jwk)
+        try:
+            thumbprint = public_jwk_thumbprint(body.public_jwk)
+        except WorkloadIdentityError as exc:
+            raise HTTPException(422, "Registered Ed25519 public JWK is required") from exc
         grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
         if grant.environment != runtime["environment"]:
             raise HTTPException(403, "Registered workload session belongs to a different environment")
@@ -283,7 +290,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         authorization = request.headers.get("authorization", "")
         scheme, _, token = authorization.partition(" ")
         if scheme.lower() != "dpop" or not token:
-            raise HTTPException(401, "Bearer workload token required")
+            raise HTTPException(401, "DPoP workload token required")
         try:
             principal = runtime["token_verifier"].verify(token)
         except WorkloadIdentityError as exc:
@@ -319,9 +326,12 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         if body.session_ttl_seconds > body.key_ttl_seconds:
             raise HTTPException(422, "Session expiry cannot exceed key expiry")
         repository = _registry_for_request(request)
-        identity_row = repository.get_agent_identity(
-            workspace_id=workspace, agent_id=body.agent_id
-        )
+        try:
+            identity_row = repository.get_agent_identity(
+                workspace_id=workspace, agent_id=body.agent_id
+            )
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Agent identity registry is unavailable") from exc
         if not isinstance(identity_row, dict):
             raise HTTPException(404, "Agent identity not found in this workspace")
         try:
@@ -368,6 +378,10 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 created_by=actor,
                 creation_reason=body.reason,
             )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, "Workload key/session enrollment conflicts with an existing binding") from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Workload key/session enrollment could not reach the registry") from exc
         except Exception as exc:
             raise HTTPException(409, "Workload key/session enrollment was not committed") from exc
         return {
@@ -393,6 +407,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 workspace_id=workspace, key_thumbprint=key_thumbprint,
                 revoked_by=actor, reason=body.reason,
             )
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Workload key revocation is unavailable") from exc
         except Exception as exc:
             # Never reveal whether a thumbprint belongs to another workspace.
             raise HTTPException(404, "Active workload key not found in this workspace") from exc
@@ -409,6 +425,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 workspace_id=workspace, session_id=session_id,
                 revoked_by=actor, reason=body.reason,
             )
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Workload session revocation is unavailable") from exc
         except Exception as exc:
             raise HTTPException(404, "Active workload session not found in this workspace") from exc
         return {"session_id": session_id, "status": "revoked", "revoked_by": actor}
