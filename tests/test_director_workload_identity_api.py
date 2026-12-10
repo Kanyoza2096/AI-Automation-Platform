@@ -144,33 +144,77 @@ def test_upstash_replay_adapter_uses_only_distributed_atomic_commands():
     assert redis.commands[0][2] == "2"
 
 
-def test_director_process_uses_public_keys_only(monkeypatch):
-    import base64
-    import json
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from services.director.workload_identity_api import _EnvironmentWorkloadPublicKeyProvider
+def test_runtime_uses_in_process_vault_backed_issuer(monkeypatch):
+    from types import SimpleNamespace
+    from services.director import workload_identity_api as module
 
-    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64", raising=False)
-    private = Ed25519PrivateKey.generate()
-    public = private.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
-    encoded = base64.urlsafe_b64encode(public).rstrip(b"=").decode()
-    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_VERIFY_KEYS_JSON", json.dumps({"active-key": encoded}))
-    provider = _EnvironmentWorkloadPublicKeyProvider()
-    assert provider.verification_key("active-key") is not None
-    assert not hasattr(provider, "signing_key")
+    class AvailableRedis:
+        is_available = True
+
+    repository = object()
+    provider = object()
+    resolver = object()
+    replay_store = object()
+    verifier = object()
+    issuer = object()
+    possession = object()
+    dpop = object()
+
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ISSUER", "https://kdo.example/issuer")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_AUDIENCE", "kdo-director")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", "https://api.example")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "production")
+    monkeypatch.setenv("KDO_DIRECTOR_SIGNER_DATABASE_URL", "postgresql://restricted")
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_ISSUER_SERVICE_URL", raising=False)
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_ISSUER_SERVICE_TOKEN", raising=False)
+
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: repository)
+    monkeypatch.setattr(module, "VaultDirectorWorkloadKeyProvider", lambda: provider)
+    monkeypatch.setattr(module, "PostgresDirectorWorkloadGrantResolver", lambda repo: resolver)
+    monkeypatch.setattr(module, "RedisDPoPReplayStore", lambda redis: replay_store)
+    monkeypatch.setattr(module, "WorkloadTokenVerifier", lambda **kwargs: verifier)
+    monkeypatch.setattr(module, "WorkloadTokenIssuer", lambda **kwargs: issuer)
+    monkeypatch.setattr(module, "WorkloadKeyPossessionVerifier", lambda store: possession)
+    monkeypatch.setattr(module, "DPoPVerifier", lambda store, token_verifier: dpop)
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        kdo_director_workload_runtime=None,
+        kdo_director_workload_redis=AvailableRedis(),
+    )))
+    runtime = module._runtime_for_request(request)
+
+    assert runtime["token_issuer"] is issuer
+    assert runtime["token_verifier"] is verifier
+    assert runtime["resolver"] is resolver
+    assert runtime["dpop_verifier"] is dpop
+    assert runtime["public_origin"] == "https://api.example"
+    assert "issuer_service_url" not in runtime
+    assert "issuer_service_token" not in runtime
 
 
-def test_private_signing_key_is_required_only_in_isolated_issuer(monkeypatch):
-    from core.director_workload_identity import WorkloadKeyUnavailable
-    from services.director.workload_issuer_service import _IsolatedWorkloadSigningKeyProvider
+def test_runtime_fails_closed_without_restricted_signer_database_url(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from services.director import workload_identity_api as module
 
-    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64", raising=False)
-    with pytest.raises(WorkloadKeyUnavailable):
-        _IsolatedWorkloadSigningKeyProvider("active-key")
+    class AvailableRedis:
+        is_available = True
+
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ISSUER", "https://kdo.example/issuer")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_AUDIENCE", "kdo-director")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", "https://api.example")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "production")
+    monkeypatch.delenv("KDO_DIRECTOR_SIGNER_DATABASE_URL", raising=False)
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: object())
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        kdo_director_workload_runtime=None,
+        kdo_director_workload_redis=AvailableRedis(),
+    )))
+    with pytest.raises(HTTPException) as exc:
+        module._runtime_for_request(request)
+    assert exc.value.status_code == 503
+
 
 def test_canonical_director_app_installs_workload_identity_boundary():
     from types import SimpleNamespace
