@@ -488,4 +488,23 @@ This entry supersedes earlier WS-4 notes above where source status or acceptance
 - **Implementation in PR #634:** workspace requests now include only observations whose metadata `workspace_id` exactly matches the requested workspace. Legacy/unattributed and foreign-workspace observations are excluded. Workspace health metrics are computed from a local snapshot and do not mutate shared brand-global baseline, trend, cluster, or health caches. Unscoped legacy calls retain existing behavior.
 - **Regression coverage:** updated the existing scoped snapshot fixture to carry workspace metadata; added tests for foreign/non-matching workspace observation exclusion, fail-closed empty results, and shared-cache immutability.
 - **Safety:** no action executor, plan execution, publishing, external side effect, feature-flag change, worker activation, or production data mutation.
-- **Status:** IN PROGRESS — PR #634 open; all five required CI workflows were running at last check. Merge/deployment and WS-5 completion are not claimed.
+- **Status:** MERGED AND DEPLOYED — PR #634 merged to `staging` as commit `ffbe3235908b66d244b7dc46646cc74a6059adc5`; Render deployment `dep-dcd679bm8hqs73e0vur0` reported `live`. Workspace evidence is filtered by exact metadata workspace ID; legacy/unattributed and foreign-workspace observations are excluded, and shared global caches remain unchanged.
+
+## WS-5 follow-up — native Director adapter scope boundaries
+
+- **PR #635:** [Enforce scope boundaries in native Director adapters](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/635), merged to `staging` as `9c91c6ccbeb8c2cd277403dada6a54701885afcc`.
+- **CI:** all required PR workflows passed on the final head after fixing a missing `datetime` test import.
+- **Render:** deployment `dep-dcd6dqa9lscs73di2h00` for service `AI-Automation-Platform` under `KDO temporarily` reported `live`.
+- **Boundary contract:** Condition Engine and Content Intelligence are workspace-only; Meta Engine is platform-only. Guardian remains platform-wide until a trusted workspace-to-repository ownership contract exists. Council remains governance/authorization infrastructure and is not a specialist adapter.
+- **Safety:** no worker activation, feature-flag changes, approval-policy changes, external actions, or production data mutation.
+
+**WS-5 implementation status:** complete for the three adapters in the explicit default registry. This is an implementation/code-validation status, not live operational acceptance of workspace mission execution. Guardian and Council are intentionally excluded for the reasons above.
+
+## WS-6 implementation checkpoint — analytics workspace propagation
+
+- **Owner:** ChatGPT (sole active engineering owner).
+- **Branch:** `fix/ws6-analytics-workspace-propagation`.
+- **Finding:** successful publish analytics writes in PostWorkflow and ContentGenerationPipeline omitted `workspace_id`; EventRecorder discarded workspace identity from UnifiedEventBus envelopes for message/generated analytics; AnalyticsRepository recent reads had no optional exact workspace filter and its in-memory fallback was unfiltered.
+- **Implementation in progress:** add workspace identity to publish/message analytics writes, preserve envelope workspace identity in EventRecorder, and filter AnalyticsRepository reads/counts by exact workspace when requested. Existing unscoped internal reads remain available for platform-level use.
+- **Validation pending:** focused regression tests and CI. No production analytics data has been rewritten or relabeled.
+
