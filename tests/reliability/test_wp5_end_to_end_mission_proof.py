@@ -330,7 +330,7 @@ async def test_full_canonical_lifecycle_yields_verified_receipt_and_ooda_success
     assert recovered.result["execution_id"] == kernel_result["execution_id"]
 
     recovered.status = Status.APPROVED
-    restart_replay = await restarted._execute_async(task_id)
+    restart_replay = await restarted._execute_async(task_id, task=recovered)
     assert restart_replay.status is Status.COMPLETED
     assert restart_replay.result["replayed"] is True
     assert calls == [1], "restart recovery must not repeat the Action Kernel side effect"
