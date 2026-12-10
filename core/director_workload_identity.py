@@ -549,6 +549,11 @@ class RedisDPoPReplayStore:
             binding, nonce_key, _ = self._keys(
                 key_thumbprint, session_id, purpose, nonce
             )
+            setter = getattr(self.redis, "set_distributed", None)
+            if callable(setter):
+                return bool(setter(nonce_key, binding, ex=int(ttl_seconds), nx=True))
+            if getattr(self.redis, "mode", "") == "upstash":
+                raise WorkloadReplayStoreUnavailable("Upstash client lacks strict distributed nonce storage")
             return bool(self.redis.set(nonce_key, binding, ex=int(ttl_seconds), nx=True))
         except Exception as exc:
             raise WorkloadReplayStoreUnavailable("could not persist DPoP nonce") from exc
@@ -567,14 +572,23 @@ class RedisDPoPReplayStore:
             binding, nonce_key, proof_key = self._keys(
                 key_thumbprint, session_id, purpose, nonce, proof_jti
             )
-            result = self.redis.eval(
-                self._CONSUME_SCRIPT,
-                2,
-                nonce_key,
-                proof_key,
-                binding,
-                int(ttl_seconds),
-            )
+            traditional = getattr(self.redis, "_redis_client", None)
+            if traditional is not None and getattr(self.redis, "mode", "") == "traditional":
+                result = traditional.eval(
+                    self._CONSUME_SCRIPT, 2, nonce_key, proof_key, binding, int(ttl_seconds)
+                )
+            elif hasattr(self.redis, "eval"):
+                result = self.redis.eval(
+                    self._CONSUME_SCRIPT, 2, nonce_key, proof_key, binding, int(ttl_seconds)
+                )
+            elif getattr(self.redis, "mode", "") == "upstash" and hasattr(self.redis, "_cmd"):
+                response = self.redis._cmd(
+                    "EVAL", self._CONSUME_SCRIPT, "2", nonce_key, proof_key,
+                    binding, str(int(ttl_seconds))
+                )
+                result = response.get("result") if isinstance(response, dict) else None
+            else:
+                raise WorkloadReplayStoreUnavailable("Redis client has no atomic EVAL capability")
             return int(result or 0) == 1
         except Exception as exc:
             raise WorkloadReplayStoreUnavailable(
