@@ -8,9 +8,16 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from core.director_workload_identity import WorkloadKeyUnavailable, public_jwk_thumbprint
+from core.director_workload_identity import (
+    VerifiedWorkloadPrincipal,
+    WorkloadGrant,
+    WorkloadIdentityError,
+    WorkloadKeyUnavailable,
+    public_jwk_thumbprint,
+)
 from services.director_workload_runtime import (
     DIRECTOR_SIGNING_KEY_ID,
+    DirectorWorkloadRequestAuthenticator,
     PostgresDirectorWorkloadGrantResolver,
     VaultDirectorWorkloadKeyProvider,
 )
@@ -263,3 +270,116 @@ def test_grant_resolver_rejects_tampered_identity_and_ambiguous_sessions():
         agent_id="director-test",
         key_thumbprint=thumbprint,
     ) is None
+
+
+class _TokenVerifier:
+    def __init__(self, principal):
+        self.principal = principal
+
+    def verify(self, token):
+        assert token == "access-token"
+        return self.principal
+
+
+class _GrantResolver:
+    def __init__(self, grant):
+        self.grant = grant
+
+    def resolve_active_grant(self, **_):
+        return self.grant
+
+
+class _DpopVerifier:
+    def __init__(self):
+        self.calls = []
+
+    def verify(self, **kwargs):
+        self.calls.append(kwargs)
+
+
+def _request_principal(scopes=frozenset({"director:swarm"})):
+    return VerifiedWorkloadPrincipal(
+        issuer="kdo-director",
+        audience="kdo-director-api",
+        subject="agent:director-test",
+        agent_id="director-test",
+        workspace_id="workspace-test",
+        environment="production",
+        session_id="session-test",
+        scopes=scopes,
+        token_id="token-123",
+        confirmation_thumbprint="thumbprint-123",
+        issued_at=100,
+        expires_at=200,
+    )
+
+
+def _request_grant(scopes=frozenset({"director:swarm"})):
+    return WorkloadGrant(
+        workspace_id="workspace-test",
+        agent_id="director-test",
+        session_id="session-test",
+        environment="production",
+        key_thumbprint="thumbprint-123",
+        agent_status="active",
+        session_status="active",
+        granted_scopes=scopes,
+    )
+
+
+def test_request_authenticator_requires_current_exact_workspace_grant_and_dpop():
+    principal = _request_principal()
+    dpop = _DpopVerifier()
+    auth = DirectorWorkloadRequestAuthenticator(
+        token_verifier=_TokenVerifier(principal),
+        grant_resolver=_GrantResolver(_request_grant()),
+        dpop_verifier=dpop,
+    )
+
+    result = auth.verify_request(
+        access_token="access-token",
+        proof="proof",
+        method="POST",
+        target_uri="https://gateway.example/api/v1/commands/director.mission.runtime.swarm.assess",
+        workspace_id="workspace-test",
+    )
+
+    assert result == principal
+    assert len(dpop.calls) == 1
+    assert dpop.calls[0]["method"] == "POST"
+    assert dpop.calls[0]["principal"] == principal
+
+
+def test_request_authenticator_rejects_workspace_or_grant_scope_mismatch_before_dpop():
+    principal = _request_principal()
+    dpop = _DpopVerifier()
+    auth = DirectorWorkloadRequestAuthenticator(
+        token_verifier=_TokenVerifier(principal),
+        grant_resolver=_GrantResolver(_request_grant(frozenset({"director:read"}))),
+        dpop_verifier=dpop,
+    )
+
+    with pytest.raises(WorkloadIdentityError):
+        auth.verify_request(
+            access_token="access-token",
+            proof="proof",
+            method="POST",
+            target_uri="https://gateway.example/api/v1/commands/director.mission.runtime.swarm.assess",
+            workspace_id="workspace-test",
+        )
+    assert dpop.calls == []
+
+    auth = DirectorWorkloadRequestAuthenticator(
+        token_verifier=_TokenVerifier(principal),
+        grant_resolver=_GrantResolver(_request_grant()),
+        dpop_verifier=dpop,
+    )
+    with pytest.raises(WorkloadIdentityError):
+        auth.verify_request(
+            access_token="access-token",
+            proof="proof",
+            method="POST",
+            target_uri="https://gateway.example/api/v1/commands/director.mission.runtime.swarm.assess",
+            workspace_id="another-workspace",
+        )
+    assert dpop.calls == []
