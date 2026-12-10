@@ -29,6 +29,7 @@ from .mission_health import (
 )
 from .recovery import RecoveryAssessment, assess_execution_recovery
 from .state_machine import (
+    TERMINAL_STATUSES,
     MissionEventCommand,
     MissionRuntimeSnapshot,
     MissionRuntimeConflict,
@@ -2992,6 +2993,105 @@ class MissionOrchestrationRuntime:
             swallow_version_conflict=True,
         )
         return completed or verified_snapshot
+
+    async def partial_mission(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+        reason: str = "",
+    ) -> MissionRuntimeSnapshot:
+        """Record a partial mission outcome derived from persisted task results.
+
+        A partial outcome is committed only when every canonical mission task is
+        terminal (``verified``, ``failed`` or ``cancelled``), at least one task
+        was verified and at least one did not succeed, and no agent or
+        collaboration item is still active. A blocked, approval-required,
+        approved, executing or completed-but-unverified task means the mission
+        can still complete or be recovered, so the request is refused.
+
+        This records the terminal status only. It does not synthesise partial
+        results, retry work, invoke an adapter or grant execution authority.
+        """
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or idempotency_key != idempotency_key.strip()
+            or len(idempotency_key) > 128
+        ):
+            raise MissionTransitionRejected("mission_partial_idempotency_key_invalid")
+        correlation_text = str(correlation_id or "").strip()
+        if not correlation_text or len(correlation_text) > 128:
+            raise MissionTransitionRejected("mission_partial_correlation_id_invalid")
+        operator_reason = str(reason or "").strip()
+        if len(operator_reason) > 1000:
+            raise MissionTransitionRejected("mission_partial_reason_too_long")
+        if not str(workspace_id or "").strip():
+            raise MissionTransitionRejected("mission_partial_requires_workspace_scope")
+
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        if current.status == "partial":
+            return current
+        if current.status in TERMINAL_STATUSES:
+            raise MissionTransitionRejected("mission_is_terminal")
+        if current.scope_type != "workspace" or not current.task_ids:
+            raise MissionTaskNotReady("mission_partial_requires_workspace_tasks")
+
+        task_status = dict((current.state_snapshot or {}).get("task_status") or {})
+        outcomes: dict[str, str] = {}
+        for task_id in current.task_ids:
+            row = await self.store.get_workspace_task(
+                task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            if not row:
+                raise MissionTaskNotReady("mission_task_not_found")
+            status = str(row.get("status") or "")
+            if status not in {"verified", "failed", "cancelled"}:
+                raise MissionTransitionRejected("mission_has_recoverable_task_outcomes")
+            if task_status.get(task_id) != status:
+                raise MissionTaskNotReady("mission_task_state_not_reconciled")
+            outcomes[task_id] = status
+
+        verified = [task_id for task_id, status in outcomes.items() if status == "verified"]
+        unsuccessful = [
+            task_id for task_id, status in outcomes.items() if status in {"failed", "cancelled"}
+        ]
+        if not unsuccessful:
+            raise MissionTransitionRejected("mission_has_no_failed_task_outcome")
+        if not verified:
+            raise MissionTransitionRejected("mission_has_no_successful_task_outcome")
+
+        state = dict(current.state_snapshot or {})
+        if any(
+            str((agent or {}).get("status") or "") in {"spawned", "running", "outcome_unknown"}
+            for agent in dict(state.get("agents") or {}).values()
+        ):
+            raise MissionTransitionRejected("mission_has_active_agents")
+        if (
+            state.get("pending_questions")
+            or state.get("pending_handoffs")
+            or state.get("unresolved_disagreements")
+        ):
+            raise MissionTransitionRejected("mission_has_unresolved_collaboration")
+
+        derived = ", ".join(f"{task_id}={status}" for task_id, status in outcomes.items())
+        summary = (
+            "Mission completed partially from persisted task outcomes "
+            f"({len(verified)} verified, {len(unsuccessful)} unsuccessful): {derived}"
+        )
+        if operator_reason:
+            summary = f"{summary}. {operator_reason}"
+        return await self._commit(
+            current,
+            event_type="mission.partial",
+            idempotency_key=idempotency_key,
+            actor_type="director",
+            actor_id="director",
+            correlation_id=correlation_text,
+            payload={"reason": summary[:1000]},
+        )
 
     async def timeline(
         self, *, mission_id: str, workspace_id: str, limit: int = 100

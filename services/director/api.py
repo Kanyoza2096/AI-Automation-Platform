@@ -278,6 +278,19 @@ class MissionCompletionBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionPartialBody(BaseModel):
+    reason: str = Field(
+        default="",
+        max_length=1000,
+        description=(
+            "Optional operator note appended to the outcome-derived partial "
+            "reason. It never grants execution authority."
+        ),
+    )
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
 class PersistentSupervisorReconciliationBody(BaseModel):
     expected_version: int = Field(..., ge=0)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
@@ -2581,6 +2594,89 @@ def create_app(director: Director):
         except Exception as exc:
             log.warning("Director mission completion failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission completion could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/partial")
+    async def partial_workspace_mission(
+        mission_id: str,
+        body: MissionPartialBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a partial mission outcome derived from persisted task results.
+
+        The runtime refuses partial while any task can still complete or be
+        recovered, when every task failed, or when every task was verified.
+        This route never executes an engine, synthesises results or performs an
+        external action.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound, MissionTaskNotReady
+        from .orchestration.state_machine import MissionTransitionRejected
+        try:
+            current = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            if current.status == "partial":
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "mission_version": current.version,
+                    "mission_status": "partial",
+                    "partial_derived": False,
+                    "replayed": True,
+                    "results_synthesized": False,
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                }
+            if current.status in {"completed", "failed", "cancelled"}:
+                raise HTTPException(409, "Mission is already terminal and cannot be marked partial")
+            snapshot = await runtime.partial_mission(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                reason=body.reason,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+            task_status = dict(state.get("task_status") or {})
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "partial_derived": snapshot.status == "partial",
+                "verified_task_count": sum(
+                    1 for value in task_status.values() if value == "verified"
+                ),
+                "failed_task_count": sum(
+                    1 for value in task_status.values() if value == "failed"
+                ),
+                "cancelled_task_count": sum(
+                    1 for value in task_status.values() if value == "cancelled"
+                ),
+                "task_count": len(snapshot.task_ids),
+                "replayed": False,
+                "results_synthesized": False,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except (
+            MissionTransitionRejected,
+            MissionTaskNotReady,
+            ValueError,
+            LookupError,
+            PermissionError,
+        ) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission partial derivation failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission partial outcome could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/messages")
     async def ask_mission_engine(
