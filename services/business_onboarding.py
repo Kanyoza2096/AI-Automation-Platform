@@ -510,7 +510,10 @@ class BusinessOnboardingKernel:
                 "topic_categories": plan.get("content_pillars", []),
                 "custom_topics": {},
                 "posting_schedule": {"timezone": "UTC", "max_posts_per_day": 3},
-                "status": "active",
+                # Onboarding only registers a draft operational identity.
+                # Active brands are discovered by BrandSchedulerManager and
+                # can become eligible for scheduled content generation.
+                "status": "paused",
                 "metadata": {"onboarding_plan_id": plan_id},
             }
             if current_brand:
