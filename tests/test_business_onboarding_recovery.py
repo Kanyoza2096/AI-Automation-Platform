@@ -12,6 +12,7 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
         def __init__(self, db, table):
             self.db, self.table = db, table
             self.filters, self.contains_filters, self.payload, self.operation = [], [], None, "select"
+            self.single = False
 
         def select(self, *args, **kwargs):
             self.operation = "select"
@@ -30,6 +31,7 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
             return self
 
         def maybe_single(self):
+            self.single = True
             return self
 
         def insert(self, row):
@@ -48,7 +50,8 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
             if getattr(self, "limit_value", None):
                 matches = matches[:self.limit_value]
             if self.operation == "select":
-                return SimpleNamespace(data=dict(matches[0]) if matches else None)
+                data = (dict(matches[0]) if matches else None) if self.single else matches
+                return SimpleNamespace(data=data)
             if self.operation == "insert":
                 if self.db.fail_table == self.table:
                     self.db.fail_table = None
