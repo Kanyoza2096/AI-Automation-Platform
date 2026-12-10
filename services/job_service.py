@@ -687,7 +687,7 @@ class JobService:
 
             async def exists(table: str, filters: dict[str, str]) -> bool:
                 def _query():
-                    query = client.table(table).select("id")
+                    query = client.table(table).select("*")
                     for key, value in filters.items():
                         query = query.eq(key, value)
                     return query.limit(1).execute()
