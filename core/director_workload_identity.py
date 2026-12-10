@@ -30,7 +30,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 
-ALLOWED_DIRECTOR_SCOPES = frozenset({"director:read", "director:dispatch"})
+ALLOWED_DIRECTOR_SCOPES = frozenset({"director:read", "director:dispatch", "director:swarm"})
 MAX_WORKLOAD_TOKEN_LIFETIME_SECONDS = 300
 DPOP_CLOCK_SKEW_SECONDS = 60
 DPOP_REPLAY_TTL_SECONDS = 120
