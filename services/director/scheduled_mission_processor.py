@@ -265,9 +265,11 @@ def _validate_plan(
                         "brief": objective[:3000],
                         "brand_name": str(brand.get("name") or "")[:200],
                         "audience": str(brand.get("audience_description") or "")[:800],
-                        "voice": str(
-                            brand.get("tone") or brand.get("custom_style_guide") or ""
+                        "voice": (
+                            f"Tone: {brand.get('tone', '')}; "
+                            f"Style guide: {brand.get('custom_style_guide', '')}"
                         )[:500],
+                        "platform": str(request.get("platform") or "facebook")[:40],
                         "source_material": (
                             f"Brand: {brand.get('name', '')}; audience: "
                             f"{brand.get('audience_description', '')}"
