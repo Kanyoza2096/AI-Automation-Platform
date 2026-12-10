@@ -421,16 +421,18 @@ def _require_human_or_advisory_swarm_director_context(
     workload_principal: Any,
     workspace_id: str,
 ) -> str:
-    """Allow a verified human operator or a narrowly scoped workload principal.
+    """Require a KCPG-authorized human operator, optionally bound to a workload agent.
 
-    The workload path is valid only for routes separately allowlisted as
-    director:swarm by the DPoP middleware. It cannot be used for task approval,
-    assignment, verification, governed execution, or external actions.
+    The workload credential supplements—not replaces—the signed KCPG human
+    command. Only the exact advisory swarm routes attach a DPoP-verified
+    workload principal. This cannot authorize task approval, assignment,
+    governed execution, or external actions.
     """
     from fastapi import HTTPException
 
+    human_actor = _require_human_workspace_operator_context(context, workspace_id)
     if workload_principal is None:
-        return _require_human_workspace_operator_context(context, workspace_id)
+        return human_actor
 
     expected_workspace = str(workspace_id or "").strip()
     principal_id = str(getattr(workload_principal, "agent_id", "") or "").strip()
@@ -438,12 +440,8 @@ def _require_human_or_advisory_swarm_director_context(
     if (
         identity is None
         or not bool(getattr(identity, "valid", False))
-        or context is None
-        or str(getattr(context, "principal_type", "") or "").lower() != "agent"
-        or str(getattr(context, "auth_method", "") or "").lower() != "workload_token"
-        or bool(getattr(context, "species_privileges", False))
-        or str(getattr(context, "workspace_id", "") or "").strip() != expected_workspace
-        or str(getattr(context, "principal_id", "") or "").strip() != principal_id
+        or str(getattr(context, "principal_type", "") or "").lower() != "human"
+        or str(getattr(context, "auth_method", "") or "").lower() != "supabase_jwt"
         or str(getattr(workload_principal, "workspace_id", "") or "").strip() != expected_workspace
         or str(getattr(workload_principal, "actor_type", "") or "").lower() != "agent"
         or "director:swarm" not in scopes
@@ -464,19 +462,126 @@ def create_app(director: Director, *, redis_client=None):
     app = FastAPI(title="Kanyoza Director", version=director.VERSION)
     security = HTTPBearer(auto_error=False)
 
+    workload_authenticator = None
+    workload_replay_store = None
+    if redis_client is not None:
+        try:
+            from core.director_workload_identity import (
+                DPoPVerifier,
+                RedisDPoPReplayStore,
+                WorkloadTokenVerifier,
+            )
+            from services.director_workload_runtime import (
+                DirectorWorkloadRequestAuthenticator,
+                PostgresDirectorWorkloadGrantResolver,
+                VaultDirectorWorkloadKeyProvider,
+            )
+            issuer = (os.getenv("KDO_DIRECTOR_WORKLOAD_ISSUER", "") or "").strip()
+            audience = (os.getenv("KDO_DIRECTOR_WORKLOAD_AUDIENCE", "") or "").strip()
+            if issuer and audience:
+                key_provider = VaultDirectorWorkloadKeyProvider()
+                grant_resolver = PostgresDirectorWorkloadGrantResolver()
+                token_verifier = WorkloadTokenVerifier(
+                    issuer=issuer,
+                    audience=audience,
+                    key_provider=key_provider,
+                )
+                replay_store = RedisDPoPReplayStore(redis_client)
+                workload_replay_store = replay_store
+                dpop_verifier = DPoPVerifier(
+                    replay_store,
+                    token_verifier=token_verifier,
+                )
+                workload_authenticator = DirectorWorkloadRequestAuthenticator(
+                    token_verifier=token_verifier,
+                    grant_resolver=grant_resolver,
+                    dpop_verifier=dpop_verifier,
+                )
+                app.state.director_workload_auth_ready = True
+                app.state.director_workload_authenticator = workload_authenticator
+                app.state.director_workload_replay_store = workload_replay_store
+        except Exception as exc:
+            log.warning("Director workload authentication unavailable: %s", type(exc).__name__)
+    if workload_authenticator is None:
+        app.state.director_workload_auth_ready = False
+        app.state.director_workload_authenticator = None
+        app.state.director_workload_replay_store = None
+
+    @app.middleware("http")
+    async def director_workload_auth_middleware(request, call_next):
+        token = request.headers.get("X-Director-Workload-Token")
+        proof = request.headers.get("X-Director-Workload-Proof")
+        if token is None and proof is None:
+            return await call_next(request)
+
+        if request.url.path == "/workload/nonce":
+            if not token or proof:
+                from starlette.responses import JSONResponse
+                return JSONResponse({"detail": "workload_token_only_nonce_challenge_required"}, status_code=401)
+            return await call_next(request)
+
+        allowed_path = re.fullmatch(
+            r"/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave)",
+            request.url.path,
+        )
+        if not allowed_path:
+            from starlette.responses import JSONResponse
+            return JSONResponse({"detail": "workload_route_not_allowlisted"}, status_code=403)
+        if not token or not proof:
+            from starlette.responses import JSONResponse
+            return JSONResponse({"detail": "workload_token_and_dpop_proof_required"}, status_code=401)
+        if workload_authenticator is None:
+            from starlette.responses import JSONResponse
+            return JSONResponse({"detail": "workload_authentication_unavailable"}, status_code=503)
+
+        try:
+            from core.security.deps import require_auth_context
+            context = await require_auth_context(request)
+            context_metadata = getattr(context, "metadata", {}) or {}
+            if (
+                context is None
+                or getattr(context, "principal_type", "") != "human"
+                or getattr(context, "auth_method", "") != "supabase_jwt"
+                or context_metadata.get("authority_source") != "verified_kcpg_hmac"
+            ):
+                from starlette.responses import JSONResponse
+                return JSONResponse({"detail": "signed_kcpg_human_context_required"}, status_code=403)
+            target_uri = getattr(request.state, "director_workload_htu", None)
+            if not target_uri:
+                from starlette.responses import JSONResponse
+                return JSONResponse({"detail": "signed_workload_target_required"}, status_code=403)
+            principal = workload_authenticator.verify_request(
+                access_token=token,
+                proof=proof,
+                method=request.method,
+                target_uri=target_uri,
+                workspace_id=str(context.workspace_id or ""),
+            )
+            request.state.workload_principal = principal
+        except Exception as exc:
+            from starlette.responses import JSONResponse
+            from fastapi import HTTPException
+            from core.director_workload_identity import (
+                WorkloadIdentityError,
+                WorkloadKeyUnavailable,
+                WorkloadReplayStoreUnavailable,
+            )
+            if isinstance(exc, HTTPException):
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+            if isinstance(exc, (WorkloadKeyUnavailable, WorkloadReplayStoreUnavailable)):
+                log.warning("Director workload verification unavailable: %s", type(exc).__name__)
+                return JSONResponse({"detail": "workload_verification_unavailable"}, status_code=503)
+            if isinstance(exc, WorkloadIdentityError):
+                return JSONResponse({"detail": str(exc)[:120]}, status_code=401)
+            log.warning("Director workload request rejected: %s", type(exc).__name__)
+            return JSONResponse({"detail": "workload_request_invalid"}, status_code=403)
+        return await call_next(request)
+
     def _authenticate(credentials, request) -> bool:
         if request is None:
             return False
         context = getattr(request.state, "request_context", None)
         identity = getattr(request.state, "auth_identity", None)
-        workload_principal = getattr(request.state, "workload_principal", None)
-        if workload_principal is not None:
-            return bool(
-                identity is not None
-                and getattr(identity, "valid", False)
-                and getattr(context, "principal_type", None) == "agent"
-                and getattr(context, "workspace_id", None) == getattr(workload_principal, "workspace_id", None)
-            )
         if context is not None and getattr(context, "workspace_id", None):
             # A workspace context is not proof of authentication by itself.
             # Canonical middleware binds both objects after validating the
@@ -3272,6 +3377,59 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(503, "Mission collaboration projection is temporarily unavailable") from exc
 
     # ── Core ─────────────────────────────────────────────────────────
+
+    @app.post("/workload/nonce")
+    async def issue_director_workload_nonce(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Issue a one-use DPoP resource nonce for an already enrolled workload session."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        context = getattr(request.state, "request_context", None)
+        context_metadata = getattr(context, "metadata", {}) or {}
+        if context_metadata.get("authority_source") != "verified_kcpg_hmac":
+            raise HTTPException(403, "A signed KCPG human context is required")
+        token = str(request.headers.get("X-Director-Workload-Token") or "").strip()
+        authenticator = getattr(app.state, "director_workload_authenticator", None)
+        replay_store = getattr(app.state, "director_workload_replay_store", None)
+        if not token:
+            raise HTTPException(401, "Director workload token is required")
+        if authenticator is None or replay_store is None:
+            raise HTTPException(503, "Director workload authentication is unavailable")
+        try:
+            principal = authenticator.resolve_principal(
+                access_token=token,
+                workspace_id=workspace_id,
+            )
+            from core.director_workload_identity import issue_dpop_nonce
+            nonce = issue_dpop_nonce(
+                replay_store,
+                key_thumbprint=principal.confirmation_thumbprint,
+                session_id=principal.session_id,
+                purpose="resource",
+            )
+        except Exception as exc:
+            from core.director_workload_identity import (
+                WorkloadIdentityError,
+                WorkloadKeyUnavailable,
+                WorkloadReplayStoreUnavailable,
+            )
+            if isinstance(exc, (WorkloadKeyUnavailable, WorkloadReplayStoreUnavailable)):
+                raise HTTPException(503, "Director workload nonce service is unavailable") from exc
+            if isinstance(exc, WorkloadIdentityError):
+                raise HTTPException(401, str(exc)[:120]) from exc
+            log.warning("Director workload nonce rejected: %s", type(exc).__name__)
+            raise HTTPException(403, "Director workload nonce request rejected") from exc
+        return {
+            "nonce": nonce,
+            "purpose": "resource",
+            "expires_in": 60,
+            "workspace_id": workspace_id,
+            "session_id": principal.session_id,
+            "advisory_only": True,
+        }
 
     @app.get("/health")
     async def health_check():

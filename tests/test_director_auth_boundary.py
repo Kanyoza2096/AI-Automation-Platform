@@ -2008,3 +2008,147 @@ def test_mission_runtime_mutations_require_verified_human_workspace_operator():
     with pytest.raises(HTTPException) as exc:
         _require_human_workspace_operator_context(viewer, "ws-a")
     assert exc.value.status_code == 403
+
+
+
+def test_advisory_swarm_workload_requires_both_signed_human_operator_and_live_agent_scope():
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    human_context = SimpleNamespace(
+        principal_id="human-owner",
+        workspace_id="ws-a",
+        role="owner",
+        species_privileges=False,
+        principal_type="human",
+        auth_method="supabase_jwt",
+    )
+    valid_identity = SimpleNamespace(valid=True)
+    workload = SimpleNamespace(
+        agent_id="director-agent",
+        workspace_id="ws-a",
+        actor_type="agent",
+        scopes=frozenset({"director:swarm"}),
+    )
+
+    assert _require_human_or_advisory_swarm_director_context(
+        human_context, valid_identity, workload, "ws-a"
+    ) == "director-agent"
+
+
+def test_advisory_swarm_workload_rejects_cross_workspace_and_missing_scope():
+    from fastapi import HTTPException
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    human_context = SimpleNamespace(
+        principal_id="human-owner",
+        workspace_id="ws-a",
+        role="owner",
+        species_privileges=False,
+        principal_type="human",
+        auth_method="supabase_jwt",
+    )
+    identity = SimpleNamespace(valid=True)
+    for workload in (
+        SimpleNamespace(
+            agent_id="director-agent", workspace_id="ws-b", actor_type="agent",
+            scopes=frozenset({"director:swarm"}),
+        ),
+        SimpleNamespace(
+            agent_id="director-agent", workspace_id="ws-a", actor_type="agent",
+            scopes=frozenset({"director:read"}),
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            _require_human_or_advisory_swarm_director_context(
+                human_context, identity, workload, "ws-a"
+            )
+        assert exc.value.status_code == 403
+
+
+
+def test_director_workload_nonce_requires_signed_operator_and_active_token(monkeypatch):
+    from fastapi.testclient import TestClient
+    from services.director import Director, create_app
+
+    app = create_app(Director(supabase_client=None))
+
+    class FakeAuthenticator:
+        def resolve_principal(self, *, access_token, workspace_id):
+            assert access_token == "workload-token"
+            assert workspace_id == "ws-a"
+            return SimpleNamespace(
+                confirmation_thumbprint="jkt-test",
+                session_id="session-test",
+            )
+
+    class FakeReplayStore:
+        def __init__(self):
+            self.calls = []
+
+        def issue_nonce(self, **kwargs):
+            self.calls.append(kwargs)
+            return True
+
+    replay_store = FakeReplayStore()
+    app.state.director_workload_authenticator = FakeAuthenticator()
+    app.state.director_workload_replay_store = replay_store
+
+    @app.middleware("http")
+    async def signed_human_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a",
+            principal_id="human-owner",
+            role="owner",
+            species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
+            metadata={"authority_source": "verified_kcpg_hmac"},
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        "/workload/nonce",
+        headers={
+            "Authorization": "Bearer valid-user-session",
+            "X-Director-Workload-Token": "workload-token",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["purpose"] == "resource"
+    assert response.json()["workspace_id"] == "ws-a"
+    assert response.json()["advisory_only"] is True
+    assert len(replay_store.calls) == 1
+    assert replay_store.calls[0]["key_thumbprint"] == "jkt-test"
+    assert replay_store.calls[0]["session_id"] == "session-test"
+    assert replay_store.calls[0]["purpose"] == "resource"
+
+
+def test_director_workload_nonce_rejects_missing_token(monkeypatch):
+    from fastapi.testclient import TestClient
+    from services.director import Director, create_app
+
+    app = create_app(Director(supabase_client=None))
+    app.state.director_workload_authenticator = SimpleNamespace()
+    app.state.director_workload_replay_store = SimpleNamespace()
+
+    @app.middleware("http")
+    async def signed_human_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a",
+            principal_id="human-owner",
+            role="owner",
+            species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
+            metadata={"authority_source": "verified_kcpg_hmac"},
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        "/workload/nonce",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 401

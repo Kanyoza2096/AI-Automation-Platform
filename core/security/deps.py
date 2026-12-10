@@ -23,7 +23,7 @@ def _bind_verified_gateway_human_context(request: Request, machine_ctx: RequestC
     """Bind a short-lived KCPG HMAC actor envelope to a service-authenticated request."""
     if not getattr(machine_ctx, "species_privileges", False):
         return None
-    names = {"timestamp": "x-kcpg-context-timestamp", "request_id": "x-kcpg-context-request-id", "workspace_id": "x-kcpg-context-workspace-id", "actor_id": "x-kcpg-context-actor-id", "actor_role": "x-kcpg-context-actor-role", "platform_role": "x-kcpg-context-platform-role", "signature": "x-kcpg-context-signature"}
+    names = {"timestamp": "x-kcpg-context-timestamp", "request_id": "x-kcpg-context-request-id", "workspace_id": "x-kcpg-context-workspace-id", "actor_id": "x-kcpg-context-actor-id", "actor_role": "x-kcpg-context-actor-role", "platform_role": "x-kcpg-context-platform-role", "workload_htu": "x-kcpg-context-workload-htu", "signature": "x-kcpg-context-signature"}
     values = {key: request.headers.get(header) for key, header in names.items()}
     required_values = [values[key] for key in ("timestamp", "request_id", "workspace_id", "actor_id", "actor_role", "signature")]
     present = [value is not None for value in required_values]
@@ -58,11 +58,31 @@ def _bind_verified_gateway_human_context(request: Request, machine_ctx: RequestC
     # is absent; new Gateways always sign the explicit (possibly empty) claim.
     canonical_parts = (values["timestamp"], request_id, workspace_id, actor_id, actor_role)
     canonical = "|".join(canonical_parts + (platform_role,)) if values["platform_role"] is not None else "|".join(canonical_parts)
+    workload_htu = values["workload_htu"]
+    if workload_htu is not None:
+        from urllib.parse import urlsplit
+        parsed_htu = urlsplit(str(workload_htu))
+        if (
+            parsed_htu.scheme != "https"
+            or not parsed_htu.netloc
+            or parsed_htu.username is not None
+            or parsed_htu.password is not None
+            or parsed_htu.query
+            or parsed_htu.fragment
+            or parsed_htu.path not in {
+                "/api/v1/commands/director.mission.runtime.swarm.assess",
+                "/api/v1/commands/director.mission.runtime.swarm.worker-wave",
+            }
+        ):
+            raise HTTPException(status_code=403, detail="invalid_director_workload_target")
+        canonical += "|" + str(workload_htu)
     expected = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, str(values["signature"])):
         raise HTTPException(status_code=403, detail="invalid_kcpg_context_signature")
     ctx = RequestContext(principal_id=actor_id, workspace_id=workspace_id, role=actor_role, permissions=(), platform_role=platform_role, platform_permissions=(), principal_type="human", auth_method="supabase_jwt", correlation_id=request_id or correlation, metadata={"authority_source": "verified_kcpg_hmac", "platform_role_source": "verified_kcpg_hmac" if platform_role else None})
     request.state.request_context = ctx
+    if workload_htu is not None:
+        request.state.director_workload_htu = str(workload_htu)
     from core.request_context import set_request_context
     set_request_context(ctx)
     return ctx
