@@ -4,6 +4,9 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
+
+from services.director.stores import AsyncSupabaseStore
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = ast.parse((ROOT / "services/director/core.py").read_text(encoding="utf-8"))
@@ -60,6 +63,92 @@ class WorkspaceScopedHydrationContractTests(unittest.TestCase):
             and any(isinstance(arg, ast.Constant) and arg.value == 503 for arg in node.args)
             for node in ast.walk(helper)
         ))
+
+
+class _FakeQuery:
+    def __init__(self, rows):
+        self.rows = rows
+        self.filters = []
+        self.selected = None
+        self.limit_value = None
+
+    def select(self, columns):
+        self.selected = columns
+        return self
+
+    def eq(self, column, value):
+        self.filters.append((column, value))
+        return self
+
+    def limit(self, value):
+        self.limit_value = value
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=self.rows)
+
+
+class _FakeSupabase:
+    def __init__(self, rows):
+        self.query = _FakeQuery(rows)
+        self.table_name = None
+
+    def table(self, name):
+        self.table_name = name
+        return self.query
+
+
+class WorkspaceScopedStorageReaderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reader_applies_exact_workspace_scope_filters(self):
+        row = {
+            "id": "task-a",
+            "scope_type": "workspace",
+            "workspace_id": "workspace-a",
+            "payload": {"id": "task-a", "scope_type": "workspace", "workspace_id": "workspace-a"},
+        }
+        client = _FakeSupabase([row])
+        store = AsyncSupabaseStore(client)
+
+        result = await store.get_workspace_task(task_id="task-a", workspace_id="workspace-a")
+
+        self.assertEqual(result, row)
+        self.assertEqual(client.table_name, "director_tasks")
+        self.assertEqual(client.query.selected, "*")
+        self.assertEqual(
+            client.query.filters,
+            [
+                ("id", "task-a"),
+                ("scope_type", "workspace"),
+                ("workspace_id", "workspace-a"),
+            ],
+        )
+        self.assertEqual(client.query.limit_value, 1)
+
+    async def test_reader_returns_not_found_for_other_workspace_without_global_fallback(self):
+        client = _FakeSupabase([])
+        store = AsyncSupabaseStore(client)
+
+        result = await store.get_workspace_task(task_id="task-a", workspace_id="workspace-b")
+
+        self.assertIsNone(result)
+        self.assertEqual(client.table_name, "director_tasks")
+        self.assertEqual(
+            client.query.filters,
+            [
+                ("id", "task-a"),
+                ("scope_type", "workspace"),
+                ("workspace_id", "workspace-b"),
+            ],
+        )
+
+    async def test_reader_rejects_missing_scope_before_database_access(self):
+        client = _FakeSupabase([])
+        store = AsyncSupabaseStore(client)
+
+        with self.assertRaisesRegex(ValueError, "task_id and workspace_id are required"):
+            await store.get_workspace_task(task_id=" ", workspace_id="workspace-a")
+
+        self.assertIsNone(client.table_name)
 
 
 if __name__ == "__main__":
