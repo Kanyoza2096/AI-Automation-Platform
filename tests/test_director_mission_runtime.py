@@ -4132,3 +4132,224 @@ async def test_policy_admitted_planned_task_allows_advisory_agents_but_not_gover
     assert store.task["status"] == "planned"
     assert store.task["payload"].get("execution_authority_granted") is not True
     assert len(researcher.calls) == 1
+
+
+
+def _seed_advisory_draft_dependency(
+    store,
+    *,
+    dependency_status="planned",
+    agent_status="completed",
+    contribution_status="completed",
+    allow_source=True,
+    allow_specialist=True,
+):
+    dependency_id = "task-research-dependency"
+    store.row["task_ids"] = [store.task_id, dependency_id]
+    store.row["state_snapshot"] = MissionStateMachine.initial_state(
+        [store.task_id, dependency_id]
+    )
+    state = store.row["state_snapshot"]
+    store.task["status"] = "planned"
+    store.task["payload"].update({
+        "status": "planned",
+        "engine_id": "content_drafting",
+        "capability": "content.draft_text",
+        "depends_on": [dependency_id],
+        "allowed_specialists": [{
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+        }],
+    })
+    dependency_payload = {
+        "id": dependency_id,
+        "scope_type": "workspace",
+        "workspace_id": store.workspace_id,
+        "mission_id": store.mission_id,
+        "status": dependency_status,
+        "engine_id": "content_intelligence",
+        "capability": "research.analyze",
+        "allowed_specialists": (
+            [{"engine_id": "content_intelligence", "capability": "research.analyze"}]
+            if allow_specialist else []
+        ),
+    }
+    store.extra_tasks[dependency_id] = {
+        "id": dependency_id,
+        "scope_type": "workspace",
+        "workspace_id": store.workspace_id,
+        "status": dependency_status,
+        "payload": dependency_payload,
+    }
+    if allow_source:
+        summary = "Research found that durable state improves recoverability."
+        state["agents"]["research-agent"] = {
+            "agent_id": "research-agent",
+            "task_id": dependency_id,
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "status": agent_status,
+            "estimated_tokens": 1000,
+            "created_by": "director",
+            "created_at": "2026-12-10T10:00:00+00:00",
+            "finished_at": "2026-12-10T10:01:00+00:00",
+            "contribution": {
+                "status": contribution_status,
+                "summary": summary,
+                "findings": ["Persisted state supports restart recovery."],
+                "recommendations": ["Keep task provenance visible."],
+                "limitations": ["Advisory result; source material is not independently verified."],
+                "evidence": [{
+                    "ref": "source:research-17",
+                    "title": "Durable workflow state",
+                    "url": "https://example.invalid/research-17",
+                }],
+                "confidence": 0.8,
+                "usage_tokens": 100,
+                "provider_calls": 1,
+                "recorded_at": "2026-12-10T10:01:00+00:00",
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+            },
+        }
+        state["task_results"][dependency_id] = {
+            "agent_contributions": [{
+                "agent_id": "research-agent",
+                "engine_id": "content_intelligence",
+                "capability": "research.analyze",
+                "status": contribution_status,
+                "summary": summary,
+                "evidence_refs": ["source:research-17"],
+                "authority": "none",
+                "side_effect_class": "advisory_only",
+            }],
+        }
+    state["agents"]["draft-agent"] = {
+        "agent_id": "draft-agent",
+        "task_id": store.task_id,
+        "engine_id": "content_drafting",
+        "capability": "content.draft_text",
+        "role": "text drafter",
+        "status": "spawned",
+        "estimated_tokens": 1000,
+        "created_by": "director",
+        "created_at": "2026-12-10T10:02:00+00:00",
+        "finished_at": "",
+    }
+    return dependency_id
+
+
+@pytest.mark.asyncio
+async def test_text_draft_can_consume_completed_advisory_dependency_without_completing_task():
+    store = MemoryMissionStore()
+    _seed_advisory_draft_dependency(store)
+    adapter = FakeNativeAdapter(
+        "content_drafting", "A practical caption based on the research summary.",
+        capability="content.draft_text",
+    )
+    registry = AdapterRegistry()
+    registry.register(adapter)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+
+    dependency_context = await runtime.ensure_task_dependencies_ready(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+    )
+    assert dependency_context[0]["task_id"] == "task-research-dependency"
+    assert dependency_context[0]["status"] == "advisory_completed"
+
+    result = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="draft-agent",
+        objective="Draft a caption using the available research.",
+        inputs={"topic": "Reliable workflows", "source_material": "Brand voice: direct."},
+        idempotency_prefix="draft-with-research",
+        correlation_id="corr-draft-with-research",
+    )
+    assert result.status == "completed"
+    assert result.authority == "none"
+    assert result.side_effect_class == "read_only"
+    assert len(adapter.calls) == 1
+    source_material = adapter.calls[0].inputs["source_material"]
+    assert "Brand voice: direct." in source_material
+    assert "Research found that durable state improves recoverability." in source_material
+    assert "not raw source documents or independent verification" in source_material
+    assert store.task["status"] == "planned"
+    assert store.extra_tasks["task-research-dependency"]["status"] == "planned"
+    assert store.row["state_snapshot"]["task_status"][store.task_id] == "approval_required"
+    assert store.row["state_snapshot"]["task_status"]["task-research-dependency"] == "approval_required"
+
+    event = next(
+        item for item in store.events
+        if item["event_type"] == "agent.contribution.recorded"
+        and item["task_id"] == store.task_id
+    )
+    assert event["payload"]["advisory_dependency_context"][0]["task_id"] == "task-research-dependency"
+    assert not any(item["event_type"] == "task.completed" for item in store.events)
+    assert not any(item["event_type"] == "task.approved" for item in store.events)
+
+    # Replays use the dependency context persisted with the original contribution,
+    # not a newly changed upstream summary.
+    store.row["state_snapshot"]["agents"]["research-agent"]["contribution"]["summary"] = "Changed after the draft completed."
+    store.row["state_snapshot"]["task_results"]["task-research-dependency"]["agent_contributions"][0]["summary"] = "Changed after the draft completed."
+    replay = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="draft-agent",
+        objective="Draft a caption using the available research.",
+        inputs={"topic": "Reliable workflows", "source_material": "Brand voice: direct."},
+        idempotency_prefix="draft-with-research",
+        correlation_id="corr-draft-with-research",
+    )
+    assert replay.status == "completed"
+    assert len(adapter.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dependency_status,agent_status,contribution_status,allow_source,allow_specialist",
+    [
+        ("planned", "running", "completed", True, True),
+        ("planned", "completed", "partial", True, True),
+        ("failed", "completed", "completed", True, True),
+        ("planned", "completed", "completed", False, True),
+        ("planned", "completed", "completed", True, False),
+    ],
+)
+async def test_text_draft_rejects_incomplete_or_untrusted_advisory_dependencies(
+    dependency_status, agent_status, contribution_status, allow_source, allow_specialist
+):
+    store = MemoryMissionStore()
+    _seed_advisory_draft_dependency(
+        store,
+        dependency_status=dependency_status,
+        agent_status=agent_status,
+        contribution_status=contribution_status,
+        allow_source=allow_source,
+        allow_specialist=allow_specialist,
+    )
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+    with pytest.raises(MissionTaskNotReady, match="mission_dependency_not_completed"):
+        await runtime.ensure_task_dependencies_ready(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+        )
+    assert store.task["status"] == "planned"
+
+
+@pytest.mark.asyncio
+async def test_non_drafting_advisory_task_does_not_bypass_canonical_dependency_gate():
+    store = MemoryMissionStore()
+    _seed_advisory_draft_dependency(store)
+    store.task["payload"]["engine_id"] = "content_intelligence"
+    store.task["payload"]["capability"] = "research.analyze"
+    runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
+    with pytest.raises(MissionTaskNotReady, match="mission_dependency_not_completed"):
+        await runtime.ensure_task_dependencies_ready(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+        )
