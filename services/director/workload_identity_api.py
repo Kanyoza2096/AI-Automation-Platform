@@ -1,0 +1,503 @@
+"""Director workload-token HTTP boundary.
+
+The workload API is opt-in: every required secret/provider must be explicitly
+configured. It never generates signing keys or falls back to local replay state.
+Only a tiny route allowlist accepts workload principals; all other Director
+routes remain unavailable to autonomous workloads.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import secrets
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import Any, Mapping
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, HTTPException, Request
+from starlette.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from core.director_workload_identity import (
+    DPoPVerifier,
+    RedisDPoPReplayStore,
+    WorkloadTokenVerifier,
+    WorkloadIdentityError,
+    WorkloadKeyUnavailable,
+    WorkloadReplayStoreUnavailable,
+    issue_dpop_nonce,
+    public_jwk_thumbprint,
+)
+from core.director_workload_grant_resolver import PostgresDirectorWorkloadGrantResolver
+from services.v71_19_agent_registry_postgres_repository import (
+    PostgresAgentRegistryRepository,
+    RegistryPersistenceUnavailable,
+    RegistryRecordConflict,
+)
+
+
+class _EnvironmentWorkloadPublicKeyProvider:
+    """Public verification keys only; Director never loads the issuer private key."""
+
+    def __init__(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        raw_keys = os.getenv("KDO_DIRECTOR_WORKLOAD_VERIFY_KEYS_JSON", "").strip()
+        if not raw_keys:
+            raise WorkloadKeyUnavailable("workload public verification keys are not configured")
+        self._verification: dict[str, Any] = {}
+        try:
+            configured = json.loads(raw_keys)
+            if not isinstance(configured, dict) or not configured:
+                raise ValueError("verification key map must be a non-empty object")
+            for kid, value in configured.items():
+                if not isinstance(kid, str) or not kid or not isinstance(value, str):
+                    raise ValueError("invalid verification key entry")
+                raw = base64.urlsafe_b64decode(value + "=" * ((4 - len(value) % 4) % 4))
+                if len(raw) != 32:
+                    raise ValueError("Ed25519 public key must be 32 bytes")
+                self._verification[kid] = Ed25519PublicKey.from_public_bytes(raw)
+        except Exception as exc:
+            raise WorkloadKeyUnavailable("workload public verification key map is invalid") from exc
+
+    def verification_key(self, kid: str):
+        key = self._verification.get(kid)
+        if key is None:
+            raise WorkloadKeyUnavailable("workload verification key id is unknown")
+        return key
+
+
+class Ed25519PublicJWK(BaseModel):
+    kty: str = Field(..., pattern="^OKP$")
+    crv: str = Field(..., pattern="^Ed25519$")
+    x: str = Field(..., min_length=43, max_length=43, pattern="^[A-Za-z0-9_-]{43}$")
+
+    class Config:
+        extra = "forbid"
+
+
+class WorkloadNonceBody(BaseModel):
+    workspace_id: str = Field(..., min_length=1, max_length=128)
+    agent_id: str = Field(..., min_length=1, max_length=128)
+    public_jwk: Ed25519PublicJWK
+
+
+class WorkloadTokenBody(WorkloadNonceBody):
+    requested_scopes: list[str] = Field(..., min_length=1, max_length=2)
+    possession_proof: str = Field(..., min_length=1, max_length=16384)
+
+
+class WorkloadKeyEnrollmentBody(BaseModel):
+    agent_id: str = Field(..., min_length=1, max_length=128)
+    public_jwk: Ed25519PublicJWK
+    environment: str = Field(..., min_length=1, max_length=32)
+    key_ttl_seconds: int = Field(default=2592000, ge=300, le=7776000)
+    session_ttl_seconds: int = Field(default=28800, ge=60, le=43200)
+    reason: str = Field(..., min_length=8, max_length=500)
+
+
+class WorkloadRevocationBody(BaseModel):
+    reason: str = Field(..., min_length=8, max_length=500)
+
+
+def _registry_for_request(request: Request) -> PostgresAgentRegistryRepository:
+    existing = getattr(request.app.state, "kdo_director_workload_repository", None)
+    if existing is not None:
+        return existing
+    try:
+        repository = PostgresAgentRegistryRepository()
+        repository.verify("workload-registry-configuration-probe")
+    except Exception as exc:
+        raise HTTPException(503, "Restricted workload registry is unavailable") from exc
+    request.app.state.kdo_director_workload_repository = repository
+    return repository
+
+
+def _runtime_for_request(request: Request) -> dict[str, Any]:
+    existing = getattr(request.app.state, "kdo_director_workload_runtime", None)
+    if existing is not None:
+        return existing
+    try:
+        repository = _registry_for_request(request)
+        redis_client = getattr(request.app.state, "kdo_director_workload_redis", None)
+        if redis_client is None or not bool(getattr(redis_client, "is_available", False)):
+            raise WorkloadReplayStoreUnavailable("shared Redis replay store is unavailable")
+        issuer = os.getenv("KDO_DIRECTOR_WORKLOAD_ISSUER", "").strip()
+        audience = os.getenv("KDO_DIRECTOR_WORKLOAD_AUDIENCE", "").strip()
+        issuer_service_url = os.getenv("KDO_DIRECTOR_WORKLOAD_ISSUER_SERVICE_URL", "").strip()
+        issuer_service_token = os.getenv("KDO_DIRECTOR_WORKLOAD_ISSUER_SERVICE_TOKEN", "").strip()
+        public_origin = os.getenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", "").strip()
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        if not all((issuer, audience, issuer_service_url, issuer_service_token, public_origin, environment)):
+            raise WorkloadKeyUnavailable("workload verifier or isolated issuer service configuration is incomplete")
+        origin = urlsplit(public_origin)
+        if origin.scheme != "https" or not origin.hostname or origin.path not in ("", "/") or origin.query or origin.fragment:
+            raise WorkloadKeyUnavailable("workload public origin must be an HTTPS origin without a path")
+        service_url = urlsplit(issuer_service_url)
+        if service_url.scheme not in {"http", "https"} or not service_url.hostname or service_url.username or service_url.password or service_url.query or service_url.fragment:
+            raise WorkloadKeyUnavailable("isolated workload issuer service URL is invalid")
+        provider = _EnvironmentWorkloadPublicKeyProvider()
+        resolver = PostgresDirectorWorkloadGrantResolver(repository)
+        replay_store = RedisDPoPReplayStore(redis_client)
+        token_verifier = WorkloadTokenVerifier(
+            issuer=issuer, audience=audience, key_provider=provider
+        )
+        runtime = {
+            "repository": repository,
+            "resolver": resolver,
+            "replay_store": replay_store,
+            "token_verifier": token_verifier,
+            "dpop_verifier": DPoPVerifier(replay_store, token_verifier=token_verifier),
+            "public_origin": public_origin.rstrip("/"),
+            "environment": environment,
+            "issuer_service_url": issuer_service_url.rstrip("/"),
+            "issuer_service_token": issuer_service_token,
+        }
+        request.app.state.kdo_director_workload_runtime = runtime
+        return runtime
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "Director workload identity is not configured or available") from exc
+
+
+def _human_workspace_operator(request: Request) -> tuple[str, str]:
+    context = getattr(request.state, "request_context", None)
+    identity = getattr(request.state, "auth_identity", None)
+    if (
+        context is None
+        or identity is None
+        or not bool(getattr(identity, "valid", False))
+        or str(getattr(context, "principal_type", "") or "").lower() != "human"
+        or str(getattr(context, "auth_method", "") or "").lower() != "supabase_jwt"
+        or bool(getattr(context, "species_privileges", False))
+    ):
+        raise HTTPException(403, "A verified human workspace operator is required")
+    workspace = str(getattr(context, "workspace_id", "") or "").strip()
+    actor = str(getattr(context, "principal_id", "") or "").strip()
+    role = str(getattr(context, "role", "") or "").lower()
+    if not workspace or not actor or role not in {"admin", "owner"}:
+        raise HTTPException(403, "Workspace owner or admin authority is required")
+    return workspace, actor
+
+
+def _live_grant(runtime: Mapping[str, Any], workspace: str, agent: str, thumbprint: str):
+    try:
+        grant = runtime["resolver"].resolve_active_grant(
+            workspace_id=workspace, agent_id=agent, key_thumbprint=thumbprint
+        )
+    except Exception as exc:
+        raise HTTPException(503, "Live workload grant verification is unavailable") from exc
+    if grant is None:
+        raise HTTPException(403, "No active registered workload grant")
+    return grant
+
+
+def _route_policy(method: str, path: str) -> str | None:
+    """Explicit workload route allowlist. Unlisted Director routes are denied."""
+    # /status exposes platform-wide diagnostics, counters and learning state.
+    # Workspace agents receive only the workspace-filtered mission index.
+    if method == "GET" and path == "/missions":
+        return "director:read"
+    if method == "POST" and path == "/workload/resource-nonce":
+        return "director:read"
+    if method == "POST" and re.fullmatch(r"/strategic-plans/[^/]{1,128}/stage", path):
+        return "director:dispatch"
+    return None
+
+
+def install_director_workload_identity(app, *, redis_client=None) -> None:
+    """Install the opt-in token endpoints and route-level DPoP authorization."""
+    router = APIRouter()
+    app.state.kdo_director_workload_redis = redis_client
+    app.state.kdo_director_workload_runtime = None
+    app.state.kdo_director_workload_repository = None
+
+    @router.post("/workload/nonce")
+    async def workload_issuance_nonce(body: WorkloadNonceBody, request: Request):
+        runtime = _runtime_for_request(request)
+        try:
+            jwk = body.public_jwk.model_dump()
+            thumbprint = public_jwk_thumbprint(jwk)
+        except WorkloadIdentityError as exc:
+            raise HTTPException(422, "Registered Ed25519 public JWK is required") from exc
+        grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
+        if grant.environment != runtime["environment"]:
+            raise HTTPException(403, "Registered workload session belongs to a different environment")
+        try:
+            nonce = issue_dpop_nonce(
+                runtime["replay_store"], key_thumbprint=thumbprint,
+                session_id=grant.session_id, purpose="issuance",
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Workload proof nonce service is unavailable") from exc
+        return {"nonce": nonce, "expires_in": 60, "purpose": "issuance"}
+
+    @router.post("/workload/token")
+    async def workload_token(body: WorkloadTokenBody, request: Request):
+        runtime = _runtime_for_request(request)
+        try:
+            jwk = body.public_jwk.model_dump()
+            thumbprint = public_jwk_thumbprint(jwk)
+        except WorkloadIdentityError as exc:
+            raise HTTPException(422, "Registered Ed25519 public JWK is required") from exc
+        grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
+        if grant.environment != runtime["environment"]:
+            raise HTTPException(403, "Registered workload session belongs to a different environment")
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=False) as client:
+                response = await client.post(
+                    runtime["issuer_service_url"] + "/internal/workload/token",
+                    headers={"Authorization": "Bearer " + runtime["issuer_service_token"]},
+                    json={
+                        "workspace_id": body.workspace_id,
+                        "agent_id": body.agent_id,
+                        "public_jwk": jwk,
+                        "requested_scopes": body.requested_scopes,
+                        "possession_proof": body.possession_proof,
+                    },
+                )
+            if response.status_code == 401:
+                raise HTTPException(401, "Workload credential or proof was rejected")
+            if response.status_code != 200:
+                raise HTTPException(503, "Isolated workload issuer is unavailable")
+            payload = response.json()
+            token = payload.get("access_token") if isinstance(payload, dict) else None
+            if not isinstance(token, str) or not token:
+                raise HTTPException(503, "Isolated workload issuer returned an invalid response")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, "Isolated workload issuer is unavailable") from exc
+        try:
+            principal = runtime["token_verifier"].verify(token)
+        except (WorkloadIdentityError, WorkloadKeyUnavailable) as exc:
+            raise HTTPException(503, "Isolated workload issuer returned an unverifiable token") from exc
+        return {
+            "access_token": token,
+            "token_type": "DPoP",
+            "expires_in": max(0, principal.expires_at - principal.issued_at),
+            "scope": sorted(principal.scopes),
+        }
+
+    @router.post("/workload/resource-nonce")
+    async def workload_resource_nonce(request: Request):
+        runtime = _runtime_for_request(request)
+        authorization = request.headers.get("authorization", "")
+        scheme, _, token = authorization.partition(" ")
+        if scheme.lower() != "dpop" or not token:
+            raise HTTPException(401, "DPoP workload token required")
+        try:
+            principal = runtime["token_verifier"].verify(token)
+        except WorkloadIdentityError as exc:
+            raise HTTPException(401, "Workload token rejected") from exc
+        grant = _live_grant(
+            runtime, principal.workspace_id, principal.agent_id,
+            principal.confirmation_thumbprint,
+        )
+        if (
+            grant.session_id != principal.session_id
+            or grant.environment != principal.environment
+            or grant.environment != runtime["environment"]
+            or not principal.scopes.issubset(grant.granted_scopes)
+        ):
+            raise HTTPException(403, "Workload token no longer matches active registry grants")
+        try:
+            nonce = issue_dpop_nonce(
+                runtime["replay_store"],
+                key_thumbprint=principal.confirmation_thumbprint,
+                session_id=principal.session_id,
+                purpose="resource",
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Workload proof nonce service is unavailable") from exc
+        return {"nonce": nonce, "expires_in": 60, "purpose": "resource"}
+
+    @router.post("/workload/keys")
+    async def enroll_workload_key(body: WorkloadKeyEnrollmentBody, request: Request):
+        workspace, actor = _human_workspace_operator(request)
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        if not environment or body.environment != environment:
+            raise HTTPException(409, "Requested workload environment does not match server policy")
+        if body.session_ttl_seconds > body.key_ttl_seconds:
+            raise HTTPException(422, "Session expiry cannot exceed key expiry")
+        repository = _registry_for_request(request)
+        try:
+            identity_row = repository.get_agent_identity(
+                workspace_id=workspace, agent_id=body.agent_id
+            )
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Agent identity registry is unavailable") from exc
+        if not isinstance(identity_row, dict):
+            raise HTTPException(404, "Agent identity not found in this workspace")
+        try:
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            declared = identity_row["declared_capabilities"]
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            if not isinstance(declared, (list, tuple)) or any(not isinstance(x, str) for x in declared):
+                raise ValueError("invalid declared capabilities")
+            identity = AgentIdentity(
+                agent_id=str(identity_row["agent_id"]),
+                workspace_id=str(identity_row["workspace_id"]),
+                name=str(identity_row["name"]),
+                purpose=str(identity_row["purpose"]),
+                agent_class=str(identity_row["agent_class"]),
+                version=str(identity_row["version"]),
+                status=AgentStatus(str(identity_row["status"])),
+                declared_capabilities=tuple(declared),
+                metadata=(
+                    identity_row["metadata"] if isinstance(identity_row["metadata"], dict)
+                    else json.loads(identity_row["metadata"]) if identity_row["metadata"] else {}
+                ),
+                identity_fingerprint=str(identity_row["identity_fingerprint"]),
+            )
+            if identity.status != AgentStatus.ACTIVE or identity.identity_fingerprint != identity.fingerprint():
+                raise ValueError("agent identity is not active and fingerprint-valid")
+            jwk = body.public_jwk.model_dump()
+            thumbprint = public_jwk_thumbprint(jwk)
+        except Exception as exc:
+            raise HTTPException(409, "Agent identity or public key is invalid") from exc
+        now = datetime.now(timezone.utc)
+        key_id = "wk_" + secrets.token_urlsafe(12)
+        session_id = "ws_" + secrets.token_urlsafe(18)
+        try:
+            repository.register_workload_binding(
+                workspace_id=workspace,
+                agent_id=body.agent_id,
+                key_id=key_id,
+                key_thumbprint=thumbprint,
+                public_jwk=jwk,
+                key_expires_at=now + timedelta(seconds=body.key_ttl_seconds),
+                session_id=session_id,
+                environment=environment,
+                session_expires_at=now + timedelta(seconds=body.session_ttl_seconds),
+                created_by=actor,
+                creation_reason=body.reason,
+            )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, "Workload key/session enrollment conflicts with an existing binding") from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Workload key/session enrollment could not reach the registry") from exc
+        except Exception as exc:
+            raise HTTPException(409, "Workload key/session enrollment was not committed") from exc
+        return {
+            "agent_id": body.agent_id,
+            "key_id": key_id,
+            "key_thumbprint": thumbprint,
+            "session_id": session_id,
+            "environment": environment,
+            "key_expires_at": (now + timedelta(seconds=body.key_ttl_seconds)).isoformat(),
+            "session_expires_at": (now + timedelta(seconds=body.session_ttl_seconds)).isoformat(),
+            "created_by": actor,
+            "status": "active",
+        }
+
+    @router.post("/workload/keys/{key_thumbprint}/revoke")
+    async def revoke_workload_key(
+        key_thumbprint: str, body: WorkloadRevocationBody, request: Request
+    ):
+        workspace, actor = _human_workspace_operator(request)
+        repository = _registry_for_request(request)
+        try:
+            repository.revoke_workload_key(
+                workspace_id=workspace, key_thumbprint=key_thumbprint,
+                revoked_by=actor, reason=body.reason,
+            )
+        except RegistryRecordConflict as exc:
+            # Never reveal whether a thumbprint belongs to another workspace.
+            raise HTTPException(404, "Active workload key not found in this workspace") from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Workload key revocation is unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(503, "Workload key revocation failed closed") from exc
+        return {"key_thumbprint": key_thumbprint, "status": "revoked", "revoked_by": actor}
+
+    @router.post("/workload/sessions/{session_id}/revoke")
+    async def revoke_workload_session(
+        session_id: str, body: WorkloadRevocationBody, request: Request
+    ):
+        workspace, actor = _human_workspace_operator(request)
+        repository = _registry_for_request(request)
+        try:
+            repository.revoke_workload_session_by_id(
+                workspace_id=workspace, session_id=session_id,
+                revoked_by=actor, reason=body.reason,
+            )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(404, "Active workload session not found in this workspace") from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Workload session revocation is unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(503, "Workload session revocation failed closed") from exc
+        return {"session_id": session_id, "status": "revoked", "revoked_by": actor}
+
+    app.include_router(router)
+
+    @app.middleware("http")
+    async def director_workload_authorization(request: Request, call_next):
+        authorization = request.headers.get("authorization", "")
+        scheme, _, token = authorization.partition(" ")
+        # RFC 9449 uses the distinct DPoP authorization scheme. This avoids
+        # confusing human Supabase Bearer JWTs with agent workload tokens.
+        if scheme.lower() != "dpop" or token.count(".") != 2:
+            return await call_next(request)
+        path = request.url.path
+        if path in {"/workload/nonce", "/workload/token", "/workload/keys"} or re.fullmatch(
+            r"/workload/(?:keys/[^/]+/revoke|sessions/[^/]+/revoke)", path
+        ):
+            return await call_next(request)
+        try:
+            policy = _route_policy(request.method.upper(), path)
+            if policy is None:
+                return JSONResponse({"detail": "This Director route is not available to workload principals"}, status_code=403)
+            runtime = _runtime_for_request(request)
+            principal = runtime["token_verifier"].verify(token)
+            grant = _live_grant(
+                runtime, principal.workspace_id, principal.agent_id,
+                principal.confirmation_thumbprint,
+            )
+            if (
+                grant.session_id != principal.session_id
+                or grant.environment != principal.environment
+                or grant.environment != runtime["environment"]
+                or not principal.scopes.issubset(grant.granted_scopes)
+            ):
+                return JSONResponse({"detail": "Workload token has been revoked or narrowed by current registry policy"}, status_code=403)
+            if policy not in principal.scopes:
+                return JSONResponse({"detail": "Workload token lacks the required Director scope"}, status_code=403)
+            if not (request.method.upper() == "POST" and path == "/workload/resource-nonce"):
+                proof = request.headers.get("dpop", "")
+                if not proof:
+                    return JSONResponse({"detail": "DPoP proof is required"}, status_code=401)
+                target_path = (request.scope.get("root_path", "") or "") + request.url.path
+                target = runtime["public_origin"] + (target_path if target_path.startswith("/") else "/" + target_path)
+                runtime["dpop_verifier"].verify(
+                    access_token=token, principal=principal, proof=proof,
+                    method=request.method, target_uri=target,
+                )
+            request.state.workload_principal = principal
+            request.state.auth_identity = SimpleNamespace(valid=True)
+            request.state.request_context = SimpleNamespace(
+                workspace_id=principal.workspace_id,
+                principal_id=principal.agent_id,
+                principal_type="agent",
+                auth_method="workload_token",
+                role="operator",
+                platform_role="",
+                species_privileges=False,
+            )
+        except WorkloadIdentityError:
+            return JSONResponse({"detail": "Workload token or DPoP proof rejected"}, status_code=401)
+        except (WorkloadReplayStoreUnavailable, RegistryPersistenceUnavailable, WorkloadKeyUnavailable):
+            return JSONResponse({"detail": "Workload identity dependencies are unavailable"}, status_code=503)
+        except HTTPException as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+        except Exception:
+            return JSONResponse({"detail": "Workload authorization failed closed"}, status_code=503)
+        return await call_next(request)
+

@@ -463,7 +463,16 @@ def test_onboarding_persists_canonical_agent_identity_fingerprint():
 
         def execute(self):
             if self.payload is not None:
-                self.store.setdefault(self.table, []).append(self.payload)
+                rows = self.store.setdefault(self.table, [])
+                if self.table == "agent_identities" and self.payload in rows:
+                    raise ValueError("duplicate_agent_identity")
+                if self.table == "agent_identities" and any(
+                    row.get("workspace_id") == self.payload.get("workspace_id")
+                    and row.get("agent_id") == self.payload.get("agent_id")
+                    for row in rows
+                ):
+                    raise ValueError("duplicate_agent_identity")
+                rows.append(self.payload)
             return SimpleNamespace(data=None)
 
     class DB:
@@ -505,6 +514,15 @@ def test_onboarding_persists_canonical_agent_identity_fingerprint():
     registry = AgentIdentityRegistry("ws-onboard")
     registry.assert_integrity(identity)
     assert identity.status is AgentStatus.PROPOSED
+
+    # A second onboarding plan must not overwrite an existing workspace agent.
+    duplicate_plan = {**plan, "plan_id": "plan-2"}
+    original_row = dict(row)
+    with pytest.raises(ValueError, match="duplicate_agent_identity"):
+        BusinessOnboardingKernel(db).provision("ws-onboard", duplicate_plan)
+    assert db.store["agent_identities"][0] == original_row
+    assert len(db.store["agent_identities"]) == 1
+
 
 
 def test_advisory_swarm_plan_is_bounded_and_never_authorizes_execution():
