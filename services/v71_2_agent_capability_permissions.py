@@ -111,6 +111,10 @@ class AgentCapabilityPermissionRegistry:
         permission = AgentCapabilityPermission(pid, self.workspace_id, str(agent_id), cap,
                                                PermissionEffect.DENY, dict(scope or {}), str(version), "")
         permission = AgentCapabilityPermission(**{**permission.__dict__, "permission_fingerprint": permission.fingerprint()})
+        # Persist explicit denials just like allows; a restart must never
+        # erase a restriction that was successfully recorded.
+        if self.persistence is not None:
+            self.persistence.save_permission(permission)
         self._permissions[pid] = permission
         return permission
 
