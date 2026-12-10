@@ -31,7 +31,7 @@ class Supervisor:
         self.environ = dict(os.environ if environ is None else environ)
         self.worker_id = self.environ.get("KDO_ENGINEERING_WORKER_ID", "").strip()
         self.evidence_path = self.environ.get(
-            "KDO_ENGINEERING_HEALTH_FILE", ENGINEERING_WORKER_HEALTH_DEFAULT
+            "KDO_ENGINEERING_HEALTH_EVIDENCE_FILE", ENGINEERING_WORKER_HEALTH_DEFAULT
         )
         self.enabled = self.environ.get(
             "KDO_ENGINEERING_WORKER_ENABLED", ""
