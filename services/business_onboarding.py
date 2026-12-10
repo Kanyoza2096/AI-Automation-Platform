@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -335,6 +336,16 @@ class BusinessOnboardingKernel:
         if getattr(existing, "data", None):
             return {"plan": existing.data, "replayed": True}
 
+        # Validate the dedicated registry path before creating any onboarding
+        # records, so an invalid DSN/role cannot leave a half-provisioned plan.
+        workers = plan.get("workers", [])
+        registry_store = None
+        registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
+        if workers and registry_dsn:
+            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+            registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
+            registry_store.verify(ws)
+
         self.db.table("business_onboarding_plans").insert({
             "plan_id": plan_id,
             "workspace_id": ws,
@@ -370,7 +381,7 @@ class BusinessOnboardingKernel:
 
         # Workers
         from services.v71_1_agent_identity import AgentIdentity, AgentStatus
-        for worker in plan.get("workers", []):
+        for worker in workers:
             aid = f"{worker['role']}:{ws}"
             identity = AgentIdentity(
                 agent_id=aid,
@@ -385,6 +396,10 @@ class BusinessOnboardingKernel:
                 })),
                 metadata={"onboarding_plan_id": plan_id, "role": worker["role"]},
             )
+            identity = AgentIdentity(**{
+                **identity.__dict__,
+                "identity_fingerprint": identity.fingerprint(),
+            })
             row = {
                 "workspace_id": ws,
                 "agent_id": aid,
@@ -397,9 +412,14 @@ class BusinessOnboardingKernel:
                 "metadata": dict(identity.metadata),
                 "identity_fingerprint": identity.fingerprint(),
             }
-            self.db.table("agent_identities").upsert(
-                row, on_conflict="workspace_id,agent_id"
-            ).execute()
+            # Declared capabilities are metadata and do not create permission grants.
+            if registry_store is not None:
+                registry_store.create_identity(identity)
+            else:
+                # Legacy Supabase write remains only during staged rollout.
+                self.db.table("agent_identities").upsert(
+                    row, on_conflict="workspace_id,agent_id"
+                ).execute()
             provisioned["workers"].append(aid)
 
         # Rules

@@ -28,13 +28,21 @@ class WorkforceControlPlanePersistence:
         "agent_plans", "agent_evaluations", "agent_budgets",
         "agent_human_takeover_cases", "agent_coordination_requests", "agent_autonomous_runs",
     )
-    def __init__(self, *, workspace_id: str, db: Any):
+    def __init__(self, *, workspace_id: str, db: Any, registry_repository: Any = None):
         self.workspace_id = str(workspace_id or "").strip()
         if not self.workspace_id: raise ValueError("workspace_id is required")
         if db is None: raise RuntimeError("durable workforce control-plane store required")
         self.db = db
+        self.registry_repository = registry_repository
 
     def _rows(self, table: str):
+        # When the dedicated V71.19 store is configured, hydrate identity and
+        # permission state through the same restricted DB role used for writes.
+        # Other workforce tables remain on the existing V71.18 persistence path.
+        if self.registry_repository is not None and table == "agent_identities":
+            return self.registry_repository.list_identities(self.workspace_id)
+        if self.registry_repository is not None and table == "agent_capability_permissions":
+            return self.registry_repository.list_permissions(self.workspace_id)
         result = self.db.table(table).select("*").eq("workspace_id", self.workspace_id).execute()
         return getattr(result, "data", None) or []
 

@@ -63,12 +63,13 @@ class AgentCapabilityPermission:
 class AgentCapabilityPermissionRegistry:
     VERSION = "v71.2"
 
-    def __init__(self, workspace_id: str, identity_registry: AgentIdentityRegistry):
+    def __init__(self, workspace_id: str, identity_registry: AgentIdentityRegistry, *, persistence: Any = None):
         ws = str(workspace_id or "").strip()
         if not ws or identity_registry.workspace_id != ws:
             raise ValueError(PermissionBlock.TENANT_MISMATCH.value)
         self.workspace_id = ws
         self.identity_registry = identity_registry
+        self.persistence = persistence
         self._permissions: dict[str, AgentCapabilityPermission] = {}
 
     def grant(self, *, permission_id: str, agent_id: str, capability: str,
@@ -89,6 +90,8 @@ class AgentCapabilityPermissionRegistry:
         permission = AgentCapabilityPermission(pid, self.workspace_id, str(agent_id), cap,
                                                PermissionEffect.ALLOW, dict(scope or {}), str(version), "")
         permission = AgentCapabilityPermission(**{**permission.__dict__, "permission_fingerprint": permission.fingerprint()})
+        if self.persistence is not None:
+            self.persistence.save_permission(permission)
         self._permissions[pid] = permission
         return permission
 
@@ -108,6 +111,10 @@ class AgentCapabilityPermissionRegistry:
         permission = AgentCapabilityPermission(pid, self.workspace_id, str(agent_id), cap,
                                                PermissionEffect.DENY, dict(scope or {}), str(version), "")
         permission = AgentCapabilityPermission(**{**permission.__dict__, "permission_fingerprint": permission.fingerprint()})
+        # Persist explicit denials just like allows; a restart must never
+        # erase a restriction that was successfully recorded.
+        if self.persistence is not None:
+            self.persistence.save_permission(permission)
         self._permissions[pid] = permission
         return permission
 

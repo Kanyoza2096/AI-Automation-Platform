@@ -206,8 +206,19 @@ class ProductionRuntimeConvergence:
 
         engine = self._resolve_business_engine()
         operating = BusinessOperatingLayer(ws, engine=engine)
-        identity = AgentIdentityRegistry(ws)
-        permissions = AgentCapabilityPermissionRegistry(ws, identity)
+
+        # V71.19: registry writes use a separate restricted PostgreSQL login.
+        # Never fall back to the Supabase service-role client or the Engineering
+        # Worker DSN. Full workforce autonomy remains separately gated by V71.18.
+        registry_store = None
+        registry_dsn_configured = bool(os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip())
+        if registry_dsn_configured:
+            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+            registry_store = PostgresAgentRegistryRepository()
+            registry_store.verify(ws)
+
+        identity = AgentIdentityRegistry(ws, persistence=registry_store)
+        permissions = AgentCapabilityPermissionRegistry(ws, identity, persistence=registry_store)
         memory = AgentMemoryRegistry(ws, identity)
         planning = AgentPlanningRegistry(ws, identity, permissions, memory)
         evaluation = AgentEvaluationRegistry(ws, identity, planning)
@@ -240,10 +251,11 @@ class ProductionRuntimeConvergence:
             "durable_runtime": runtime,
             "observability_control": control,
             "registry_persistence": {
-                "durable": False,
-                "mode": "process_memory_non_durable",
-                "autonomy_effect": "blocked_until_durable_registry_persistence",
+                "durable": registry_store is not None,
+                "mode": "postgres_restricted_role_transactional" if registry_store is not None else "process_memory_non_durable",
+                "autonomy_effect": "registry_writes_durable_but_full_workforce_autonomy_still_requires_v71_18_write_through" if registry_store is not None else "blocked_until_durable_registry_persistence",
             },
+            "agent_registry_store": registry_store,
         }
         # V71.18: rehydrate the existing control plane from authoritative durable tables
         # before a recovered autonomous run can pass governance. This is restore-only;
@@ -258,7 +270,11 @@ class ProductionRuntimeConvergence:
                 value["control_plane_persistence"] = None
                 value["control_plane_persistence_report"] = None
             else:
-                persistence = WorkforceControlPlanePersistence(workspace_id=ws, db=durable_db)
+                persistence = WorkforceControlPlanePersistence(
+                    workspace_id=ws,
+                    db=durable_db,
+                    registry_repository=registry_store,
+                )
                 report = persistence.hydrate(value)
                 value["control_plane_persistence"] = persistence
                 value["control_plane_persistence_report"] = report
