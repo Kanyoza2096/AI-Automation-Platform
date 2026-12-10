@@ -2,7 +2,10 @@ import json
 
 import pytest
 
-from services.business_onboarding import _persist_onboarding_default_denials
+from services.business_onboarding import (
+    _persist_onboarding_default_denials,
+    _resolve_onboarding_registry_backend,
+)
 from services.v71_1_agent_identity import AgentIdentity, AgentStatus
 
 
@@ -72,3 +75,19 @@ def test_onboarding_refuses_to_overwrite_conflicting_permission_record():
 
     with pytest.raises(ValueError, match="onboarding_default_permission_conflict"):
         _persist_onboarding_default_denials(store, identity, "plan-123")
+
+
+
+def test_worker_onboarding_requires_restricted_registry_store():
+    with pytest.raises(RuntimeError, match="onboarding_registry_store_required"):
+        _resolve_onboarding_registry_backend([{"role": "coordinator"}], "")
+
+
+def test_worker_onboarding_selects_restricted_registry_store_when_configured():
+    assert _resolve_onboarding_registry_backend(
+        [{"role": "coordinator"}], "postgresql://restricted"
+    ) == "postgres_v71"
+
+
+def test_onboarding_without_workers_needs_no_registry_store():
+    assert _resolve_onboarding_registry_backend([], "") == "none"
