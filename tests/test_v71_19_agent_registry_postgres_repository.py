@@ -103,6 +103,7 @@ def test_migration_keeps_legacy_service_role_access_until_consumer_cutover():
     from pathlib import Path
 
     migration = Path("migrations/212_v71_19_agent_registry_writer_rls.sql").read_text()
+    workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
     assert "CREATE ROLE kdo_agent_registry_writer NOLOGIN NOBYPASSRLS" in migration
     assert "FORCE ROW LEVEL SECURITY" in migration
     assert "current_setting('app.workspace_id', true)" in migration
@@ -418,6 +419,8 @@ def test_v71_19_migration_on_disposable_postgres():
         conn.execute("DROP ROLE IF EXISTS kdo_agent_registry_writer")
         conn.execute("DROP ROLE IF EXISTS service_role")
         conn.execute("CREATE ROLE service_role NOLOGIN BYPASSRLS")
+        conn.execute("CREATE ROLE anon NOLOGIN")
+        conn.execute("CREATE ROLE authenticated NOLOGIN")
         conn.execute("""
             CREATE TABLE public.agent_identities (
                 workspace_id text NOT NULL,
@@ -436,6 +439,8 @@ def test_v71_19_migration_on_disposable_postgres():
         with conn.cursor() as cursor:
             cursor.execute(migration, prepare=False)
             cursor.execute(migration, prepare=False)
+            cursor.execute(workload_migration, prepare=False)
+            cursor.execute(workload_migration, prepare=False)
 
         role = conn.execute("""
             SELECT rolcanlogin, rolsuper, rolbypassrls, rolinherit,
@@ -500,3 +505,66 @@ def test_registry_repository_rejects_unsafe_database_login(role_state):
     assert len(connection.cursor_instance.calls) == 1
     assert connection.closed is True
     assert connection.committed is False
+
+
+
+def test_repository_key_and_session_registration_are_insert_only():
+    from core.director_workload_identity import public_jwk_thumbprint
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import base64
+
+    public = Ed25519PrivateKey.generate().public_key().public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    )
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": base64.urlsafe_b64encode(public).rstrip(b"=").decode()}
+    thumbprint = public_jwk_thumbprint(jwk)
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+
+    repository.register_workload_key(
+        workspace_id="workspace-a", agent_id="agent-a", key_id="key-a",
+        key_thumbprint=thumbprint, public_jwk=jwk,
+        expires_at="2030-01-01T00:00:00Z", created_by="human-1",
+        creation_reason="Approved Director workload registration",
+    )
+    query, params = connection.cursor_instance.calls[2]
+    assert "INSERT INTO public.agent_workload_key_bindings" in query
+    assert "ON CONFLICT DO NOTHING" in query
+    assert params[0:4] == ("workspace-a", "agent-a", "key-a", thumbprint)
+    assert "private" not in json.dumps(jwk).lower()
+
+    session_connection = FakeConnection()
+    session_repository = PostgresAgentRegistryRepository(connection_factory=lambda: session_connection)
+    session_repository.create_workload_session(
+        workspace_id="workspace-a", agent_id="agent-a", session_id="session-a",
+        key_thumbprint=thumbprint, environment="staging",
+        expires_at="2030-01-01T00:05:00Z", created_by="human-1",
+        creation_reason="Approved bounded Director session",
+    )
+    session_query, session_params = session_connection.cursor_instance.calls[2]
+    assert "INSERT INTO public.agent_workload_sessions" in session_query
+    assert "ON CONFLICT DO NOTHING" in session_query
+    assert session_params[0:5] == ("workspace-a", "agent-a", "session-a", thumbprint, "staging")
+
+
+def test_repository_key_and_session_revocation_are_conditional():
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    repository.revoke_workload_key(
+        workspace_id="workspace-a", agent_id="agent-a", key_thumbprint="thumbprint"
+    )
+    query, params = connection.cursor_instance.calls[2]
+    assert "SET status = 'revoked', revoked_at = now()" in query
+    assert "AND status = 'active'" in query
+    assert params == ("workspace-a", "agent-a", "thumbprint")
+
+    second = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: second)
+    repository.revoke_workload_session(
+        workspace_id="workspace-a", agent_id="agent-a", session_id="session-a"
+    )
+    query, params = second.cursor_instance.calls[2]
+    assert "SET status = 'revoked', revoked_at = now()" in query
+    assert "AND status = 'active'" in query
+    assert params == ("workspace-a", "agent-a", "session-a")
