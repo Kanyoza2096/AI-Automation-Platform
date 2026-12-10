@@ -239,7 +239,7 @@ class PostgresAgentRegistryRepository:
         with self._transaction(workspace) as cursor:
             cursor.execute(
                 """UPDATE public.agent_workload_key_bindings
-                      SET status = 'revoked', revoked_at = now()
+                      SET revoked_at = now()
                     WHERE workspace_id = %s AND agent_id = %s
                       AND key_thumbprint = %s AND status = 'active'""",
                 (workspace, str(agent_id), str(key_thumbprint)),
