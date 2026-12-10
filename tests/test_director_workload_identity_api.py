@@ -165,3 +165,23 @@ def test_private_signing_key_is_required_only_in_isolated_issuer(monkeypatch):
     monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64", raising=False)
     with pytest.raises(WorkloadKeyUnavailable):
         _IsolatedWorkloadSigningKeyProvider("active-key")
+
+def test_canonical_director_app_installs_workload_identity_boundary(monkeypatch):
+    from types import SimpleNamespace
+
+    import services.director.workload_identity_api as workload_api
+    from services.director.api import create_app
+
+    calls = []
+    redis = object()
+
+    def install(app, *, redis_client=None):
+        calls.append((app, redis_client))
+
+    monkeypatch.setattr(
+        workload_api, "install_director_workload_identity", install
+    )
+
+    app = create_app(SimpleNamespace(VERSION="test"), redis_client=redis)
+
+    assert calls == [(app, redis)]
