@@ -93,6 +93,11 @@ class MissionAuthorityStore(Protocol):
     ) -> Mapping[str, Any] | None:
         ...
 
+    async def get_workspace_admission(
+        self, *, workspace_id: str, idempotency_key: str
+    ) -> Mapping[str, Any] | None:
+        ...
+
 
 class InMemoryMissionAuthorityStore:
     """Explicit test/dev admission registry. Empty by default, so it fails closed."""
@@ -102,6 +107,7 @@ class InMemoryMissionAuthorityStore:
     def __init__(self) -> None:
         self._v2: dict[tuple[str, str | None], dict[str, Any]] = {}
         self._legacy: dict[tuple[str, str], dict[str, Any]] = {}
+        self._workspace_admissions: dict[tuple[str, str], dict[str, Any]] = {}
 
     def register_v2_mission(self, row: Mapping[str, Any]) -> None:
         mission_id = str(row.get("mission_id") or "").strip()
@@ -127,6 +133,18 @@ class InMemoryMissionAuthorityStore:
         self, *, workspace_id: str, mission_id: str
     ) -> Mapping[str, Any] | None:
         return self._legacy.get((workspace_id, mission_id))
+
+    def register_workspace_admission(self, row: Mapping[str, Any]) -> None:
+        workspace_id = str(row.get("workspace_id") or "").strip()
+        idempotency_key = str(row.get("idempotency_key") or "").strip()
+        if not workspace_id or not idempotency_key:
+            raise ValueError("workspace_admission_identity_required")
+        self._workspace_admissions[(workspace_id, idempotency_key)] = dict(row)
+
+    async def get_workspace_admission(
+        self, *, workspace_id: str, idempotency_key: str
+    ) -> Mapping[str, Any] | None:
+        return self._workspace_admissions.get((workspace_id, idempotency_key))
 
 
 def _is_missing_relation(exc: Exception) -> bool:
@@ -192,6 +210,35 @@ class SupabaseMissionAuthorityStore:
         )
         if result is None:
             raise MissionAuthorityStoreUnavailable("mission_admission_read_unavailable")
+        rows = getattr(result, "data", None) or []
+        return dict(rows[0]) if rows else None
+
+    async def get_workspace_admission(
+        self, *, workspace_id: str, idempotency_key: str
+    ) -> Mapping[str, Any] | None:
+        """Read one exact workspace-native receipt; never fall back across tenants."""
+        try:
+            result = await self._store._execute_with_retry(
+                "read workspace-native Director admission for execution authority",
+                lambda: self._store.supabase.table("director_workspace_mission_admissions")
+                .select(
+                    "workspace_id,idempotency_key,plan_id,mission_id,proposal_id,"
+                    "request_fingerprint,policy_revision,decision,approval_mode,provenance,task_ids"
+                )
+                .eq("workspace_id", workspace_id)
+                .eq("idempotency_key", idempotency_key)
+                .limit(1)
+                .execute(),
+            )
+        except Exception as exc:
+            last_error = getattr(self._store, "last_error", None)
+            if _is_missing_relation(exc) or (
+                isinstance(last_error, Exception) and _is_missing_relation(last_error)
+            ):
+                return None
+            raise
+        if result is None:
+            raise MissionAuthorityStoreUnavailable("workspace_mission_admission_read_unavailable")
         rows = getattr(result, "data", None) or []
         return dict(rows[0]) if rows else None
 
@@ -451,6 +498,83 @@ class MissionExecutionAuthority:
                 admission_source="director_missions",
             )
         if workspace_id is not None:
+            workspace_plan_id = str(v2_mission.get("workspace_plan_id") or "").strip()
+            workspace_admission_key = str(
+                v2_mission.get("workspace_admission_idempotency_key") or ""
+            ).strip()
+            if workspace_plan_id or workspace_admission_key:
+                if not workspace_plan_id or not workspace_admission_key:
+                    return MissionAuthorityDecision(
+                        False,
+                        "workspace_mission_admission_reference_invalid",
+                        MissionExecutionOwner.MISSION_RUNTIME_V2.value,
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        task_id=task_id,
+                        admission_source="director_workspace_mission_admissions",
+                    )
+                try:
+                    native = await self._get_workspace_admission(
+                        workspace_id, workspace_admission_key
+                    )
+                except Exception:
+                    return MissionAuthorityDecision(
+                        False,
+                        "mission_authority_store_unavailable",
+                        MissionExecutionOwner.MISSION_RUNTIME_V2.value,
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        task_id=task_id,
+                    )
+                if native is None:
+                    return MissionAuthorityDecision(
+                        False,
+                        "workspace_mission_admission_required",
+                        MissionExecutionOwner.MISSION_RUNTIME_V2.value,
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        task_id=task_id,
+                        admission_source="director_workspace_mission_admissions",
+                    )
+                provenance = native.get("provenance")
+                provenance = provenance if isinstance(provenance, Mapping) else {}
+                native_task_ids = _task_ids(native)
+                revision = native.get("policy_revision")
+                valid_revision = (
+                    isinstance(revision, int) and not isinstance(revision, bool) and revision > 0
+                )
+                if (
+                    str(native.get("workspace_id") or "") != workspace_id
+                    or str(native.get("mission_id") or "") != mission_id
+                    or str(native.get("plan_id") or "") != workspace_plan_id
+                    or str(native.get("idempotency_key") or "") != workspace_admission_key
+                    or task_id not in native_task_ids
+                    or str(native.get("decision") or "") != "auto_admit"
+                    or str(native.get("approval_mode") or "") != "none"
+                    or provenance.get("source") != "workspace_policy"
+                    or provenance.get("action_type") != "scheduled_content_research"
+                    or not valid_revision
+                    or provenance.get("policy_revision") != revision
+                ):
+                    return MissionAuthorityDecision(
+                        False,
+                        "workspace_mission_admission_receipt_invalid",
+                        MissionExecutionOwner.MISSION_RUNTIME_V2.value,
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        task_id=task_id,
+                        admission_source="director_workspace_mission_admissions",
+                    )
+                return MissionAuthorityDecision(
+                    True,
+                    "workspace_policy_mission_admission_verified",
+                    MissionExecutionOwner.MISSION_RUNTIME_V2.value,
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    task_id=task_id,
+                    admission_source="director_workspace_mission_admissions",
+                )
+
             try:
                 legacy = await self._get_legacy_admission(workspace_id, mission_id)
             except Exception:
@@ -557,6 +681,18 @@ class MissionExecutionAuthority:
             raise MissionAuthorityStoreUnavailable("mission_authority_store_not_configured")
         return await self.store.get_legacy_admission(
             workspace_id=workspace_id, mission_id=mission_id
+        )
+
+    async def _get_workspace_admission(
+        self, workspace_id: str, idempotency_key: str
+    ) -> Mapping[str, Any] | None:
+        if self.store is None:
+            raise MissionAuthorityStoreUnavailable("mission_authority_store_not_configured")
+        getter = getattr(self.store, "get_workspace_admission", None)
+        if not callable(getter):
+            raise MissionAuthorityStoreUnavailable("workspace_mission_admission_lookup_unavailable")
+        return await getter(
+            workspace_id=workspace_id, idempotency_key=idempotency_key
         )
 
 

@@ -110,6 +110,36 @@ This preserves the existing DecisionGate semantics, including the
 secret-authenticated `species_override` contract. It does not add a second
 authorization path, mint decisions, or bypass the Action Kernel.
 
+## Human-only fallback for mission mutations
+
+Until the signed Director workload identity, persistent Agent Registry grants,
+and proof-of-possession/replay controls are implemented, workspace mission
+mutation and dispatch endpoints require a verified human workspace operator
+(`principal_type=human`, `auth_method=supabase_jwt`, matching workspace,
+operator/admin/owner role). The same check protects canonical task approval.
+A workspace API token or the shared species/Gateway service credential alone
+cannot impersonate a human or trigger agent registration, agent execution, or
+worker-wave dispatch. KCPG may still authenticate the service hop, but its
+short-lived signed human actor envelope must resolve to the human principal.
+
+Read-only mission projections and swarm planning remain separate. This is a
+temporary least-privilege boundary, not the final autonomous dispatch identity.
+The future Director workload principal must use its own signed scopes and
+registry grants; it must not be projected as a human actor.
+
+## Mission Control admission visibility
+
+The read-only Mission Control projection derives its admission summary from the
+persisted `mission.admitted` event. A workspace-policy receipt with
+`admission_decision=auto_admit` and `approval_mode=none` is shown as requiring
+no human admission approval. This does not imply task execution authority or
+external-action permission; both remain false.
+
+Workspace-native plans are loaded by the exact workspace ID and workspace plan
+ID and projected separately from platform strategic plans. The mission index
+keeps its legacy-compatible column selection so deployments that have not yet
+applied migrations 215-216 continue to list existing missions.
+
 ## Fail-closed rules
 
 - Missing mission admission: denied.
@@ -127,10 +157,38 @@ authorization path, mint decisions, or bypass the Action Kernel.
 - A decision revoked after approval is denied at execution time.
 - A v2-owned mission is never executed by the legacy Director path.
 
+## Workspace-native admission receipts
+
+Workspace missions created through the policy-controlled Scheduler-to-Director
+path use the separate `director_workspace_mission_admissions` receipt and
+the mission's `workspace_plan_id` /
+`workspace_admission_idempotency_key` references. They do not create or
+borrow rows in the legacy strategic-plan admission ledger.
+
+`MissionExecutionAuthority` now resolves that exact receipt by both
+workspace ID and admission idempotency key. It verifies the mission ID, plan
+ID, task membership, `auto_admit` decision, `none` approval mode,
+workspace-policy provenance, action type, and matching positive policy
+revision. An incomplete reference pair, missing receipt, cross-workspace
+receipt, task mismatch, or any approval-required receipt is denied.
+
+This currently recognises only the implemented low-risk
+`scheduled_content_research` policy admission. It does not treat a
+workspace-native admission as task approval, execution permission for a
+governed capability, Action Kernel approval, publishing permission, or
+deployment permission. The native adapter boundary remains advisory/read-only;
+governed execution still requires its existing independent authorization.
+
+The lookup is read-only and uses the existing mission-authority store. It adds
+no table, migration, token, or alternate identity system. Legacy strategic-plan
+admissions retain their original lookup and behavior.
+
 ## Compatibility
 
 - Legacy mission admissions remain valid and are the owner when no v2 mission
-  aggregate exists. If the v2 relation is absent in an environment that has not
+  aggregate exists.
+- Workspace-native v2 missions use their own exact workspace admission receipt;
+  they never require a synthetic legacy strategic-plan admission row. If the v2 relation is absent in an environment that has not
   received the schema, the authority treats it as absent and falls back to the
   legacy admission. Other read failures remain fail-closed.
 - Proposal-backed, read-only, and non-mission compatibility paths keep their

@@ -27,6 +27,8 @@ def _app(monkeypatch, role="operator", principal_id="trusted-operator"):
             principal_id=principal_id,
             role=role,
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
