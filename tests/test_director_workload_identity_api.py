@@ -12,7 +12,6 @@ from services.director.workload_identity_api import (
 @pytest.mark.parametrize(
     ("method", "path", "expected"),
     [
-        ("GET", "/status", "director:read"),
         ("GET", "/missions", "director:read"),
         ("POST", "/workload/resource-nonce", "director:read"),
         ("POST", "/strategic-plans/plan-123/stage", "director:dispatch"),
@@ -35,6 +34,7 @@ def test_workload_route_allowlist(method, path, expected):
         ("POST", "/connectors/facebook/publish"),
         ("DELETE", "/missions/mission-1"),
         ("GET", "/engineering-awareness"),
+        ("GET", "/status"),
     ],
 )
 def test_workload_route_allowlist_denies_unapproved_authority(method, path):
