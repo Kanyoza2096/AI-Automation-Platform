@@ -179,4 +179,10 @@ The native registry now includes `content_drafting` / `content.draft_text` as a 
 
 The capability is merely registered. A workspace policy must explicitly include this exact engine/capability pair before a task may be planned for it. Registration does not auto-expand existing workspace policy, admit missions, spawn agents, or authorize dispatch. The adapter's output remains an unapproved draft contribution; downstream editorial validation and the existing Guardian/Governance/Action Kernel publishing path remain separate.
 
-This increment does not change the existing scheduler intake or plan schema, apply migrations, enroll workload keys, alter workspace admission policy, enable feature flags, or dispatch agents. The remaining workload identity, durable grant, bounded dispatch, and Mission Control integration work is still required.
+## Content-draft task input handoff
+
+Scheduled proposal tasks for the exact `content_drafting` / `content.draft_text` pair now persist a bounded editorial input projection: topic/brief, brand name, audience, tone plus style guide, platform, and limited source context. The worker-wave route reloads the canonical workspace task and forwards only an explicit allowlist of those persisted fields to the adapter. Client-supplied objectives and inputs remain ignored. This closes the gap where a registered drafting specialist could be selected but received only task metadata rather than the brand brief.
+
+The handoff does not manufacture research evidence or imply that dependency outputs are automatically available to the draft task. Unsupported quantitative claims remain disallowed by the adapter contract. The draft remains advisory and must flow through the existing governed publishing capability after any required review and policy checks.
+
+The bounded `director:swarm` workload scope and exact route guards now exist in code, but the workload identity dependencies, keys, sessions, registry grants, and runtime flags are not configured or enabled. No workspace admission policy was broadened, no migration applied, no mission admitted, no worker wave run, and no external post triggered. Mission Control live progress and evidence acceptance remain unverified.
