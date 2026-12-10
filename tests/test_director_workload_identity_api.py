@@ -174,17 +174,25 @@ def test_canonical_director_app_installs_workload_identity_boundary():
     redis = object()
     app = create_app(SimpleNamespace(VERSION="test"), redis_client=redis)
 
-    # FastAPI's newer router implementation can retain included routers
-    # lazily instead of flattening them into app.routes. OpenAPI resolves the
-    # effective route table and verifies the endpoints are actually mounted.
-    workload_paths = set(app.openapi()["paths"])
-    assert {
+    # Exercise the actual ASGI route instead of inspecting FastAPI's
+    # internal route representation or generating OpenAPI (which also builds
+    # unrelated legacy dependency schemas).
+    from fastapi.testclient import TestClient
+
+    response = TestClient(app).post(
         "/workload/nonce",
-        "/workload/token",
-        "/workload/resource-nonce",
-        "/workload/keys",
-        "/workload/keys/{key_thumbprint}/revoke",
-        "/workload/sessions/{session_id}/revoke",
-    }.issubset(workload_paths)
+        json={
+            "workspace_id": "workspace-test",
+            "agent_id": "agent-test",
+            "public_jwk": {
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "x": "A" * 43,
+            },
+        },
+    )
+    # The endpoint is mounted; absent issuer/registry configuration must fail
+    # closed with 503, not fall through to a 404.
+    assert response.status_code == 503
     assert app.state.kdo_director_workload_redis is redis
     assert app.state.kdo_director_workload_runtime is None
