@@ -155,6 +155,13 @@ Allows submission of a typed, idempotent dispatch/admission request to the canon
 
 No additional scopes should be introduced as convenience aliases. New scopes require a named owner, threat-model review, explicit route/tool mapping, tests, and an audit contract.
 
+### `director:swarm`
+This is a separate, non-convenience scope owned by the Director orchestration runtime. Its threat model is a registered workspace Director agent coordinating only advisory native specialists on already admitted canonical workspace missions. The exact route mapping is:
+- `POST /missions/{mission_id}/orchestration/swarm/assess`: bounded complexity/roster assessment and specialist registration, restricted by each canonical task's persisted `allowed_specialists` pair and the existing swarm limits.
+- `POST /missions/{mission_id}/orchestration/worker-wave`: bounded execution of already registered advisory specialists using canonical task context and the durable worker-wave journal.
+
+The scope cannot assign or execute governed tasks, approve/reject, verify/complete, reconcile uncertain outcomes, invoke arbitrary capabilities, or call Guardian, Action Kernel, publishing, deployment, remediation, or external integrations. Every specialist contribution remains advisory (`authority=none`). The route guard requires the DPoP-verified agent ID, workspace, request context, and explicit `director:swarm` grant to match; the middleware independently checks live registry permissions and replay protection on every request. Durable mission/task/worker-wave events provide the existing audit trail. No task or external-action authority is inferred.
+
 ## 6. Effective-authority algorithm
 
 For every protected request, compute:
@@ -240,7 +247,8 @@ No compatibility fallback may turn an invalid native workload identity into a br
 
 ### Authorization tests
 - `director:read` cannot dispatch;
-- `director:dispatch` cannot execute, approve, publish, remediate, or deploy;
+- `director:dispatch` cannot invoke swarm execution, approve, publish, remediate, or deploy;
+- `director:swarm` can invoke only the two exact advisory routes and cannot assign/execute governed tasks, approve, verify, complete, reconcile, publish, remediate, or deploy;
 - workspace A cannot read or dispatch into workspace B;
 - agent cannot impersonate a human or Gateway actor;
 - token scopes cannot exceed current grants;
