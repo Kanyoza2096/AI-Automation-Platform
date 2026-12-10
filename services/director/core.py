@@ -3961,8 +3961,6 @@ class Director:
             Status.INEFFECTIVE, Status.BLOCKED,
         }
         for tid, task in list(self.tasks.items()):
-            if not self._is_platform_task(task):
-                continue
             if task.status not in (Status.PLANNED, Status.APPROVED) or tid in self._executing:
                 continue
             dependencies = list(getattr(task, "depends_on", []) or [])
@@ -4171,11 +4169,6 @@ class Director:
         task = self.tasks.get(task_id)
         if not task:
             raise KeyError(f"Task {task_id} not found")
-        if not self._is_platform_task(task):
-            # Workspace missions are owned by MissionOrchestrationRuntime.
-            # The legacy Director executor must never dispatch tenant tasks.
-            return task
-
         runnable_states = {Status.PLANNED, Status.APPROVED, Status.APPROVED_PENDING_EXECUTION}
         if task.status not in runnable_states:
             return task
