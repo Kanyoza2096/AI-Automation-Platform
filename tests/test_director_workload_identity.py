@@ -11,9 +11,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from core.director_workload_identity import (
     DPoPVerifier,
+    RedisDPoPReplayStore,
     VerifiedWorkloadPrincipal,
     WorkloadGrant,
     WorkloadIdentityError,
+    WorkloadReplayStoreUnavailable,
     WorkloadTokenIssuer,
     WorkloadTokenVerifier,
     _b64u_encode,
@@ -569,4 +571,64 @@ def test_issuance_and_resource_dpop_nonces_are_domain_separated(
             proof=proof,
             method="GET",
             target_uri="https://api.kdo.internal/director/state",
+        )
+
+
+def test_redis_replay_adapter_uses_atomic_nonce_and_proof_claims():
+    class FakeRedis:
+        def __init__(self):
+            self.values = {}
+            self.eval_calls = 0
+
+        def set(self, key, value, ex, nx):
+            if nx and key in self.values:
+                return None
+            self.values[key] = value
+            return True
+
+        def eval(self, script, numkeys, nonce_key, proof_key, binding, ttl):
+            self.eval_calls += 1
+            assert numkeys == 2
+            assert "redis.call('DEL', KEYS[1])" in script
+            assert "redis.call('SET', KEYS[2]" in script
+            if proof_key in self.values or self.values.get(nonce_key) != binding:
+                return 0
+            del self.values[nonce_key]
+            self.values[proof_key] = binding
+            return 1
+
+    redis = FakeRedis()
+    store = RedisDPoPReplayStore(redis)
+    kwargs = {
+        "key_thumbprint": "thumbprint-1",
+        "session_id": "session-1",
+        "nonce": "one-time-nonce",
+        "ttl_seconds": 60,
+    }
+    assert store.issue_nonce(**kwargs, purpose="issuance")
+    assert not store.consume_nonce_and_claim_proof(
+        **kwargs, purpose="resource", proof_jti="proof-1"
+    )
+    assert store.consume_nonce_and_claim_proof(
+        **kwargs, purpose="issuance", proof_jti="proof-1"
+    )
+    assert not store.consume_nonce_and_claim_proof(
+        **kwargs, purpose="issuance", proof_jti="proof-1"
+    )
+    assert redis.eval_calls == 3
+
+
+def test_redis_replay_adapter_fails_closed_on_store_errors():
+    class BrokenRedis:
+        def set(self, *args, **kwargs):
+            raise OSError("redis unavailable")
+
+    store = RedisDPoPReplayStore(BrokenRedis())
+    with pytest.raises(WorkloadReplayStoreUnavailable):
+        store.issue_nonce(
+            key_thumbprint="thumbprint-1",
+            session_id="session-1",
+            purpose="resource",
+            nonce="nonce",
+            ttl_seconds=60,
         )
