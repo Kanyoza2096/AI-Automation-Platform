@@ -2104,7 +2104,7 @@ def create_app(director: Director, *, redis_client=None):
                     or getattr(context, "species_privileges", False)
                     or str(getattr(context, "workspace_id", "") or "") != workspace_id
                 ):
-                    raise HTTPException(403, "A signed human workspace operator is required for task decisions")
+                    raise HTTPException(403, "A signed workspace operator or scoped Director workload is required for task decisions")
                 # Bind each specialist to its canonical persisted task. Client-
                 # supplied objective/input text is intentionally ignored.
                 description = str(
@@ -2133,6 +2133,24 @@ def create_app(director: Director, *, redis_client=None):
                     "success_criteria": criteria,
                     "depends_on": depends_on,
                 }
+                # Forward only the server-persisted, planner-sanitized editorial
+                # inputs. Client-supplied objectives and inputs remain ignored.
+                preview_inputs = task_payload.get("inputs_preview")
+                if isinstance(preview_inputs, Mapping):
+                    input_limits = {
+                        "topic": 500,
+                        "brief": 3000,
+                        "brand_name": 200,
+                        "audience": 800,
+                        "voice": 500,
+                        "platform": 40,
+                        "source_material": 6000,
+                        "research_context": 5000,
+                    }
+                    for input_name, max_length in input_limits.items():
+                        input_value = preview_inputs.get(input_name)
+                        if isinstance(input_value, str) and input_value.strip():
+                            derived_inputs[agent_id][input_name] = input_value.strip()[:max_length]
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
                 agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,
