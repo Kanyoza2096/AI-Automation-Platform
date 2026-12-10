@@ -369,9 +369,18 @@ class BusinessOnboardingKernel:
         }).execute()
         provisioned["brand"] = brand_id
 
-        # Workers
+        # Workers. Resolve the dedicated registry connection once per
+        # workspace onboarding operation, not once for every worker.
         from services.v71_1_agent_identity import AgentIdentity, AgentStatus
-        for worker in plan.get("workers", []):
+        workers = plan.get("workers", [])
+        registry_store = None
+        registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
+        if workers and registry_dsn:
+            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+            registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
+            registry_store.verify(ws)
+
+        for worker in workers:
             aid = f"{worker['role']}:{ws}"
             identity = AgentIdentity(
                 agent_id=aid,
@@ -398,16 +407,11 @@ class BusinessOnboardingKernel:
                 "metadata": dict(identity.metadata),
                 "identity_fingerprint": identity.fingerprint(),
             }
-            # Prefer the dedicated restricted V71 registry connection when
-            # configured. The legacy Supabase path remains during staged rollout;
-            # declared capabilities are metadata and do not create permission grants.
-            registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
-            if registry_dsn:
-                from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
-                registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
-                registry_store.verify(ws)
+            # Declared capabilities are metadata and do not create permission grants.
+            if registry_store is not None:
                 registry_store.save_identity(identity)
             else:
+                # Legacy Supabase write remains only during staged rollout.
                 self.db.table("agent_identities").upsert(
                     row, on_conflict="workspace_id,agent_id"
                 ).execute()
