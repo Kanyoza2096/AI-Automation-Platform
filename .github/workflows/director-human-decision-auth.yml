@@ -1,0 +1,54 @@
+name: Director Human Decision Authentication
+
+on:
+  push:
+    branches:
+      - "fix/director-human-decision-provenance"
+    paths:
+      - "services/director/api.py"
+      - "tests/test_director_auth_boundary.py"
+      - "tests/test_director_mission_approval_auth.py"
+      - "tests/test_director_recovery_api.py"
+      - "tests/test_director_mission_control_api.py"
+      - ".github/workflows/director-human-decision-auth.yml"
+  pull_request:
+    branches:
+      - staging
+    paths:
+      - "services/director/api.py"
+      - "tests/test_director_auth_boundary.py"
+      - "tests/test_director_mission_approval_auth.py"
+      - "tests/test_director_recovery_api.py"
+      - "tests/test_director_mission_control_api.py"
+      - ".github/workflows/director-human-decision-auth.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  human-decision-boundary:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libcairo2-dev pkg-config python3-dev
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+      - name: Compile Director API
+        run: python -m py_compile services/director/api.py
+      - name: Run decision-authentication regressions
+        run: |
+          python -m pytest -q tests/test_director_auth_boundary.py
+          python -m pytest -q tests/test_director_mission_approval_auth.py
+          python -m pytest -q tests/test_director_recovery_api.py
+          python -m pytest -q tests/test_director_mission_control_api.py
