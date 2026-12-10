@@ -91,7 +91,7 @@ async def publish_job_task(job_id: str, container=None) -> Dict[str, Any]:
                 automation_job_id=job_id, dry_run=dry_run, container=container,
             )
             decision = issue_internal_publish_decision(
-                workspace_id=workspace_id, source="scheduled" if getattr(job, "workflow_type", None) and "SCHEDULE" in str(getattr(job, "workflow_type", "")).upper() else "manual",
+                workspace_id=workspace_id, source=str(getattr(job, "source", None) or "manual").strip().lower(),
                 risk_level="low", brand_id=brand_id, platform=platform,
                 action_parameters=publish_parameters,
             )
