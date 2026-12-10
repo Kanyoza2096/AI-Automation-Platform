@@ -94,10 +94,19 @@ class _EnvironmentWorkloadKeyProvider:
         return key
 
 
+class Ed25519PublicJWK(BaseModel):
+    kty: str = Field(..., pattern="^OKP$")
+    crv: str = Field(..., pattern="^Ed25519$")
+    x: str = Field(..., min_length=43, max_length=43, pattern="^[A-Za-z0-9_-]{43}$")
+
+    class Config:
+        extra = "forbid"
+
+
 class WorkloadNonceBody(BaseModel):
     workspace_id: str = Field(..., min_length=1, max_length=128)
     agent_id: str = Field(..., min_length=1, max_length=128)
-    public_jwk: dict = Field(...)
+    public_jwk: Ed25519PublicJWK
 
 
 class WorkloadTokenBody(WorkloadNonceBody):
@@ -107,7 +116,7 @@ class WorkloadTokenBody(WorkloadNonceBody):
 
 class WorkloadKeyEnrollmentBody(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=128)
-    public_jwk: dict = Field(...)
+    public_jwk: Ed25519PublicJWK
     environment: str = Field(..., min_length=1, max_length=32)
     key_ttl_seconds: int = Field(default=2592000, ge=300, le=7776000)
     session_ttl_seconds: int = Field(default=28800, ge=60, le=43200)
@@ -239,7 +248,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     async def workload_issuance_nonce(body: WorkloadNonceBody, request: Request):
         runtime = _runtime_for_request(request)
         try:
-            thumbprint = public_jwk_thumbprint(body.public_jwk)
+            jwk = body.public_jwk.model_dump()\n            thumbprint = public_jwk_thumbprint(jwk)
         except WorkloadIdentityError as exc:
             raise HTTPException(422, "Registered Ed25519 public JWK is required") from exc
         grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
@@ -268,7 +277,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             token = runtime["token_issuer"].issue(
                 workspace_id=body.workspace_id,
                 agent_id=body.agent_id,
-                public_jwk=body.public_jwk,
+                public_jwk=jwk,
                 requested_scopes=body.requested_scopes,
                 possession_proof=body.possession_proof,
             )
@@ -370,7 +379,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 agent_id=body.agent_id,
                 key_id=key_id,
                 key_thumbprint=thumbprint,
-                public_jwk=body.public_jwk,
+                public_jwk=jwk,
                 key_expires_at=now + timedelta(seconds=body.key_ttl_seconds),
                 session_id=session_id,
                 environment=environment,
