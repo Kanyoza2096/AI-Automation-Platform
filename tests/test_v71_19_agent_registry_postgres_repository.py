@@ -23,7 +23,7 @@ class FakeCursor:
         self.calls.append((query, params))
 
     def fetchone(self):
-        return (False, False, True, True, False)
+        return (False, True, False, True, True)
 
     def fetchall(self):
         return []
@@ -70,7 +70,10 @@ def test_each_transaction_pins_workspace_locally_and_closes_connection():
     assert "rolsuper" in connection.cursor_instance.calls[0][0]
     assert "rolbypassrls" in connection.cursor_instance.calls[0][0]
     assert "rolinherit" in connection.cursor_instance.calls[0][0]
+    assert "rolcreatedb" in connection.cursor_instance.calls[0][0]
+    assert "rolcreaterole" in connection.cursor_instance.calls[0][0]
     assert "pg_has_role(current_user, 'service_role', 'member')" in connection.cursor_instance.calls[0][0]
+    assert "pg_auth_members" in connection.cursor_instance.calls[0][0]
     assert connection.cursor_instance.calls[1] == (
         "SELECT set_config('app.workspace_id', %s, true)",
         ("workspace-a",),
