@@ -214,3 +214,57 @@ async def test_director_automated_content_fails_closed_without_workspace():
     })
     assert result["ok"] is False
     assert "workspace_id" in result.get("reason", "")
+
+
+@pytest.mark.asyncio
+async def test_kernel_managed_publish_does_not_revalidate_consumed_decision():
+    """The Action Kernel has already consumed this decision before its handler runs."""
+    from domain.publishing.canonical_pipeline import run_canonical_publish
+
+    plugin = MagicMock()
+    plugin.publish.return_value = {"ok": True, "post_id": "fb-kernel-managed-1"}
+    container = MagicMock()
+    container.social_plugins = {"facebook": plugin}
+    container.industry_plugins = {}
+    brand = MagicMock(id="brand-kernel", workspace_id="ws-kernel", name="Kernel")
+
+    with patch(
+        "core.publish_authorization.assert_publish_allowed",
+        side_effect=AssertionError("pipeline must not revalidate a consumed kernel decision"),
+    ), patch(
+        "domain.publishing.canonical_pipeline._guardian_evaluate",
+        new_callable=AsyncMock,
+        return_value={"status": "allow"},
+    ), patch(
+        "domain.publishing.canonical_pipeline._metabolism_check",
+        new_callable=AsyncMock,
+        return_value={"status": "ok"},
+    ), patch(
+        "domain.publishing.canonical_pipeline._council_deliberate",
+        new_callable=AsyncMock,
+        return_value={"status": "skipped"},
+    ), patch(
+        "repositories.social_account_repository.SocialAccountRepository.find_by_brand_and_platform",
+        return_value=None,
+    ):
+        result = await run_canonical_publish(
+            container=container,
+            workspace_id="ws-kernel",
+            brand_id="brand-kernel",
+            brand=brand,
+            platform="facebook",
+            topic="kernel handoff",
+            caption="A governed publish",
+            decision_id="dec-already-consumed-by-kernel",
+            source="manual",
+            durable=False,
+            execution_managed=True,
+            idempotency_key="intent-kernel-1",
+        )
+
+    assert result["ok"] is True
+    assert result["platform_post_id"] == "fb-kernel-managed-1"
+    director_stage = next(stage for stage in result["trace"] if stage["stage"] == "director")
+    assert director_stage["authorization_owner"] == "action_kernel"
+    assert director_stage["decision_consumed"] is True
+    plugin.publish.assert_called_once()
