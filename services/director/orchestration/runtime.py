@@ -771,22 +771,25 @@ class MissionOrchestrationRuntime:
         if not task_id:
             raise MissionTaskNotReady("mission_agent_task_missing")
         objective_value = str(objective or "").strip()[:4000]
-        bounded_inputs = self._bounded_input_mapping(inputs)
+        base_inputs = self._bounded_input_mapping(inputs)
         objective_sha256 = self._sha256_json(objective_value)
-        input_sha256 = self._sha256_json(bounded_inputs)
         requested_timeout = (
             float(timeout_seconds) if timeout_seconds is not None else None
         )
-        request_fingerprint = self._sha256_json({
-            "contract": "director-agent-execution/v1",
-            "agent_id": agent_id,
-            "task_id": task_id,
-            "engine_id": engine_id,
-            "capability": capability,
-            "objective_sha256": objective_sha256,
-            "input_sha256": input_sha256,
-            "timeout_seconds": requested_timeout,
-        })
+
+        def _fingerprint_for_inputs(values: Mapping[str, Any]) -> tuple[str, str]:
+            input_digest = self._sha256_json(values)
+            fingerprint = self._sha256_json({
+                "contract": "director-agent-execution/v1",
+                "agent_id": agent_id,
+                "task_id": task_id,
+                "engine_id": engine_id,
+                "capability": capability,
+                "objective_sha256": objective_sha256,
+                "input_sha256": input_digest,
+                "timeout_seconds": requested_timeout,
+            })
+            return input_digest, fingerprint
 
         prior_event = await self.store.find_event(
             mission_id=mission_id,
@@ -798,6 +801,13 @@ class MissionOrchestrationRuntime:
         )
         if prior_event:
             prior_payload = dict(prior_event.get("payload") or {})
+            stored_dependency_context = self._bounded_advisory_dependency_context(
+                prior_payload.get("advisory_dependency_context")
+            )
+            bounded_inputs = self._merge_advisory_dependency_context(
+                base_inputs, stored_dependency_context
+            )
+            input_sha256, request_fingerprint = _fingerprint_for_inputs(bounded_inputs)
             if (
                 str(prior_event.get("actor_id") or "") != engine_id
                 or str(prior_event.get("task_id") or "") != task_id
@@ -843,9 +853,13 @@ class MissionOrchestrationRuntime:
                 task_id=task_id,
                 mode="advisory",
             )
-        await self.ensure_task_dependencies_ready(
+        dependency_context = await self.ensure_task_dependencies_ready(
             mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
         )
+        bounded_inputs = self._merge_advisory_dependency_context(
+            base_inputs, dependency_context
+        )
+        input_sha256, request_fingerprint = _fingerprint_for_inputs(bounded_inputs)
         adapter = self.adapters.get(engine_id)
         if capability not in adapter.capabilities:
             raise MissionTransitionRejected("agent_engine_capability_unavailable")
@@ -945,6 +959,7 @@ class MissionOrchestrationRuntime:
                 "agent_id": agent_id,
                 "capability": capability,
                 "request_fingerprint": request_fingerprint,
+                "advisory_dependency_context": dependency_context,
                 "objective_sha256": objective_sha256,
                 "input_sha256": input_sha256,
                 "contribution_status": contribution.status,
