@@ -105,6 +105,7 @@ def test_migration_keeps_legacy_service_role_access_until_consumer_cutover():
     migration = Path("migrations/212_v71_19_agent_registry_writer_rls.sql").read_text()
     workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
     workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
+    workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
     assert "CREATE ROLE kdo_agent_registry_writer NOLOGIN NOBYPASSRLS" in migration
     assert "FORCE ROW LEVEL SECURITY" in migration
     assert "current_setting('app.workspace_id', true)" in migration
