@@ -4165,9 +4165,14 @@ class Director:
             return None
         return str(value)
 
-    async def _execute_async(self, task_id: str) -> Task:
-        task = self.tasks.get(task_id)
-        if not task:
+    async def _execute_async(
+        self, task_id: str, *, task: Optional[Task] = None,
+    ) -> Task:
+        # A workspace task recovered for a request may execute only through
+        # this explicit object after the same MissionExecutionAuthority checks.
+        # It is deliberately not inserted into the global Director task map.
+        task = task or self.tasks.get(task_id)
+        if task is None or task.id != task_id:
             raise KeyError(f"Task {task_id} not found")
         runnable_states = {Status.PLANNED, Status.APPROVED, Status.APPROVED_PENDING_EXECUTION}
         if task.status not in runnable_states:
