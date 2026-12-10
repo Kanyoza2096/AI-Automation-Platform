@@ -44,6 +44,63 @@ import yaml
 
 logger = logging.getLogger("kanyoza.services.business_onboarding")
 
+
+def _persist_onboarding_default_denials(registry_store, identity, plan_id: str) -> None:
+    """Persist explicit DENY rows for every onboarding capability.
+
+    Onboarding creates proposed identities only. Declaring a capability is not
+    permission to use it, so every declared capability starts with a durable
+    DENY. The deterministic permission IDs make retries idempotent; existing
+    records are verified and never overwritten.
+    """
+    import hashlib
+    from services.v71_2_agent_capability_permissions import (
+        AgentCapabilityPermission, PermissionEffect,
+    )
+
+    existing = {
+        str(row.get("permission_id")): row
+        for row in registry_store.list_permissions(identity.workspace_id)
+    }
+    for capability in sorted(set(identity.declared_capabilities)):
+        digest = hashlib.sha256(
+            f"{plan_id}:{identity.workspace_id}:{identity.agent_id}:{capability}".encode()
+        ).hexdigest()[:32]
+        permission = AgentCapabilityPermission(
+            permission_id=f"onboard-deny-{digest}",
+            workspace_id=identity.workspace_id,
+            agent_id=identity.agent_id,
+            capability=capability,
+            effect=PermissionEffect.DENY,
+            scope={},
+            version="1",
+        )
+        permission = AgentCapabilityPermission(**{
+            **permission.__dict__,
+            "permission_fingerprint": permission.fingerprint(),
+        })
+        row = existing.get(permission.permission_id)
+        expected = {
+            "permission_id": permission.permission_id,
+            "workspace_id": permission.workspace_id,
+            "agent_id": permission.agent_id,
+            "capability": permission.capability,
+            "effect": permission.effect.value,
+            "scope_json": "{}",
+            "version": permission.version,
+            "permission_fingerprint": permission.permission_fingerprint,
+        }
+        if row is None:
+            registry_store.save_permission(permission)
+        elif any(
+            (row.get(key) if key != "scope_json" else (
+                row.get(key) if isinstance(row.get(key), str) else
+                __import__("json").dumps(row.get(key) or {}, sort_keys=True, separators=(",", ":"))
+            )) != value
+            for key, value in expected.items()
+        ):
+            raise ValueError("onboarding_default_permission_conflict")
+
 PLAYBOOK_DIR = Path(__file__).resolve().parent.parent / "playbooks"
 SUPPORTED = {"creative_agency", "coffee_shop", "generic"}
 
@@ -490,6 +547,7 @@ class BusinessOnboardingKernel:
                         registry_store.create_identity(identity)
                     elif not self._same_fields(current, row, tuple(row.keys())):
                         raise ValueError("onboarding_agent_identity_conflict")
+                    _persist_onboarding_default_denials(registry_store, identity, plan_id)
                 else:
                     current = self._read_one("agent_identities", workspace_id=ws, agent_id=aid)
                     if current is None:
