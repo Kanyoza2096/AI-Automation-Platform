@@ -65,6 +65,13 @@ class WorkloadTokenBody(WorkloadNonceBody):
     possession_proof: str = Field(..., min_length=1, max_length=16384)
 
 
+class DirectorIdentityProvisionBody(BaseModel):
+    reason: str = Field(..., min_length=8, max_length=500)
+
+    class Config:
+        extra = "forbid"
+
+
 class WorkloadKeyEnrollmentBody(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=128)
     public_jwk: Ed25519PublicJWK
@@ -294,6 +301,56 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         except Exception as exc:
             raise HTTPException(503, "Workload proof nonce service is unavailable") from exc
         return {"nonce": nonce, "expires_in": 60, "purpose": "resource"}
+
+    @router.post("/workload/identities/director", status_code=201)
+    async def provision_director_workload_identity(body: DirectorIdentityProvisionBody, request: Request):
+        """Create one workspace-bound, audited Director identity with read/stage only."""
+        workspace, actor = _human_workspace_operator(request)
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        if not environment:
+            raise HTTPException(503, "Director workload environment is not configured")
+        import hashlib
+        agent_id = "director-" + hashlib.sha256(workspace.encode("utf-8")).hexdigest()[:20]
+        from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+        from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
+        identity = AgentIdentity(
+            agent_id=agent_id, workspace_id=workspace, name="KDO Director Workload",
+            purpose="Workspace-bound Director principal for mission reads and governed plan staging",
+            agent_class="director", version="1", status=AgentStatus.ACTIVE,
+            declared_capabilities=("director:dispatch", "director:read"),
+            metadata={"provisioning":"verified_human_owner_admin","authority":"none",
+                      "execution":"not_granted","publishing":"not_granted"},
+        )
+        identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
+        permissions = []
+        for capability in ("director:read", "director:dispatch"):
+            permission = AgentCapabilityPermission(
+                permission_id="perm_" + secrets.token_urlsafe(18), workspace_id=workspace,
+                agent_id=agent_id, capability=capability, effect=PermissionEffect.ALLOW,
+                scope={"environment": environment}, version="1",
+            )
+            permissions.append(AgentCapabilityPermission(
+                **{**permission.__dict__, "permission_fingerprint": permission.fingerprint()}
+            ))
+        repository = _registry_for_request(request)
+        try:
+            repository.create_director_workload_identity(
+                identity=identity, permissions=permissions, actor_id=actor,
+                reason=body.reason, environment=environment,
+            )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, "Director workload identity already exists; refusing replacement") from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Director identity provisioning registry is unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(503, "Director identity provisioning failed closed") from exc
+        return {
+            "agent_id": agent_id, "workspace_id": workspace, "status": "active",
+            "environment": environment, "granted_scopes": ["director:read", "director:dispatch"],
+            "key_enrolled": False, "session_created": False, "swarm_scope_granted": False,
+            "execution_authority": False, "publishing_authority": False, "created_by": actor,
+            "next_step": "Enroll a client-held Ed25519 public key through /workload/keys.",
+        }
 
     @router.post("/workload/keys")
     async def enroll_workload_key(body: WorkloadKeyEnrollmentBody, request: Request):
