@@ -239,3 +239,63 @@ def test_permission_fingerprint_tampering_fails_closed(valid_state):
     ) is None
 
 # Grant tests intentionally require live, environment-scoped V71.2 ALLOW records.
+
+
+
+def test_swarm_execution_scope_requires_declared_capability_and_explicit_allow(valid_state):
+    identity = AgentIdentity(
+        agent_id="agent-a",
+        workspace_id="workspace-a",
+        name="Director",
+        purpose="Governed Director",
+        agent_class="business_worker",
+        version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch", "director:swarm:execute"),
+        metadata={},
+    )
+    valid_state["identity"]["declared_capabilities"] = list(identity.declared_capabilities)
+    valid_state["identity"]["identity_fingerprint"] = identity.fingerprint()
+    permission = _permission("swarm-execute", "director:swarm:execute")
+    valid_state["permissions"].append({
+        "permission_id": permission.permission_id,
+        "workspace_id": permission.workspace_id,
+        "agent_id": permission.agent_id,
+        "capability": permission.capability,
+        "effect": permission.effect.value,
+        "scope_json": dict(permission.scope),
+        "version": permission.version,
+        "permission_fingerprint": permission.permission_fingerprint,
+    })
+    resolver, _ = _resolver(valid_state)
+    grant = resolver.resolve_active_grant(
+        workspace_id="workspace-a",
+        agent_id="agent-a",
+        key_thumbprint=valid_state["key"]["key_thumbprint"],
+    )
+    assert grant.granted_scopes == frozenset({
+        "director:read", "director:dispatch", "director:swarm:execute"
+    })
+
+
+def test_swarm_execution_scope_is_not_granted_by_declaration_alone(valid_state):
+    identity = AgentIdentity(
+        agent_id="agent-a",
+        workspace_id="workspace-a",
+        name="Director",
+        purpose="Governed Director",
+        agent_class="business_worker",
+        version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch", "director:swarm:execute"),
+        metadata={},
+    )
+    valid_state["identity"]["declared_capabilities"] = list(identity.declared_capabilities)
+    valid_state["identity"]["identity_fingerprint"] = identity.fingerprint()
+    resolver, _ = _resolver(valid_state)
+    grant = resolver.resolve_active_grant(
+        workspace_id="workspace-a",
+        agent_id="agent-a",
+        key_thumbprint=valid_state["key"]["key_thumbprint"],
+    )
+    assert "director:swarm:execute" not in grant.granted_scopes
