@@ -34,6 +34,7 @@ on:
       - "services/v71_2_agent_capability_permissions.py"
       - "services/v71_19_agent_registry_postgres_repository.py"
       - "services/director/workload_identity_api.py"
+      - "services/director/workload_issuer_service.py"
       - "services/director/api.py"
       - "main.py"
       - "core/director_workload_identity.py"
