@@ -230,3 +230,41 @@ def test_condition_engine_adapter_rejects_platform_scope_before_any_brand_read()
 
     asyncio.run(run())
     assert calls == {"ownership": [], "health": []}
+
+
+def test_condition_engine_adapter_is_advisory_and_never_invokes_plan_executor():
+    calls = {"health": 0, "execute": 0}
+
+    class FakeEngine:
+        def calculate_brand_health(self, brand_id, *, emit_event=True, workspace_id=None):
+            calls["health"] += 1
+            assert brand_id == "brand-workspace"
+            assert emit_event is False
+            assert workspace_id == "workspace-1"
+            return {
+                "score": 50,
+                "status": "unknown",
+                "observation_count": 0,
+                "latest_observed_at": None,
+                "observation_refs": [],
+            }
+
+        def execute_plan(self, plan):
+            calls["execute"] += 1
+            raise AssertionError("advisory adapter must not invoke the action executor")
+
+    adapter = ConditionEngineMissionAdapter(
+        engine=FakeEngine(),
+        brand_ownership_verifier=lambda brand_id, workspace_id: (
+            brand_id == "brand-workspace" and workspace_id == "workspace-1"
+        ),
+    )
+    context = _context(inputs={"brand_id": "brand-workspace"})
+
+    result = asyncio.run(adapter.invoke(context))
+
+    assert calls == {"health": 1, "execute": 0}
+    assert result.status == "unavailable"
+    assert result.authority == "none"
+    assert result.side_effect_class == "internal_record"
+    assert result.source_metadata["action_execution_performed"] is False
