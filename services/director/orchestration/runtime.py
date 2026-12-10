@@ -712,11 +712,11 @@ class MissionOrchestrationRuntime:
             raise MissionTaskNotReady("mission_task_dependencies_invalid")
         if len(raw_dependencies) > 50:
             raise MissionTaskNotReady("mission_task_dependencies_limit_exceeded")
-        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         if (
             str(task_payload.get("engine_id") or "") == "content_drafting"
             and str(task_payload.get("capability") or "") == "content.draft_text"
         ):
+            current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
             allowed = task_payload.get("allowed_specialists") or []
             if not isinstance(allowed, (list, tuple)) or not any(
                 isinstance(pair, Mapping)
