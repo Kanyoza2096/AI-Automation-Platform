@@ -1206,6 +1206,7 @@ async def _connector_execute(
 
                     _diag(
                         "account_lookup",
+                        workspace_id=workspace_id,
                         brand_id=brand_id,
                         platform=platform,
                     )
