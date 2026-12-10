@@ -237,3 +237,5 @@ def test_permission_fingerprint_tampering_fails_closed(valid_state):
         workspace_id="workspace-a", agent_id="agent-a",
         key_thumbprint=valid_state["key"]["key_thumbprint"],
     ) is None
+
+# Grant tests intentionally require live, environment-scoped V71.2 ALLOW records.
