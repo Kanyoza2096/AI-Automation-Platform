@@ -1473,6 +1473,7 @@ class BrandScheduler:
                 JobStatus.QUEUED,
                 limit=limit,
                 oldest_first=True,
+                workspace_id=workspace_id,
             )
         except Exception as exc:
             logger.error(
@@ -1578,6 +1579,7 @@ class BrandScheduler:
                 self._job_service, "find_by_brand", self.brand.id,
                 JobStatus.QUEUED, limit=limit, oldest_first=True,
                 workflow_type=WorkflowType.MANUAL_PUBLISH, source="manual",
+                workspace_id=workspace_id,
             )
         except Exception as exc:
             logger.error("[%s] Could not load queued manual jobs: %s", self.brand.name, exc)
