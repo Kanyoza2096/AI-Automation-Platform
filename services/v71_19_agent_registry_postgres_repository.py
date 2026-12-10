@@ -116,6 +116,21 @@ class PostgresAgentRegistryRepository:
         with self._transaction(workspace_id):
             return None
 
+    def get_agent_identity(self, *, workspace_id: str, agent_id: str) -> dict[str, Any] | None:
+        workspace, agent = str(workspace_id or "").strip(), str(agent_id or "").strip()
+        if not workspace or not agent:
+            raise ValueError("workspace_id and agent_id are required")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """SELECT workspace_id, agent_id, name, purpose, agent_class, version,
+                          status, declared_capabilities, metadata, identity_fingerprint
+                     FROM public.agent_identities
+                    WHERE workspace_id = %s AND agent_id = %s""",
+                (workspace, agent),
+            )
+            rows = self._rows(cursor)
+            return rows[0] if len(rows) == 1 else None
+
     def list_identities(self, workspace_id: str) -> list[dict[str, Any]]:
         with self._transaction(workspace_id) as cursor:
             cursor.execute(
@@ -234,9 +249,14 @@ class PostgresAgentRegistryRepository:
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("workload key already exists or conflicts with a registered key")
 
-    def revoke_workload_key(self, *, workspace_id: str, agent_id: str, key_thumbprint: str) -> None:
+    def revoke_workload_key(self, *, workspace_id: str, agent_id: str, key_thumbprint: str,
+                            revoked_by: str, reason: str) -> None:
         workspace = str(workspace_id or "").strip()
+        actor, reason = str(revoked_by or "").strip(), str(reason or "").strip()
+        if not actor or not reason:
+            raise ValueError("revoked_by and reason are required")
         with self._transaction(workspace) as cursor:
+            cursor.execute("SELECT set_config('app.actor_id', %s, true), set_config('app.revocation_reason', %s, true)", (actor, reason))
             cursor.execute(
                 """UPDATE public.agent_workload_key_bindings
                       SET revoked_at = now()
@@ -316,9 +336,14 @@ class PostgresAgentRegistryRepository:
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("workload session already exists or conflicts with a registered session")
 
-    def revoke_workload_session(self, *, workspace_id: str, agent_id: str, session_id: str) -> None:
+    def revoke_workload_session(self, *, workspace_id: str, agent_id: str, session_id: str,
+                                revoked_by: str, reason: str) -> None:
         workspace = str(workspace_id or "").strip()
+        actor, reason = str(revoked_by or "").strip(), str(reason or "").strip()
+        if not actor or not reason:
+            raise ValueError("revoked_by and reason are required")
         with self._transaction(workspace) as cursor:
+            cursor.execute("SELECT set_config('app.actor_id', %s, true), set_config('app.revocation_reason', %s, true)", (actor, reason))
             cursor.execute(
                 """UPDATE public.agent_workload_sessions
                       SET revoked_at = now()
