@@ -23,17 +23,20 @@ class RecordingRepository:
             raise RegistryRecordConflict("already exists")
 
 
-def _client(monkeypatch, repository, *, operator=("workspace-a", "human-owner")):
-    async def bind_verified_human(_request):
-        return None
+def _client(monkeypatch, repository, *, operator=("workspace-a", "human-owner", "owner")):
+    async def bind_verified_human(request):
+        request.state.request_context = SimpleNamespace(
+            principal_type="human",
+            auth_method="supabase_jwt",
+            species_privileges=False,
+            workspace_id=operator[0],
+            principal_id=operator[1],
+            role=operator[2],
+            metadata={"authority_source": "verified_kcpg_hmac"},
+        )
+        request.state.auth_identity = None
 
     monkeypatch.setattr(api, "require_auth_context", bind_verified_human)
-    if isinstance(operator, Exception):
-        def reject(_request):
-            raise operator
-        monkeypatch.setattr(api, "_human_workspace_operator", reject)
-    else:
-        monkeypatch.setattr(api, "_human_workspace_operator", lambda _request: operator)
     monkeypatch.setattr(api, "_registry_for_request", lambda _request: repository)
     app = FastAPI()
     api.install_director_workload_identity(app, redis_client=object())
@@ -56,6 +59,10 @@ def test_engineering_worker_identity_is_proposed_and_has_no_authority(monkeypatc
     identity = repository.calls[0]["identity"]
     assert payload["status"] == "proposed"
     assert payload["agent_id"] == identity.agent_id
+    import hashlib
+    assert identity.agent_id == "kdo-engineering-worker-" + hashlib.sha256(
+        b"workspace-a"
+    ).hexdigest()[:20]
     assert payload["worker_id"] == "kdo-engineering-worker-primary-01"
     assert identity.workspace_id == "workspace-a"
     assert identity.agent_class == "engineering_worker"
@@ -75,7 +82,7 @@ def test_engineering_worker_identity_rejects_non_owner_admin(monkeypatch):
     repository = RecordingRepository()
     client = _client(
         monkeypatch, repository,
-        operator=HTTPException(status_code=403, detail="Workspace owner or admin authority is required"),
+        operator=("workspace-a", "human-viewer", "viewer"),
     )
     response = client.post(
         "/workload/identities/engineering-worker",
