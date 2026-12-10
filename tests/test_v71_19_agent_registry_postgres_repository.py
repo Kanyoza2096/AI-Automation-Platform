@@ -101,7 +101,13 @@ def test_migration_keeps_legacy_service_role_access_until_consumer_cutover():
     assert "CREATE ROLE kdo_agent_registry_writer NOLOGIN NOBYPASSRLS" in migration
     assert "FORCE ROW LEVEL SECURITY" in migration
     assert "current_setting('app.workspace_id', true)" in migration
-    assert "REVOKE" not in migration
+    revoke_statements = [
+        line.strip() for line in migration.splitlines()
+        if line.strip().upper().startswith("REVOKE ")
+    ]
+    assert revoke_statements
+    assert all("kdo_agent_registry_writer" in line for line in revoke_statements)
+    assert all("service_role" not in line for line in revoke_statements)
 
 
 class RecordingPersistence:
