@@ -84,6 +84,7 @@ class WorkloadGrant:
     workspace_id: str
     agent_id: str
     session_id: str
+    environment: str
     key_thumbprint: str
     agent_status: str
     session_status: str
@@ -97,6 +98,7 @@ class VerifiedWorkloadPrincipal:
     subject: str
     agent_id: str
     workspace_id: str
+    environment: str
     session_id: str
     scopes: frozenset[str]
     token_id: str
@@ -242,7 +244,12 @@ class WorkloadTokenIssuer:
         if not workspace or not agent:
             raise WorkloadIdentityError("workspace_and_agent_required")
         thumbprint = public_jwk_thumbprint(public_jwk)
-        requested = frozenset(str(scope).strip() for scope in requested_scopes)
+        if isinstance(requested_scopes, str):
+            raise WorkloadIdentityError("requested_scope_collection_required")
+        try:
+            requested = frozenset(str(scope).strip() for scope in requested_scopes)
+        except TypeError as exc:
+            raise WorkloadIdentityError("requested_scope_collection_required") from exc
         if not requested or not requested.issubset(ALLOWED_DIRECTOR_SCOPES):
             raise WorkloadIdentityError("requested_scope_not_allowed")
 
@@ -259,6 +266,7 @@ class WorkloadTokenIssuer:
             grant.workspace_id != workspace
             or grant.agent_id != agent
             or grant.key_thumbprint != thumbprint
+            or not grant.environment
             or grant.agent_status != "active"
             or grant.session_status != "active"
             or not grant.session_id
@@ -278,6 +286,7 @@ class WorkloadTokenIssuer:
             "actor_type": "agent",
             "agent_id": agent,
             "workspace_id": workspace,
+            "environment": grant.environment,
             "sid": grant.session_id,
             "scope": sorted(scopes),
             "iat": now,
@@ -340,7 +349,7 @@ class WorkloadTokenVerifier:
 
         required = {
             "iss", "aud", "sub", "actor_type", "agent_id", "workspace_id",
-            "sid", "scope", "iat", "nbf", "exp", "jti", "cnf",
+            "environment", "sid", "scope", "iat", "nbf", "exp", "jti", "cnf",
         }
         if not required.issubset(claims):
             raise WorkloadIdentityError("missing_workload_token_claim")
@@ -350,8 +359,9 @@ class WorkloadTokenVerifier:
             raise WorkloadIdentityError("invalid_workload_actor_type")
         agent = claims["agent_id"]
         workspace = claims["workspace_id"]
+        environment = claims["environment"]
         session = claims["sid"]
-        if not all(isinstance(v, str) and v for v in (agent, workspace, session)):
+        if not all(isinstance(v, str) and v for v in (agent, workspace, environment, session)):
             raise WorkloadIdentityError("invalid_workload_identity_claim")
         if claims["sub"] != f"agent:{agent}":
             raise WorkloadIdentityError("workload_subject_mismatch")
@@ -393,6 +403,7 @@ class WorkloadTokenVerifier:
             subject=claims["sub"],
             agent_id=agent,
             workspace_id=workspace,
+            environment=environment,
             session_id=session,
             scopes=frozenset(scopes),
             token_id=token_id,
