@@ -65,6 +65,7 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
         def table(self, name):
             return Query(self, name)
 
+    monkeypatch.delenv("KDO_AGENT_REGISTRY_DATABASE_URL", raising=False)
     db = DB()
     plan = {
         "plan_id": "plan-resume-1",
