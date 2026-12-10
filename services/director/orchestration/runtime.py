@@ -406,6 +406,13 @@ class MissionOrchestrationRuntime:
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         if task_id not in set(current.task_ids):
             raise MissionTransitionRejected("agent_task_not_in_mission")
+        if workspace_id:
+            task_row = await self.store.get_workspace_task(
+                task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            declared_capability = self._declared_task_capability(task_row)
+            if declared_capability and declared_capability != capability:
+                raise MissionTransitionRejected("task_capability_assignment_mismatch")
         return await self._commit(
             current,
             event_type="agent.spawned",
@@ -774,6 +781,9 @@ class MissionOrchestrationRuntime:
         )
         if not task_row or task_row.get("status") != "approval_required":
             raise MissionTaskNotReady("canonical_task_not_awaiting_approval")
+        declared_capability = self._declared_task_capability(task_row)
+        if declared_capability and declared_capability != capability:
+            raise MissionTransitionRejected("task_capability_assignment_mismatch")
         return await self._commit(
             current,
             event_type="task.assigned",
@@ -951,6 +961,16 @@ class MissionOrchestrationRuntime:
                     if isinstance(item, (str, int, float, bool)) or item is None
                 ]
         return bounded
+
+    @staticmethod
+    def _declared_task_capability(task_row: Mapping[str, Any] | None) -> str:
+        """Return the capability persisted with the canonical task, if declared."""
+        if not isinstance(task_row, Mapping):
+            return ""
+        payload = task_row.get("payload")
+        if not isinstance(payload, Mapping):
+            return ""
+        return str(payload.get("capability") or "").strip()
 
     @staticmethod
     def _sha256_json(value: Any) -> str:
