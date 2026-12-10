@@ -1,0 +1,35 @@
+name: Director Workload Identity Security
+
+on:
+  push:
+    paths:
+      - "core/director_workload_identity.py"
+      - "tests/test_director_workload_identity.py"
+      - ".github/workflows/director-workload-identity-security.yml"
+  pull_request:
+    branches:
+      - staging
+    paths:
+      - "core/director_workload_identity.py"
+      - "tests/test_director_workload_identity.py"
+      - ".github/workflows/director-workload-identity-security.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workload-identity-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install focused security test dependencies
+        run: python -m pip install --disable-pip-version-check "cryptography>=42.0" "pytest>=8.0"
+      - name: Compile workload identity security module
+        run: python -m py_compile core/director_workload_identity.py
+      - name: Run workload token and DPoP security tests
+        run: python -m pytest -q tests/test_director_workload_identity.py
