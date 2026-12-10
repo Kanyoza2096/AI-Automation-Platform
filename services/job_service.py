@@ -468,12 +468,17 @@ class JobService:
         oldest_first: bool = False,
         workflow_type: Optional[WorkflowType] = None,
         source: Optional[str] = None,
+        workspace_id: str | None = None,
     ) -> List[AutomationJob]:
-        """Find brand jobs, optionally prioritizing the oldest backlog entries."""
+        """Find brand jobs, optionally constrained to one workspace."""
+        if workspace_id is not None and not str(workspace_id).strip():
+            raise ValueError("workspace_id must be a concrete value when supplied")
         client = self._require_client()
         try:
             loop = asyncio.get_event_loop()
             query = client.table(self._table).select("*").eq("brand_id", brand_id)
+            if workspace_id is not None:
+                query = query.eq("workspace_id", workspace_id)
             if status:
                 query = query.eq("status", status.value)
             if workflow_type:
