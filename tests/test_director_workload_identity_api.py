@@ -487,3 +487,50 @@ def test_director_identity_provisioning_rejects_missing_reason():
     module.install_director_workload_identity(app, redis_client=object())
     response = TestClient(app).post("/workload/identities/director", json={"reason": "short"})
     assert response.status_code == 422
+
+
+def test_workload_key_enrollment_uses_server_environment_when_omitted():
+    from services.director.workload_identity_api import WorkloadKeyEnrollmentBody
+
+    body = WorkloadKeyEnrollmentBody(
+        agent_id="director-a",
+        public_jwk={"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
+        reason="Enroll the workspace Director key.",
+    )
+    assert body.environment is None
+
+
+def test_initial_workload_nonce_returns_canonical_token_endpoint(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+
+    runtime = {
+        "public_origin": "https://api.example",
+        "environment": "production",
+        "replay_store": object(),
+    }
+    monkeypatch.setattr(module, "_runtime_for_request", lambda _request: runtime)
+    monkeypatch.setattr(
+        module, "_live_grant",
+        lambda *_args: SimpleNamespace(environment="production", session_id="session-a"),
+    )
+    monkeypatch.setattr(module, "issue_dpop_nonce", lambda *_args, **_kwargs: "one-time-nonce")
+
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post(
+        "/workload/nonce",
+        json={
+            "workspace_id": "workspace-a",
+            "agent_id": "director-a",
+            "public_jwk": {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "nonce": "one-time-nonce",
+        "expires_in": 60,
+        "purpose": "issuance",
+        "token_endpoint_uri": "https://api.example/workload/token",
+    }
