@@ -11,7 +11,7 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     class Query:
         def __init__(self, db, table):
             self.db, self.table = db, table
-            self.filters, self.payload, self.operation = [], None, "select"
+            self.filters, self.contains_filters, self.payload, self.operation = [], [], None, "select"
 
         def select(self, *args, **kwargs):
             self.operation = "select"
@@ -19,6 +19,14 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
 
         def eq(self, key, value):
             self.filters.append((key, value))
+            return self
+
+        def contains(self, key, value):
+            self.contains_filters.append((key, dict(value)))
+            return self
+
+        def limit(self, value):
+            self.limit_value = value
             return self
 
         def maybe_single(self):
@@ -34,7 +42,11 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
 
         def execute(self):
             rows = self.db.rows.setdefault(self.table, [])
-            matches = [row for row in rows if all(row.get(k) == v for k, v in self.filters)]
+            matches = [row for row in rows if all(row.get(k) == v for k, v in self.filters)
+                       and all(all(row.get(k, {}).get(inner) == value for inner, value in expected.items())
+                               for k, expected in self.contains_filters)]
+            if getattr(self, "limit_value", None):
+                matches = matches[:self.limit_value]
             if self.operation == "select":
                 return SimpleNamespace(data=dict(matches[0]) if matches else None)
             if self.operation == "insert":
@@ -84,8 +96,13 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     assert plan_row["status"] == "failed"
     assert plan_row["provisioned"]["brand"].startswith("onboard_")
     assert len(db.rows["brands"]) == 1
+    assert db.rows["brands"][0]["id"] == legacy_brand_id
     assert len(db.rows["agent_identities"]) == 1
     assert "business_automation_rules" not in db.rows
+    legacy_brand_id = plan_row["provisioned"]["brand"]
+    # Simulate a legacy partial plan whose old checkpoint never recorded the
+    # random brand ID even though the brand insert itself succeeded.
+    plan_row["provisioned"]["brand"] = None
 
     # A restart with a newly configured registry DSN must not migrate this
     # in-flight legacy saga to a different persistence system.
