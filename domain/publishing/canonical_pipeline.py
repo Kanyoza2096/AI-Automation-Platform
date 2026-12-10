@@ -528,28 +528,50 @@ async def run_canonical_publish(
         return _fail("council_unavailable", "Council required but unavailable", trace)
 
     # ── Director / DecisionGate ─────────────────────────────────────────
-    try:
-        # When the Action Kernel owns execution, it has already consumed the
-        # one-time decision immediately before invoking this handler. The
-        # canonical pipeline must validate that decision, not consume it again.
-        # Standalone and outbox-owned publishing retain their existing consume
-        # behavior; dry runs never consume authorization.
-        consume = (not dry_run) and (not execution_managed) and (not durable or _from_outbox)
-        decision = assert_publish_allowed(decision_id, ws, consume=consume)
-        dec_id = (
-            getattr(decision, "decision_id", None) or decision_id or uuid.uuid4().hex
-        )
-        trace.mark("director", "ok", decision_id=dec_id, consume=consume)
-    except DecisionGateError as exc:
-        trace.mark("director", "deny", error_code="decision_denied", error=str(exc))
-        return _fail("decision_denied", str(exc), trace)
-    except MetabolismError as exc:
+    if execution_managed:
+        # This path is entered only by domain.publishing.action_handler after
+        # ActionKernel has strictly validated and atomically consumed this
+        # exact ActionIntent. Re-running require_for_publish here would treat
+        # the expected consumed state as a replay by a different intent and
+        # reject a valid publish. Do not re-authorize or re-consume: the kernel
+        # is the sole authority for this execution. Keep a decision reference
+        # for the pipeline trace and fail closed if the hand-off is malformed.
+        if not str(decision_id or "").strip():
+            return _fail(
+                "decision_required",
+                "Action Kernel managed publishing requires its consumed decision_id",
+                trace,
+            )
+        dec_id = str(decision_id).strip()
         trace.mark(
-            "director", "deny",
-            error_code=getattr(exc, "code", "metabolism"),
-            error=str(exc),
+            "director",
+            "ok",
+            decision_id=dec_id,
+            consume=False,
+            authorization_owner="action_kernel",
+            decision_consumed=True,
         )
-        return _fail(getattr(exc, "code", "metabolism"), str(exc), trace)
+    else:
+        try:
+            # Standalone and outbox-owned publishing retain their existing
+            # DecisionGate validation/consumption behavior. Dry runs never
+            # consume authorization.
+            consume = (not dry_run) and (not durable or _from_outbox)
+            decision = assert_publish_allowed(decision_id, ws, consume=consume)
+            dec_id = (
+                getattr(decision, "decision_id", None) or decision_id or uuid.uuid4().hex
+            )
+            trace.mark("director", "ok", decision_id=dec_id, consume=consume)
+        except DecisionGateError as exc:
+            trace.mark("director", "deny", error_code="decision_denied", error=str(exc))
+            return _fail("decision_denied", str(exc), trace)
+        except MetabolismError as exc:
+            trace.mark(
+                "director", "deny",
+                error_code=getattr(exc, "code", "metabolism"),
+                error=str(exc),
+            )
+            return _fail(getattr(exc, "code", "metabolism"), str(exc), trace)
 
     if dry_run:
         trace.mark("execute", "dry_run")
