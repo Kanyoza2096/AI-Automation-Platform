@@ -1,0 +1,446 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from threading import Lock
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from core.director_workload_identity import (
+    DPoPVerifier,
+    VerifiedWorkloadPrincipal,
+    WorkloadGrant,
+    WorkloadIdentityError,
+    WorkloadTokenIssuer,
+    WorkloadTokenVerifier,
+    _b64u_encode,
+    _jws_signing_input,
+    issue_dpop_nonce,
+    public_jwk_thumbprint,
+)
+
+
+class FakeKeyProvider:
+    def __init__(self):
+        self.private = Ed25519PrivateKey.generate()
+        self.public = self.private.public_key()
+
+    def signing_key(self, kid):
+        if kid != "workload-key-1":
+            raise KeyError(kid)
+        return self.private
+
+    def verification_key(self, kid):
+        if kid != "workload-key-1":
+            raise KeyError(kid)
+        return self.public
+
+
+class FakeGrantResolver:
+    def __init__(self, grant):
+        self.grant = grant
+        self.calls = []
+
+    def resolve_active_grant(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.grant
+
+
+class MemoryReplayStore:
+    """Atomic test double; production must use RedisDPoPReplayStore or equivalent."""
+
+    def __init__(self):
+        self.nonces = set()
+        self.proofs = set()
+        self.lock = Lock()
+
+    def issue_nonce(self, *, key_thumbprint, session_id, nonce, ttl_seconds):
+        with self.lock:
+            binding = (key_thumbprint, session_id, nonce)
+            if binding in self.nonces:
+                return False
+            self.nonces.add(binding)
+            return True
+
+    def consume_nonce_and_claim_proof(
+        self, *, key_thumbprint, session_id, nonce, proof_jti, ttl_seconds
+    ):
+        with self.lock:
+            binding = (key_thumbprint, session_id, nonce)
+            proof = (key_thumbprint, session_id, proof_jti)
+            if binding not in self.nonces or proof in self.proofs:
+                return False
+            self.nonces.remove(binding)
+            self.proofs.add(proof)
+            return True
+
+
+@pytest.fixture
+def clock():
+    return [1_800_000_000]
+
+
+@pytest.fixture
+def keys():
+    return FakeKeyProvider()
+
+
+@pytest.fixture
+def dpop_key():
+    private = Ed25519PrivateKey.generate()
+    raw = private.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": _b64u_encode(raw)}
+    return private, jwk
+
+
+@pytest.fixture
+def grant(dpop_key):
+    _, jwk = dpop_key
+    return WorkloadGrant(
+        workspace_id="ws-alpha",
+        agent_id="agent-director",
+        session_id="session-123",
+        environment="production",
+        key_thumbprint=public_jwk_thumbprint(jwk),
+        agent_status="active",
+        session_status="active",
+        granted_scopes=frozenset({"director:read", "director:dispatch"}),
+    )
+
+
+@pytest.fixture
+def issuer(keys, grant, clock):
+    return WorkloadTokenIssuer(
+        issuer="https://identity.kdo.internal",
+        audience="kdo-director-api",
+        key_id="workload-key-1",
+        key_provider=keys,
+        grant_resolver=FakeGrantResolver(grant),
+        token_lifetime_seconds=300,
+        clock=lambda: clock[0],
+    )
+
+
+@pytest.fixture
+def verifier(keys, clock):
+    return WorkloadTokenVerifier(
+        issuer="https://identity.kdo.internal",
+        audience="kdo-director-api",
+        key_provider=keys,
+        clock=lambda: clock[0],
+    )
+
+
+def issue_token(issuer, jwk, scopes=None):
+    return issuer.issue(
+        workspace_id="ws-alpha",
+        agent_id="agent-director",
+        public_jwk=jwk,
+        requested_scopes={"director:read", "director:dispatch"} if scopes is None else scopes,
+    )
+
+
+def make_dpop_proof(private_key, jwk, *, token, method="GET",
+                    uri="https://api.kdo.internal/director/state",
+                    nonce="nonce-test", jti="proof-1", iat=1_800_000_000):
+    header = {"typ": "dpop+jwt", "alg": "EdDSA", "jwk": jwk}
+    claims = {
+        "htm": method,
+        "htu": uri,
+        "iat": iat,
+        "jti": jti,
+        "ath": _b64u_encode(hashlib.sha256(token.encode()).digest()),
+        "nonce": nonce,
+    }
+    signing_input = _jws_signing_input(header, claims)
+    return signing_input.decode() + "." + _b64u_encode(private_key.sign(signing_input))
+
+
+def test_issuer_and_verifier_create_scoped_short_lived_agent_principal(
+    issuer, verifier, dpop_key, grant
+):
+    _, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    principal = verifier.verify(token)
+
+    assert principal.actor_type == "agent"
+    assert principal.agent_id == "agent-director"
+    assert principal.workspace_id == "ws-alpha"
+    assert principal.session_id == "session-123"
+    assert principal.scopes == frozenset({"director:read", "director:dispatch"})
+    assert principal.expires_at - principal.issued_at == 300
+    assert principal.confirmation_thumbprint == grant.key_thumbprint
+
+
+def test_issuer_intersects_requested_scopes_with_registry_grants(
+    keys, dpop_key, clock
+):
+    _, jwk = dpop_key
+    grant = WorkloadGrant(
+        workspace_id="ws-alpha",
+        agent_id="agent-director",
+        session_id="session-123",
+        environment="production",
+        key_thumbprint=public_jwk_thumbprint(jwk),
+        agent_status="active",
+        session_status="active",
+        granted_scopes=frozenset({"director:read"}),
+    )
+    issuer = WorkloadTokenIssuer(
+        issuer="https://identity.kdo.internal",
+        audience="kdo-director-api",
+        key_id="workload-key-1",
+        key_provider=keys,
+        grant_resolver=FakeGrantResolver(grant),
+        clock=lambda: clock[0],
+    )
+    token = issue_token(issuer, jwk)
+    principal = WorkloadTokenVerifier(
+        issuer="https://identity.kdo.internal",
+        audience="kdo-director-api",
+        key_provider=keys,
+        clock=lambda: clock[0],
+    ).verify(token)
+    assert principal.scopes == frozenset({"director:read"})
+
+
+@pytest.mark.parametrize(
+    "requested",
+    [
+        {"director:execute"},
+        {"director:read", "director:approve"},
+        {"*"},
+        set(),
+    ],
+)
+def test_issuer_rejects_unapproved_or_empty_requested_scopes(issuer, dpop_key, requested):
+    _, jwk = dpop_key
+    with pytest.raises(WorkloadIdentityError):
+        issue_token(issuer, jwk, requested)
+
+
+def test_issuer_rejects_unregistered_public_key(issuer, keys, clock):
+    other = Ed25519PrivateKey.generate()
+    raw = other.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": _b64u_encode(raw)}
+    with pytest.raises(WorkloadIdentityError, match="workload_binding_inactive_or_mismatched"):
+        issue_token(issuer, jwk)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("agent_status", "suspended"),
+        ("session_status", "revoked"),
+        ("workspace_id", "ws-other"),
+        ("agent_id", "agent-other"),
+    ],
+)
+def test_issuer_rejects_inactive_or_mismatched_registry_binding(
+    keys, dpop_key, clock, field, value
+):
+    _, jwk = dpop_key
+    values = {
+        "workspace_id": "ws-alpha",
+        "agent_id": "agent-director",
+        "session_id": "session-123",
+        "environment": "production",
+        "key_thumbprint": public_jwk_thumbprint(jwk),
+        "agent_status": "active",
+        "session_status": "active",
+        "granted_scopes": frozenset({"director:read"}),
+    }
+    values[field] = value
+    grant = WorkloadGrant(**values)
+    issuer = WorkloadTokenIssuer(
+        issuer="https://identity.kdo.internal",
+        audience="kdo-director-api",
+        key_id="workload-key-1",
+        key_provider=keys,
+        grant_resolver=FakeGrantResolver(grant),
+        clock=lambda: clock[0],
+    )
+    with pytest.raises(WorkloadIdentityError):
+        issue_token(issuer, jwk)
+
+
+def test_issuer_rejects_token_lifetime_above_five_minutes(keys, grant):
+    with pytest.raises(ValueError):
+        WorkloadTokenIssuer(
+            issuer="https://identity.kdo.internal",
+            audience="kdo-director-api",
+            key_id="workload-key-1",
+            key_provider=keys,
+            grant_resolver=FakeGrantResolver(grant),
+            token_lifetime_seconds=301,
+        )
+
+
+def test_verifier_rejects_wrong_audience(issuer, keys, dpop_key, clock):
+    _, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    wrong = WorkloadTokenVerifier(
+        issuer="https://identity.kdo.internal",
+        audience="another-api",
+        key_provider=keys,
+        clock=lambda: clock[0],
+    )
+    with pytest.raises(WorkloadIdentityError, match="issuer_or_audience"):
+        wrong.verify(token)
+
+
+def test_verifier_rejects_expired_token(issuer, verifier, dpop_key, clock):
+    _, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    clock[0] += 301
+    with pytest.raises(WorkloadIdentityError, match="not_current"):
+        verifier.verify(token)
+
+
+def test_verifier_rejects_tampered_signature(issuer, verifier, dpop_key):
+    _, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    parts = token.split(".")
+    parts[1] = _b64u_encode(json.dumps({"iss": "attacker"}).encode())
+    with pytest.raises(WorkloadIdentityError, match="signature"):
+        verifier.verify(".".join(parts))
+
+
+def test_verifier_rejects_unknown_key_id(issuer, verifier, dpop_key):
+    _, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    header, claims, _ = token.split(".")
+    decoded_header = json.loads(__import__("base64").urlsafe_b64decode(header + "=="))
+    decoded_header["kid"] = "unknown-key"
+    changed_header = _b64u_encode(json.dumps(decoded_header).encode())
+    with pytest.raises(Exception):
+        verifier.verify(".".join((changed_header, claims, token.split(".")[2])))
+
+
+def test_dpop_valid_proof_consumes_nonce_and_rejects_replay(
+    issuer, verifier, dpop_key, clock
+):
+    private, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    principal = verifier.verify(token)
+    store = MemoryReplayStore()
+    nonce = issue_dpop_nonce(
+        store,
+        key_thumbprint=principal.confirmation_thumbprint,
+        session_id=principal.session_id,
+    )
+    proof = make_dpop_proof(
+        private, jwk, token=token, nonce=nonce, iat=clock[0]
+    )
+    dpop = DPoPVerifier(store, clock=lambda: clock[0])
+    dpop.verify(
+        access_token=token,
+        principal=principal,
+        proof=proof,
+        method="GET",
+        target_uri="https://api.kdo.internal/director/state",
+    )
+    with pytest.raises(WorkloadIdentityError, match="replayed"):
+        dpop.verify(
+            access_token=token,
+            principal=principal,
+            proof=proof,
+            method="GET",
+            target_uri="https://api.kdo.internal/director/state",
+        )
+
+
+@pytest.mark.parametrize(
+    "kwargs,error",
+    [
+        ({"method": "POST"}, "method_mismatch"),
+        ({"uri": "https://api.kdo.internal/director/other"}, "target_uri_mismatch"),
+        ({"token_override": "other-token"}, "access_token_hash_mismatch"),
+    ],
+)
+def test_dpop_rejects_wrong_request_binding(
+    issuer, verifier, dpop_key, clock, kwargs, error
+):
+    private, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    principal = verifier.verify(token)
+    store = MemoryReplayStore()
+    nonce = issue_dpop_nonce(
+        store,
+        key_thumbprint=principal.confirmation_thumbprint,
+        session_id=principal.session_id,
+    )
+    proof_token = kwargs.get("token_override", token)
+    proof = make_dpop_proof(
+        private,
+        jwk,
+        token=proof_token,
+        method=kwargs.get("method", "GET"),
+        uri=kwargs.get("uri", "https://api.kdo.internal/director/state"),
+        nonce=nonce,
+        iat=clock[0],
+    )
+    with pytest.raises(WorkloadIdentityError, match=error):
+        DPoPVerifier(store, clock=lambda: clock[0]).verify(
+            access_token=token,
+            principal=principal,
+            proof=proof,
+            method="GET",
+            target_uri="https://api.kdo.internal/director/state",
+        )
+
+
+def test_dpop_rejects_wrong_key_binding(issuer, verifier, dpop_key, clock):
+    private, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    principal = verifier.verify(token)
+    other_private = Ed25519PrivateKey.generate()
+    other_raw = other_private.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    other_jwk = {"kty": "OKP", "crv": "Ed25519", "x": _b64u_encode(other_raw)}
+    proof = make_dpop_proof(
+        other_private, other_jwk, token=token, iat=clock[0]
+    )
+    with pytest.raises(WorkloadIdentityError, match="key_binding"):
+        DPoPVerifier(MemoryReplayStore(), clock=lambda: clock[0]).verify(
+            access_token=token,
+            principal=principal,
+            proof=proof,
+            method="GET",
+            target_uri="https://api.kdo.internal/director/state",
+        )
+
+
+def test_dpop_fails_closed_when_replay_store_is_unavailable(
+    issuer, verifier, dpop_key, clock
+):
+    private, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    principal = verifier.verify(token)
+
+    class BrokenStore:
+        def consume_nonce_and_claim_proof(self, **kwargs):
+            raise RuntimeError("redis unavailable")
+
+    proof = make_dpop_proof(private, jwk, token=token, iat=clock[0])
+    from core.director_workload_identity import WorkloadReplayStoreUnavailable
+
+    with pytest.raises(WorkloadReplayStoreUnavailable):
+        DPoPVerifier(BrokenStore(), clock=lambda: clock[0]).verify(
+            access_token=token,
+            principal=principal,
+            proof=proof,
+            method="GET",
+            target_uri="https://api.kdo.internal/director/state",
+        )
