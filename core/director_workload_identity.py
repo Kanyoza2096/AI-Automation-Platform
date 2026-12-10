@@ -507,10 +507,12 @@ class DPoPVerifier:
         self,
         replay_store: DPoPReplayStore,
         *,
+        token_verifier: WorkloadTokenVerifier,
         clock=time.time,
         clock_skew_seconds: int = DPOP_CLOCK_SKEW_SECONDS,
     ):
         self.replay_store = replay_store
+        self.token_verifier = token_verifier
         self.clock = clock
         self.clock_skew_seconds = int(clock_skew_seconds)
 
@@ -523,6 +525,11 @@ class DPoPVerifier:
         method: str,
         target_uri: str,
     ) -> None:
+        # Bind the DPoP check to the exact signed access token. A caller must
+        # not be able to pair token A with a separately verified principal B.
+        token_principal = self.token_verifier.verify(access_token)
+        if token_principal != principal:
+            raise WorkloadIdentityError("dpop_principal_token_mismatch")
         header, claims, signature = _decode_compact_jws(proof)
         if set(header) != {"typ", "alg", "jwk"}:
             raise WorkloadIdentityError("invalid_dpop_header")
