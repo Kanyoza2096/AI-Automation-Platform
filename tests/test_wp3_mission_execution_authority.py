@@ -647,3 +647,187 @@ async def test_action_kernel_worker_whitespace_decision_reholds_without_handler(
 
     assert result["status"] == "governance_required"
     assert calls == []
+
+
+def _workspace_native_mission(**overrides):
+    row = _v2_mission()
+    row.update({
+        "plan_id": None,
+        "workspace_plan_id": "wplan-1",
+        "workspace_admission_idempotency_key": "wadmit-1",
+    })
+    row.update(overrides)
+    return row
+
+
+def _workspace_native_receipt(**overrides):
+    row = {
+        "workspace_id": "ws-1",
+        "idempotency_key": "wadmit-1",
+        "plan_id": "wplan-1",
+        "mission_id": "mission-1",
+        "proposal_id": "proposal-1",
+        "request_fingerprint": "a" * 64,
+        "policy_revision": 4,
+        "decision": "auto_admit",
+        "approval_mode": "none",
+        "provenance": {
+            "source": "workspace_policy",
+            "policy_revision": 4,
+            "policy_updated_by": "owner-1",
+            "action_type": "scheduled_content_research",
+        },
+        "task_ids": ["task-1"],
+    }
+    row.update(overrides)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_workspace_native_policy_receipt_satisfies_runtime_authority_without_legacy_receipt():
+    store = InMemoryMissionAuthorityStore()
+    store.register_v2_mission(_workspace_native_mission())
+    store.register_workspace_admission(_workspace_native_receipt())
+    # Durable stores require legacy receipts by default. The native reference
+    # must select its own exact receipt rather than requiring a compatibility row.
+    authority = MissionExecutionAuthority(store, require_legacy_admission=True)
+
+    decision = await authority.require_mission(
+        mission_id="mission-1", workspace_id="ws-1", task_id="task-1", mode="advisory"
+    )
+
+    assert decision.allowed is True
+    assert decision.owner == "mission_runtime_v2"
+    assert decision.admission_source == "director_workspace_mission_admissions"
+    assert decision.reason == "workspace_policy_mission_admission_verified"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("receipt_overrides", "expected_reason"),
+    [
+        ({"workspace_id": "ws-other"}, "workspace_mission_admission_required"),
+        ({"mission_id": "mission-other"}, "workspace_mission_admission_receipt_invalid"),
+        ({"plan_id": "wplan-other"}, "workspace_mission_admission_receipt_invalid"),
+        ({"task_ids": ["task-other"]}, "workspace_mission_admission_receipt_invalid"),
+        ({"decision": "approval_required"}, "workspace_mission_admission_receipt_invalid"),
+        ({"approval_mode": "single"}, "workspace_mission_admission_receipt_invalid"),
+        ({"provenance": {"source": "human_approval", "policy_revision": 4}}, "workspace_mission_admission_receipt_invalid"),
+        ({"provenance": {"source": "workspace_policy", "policy_revision": 3, "action_type": "scheduled_content_research"}}, "workspace_mission_admission_receipt_invalid"),
+    ],
+)
+async def test_workspace_native_receipt_must_match_exact_scope_and_auto_admit_policy(
+    receipt_overrides, expected_reason
+):
+    store = InMemoryMissionAuthorityStore()
+    store.register_v2_mission(_workspace_native_mission())
+    store.register_workspace_admission(_workspace_native_receipt(**receipt_overrides))
+    authority = MissionExecutionAuthority(store, require_legacy_admission=True)
+
+    with pytest.raises(MissionAuthorityDenied) as exc:
+        await authority.require_mission(
+            mission_id="mission-1", workspace_id="ws-1", task_id="task-1"
+        )
+
+    assert exc.value.reason == expected_reason
+
+
+@pytest.mark.asyncio
+async def test_workspace_native_mission_missing_receipt_fails_closed_without_legacy_fallback():
+    store = InMemoryMissionAuthorityStore()
+    store.register_v2_mission(_workspace_native_mission())
+    store.register_legacy_admission({
+        "workspace_id": "ws-1", "mission_id": "mission-1", "task_ids": ["task-1"]
+    })
+    authority = MissionExecutionAuthority(store, require_legacy_admission=True)
+
+    with pytest.raises(MissionAuthorityDenied) as exc:
+        await authority.require_mission(
+            mission_id="mission-1", workspace_id="ws-1", task_id="task-1"
+        )
+
+    assert exc.value.reason == "workspace_mission_admission_required"
+
+
+@pytest.mark.asyncio
+async def test_workspace_native_mission_rejects_incomplete_reference_pair():
+    store = InMemoryMissionAuthorityStore()
+    store.register_v2_mission(_workspace_native_mission(workspace_admission_idempotency_key=None))
+    authority = MissionExecutionAuthority(store, require_legacy_admission=True)
+
+    with pytest.raises(MissionAuthorityDenied) as exc:
+        await authority.require_mission(
+            mission_id="mission-1", workspace_id="ws-1", task_id="task-1"
+        )
+
+    assert exc.value.reason == "workspace_mission_admission_reference_invalid"
+
+
+@pytest.mark.asyncio
+async def test_supabase_workspace_admission_lookup_is_exactly_workspace_and_key_scoped():
+    class Query:
+        def __init__(self):
+            self.filters = []
+            self.table_name = None
+
+        def select(self, columns):
+            self.columns = columns
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def limit(self, count):
+            self.limit_value = count
+            return self
+
+        def execute(self):
+            return type("Response", (), {"data": [_workspace_native_receipt()]})()
+
+    class Supabase:
+        def __init__(self):
+            self.query = Query()
+
+        def table(self, name):
+            self.query.table_name = name
+            return self.query
+
+    class Store:
+        def __init__(self):
+            self.supabase = Supabase()
+            self.last_error = None
+
+        async def _execute_with_retry(self, _operation, fn):
+            return fn()
+
+    store = Store()
+    authority_store = SupabaseMissionAuthorityStore(store)
+    receipt = await authority_store.get_workspace_admission(
+        workspace_id="ws-1", idempotency_key="wadmit-1"
+    )
+
+    assert receipt["mission_id"] == "mission-1"
+    assert store.supabase.query.table_name == "director_workspace_mission_admissions"
+    assert store.supabase.query.filters == [
+        ("workspace_id", "ws-1"), ("idempotency_key", "wadmit-1")
+    ]
+    assert store.supabase.query.limit_value == 1
+
+
+@pytest.mark.asyncio
+async def test_adapter_registry_guard_accepts_native_workspace_policy_receipt():
+    adapter = _FakeAdapter()
+    registry = AdapterRegistry()
+    registry.register(adapter)
+    store = InMemoryMissionAuthorityStore()
+    store.register_v2_mission(_workspace_native_mission())
+    store.register_workspace_admission(_workspace_native_receipt())
+    authority = MissionExecutionAuthority(store, require_legacy_admission=True)
+    registry.set_execution_guard(authority.require_context)
+
+    contribution = await registry.invoke("engine-1", _context())
+
+    assert adapter.calls == 1
+    assert contribution.task_id == "task-1"
+    assert contribution.authority == "none"
