@@ -418,7 +418,11 @@ def test_v71_19_migration_on_disposable_postgres():
         conn.execute("DROP TABLE IF EXISTS public.agent_capability_permissions CASCADE")
         conn.execute("DROP ROLE IF EXISTS kdo_agent_registry_writer")
         conn.execute("DROP ROLE IF EXISTS service_role")
+        conn.execute("DROP ROLE IF EXISTS anon")
+        conn.execute("DROP ROLE IF EXISTS authenticated")
         conn.execute("CREATE ROLE service_role NOLOGIN BYPASSRLS")
+        conn.execute("CREATE ROLE anon NOLOGIN")
+        conn.execute("CREATE ROLE authenticated NOLOGIN")
         conn.execute("CREATE ROLE anon NOLOGIN")
         conn.execute("CREATE ROLE authenticated NOLOGIN")
         conn.execute("""
