@@ -15,6 +15,8 @@ from services.director.workload_identity_api import (
         ("GET", "/missions", "director:read"),
         ("POST", "/workload/resource-nonce", "director:read"),
         ("POST", "/strategic-plans/plan-123/stage", "director:dispatch"),
+        ("POST", "/missions/mission-1/orchestration/swarm/assess", "director:swarm"),
+        ("POST", "/missions/mission-1/orchestration/worker-wave", "director:swarm"),
     ],
 )
 def test_workload_route_allowlist(method, path, expected):
@@ -29,6 +31,10 @@ def test_workload_route_allowlist(method, path, expected):
         ("POST", "/missions/mission-1/execute"),
         ("POST", "/missions/mission-1/complete"),
         ("POST", "/agents/agent-1/execute"),
+        ("POST", "/missions/mission-1/orchestration/swarm/spawn"),
+        ("POST", "/missions/mission-1/orchestration/tasks/task-1/assign"),
+        ("POST", "/missions/mission-1/orchestration/tasks/task-1/verify"),
+        ("POST", "/missions/mission-1/orchestration/worker-waves/wave-1/reconcile"),
         ("POST", "/platform/cognition/authority/mode"),
         ("POST", "/strategic-plans/plan-1/approve"),
         ("POST", "/connectors/facebook/publish"),
@@ -196,3 +202,92 @@ def test_canonical_director_app_installs_workload_identity_boundary():
     assert response.status_code == 503
     assert app.state.kdo_director_workload_redis is redis
     assert app.state.kdo_director_workload_runtime is None
+
+
+
+def test_advisory_swarm_workload_guard_requires_exact_signed_agent_scope():
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    context = SimpleNamespace(
+        principal_type="agent",
+        auth_method="workload_token",
+        species_privileges=False,
+        workspace_id="workspace-a",
+        principal_id="director-agent-a",
+    )
+    identity = SimpleNamespace(valid=True)
+    principal = SimpleNamespace(
+        actor_type="agent",
+        agent_id="director-agent-a",
+        workspace_id="workspace-a",
+        scopes=frozenset({"director:read", "director:swarm"}),
+    )
+    assert _require_human_or_advisory_swarm_director_context(
+        context, identity, principal, "workspace-a"
+    ) == "director-agent-a"
+
+
+@pytest.mark.parametrize(
+    "context,identity,principal,workspace",
+    [
+        (
+            SimpleNamespace(principal_type="agent", auth_method="workload_token",
+                            species_privileges=False, workspace_id="workspace-b",
+                            principal_id="director-agent-a"),
+            SimpleNamespace(valid=True),
+            SimpleNamespace(actor_type="agent", agent_id="director-agent-a",
+                            workspace_id="workspace-b", scopes={"director:swarm"}),
+            "workspace-a",
+        ),
+        (
+            SimpleNamespace(principal_type="agent", auth_method="workload_token",
+                            species_privileges=False, workspace_id="workspace-a",
+                            principal_id="director-agent-a"),
+            SimpleNamespace(valid=True),
+            SimpleNamespace(actor_type="agent", agent_id="director-agent-a",
+                            workspace_id="workspace-a", scopes={"director:read"}),
+            "workspace-a",
+        ),
+        (
+            SimpleNamespace(principal_type="agent", auth_method="workload_token",
+                            species_privileges=False, workspace_id="workspace-a",
+                            principal_id="other-agent"),
+            SimpleNamespace(valid=True),
+            SimpleNamespace(actor_type="agent", agent_id="director-agent-a",
+                            workspace_id="workspace-a", scopes={"director:swarm"}),
+            "workspace-a",
+        ),
+        (
+            SimpleNamespace(principal_type="agent", auth_method="workload_token",
+                            species_privileges=False, workspace_id="workspace-a",
+                            principal_id="director-agent-a"),
+            SimpleNamespace(valid=False),
+            SimpleNamespace(actor_type="agent", agent_id="director-agent-a",
+                            workspace_id="workspace-a", scopes={"director:swarm"}),
+            "workspace-a",
+        ),
+    ],
+)
+def test_advisory_swarm_workload_guard_fails_closed_on_scope_identity_or_auth_mismatch(
+    context, identity, principal, workspace
+):
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    with pytest.raises(HTTPException) as exc:
+        _require_human_or_advisory_swarm_director_context(
+            context, identity, principal, workspace
+        )
+    assert exc.value.status_code == 403
+
+
+def test_advisory_swarm_workload_guard_preserves_human_operator_path():
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    context = SimpleNamespace(
+        principal_type="human", auth_method="supabase_jwt",
+        species_privileges=False, workspace_id="workspace-a",
+        principal_id="human-1", role="owner", platform_role="",
+    )
+    assert _require_human_or_advisory_swarm_director_context(
+        context, SimpleNamespace(valid=True), None, "workspace-a"
+    ) == "human-1"
