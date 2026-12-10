@@ -69,7 +69,10 @@ def _bind_verified_gateway_human_context(request: Request, machine_ctx: RequestC
             or parsed_htu.password is not None
             or parsed_htu.query
             or parsed_htu.fragment
-            or not parsed_htu.path.startswith("/api/v1/commands/director.mission.runtime.swarm.")
+            or parsed_htu.path not in {
+                "/api/v1/commands/director.mission.runtime.swarm.assess",
+                "/api/v1/commands/director.mission.runtime.swarm.worker-wave",
+            }
         ):
             raise HTTPException(status_code=403, detail="invalid_director_workload_target")
         canonical += "|" + str(workload_htu)
