@@ -1464,6 +1464,10 @@ class BrandScheduler:
         """
         if not self._job_service:
             return 0
+        workspace_id = str(getattr(self.brand, "workspace_id", "") or "").strip()
+        if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+            logger.error("[%s] Refusing queued-job read without concrete workspace identity", self.brand.name)
+            return 0
 
         try:
             queued_jobs = _job_call(
@@ -1483,7 +1487,6 @@ class BrandScheduler:
             return 0
 
         now_utc = datetime.now(timezone.utc)
-        workspace_id = str(getattr(self.brand, "workspace_id", "") or "")
 
         def _queue_order(job):
             value = (
