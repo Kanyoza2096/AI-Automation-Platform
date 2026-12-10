@@ -1,0 +1,15 @@
+# Dedicated Render Web Service image for the KDO Engineering Worker.
+# This image intentionally does not start the KDO API web application.
+FROM python:3.12-slim
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends git curl build-essential pkg-config libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev libffi-dev libssl-dev libxml2-dev libxslt1-dev libpq-dev shared-mime-info postgresql-client && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+RUN pip install --upgrade pip && pip install --no-cache-dir -r requirements.txt --retries 10 --timeout 120
+COPY . .
+RUN useradd -m -u 1000 botuser && chown -R botuser:botuser /app
+USER botuser
+ENV PORT=10000
+ENV KDO_ENGINEERING_WORKER_ENABLED=false
+ENV KDO_ENGINEERING_HEALTH_FILE=/tmp/kdo-engineering-health.json
+EXPOSE 10000
+CMD ["python", "-m", "services.kdo_engineering_worker_web"]
