@@ -259,10 +259,28 @@ def _validate_plan(
             "inputs_preview": (
                 {"brand_id": brand_id}
                 if capability == "calculate_brand_health"
-                else {"topic": objective, "context": (
-                    f"Brand: {brand.get('name', '')}; audience: "
-                    f"{brand.get('audience_description', '')}"
-                )[:1000]}
+                else (
+                    {
+                        "topic": objective[:300],
+                        "brief": objective[:3000],
+                        "brand_name": str(brand.get("name") or "")[:200],
+                        "audience": str(brand.get("audience_description") or "")[:800],
+                        "voice": (
+                            f"Tone: {brand.get('tone', '')}; "
+                            f"Style guide: {brand.get('custom_style_guide', '')}"
+                        )[:500],
+                        "platform": str(request.get("platform") or "facebook")[:40],
+                        "source_material": (
+                            f"Brand: {brand.get('name', '')}; audience: "
+                            f"{brand.get('audience_description', '')}"
+                        )[:1000],
+                    }
+                    if engine_id == "content_drafting" and capability == "content.draft_text"
+                    else {"topic": objective, "context": (
+                        f"Brand: {brand.get('name', '')}; audience: "
+                        f"{brand.get('audience_description', '')}"
+                    )[:1000]}
+                )
             ),
             "status": "proposed",
             "scope_type": "workspace",
