@@ -23,7 +23,7 @@ class FakeCursor:
         self.calls.append((query, params))
 
     def fetchone(self):
-        return (False, True)
+        return (False, False, True)
 
     def fetchall(self):
         return []
@@ -67,6 +67,7 @@ def test_each_transaction_pins_workspace_locally_and_closes_connection():
 
     assert repository.list_identities("workspace-a") == []
 
+    assert "rolsuper" in connection.cursor_instance.calls[0][0]
     assert "rolbypassrls" in connection.cursor_instance.calls[0][0]
     assert connection.cursor_instance.calls[1] == (
         "SELECT set_config('app.workspace_id', %s, true)",
@@ -193,6 +194,9 @@ def test_permission_repository_writes_scope_as_json_text():
     assert "scope_json" in query
     assert "::jsonb" not in query
     assert params[5] == '{"sources":["approved"]}'
+    assert "ON CONFLICT (permission_id) DO NOTHING" in query
+    assert "DO UPDATE" not in query
+    assert len(params) == 8
     assert connection.committed is True
     assert connection.closed is True
 
