@@ -4269,6 +4269,8 @@ async def test_text_draft_can_consume_completed_advisory_dependency_without_comp
         correlation_id="corr-draft-with-research",
     )
     assert result.status == "completed"
+    assert result.authority == "none"
+    assert result.side_effect_class == "read_only"
     assert len(adapter.calls) == 1
     source_material = adapter.calls[0].inputs["source_material"]
     assert "Brand voice: direct." in source_material
@@ -4285,6 +4287,8 @@ async def test_text_draft_can_consume_completed_advisory_dependency_without_comp
         and item["task_id"] == store.task_id
     )
     assert event["payload"]["advisory_dependency_context"][0]["task_id"] == "task-research-dependency"
+    assert not any(item["event_type"] == "task.completed" for item in store.events)
+    assert not any(item["event_type"] == "task.approved" for item in store.events)
 
     # Replays use the dependency context persisted with the original contribution,
     # not a newly changed upstream summary.
