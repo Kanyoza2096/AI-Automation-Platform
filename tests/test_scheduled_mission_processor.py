@@ -449,3 +449,33 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
     assert proposal["tasks"][1]["inputs_preview"] == {"brand_id": "brand-a"}
     assert all(task["scope_type"] == "workspace" for task in proposal["tasks"])
     assert all("meta_engine" != item["engine_id"] for item in proposal["swarm_preview"]["candidates"])
+
+
+
+def test_content_drafting_task_receives_safe_brand_editorial_inputs():
+    plan = _plan()
+    plan["tasks"][0]["engine_id"] = "content_drafting"
+    plan["tasks"][0]["capability"] = "content.draft_text"
+    plan["tasks"][0]["sector"] = "content"
+    adapters = _adapters() + [{
+        "engine_id": "content_drafting",
+        "scope_type": "workspace",
+        "authority": "none",
+        "capabilities": ["content.draft_text"],
+    }]
+    brand = {
+        **_brand(),
+        "custom_style_guide": "Use specific technical examples.",
+    }
+    tasks, _ = _validate_plan(
+        plan, request=_request(), brand=brand, workspace_adapters=adapters
+    )
+    inputs = tasks[0]["inputs_preview"]
+    assert inputs["topic"] == plan["tasks"][0]["objective"]
+    assert inputs["brief"] == plan["tasks"][0]["objective"]
+    assert inputs["brand_name"] == "Brand A"
+    assert inputs["audience"] == "Existing customers"
+    assert inputs["voice"] == "friendly"
+    assert "Brand: Brand A" in inputs["source_material"]
+    assert "workspace_id" not in inputs
+    assert "access_token" not in inputs
