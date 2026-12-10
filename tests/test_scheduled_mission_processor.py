@@ -475,7 +475,8 @@ def test_content_drafting_task_receives_safe_brand_editorial_inputs():
     assert inputs["brief"] == plan["tasks"][0]["objective"]
     assert inputs["brand_name"] == "Brand A"
     assert inputs["audience"] == "Existing customers"
-    assert inputs["voice"] == "friendly"
+    assert inputs["voice"] == "Tone: friendly; Style guide: Use specific technical examples."
+    assert inputs["platform"] == "facebook"
     assert "Brand: Brand A" in inputs["source_material"]
     assert "workspace_id" not in inputs
     assert "access_token" not in inputs
