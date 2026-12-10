@@ -191,6 +191,7 @@ def test_explicit_deny_overrides_allow(valid_state):
 
 def test_requires_explicit_environment_scoped_allow(valid_state):
     allow = _permission("read-global", "director:read", scope={})
+    valid_state["permissions"][0]["permission_id"] = allow.permission_id
     valid_state["permissions"][0]["scope_json"] = {}
     valid_state["permissions"][0]["permission_fingerprint"] = allow.permission_fingerprint
     resolver, _ = _resolver(valid_state)
