@@ -588,7 +588,7 @@ async def test_director_workspace_task_hydrates_from_postgres_after_process_reco
     task_id = f"task-hydrate-{suffix}"
     payload = {
         "id": task_id,
-        "sector": "self",
+        "sector": "self_improvement",
         "description": "PostgreSQL-backed workspace task",
         "capability": "self_diagnostic",
         "authority": "suggest",
