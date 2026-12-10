@@ -482,7 +482,10 @@ async def test_hydrate_task_enforces_workspace_and_mission_scope():
         "scoped-task", workspace_id="ws-a", mission_id="mission-a"
     )
     assert hydrated is not None
-    assert restarted.tasks["scoped-task"].workspace_id == "ws-a"
+    assert hydrated.workspace_id == "ws-a"
+    assert hydrated.scope_type == "workspace"
+    assert hydrated.mission_id == "mission-a"
+    assert "scoped-task" not in restarted.tasks
 
 
 @pytest.mark.parametrize(
