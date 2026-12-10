@@ -1,4 +1,4 @@
-""""V71.13 production runtime convergence observability surface."""
+"""V71.13 production runtime convergence observability surface."""
 from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request
 
