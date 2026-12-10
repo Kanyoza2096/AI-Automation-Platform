@@ -503,19 +503,34 @@ This entry supersedes earlier WS-4 notes above where source status or acceptance
 ## WS-6 implementation checkpoint — analytics workspace propagation
 
 - **Owner:** ChatGPT (sole active engineering owner).
-- **Branch:** `fix/ws6-analytics-workspace-propagation`.
+- **PR #637:** [Enforce workspace identity across scheduler and analytics](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/637), merged to `staging` as `e76e0ab88b7a00c3009a56b394ce9174baa3b982`.
+- **Render:** deployment `dep-dcd6ps6c6qcc73egrq90` on `AI-Automation-Platform` / `KDO temporarily` reported `live`.
 - **Finding:** successful publish analytics writes in PostWorkflow and ContentGenerationPipeline omitted `workspace_id`; EventRecorder discarded workspace identity from UnifiedEventBus envelopes for message/generated analytics; AnalyticsRepository recent reads had no optional exact workspace filter and its in-memory fallback was unfiltered.
 - **Implemented on the PR branch:** PostWorkflow and ContentGenerationPipeline publish analytics writes now carry the hydrated brand workspace ID; AnalyticsRepository tenant write helpers require a concrete workspace ID; EventRecorder preserves workspace identity from UnifiedEventBus envelopes and refuses unscoped tenant analytics events; workspace reads/counts apply exact filters, including defense-in-depth filtering of returned rows and the in-memory fallback.
 - **Scheduler scope:** queued scheduled/manual job reads and startup slot checks now pass the exact hydrated workspace ID to JobService. Scheduled-post selection filters by both brand and workspace and verifies the selected row and claimed row retain that identity before workflow execution. Missing workspace identity fails closed.
 - **Integration review:** the active Website Integration API/application/service path already uses authenticated workspace context for registration, get/list, event recording and connector credentials. V69 connection, credential, policy and evidence contracts also bind workspace and connection identity. No additional integration runtime change was required in this tranche.
-- **Validation:** all required CI workflows passed on final implementation head `413d5ddc0147be05987c39be61a6af9181c5058e`. The Engineering Vertical run completed successfully after stabilizing an unrelated test fixture whose certification expiry coincided with the CI clock. No production analytics data has been rewritten or relabeled.
-- **Status:** PR #637 remains open; this is the first WS-6 implementation tranche, not completion of the entire WS-6/WS-7 programme.
+- **Validation:** all required CI workflows passed on the final PR #637 head. A time-sensitive fixture in an unrelated tenant Facebook health-context test was moved to a far-future expiry so the test no longer depends on the CI wall clock. No production analytics data was rewritten or relabeled.
 
 ## WS-6 follow-up — social account credential workspace binding
 
 - **Branch:** `fix/ws6-social-account-workspace-binding`.
 - **Finding:** the canonical publisher and Facebook, LinkedIn and Twitter plugins resolved social credentials by `brand_id + platform` without requiring `workspace_id`. LinkedIn and Twitter could retain a configured plugin-level connector when a brand-specific account lookup was absent, allowing a tenant publish path to fall back to a non-tenant-bound connector.
-- **Implementation in progress:** make `SocialAccountRepository.find_by_brand_and_platform` require a concrete workspace and query by `workspace_id + brand_id + platform`; verify returned account identity; pass workspace identity from canonical publishing and all three plugins; fail closed for brand-bound LinkedIn/Twitter publishing when the scoped account/repository is unavailable.
-- **Safety:** no external publish, credential change, production data mutation, worker activation, or deployment. The existing brand-less plugin configuration path remains available for non-tenant/platform use.
-- **Validation pending:** regression tests and CI.
+- **PR #639:** [Bind social publishing credentials to the brand workspace](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/639), merged to `staging` as `156b2f309ff97622c4cb42361320d5cb5addaebf`.
+- **Render:** deployment `dep-dcd6vei9lscs73diq7o0` on `AI-Automation-Platform` / `KDO temporarily` reported `live`.
+- **Implemented:** `SocialAccountRepository.find_by_brand_and_platform` requires a concrete workspace and filters by `workspace_id + brand_id + platform`; it rejects ambiguous results and rechecks returned account identity. Canonical publishing and Facebook, LinkedIn and Twitter all pass the brand workspace. Brand-bound LinkedIn/Twitter paths fail closed if the scoped repository/account is missing rather than using a plugin-global connector.
+- **Validation:** all required CI workflows passed on the final PR #639 head, including repository scope, canonical publisher and plugin no-fallback regression tests.
+- **Safety:** no external publish, credential change, production data mutation, worker activation, feature-flag change, manual deployment or manual environment change. Brand-less plugin configuration remains available for non-tenant/platform use.
+
+## WS-6 implementation status
+
+**Implementation complete for the reviewed scheduler, publishing, analytics and integration paths.** The current code now:
+- scopes queued automation/manual jobs and startup slot checks by the hydrated workspace;
+- scopes scheduled-post selection by brand and workspace, then verifies the claimed row before workflow execution;
+- carries workspace identity through PostWorkflow, ContentGenerationPipeline and EventRecorder analytics writes, and filters tenant analytics reads;
+- resolves social publishing credentials by workspace, brand and platform;
+- retains workspace/connection binding in Website Integration and V69 connector runtime, event, lifecycle, credential and evidence paths.
+
+The existing scheduled-post expired-claim recovery RPC remains a platform-wide maintenance sweep; its live operational ownership and effects are a WS-7 verification item, not a tenant-scoped claim.
+
+**WS-7 operational acceptance remains pending.** No end-to-end live tenant mission, scheduled publish, provider action, or cross-workspace runtime probe was performed as part of these implementation merges. Per the implementation-first sequence, defer those checks to the later WS-7 acceptance phase. WS-4E workspace task hydration acceptance also remains separately open.
 
