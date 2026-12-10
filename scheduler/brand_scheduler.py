@@ -110,6 +110,33 @@ def _brand_publish_platform(brand: Any) -> str:
     value = getattr(value, "value", value)
     return str(value).strip().lower() or "facebook"
 
+def _director_delegation_enabled_for_brand(brand_id: Any) -> bool:
+    """Enable scheduled Director intake only for an explicit brand allowlist.
+
+    The global feature flag is necessary but not sufficient. A non-empty,
+    exact-ID allowlist is mandatory so a limited production rollout cannot
+    silently expand to every active brand.
+    """
+    enabled = os.getenv(
+        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false"
+    ).strip().lower() in {"1", "true", "yes", "on"}
+    if not enabled:
+        return False
+
+    resolved_brand_id = str(brand_id or "").strip()
+    if not resolved_brand_id:
+        return False
+
+    allowed_brand_ids = {
+        item.strip()
+        for item in os.getenv(
+            "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", ""
+        ).split(",")
+        if item.strip()
+    }
+    return bool(allowed_brand_ids) and resolved_brand_id in allowed_brand_ids
+
+
 def _coerce_date(value):
     """Return a `date` from a date/datetime/ISO string; None otherwise."""
     if value is None:
@@ -2138,9 +2165,9 @@ class BrandScheduler:
                         return False
                     if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD"}:
                         return False
-                    delegation_enabled = os.getenv(
-                        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false"
-                    ).strip().lower() in {"1", "true", "yes", "on"}
+                    delegation_enabled = _director_delegation_enabled_for_brand(
+                        getattr(self.brand, "id", None)
+                    )
                     if (
                         delegation_enabled
                         and source in {"scheduled", "queued_retry", "dead_letter_retry"}
