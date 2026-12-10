@@ -157,6 +157,7 @@ def test_runtime_uses_in_process_vault_backed_issuer(monkeypatch):
     replay_store = object()
     verifier = object()
     issuer = object()
+    issuer_kwargs = {}
     possession = object()
     dpop = object()
 
@@ -173,7 +174,10 @@ def test_runtime_uses_in_process_vault_backed_issuer(monkeypatch):
     monkeypatch.setattr(module, "PostgresDirectorWorkloadGrantResolver", lambda repo: resolver)
     monkeypatch.setattr(module, "RedisDPoPReplayStore", lambda redis: replay_store)
     monkeypatch.setattr(module, "WorkloadTokenVerifier", lambda **kwargs: verifier)
-    monkeypatch.setattr(module, "WorkloadTokenIssuer", lambda **kwargs: issuer)
+    monkeypatch.setattr(
+        module, "WorkloadTokenIssuer",
+        lambda **kwargs: (issuer_kwargs.update(kwargs) or issuer),
+    )
     monkeypatch.setattr(module, "WorkloadKeyPossessionVerifier", lambda store: possession)
     monkeypatch.setattr(module, "DPoPVerifier", lambda store, token_verifier: dpop)
 
@@ -184,6 +188,10 @@ def test_runtime_uses_in_process_vault_backed_issuer(monkeypatch):
     runtime = module._runtime_for_request(request)
 
     assert runtime["token_issuer"] is issuer
+    assert issuer_kwargs["key_provider"] is provider
+    assert issuer_kwargs["key_id"] == module.DIRECTOR_SIGNING_KEY_ID
+    assert issuer_kwargs["token_endpoint_uri"] == "https://api.example/workload/token"
+    assert issuer_kwargs["possession_verifier"] is possession
     assert runtime["token_verifier"] is verifier
     assert runtime["resolver"] is resolver
     assert runtime["dpop_verifier"] is dpop
@@ -214,6 +222,53 @@ def test_runtime_fails_closed_without_restricted_signer_database_url(monkeypatch
     with pytest.raises(HTTPException) as exc:
         module._runtime_for_request(request)
     assert exc.value.status_code == 503
+
+
+def test_workload_token_route_issues_locally_without_remote_issuer(monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+
+    class LocalIssuer:
+        def __init__(self):
+            self.calls = []
+
+        def issue(self, **kwargs):
+            self.calls.append(kwargs)
+            return "header.payload.signature"
+
+    issuer = LocalIssuer()
+    principal = SimpleNamespace(
+        expires_at=400, issued_at=100, scopes=frozenset({"director:read"})
+    )
+    runtime = {
+        "environment": "production",
+        "token_issuer": issuer,
+        "token_verifier": SimpleNamespace(verify=lambda token: principal),
+    }
+    grant = SimpleNamespace(environment="production")
+    monkeypatch.setattr(module, "_runtime_for_request", lambda _request: runtime)
+    monkeypatch.setattr(module, "_live_grant", lambda *args: grant)
+
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post(
+        "/workload/token",
+        json={
+            "workspace_id": "workspace-a",
+            "agent_id": "director-a",
+            "public_jwk": {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
+            "requested_scopes": ["director:read"],
+            "possession_proof": "signed-proof",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["access_token"] == "header.payload.signature"
+    assert len(issuer.calls) == 1
+    assert issuer.calls[0]["workspace_id"] == "workspace-a"
+    assert issuer.calls[0]["agent_id"] == "director-a"
 
 
 def test_canonical_director_app_installs_workload_identity_boundary():
