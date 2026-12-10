@@ -37,6 +37,7 @@
 | KDO-P3-001 | P3 / Phase 3 | Own the collaboration-flow integration and evidence-exchange test boundary | Unassigned | Historical [PR #443](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/443) | DEFERRED — historical assignment cancelled 2026-12-01; Phase 3 remains blocked by Phase 1 | 2026-12-06 |
 | KDO-P6-001 | P6 / Phase 6 | Assess governance, permissions and mission admission | Unassigned | — | DEFERRED — historical assignment cancelled 2026-12-01; cross-cutting controls remain enforced | 2026-12-06 |
 | KDO-P3-002 | P3 / Phase 3 | Add operator-mediated durable task handoff around the existing engine ownership state transitions, with explicit human attribution and fresh approval | OpenHands roadmap automation | `automation/roadmap-20261205-0506` / [PR #538](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/538) | IN PROGRESS — owner directed Phase 3 to proceed before live Phase 1 evidence; implementation merged under that direction; Phase 1 gate remains NOT PASSED | 2026-12-06 |
+| KDO-P1-ASSIGN-001 | P1 / Phase 1 | Reject an assignment or advisory spawn whose capability contradicts the canonical task payload, so execution cannot run a capability the mission never admitted | OpenHands roadmap automation | `automation/roadmap-20261210-0501` / PR for commit `97e31210c9da260975a9f6c76bf163ab66ec89c7` | IN PROGRESS — implementation and focused tests complete; PR CI is the merge gate; live Phase 1 gate remains NOT PASSED | 2026-12-10 |
 
 ## 2A. Permanent architecture and coordination
 
@@ -438,3 +439,12 @@ Next owner-dependent inputs: read the four effective Render flag values (includi
 - **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. No change to admission, approval, verification or execution authority; the projection remains read-only and never grants retry authority.
 - **Evidence:** focused health/runtime/graph suite 185 passed; full Director + `tests/director` suite 1065 passed, 19 skipped, 6 subtests. Required staging checks green on merge `fb50ebb7`.
 - **Remaining:** no live failure-injection or recovery acceptance run. Phase 4 acceptance remains deferred while Phase 1 is open; Phase 1 remains NOT PASSED.
+
+
+## 17. KDO-P1-ASSIGN-001 — Canonical assignment capability (2026-12-10)
+
+- **Defect:** the admitted task payload records the capability the mission was staged for, but `MissionOrchestrationRuntime.assign_task` and `spawn_agent` validated only the caller-supplied capability against the adapter. The persisted assignment capability is what `execute_approved_task` and `execute_agent` run, so an assignment could contradict the canonical task and record a contribution for a capability the mission never admitted.
+- **Change:** `_declared_task_capability()` reads the canonical task payload. `assign_task` and workspace-scoped `spawn_agent` raise `MissionTransitionRejected("task_capability_assignment_mismatch")` before any event commit when the declared capability differs from the supplied capability. Rows without a declared capability remain assignable.
+- **Boundary:** no migration, schema, feature flag, deployment, production data, secret or external action. No change to admission, approval, verification, execution authority or adapter invocation.
+- **Evidence:** new `tests/test_director_mission_assignment_capability.py` 5 passed; focused Phase 1 regression set 226 passed; full `tests/director` + `tests/test_director_*.py` suite 1111 passed, 19 skipped, 6 subtests. The Director Swarm Focused workflow now runs the new suite. Implementation commit `97e31210c9da260975a9f6c76bf163ab66ec89c7`.
+- **Remaining:** no live route call and no deployed rollout. `spawn_swarm` still commits selected agents one at a time, so a later candidate rejection can leave earlier agents spawned; that partial-write behavior is unchanged. Phase 1 remains NOT PASSED.
