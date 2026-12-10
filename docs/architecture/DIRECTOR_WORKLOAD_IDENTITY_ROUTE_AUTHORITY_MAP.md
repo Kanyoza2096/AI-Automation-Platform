@@ -12,9 +12,10 @@ This is a migration target, not a claim that the existing routes already enforce
 
 - `director:read` is limited to workspace-filtered, explicitly allowlisted read projections. It does not imply platform-wide read access.
 - `director:dispatch` may submit one typed, idempotent request to the canonical governed admission boundary. It is not a general POST permission.
+- `director:swarm` is a separate, narrow permission for advisory specialist assessment and bounded worker-wave execution only. It does not grant governed task, capability, or external-action authority.
 - A Director workload identity never receives human role, approval, platform super-admin, workspace-owner, or service-owner semantics.
 - Admission approval/revocation, task/proposal approval/rejection, and any other human decision remain human-only.
-- Execution, worker-wave spawning, handler invocation, verification that changes authoritative task state, remediation, publishing, and platform mutation are denied to the initial Director workload.
+- Governed task execution, task approval/assignment/verification/completion, handler invocation outside the two advisory swarm routes, remediation, publishing, and platform mutation remain denied to workload principals.
 - Existing human and signed KCPG actor flows remain separate and unchanged during migration.
 - Unknown or not-yet-classified routes deny workload credentials by default.
 
@@ -65,6 +66,19 @@ The safe target is a **new or explicitly adapted typed request endpoint** that:
 
 Do not let the workload call the existing stage route until its actor attribution, admission policy, workspace ownership, and no-execution semantics have been explicitly verified and tested. A dispatch token cannot create or approve its own human approval.
 
+## 3.1 Separate `director:swarm` advisory execution boundary
+
+Only these two workspace-scoped routes accept the new scope:
+
+| Route | Required scope | Permitted effect |
+|---|---|---|
+| `POST /missions/{mission_id}/orchestration/swarm/assess` | `director:swarm` | Bounded model assessment and registration of specialists already permitted by each canonical task's exact allowlist. |
+| `POST /missions/{mission_id}/orchestration/worker-wave` | `director:swarm` | Run a bounded wave of already registered advisory specialists through the existing runtime and durable wave journal. |
+
+The middleware must verify the signed workload token, DPoP proof, live workspace-bound Agent Registry grant, environment, key/session state, and explicit `director:swarm` permission on every request. The Director route guard independently confirms that the verified workload principal, request context, mission workspace, and actor ID match exactly.
+
+This scope is intentionally separate from `director:dispatch`. It cannot call swarm preview/spawn endpoints directly, task assignment or execution, approval/rejection, verification, task completion, recovery/reconciliation, direct capability execution, Guardian, Action Kernel, publishing, deployment, remediation, or arbitrary tools. The only executable contributions are advisory native adapters whose exact engine/capability pair is already persisted on the mission task and allowed by workspace policy. Every contribution remains `authority=none`; no task approval or verification is performed.
+
 ## 4. Human-only routes
 
 These routes must not accept `director:read` or `director:dispatch` as a substitute for a verified human identity.
@@ -84,7 +98,7 @@ The approval endpoint `POST /admission/approvals` also enforces a distinct appro
 
 Even when authenticated and workspace-scoped, these routes exceed the initial Director scopes:
 
-- Mission swarm orchestration: `POST /missions/{mission_id}/orchestration/swarm/plan`, `/swarm/spawn`, `/swarm/assess`, `/worker-wave`, `/worker-waves/{wave_id}/reconcile`, `/worker-waves/reconcile-stale`, `/agents/{agent_id}/execute`.
+- Mission swarm orchestration remains denied except for the two `director:swarm` routes above: `POST .../swarm/plan`, `/swarm/spawn`, `/worker-waves/{wave_id}/reconcile`, `/worker-waves/reconcile-stale`, and `/agents/{agent_id}/execute`.
 - Task lifecycle/execution: `POST /missions/{mission_id}/orchestration/tasks/{task_id}/assign`, `/execute`, `/verify`, `/promote-advisory`, `/complete`, and the task dependency/verification/handoff mutations.
 - Capability control: `POST /capabilities/{cap_name}/toggle`, `POST /capabilities/{cap_name}/execute`. The latter directly invokes a capability and must never be reachable through `director:dispatch`.
 - Platform cognition/control: `POST /platform/cognition/assessment`, `POST /platform/cognition/authority/mode`, `POST /observe`, `/plan`, `/start`, `/stop`, `POST /detectors/run`.
@@ -120,6 +134,7 @@ For every route enabled for a workload scope, add tests proving:
 - missing workspace, platform scope ambiguity, registry outage, revoked agent/grant/key and stale policy deny;
 - `director:read` cannot invoke POST/mutation routes;
 - `director:dispatch` cannot invoke direct capability execution, worker spawn, task execution, approval/rejection, publishing, remediation or deployment;
+- `director:swarm` can invoke only the two exact advisory swarm routes and cannot invoke task assignment/execution, approval/rejection, verification, completion, reconciliation, publishing, remediation or deployment;
 - agent cannot impersonate a human, workspace operator, platform super-admin, Gateway actor or service principal;
 - legacy human Supabase JWT and signed KCPG human actor envelope still work;
 - legacy `kny_` tokens retain workspace-only behavior;
