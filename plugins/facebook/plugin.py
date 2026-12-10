@@ -15,8 +15,8 @@ Architecture §13-14 — Retry Policy & Duplicate Side Effect Protection:
   "side effect may have succeeded" for idempotent retries.
 
 Architecture §31 — Tenant Isolation:
-  Credentials resolved by brand_id + platform, never global env vars
-  (except in development mode with explicit config).
+  Credentials resolved by workspace_id + brand_id + platform, never global
+  env vars except in development mode with explicit config.
 
 v2.1 FIX:
   - Added health_check(), get_status(), get_stats() for MetaEngine/Lifecycle.
