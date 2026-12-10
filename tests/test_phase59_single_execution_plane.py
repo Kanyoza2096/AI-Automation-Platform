@@ -25,3 +25,8 @@ def test_publish_orchestration_forwards_execution_management_flag():
     source = (ROOT / "services/publish_orchestration.py").read_text(encoding="utf-8")
     assert "execution_managed: bool = False" in source
     assert "execution_managed=execution_managed" in source
+
+def test_action_kernel_managed_publish_does_not_consume_decision_twice():
+    source = (ROOT / "domain/publishing/canonical_pipeline.py").read_text(encoding="utf-8")
+    assert "consume = (not dry_run) and (not execution_managed) and (not durable or _from_outbox)" in source
+    assert "Action Kernel owns execution" in source
