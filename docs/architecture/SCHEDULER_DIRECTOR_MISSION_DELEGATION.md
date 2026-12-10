@@ -180,3 +180,12 @@ The native registry now includes `content_drafting` / `content.draft_text` as a 
 The capability is merely registered. A workspace policy must explicitly include this exact engine/capability pair before a task may be planned for it. Registration does not auto-expand existing workspace policy, admit missions, spawn agents, or authorize dispatch. The adapter's output remains an unapproved draft contribution; downstream editorial validation and the existing Guardian/Governance/Action Kernel publishing path remain separate.
 
 This increment does not change the existing scheduler intake or plan schema, apply migrations, enroll workload keys, alter workspace admission policy, enable feature flags, or dispatch agents. The remaining workload identity, durable grant, bounded dispatch, and Mission Control integration work is still required.
+
+
+## Advisory dependency handoff for content drafting
+
+The text-only `content_drafting` / `content.draft_text` adapter may consume up to three canonical workspace task dependencies after each dependency has produced a completed, registered advisory contribution. The runtime checks the same mission/workspace task rows, the dependency's persisted `allowed_specialists` pair, the completed agent lifecycle, and the contribution's `authority=none` / `side_effect_class=advisory_only` provenance.
+
+This is a data-readiness rule for the text-only draft adapter, not canonical task completion. It does not change either task's `planned` / `approval_required` status, approve a task, verify a task, or authorize an external action. All other capabilities retain the strict canonical prerequisite rule: dependencies must be `completed` or `verified`. Failed, blocked, cancelled, incomplete, unregistered, cross-workspace, or cross-mission dependencies remain held.
+
+The bounded advisory summaries and provenance references are persisted with the draft contribution's request fingerprint so retries replay the same context without re-invoking specialists. They are explicitly labeled as advisory summaries, not raw source documents or independent verification. The draft must remain cautious where source text is unavailable.
