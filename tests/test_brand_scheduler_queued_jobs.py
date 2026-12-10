@@ -201,3 +201,18 @@ def test_global_publish_lock_released_before_optional_notifications():
     assert scheduler._trigger_workflow(source="manual", existing_job=job) is True
     job_service.mark_published.assert_called_once()
     assert_resources_released()
+
+
+
+def test_due_manual_job_query_is_workspace_scoped():
+    job = make_job(
+        job_id="manual-job",
+        workflow_type=WorkflowType.MANUAL_PUBLISH,
+        source="manual",
+    )
+    scheduler, service = make_scheduler([job])
+
+    assert scheduler._process_queued_manual_jobs() == 1
+    assert service.calls[0]["workspace_id"] == "workspace-a"
+    assert service.calls[0]["workflow_type"] == WorkflowType.MANUAL_PUBLISH
+    assert service.calls[0]["source"] == "manual"
