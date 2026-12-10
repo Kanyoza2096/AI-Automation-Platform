@@ -1,9 +1,9 @@
 # Director Workload Identity — Route Authority Map
 
-**Status:** Source-derived migration map; review required  
+**Status:** Source-derived route map; bounded Swarm workload scope added in code, deployment gated  
 **Inspection ref:** `staging` at PR #624 base `64b4e3699d8b4fe9a9ea931d9fd62487e91b8054`  
 **Primary source:** `services/director/api.py` (5,001 lines; 123 `@app` route declarations in the inspected snapshot)  
-**Runtime changes:** None  
+**Runtime changes:** Code only; no workload identity configuration or dispatch activation  
 **Purpose:** Identify which Director endpoints could eventually accept the narrow workload scopes, and which must remain unavailable to a Director workload principal.
 
 This is a migration target, not a claim that the existing routes already enforce the proposed workload scopes. The current `_require_auth` helper accepts legacy shared credentials and, for writes, generally accepts a broad `species_privileges` context or a workspace operator/admin/owner. Some endpoints add stronger guards. These legacy semantics must not be carried into the workload verifier.
@@ -68,7 +68,7 @@ Do not let the workload call the existing stage route until its actor attributio
 
 ## 4. Human-only routes
 
-These routes must not accept `director:read` or `director:dispatch` as a substitute for a verified human identity.
+These routes must not accept any Director workload scope (`director:read`, `director:dispatch`, or `director:swarm:execute`) as a substitute for a verified human identity.
 
 | Route(s) | Required authority |
 |---|---|
