@@ -13,7 +13,6 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -45,19 +44,21 @@ class Supervisor:
             if self.started:
                 raise RuntimeError("worker_supervisor_already_started")
             self.started = True
-            # Always launch the existing entry point. Its disabled mode is
-            # explicitly inert and blocks without DB access or queue polling.
-            self.child = subprocess.Popen(
-                [sys.executable, "-m", "services.kdo_engineering_worker_process"],
-                env=self.environ,
-                stdin=subprocess.DEVNULL,
-                stdout=None,
-                stderr=None,
-            )
+            # Keep the HTTP service alive without launching a worker when
+            # disabled. The current worker entry point exits immediately in
+            # disabled mode; spawning it would make Render health fail.
+            if self.enabled:
+                self.child = subprocess.Popen(
+                    [sys.executable, "-m", "services.kdo_engineering_worker_process"],
+                    env=self.environ,
+                    stdin=subprocess.DEVNULL,
+                    stdout=None,
+                    stderr=None,
+                )
 
     def live(self) -> bool:
         with self.lock:
-            return self.started and self.child is not None and self.child.poll() is None
+            return self.started and (not self.enabled or (self.child is not None and self.child.poll() is None))
 
     def ready(self) -> bool:
         if not self.enabled or not self.worker_id or not self.live():
