@@ -93,3 +93,4 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     assert len(db.rows["business_automation_rules"]) == 1
     assert db.rows["business_automation_rules"][0]["enabled"] is False
     assert db.rows["business_onboarding_plans"][0]["status"] == "ready"
+    assert "recovery" not in db.rows["business_onboarding_plans"][0]["provisioned"]
