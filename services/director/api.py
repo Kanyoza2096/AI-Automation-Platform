@@ -76,6 +76,8 @@ from .orchestration.mission_control_projection import (
     summarize_consultations,
     summarize_execution_lifecycle,
     summarize_objective,
+    summarize_workspace_objective,
+    summarize_mission_admission,
     summarize_recommendation,
     summarize_recovery_history,
     summarize_task_graph,
@@ -388,6 +390,31 @@ except ImportError:
     HAS_EVENT_BUS = False
 
 
+def _require_human_workspace_operator_context(context, workspace_id: str) -> str:
+    """Return the authenticated human actor or deny machine/service credentials."""
+    from fastapi import HTTPException
+
+    principal_id = str(getattr(context, "principal_id", "") or "").strip()
+    principal_type = str(getattr(context, "principal_type", "") or "").strip().lower()
+    auth_method = str(getattr(context, "auth_method", "") or "").strip().lower()
+    context_workspace = str(getattr(context, "workspace_id", "") or "").strip()
+    role = str(getattr(context, "role", "viewer") or "viewer").strip().lower()
+    platform_role = str(getattr(context, "platform_role", "") or "").strip().lower()
+    if (
+        not principal_id
+        or principal_type != "human"
+        or auth_method != "supabase_jwt"
+        or bool(getattr(context, "species_privileges", False))
+        or context_workspace != str(workspace_id or "").strip()
+        or (role not in {"operator", "admin", "owner"} and platform_role != "super_admin")
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="A verified human workspace operator is required",
+        )
+    return principal_id[:128]
+
+
 def create_app(director: Director):
     """Create FastAPI app with full authentication."""
     from fastapi import FastAPI, HTTPException
@@ -488,13 +515,7 @@ def create_app(director: Director):
         )
         if not task_workspace_id:
             return
-        context = getattr(request.state, "request_context", None)
-        if (
-            context is None
-            or getattr(context, "species_privileges", False)
-            or str(getattr(context, "workspace_id", "") or "") != str(task_workspace_id)
-        ):
-            raise HTTPException(403, "A signed human workspace operator is required for task decisions")
+        _require_human_workspace_operator(request, str(task_workspace_id))
 
     async def _load_visible_task(task_id: str, request, *, mission_id: Optional[str] = None):
         """Return a task visible to this request, hydrating one workspace task if needed."""
@@ -822,6 +843,10 @@ def create_app(director: Director):
         if not workspace_id or context is None or getattr(context, "species_privileges", False):
             raise HTTPException(403, "A trusted workspace identity is required")
         return workspace_id
+
+    def _require_human_workspace_operator(request, workspace_id: str) -> str:
+        context = getattr(request.state, "request_context", None)
+        return _require_human_workspace_operator_context(context, workspace_id)
 
     async def _load_canonical_workspace_task(runtime, *, task_id: str, workspace_id: str, mission_id: str) -> dict:
         """Read only the task owned by this workspace and mission."""
@@ -1200,7 +1225,36 @@ def create_app(director: Director):
                 }
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
             plan_id = getattr(snapshot, "plan_id", None)
-            if plan_id:
+            admission_projection = summarize_mission_admission(
+                events, plan_id=plan_id
+            )
+            workspace_plan_id = admission_projection.get("workspace_plan_id")
+            if workspace_plan_id:
+                try:
+                    workspace_plan = await runtime.store.get_workspace_mission_plan(
+                        workspace_id=workspace_id,
+                        plan_id=workspace_plan_id,
+                    )
+                    objective = summarize_workspace_objective(
+                        (workspace_plan or {}).get("plan_payload"),
+                        plan_id=workspace_plan_id,
+                        reason=(
+                            "workspace_plan_projection_unavailable"
+                            if workspace_plan is None
+                            else None
+                        ),
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "Mission control workspace plan projection failed: %s",
+                        type(exc).__name__,
+                    )
+                    objective = summarize_workspace_objective(
+                        None,
+                        plan_id=workspace_plan_id,
+                        reason="workspace_plan_projection_unavailable",
+                    )
+            elif plan_id:
                 try:
                     plan = await director.load_strategic_plan(plan_id)
                     objective = summarize_objective(plan, plan_id=plan_id)
@@ -1232,6 +1286,7 @@ def create_app(director: Director):
                 "mission_id": mission_id,
                 "workspace_id": workspace_id,
                 "plan_id": plan_id,
+                "workspace_plan_id": workspace_plan_id,
                 "mission_version": snapshot.version,
                 "mission_status": snapshot.status,
                 "mission_phase": snapshot.phase,
@@ -1258,14 +1313,7 @@ def create_app(director: Director):
                 "events": events,
                 "admission": {
                     "recommendation_is_not_admission": True,
-                    "strategic_plan_approval_required": True,
-                    "mission_admission_approval_required": True,
-                    "recommendation_to_strategic_plan": "separate_governed_action",
-                    "strategic_plan_to_mission_admission": "separate_governed_action",
-                    "approval_endpoint": "/admission/approvals",
-                    "check_endpoint": "/admission/check",
-                    "read_only": True,
-                    "execution_authority_granted": False,
+                    **admission_projection,
                 },
                 "read_only": True,
                 "automatic_retry_permitted": False,
@@ -1618,6 +1666,7 @@ def create_app(director: Director):
         """Record an operator request and safely close only provably undispatched agents."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         if not _worker_wave_reconciliation_enabled():
             raise HTTPException(404, "Director worker-wave reconciliation is disabled")
         runtime = _get_mission_runtime()
@@ -1669,6 +1718,7 @@ def create_app(director: Director):
         """Attempt audited reconciliation for expired waves in one operator request."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         if not _worker_wave_reconciliation_enabled():
             raise HTTPException(404, "Director worker-wave reconciliation is disabled")
         runtime = _get_mission_runtime()
@@ -1719,6 +1769,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
         try:
             await _load_canonical_workspace_task(
@@ -1812,6 +1863,7 @@ def create_app(director: Director):
         """Operator-authorized submission of a candidate roster for Director validation/registration."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         from .orchestration.swarm_planning import SwarmCandidate
         runtime = _get_mission_runtime()
         try:
@@ -1872,6 +1924,7 @@ def create_app(director: Director):
         """Let Director assess complexity and select a bounded advisory specialist roster."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         if len(set(body.task_ids)) != len(body.task_ids):
             raise HTTPException(422, "Duplicate mission task IDs are not allowed")
         runtime = _get_mission_runtime()
@@ -1968,6 +2021,7 @@ def create_app(director: Director):
         """Run a bounded batch of already spawned advisory specialists."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         if len(set(body.agent_ids)) != len(body.agent_ids):
             raise HTTPException(422, "Duplicate agent IDs are not allowed")
         runtime = _get_mission_runtime()
@@ -2047,6 +2101,7 @@ def create_app(director: Director):
         """Run one persisted specialist using only its canonical task context."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
         from .orchestration.state_machine import MissionRuntimeConflict
@@ -2206,6 +2261,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
@@ -2245,6 +2301,7 @@ def create_app(director: Director):
         """Inspect and journal exact-attempt reconciliation; never replay execution."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         runtime = _get_mission_runtime()
@@ -2288,6 +2345,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         await _load_visible_task(task_id, request, mission_id=mission_id)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
@@ -2331,6 +2389,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         actor_id = _trusted_actor(request, fallback="")
         if not actor_id:
             raise HTTPException(403, "A trusted signed operator identity is required for task verification")
@@ -2425,6 +2484,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         operator_id = _trusted_actor(request, fallback="")
@@ -2500,6 +2560,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         operator_id = _trusted_actor(request, fallback="")
@@ -2638,6 +2699,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         actor_id = _trusted_actor(request, fallback="")
         if not actor_id:
             raise HTTPException(403, "A trusted signed operator identity is required for advisory verification")
@@ -2707,6 +2769,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
         from .orchestration.state_machine import MissionTransitionRejected
@@ -2771,6 +2834,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
         try:
             task = await _load_canonical_workspace_task(
@@ -2827,6 +2891,7 @@ def create_app(director: Director):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
         try:
             snapshot = await runtime.load_snapshot(
@@ -2885,6 +2950,7 @@ def create_app(director: Director):
         """Resolve one uncertain engine question without dispatching any engine."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
         from .orchestration.state_machine import MissionRuntimeConflict
@@ -2947,6 +3013,7 @@ def create_app(director: Director):
         """Record a challenge with the authenticated human operator as its attestor."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         task = await _load_visible_task(task_id, request, mission_id=mission_id)
         _require_workspace_task_operator(task, request)
         actor_id = _trusted_actor(request, fallback="")
@@ -3006,6 +3073,7 @@ def create_app(director: Director):
         """Record a structured disagreement attested by the authenticated operator."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         if body.task_id:
             task = await _load_visible_task(body.task_id, request, mission_id=mission_id)
             _require_workspace_task_operator(task, request)
@@ -3066,6 +3134,7 @@ def create_app(director: Director):
         """Resolve an open disagreement as a trusted operator/director."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
         actor_id = _trusted_actor(request, fallback="")
         if not actor_id:
             raise HTTPException(403, "A trusted operator identity is required to resolve a disagreement")

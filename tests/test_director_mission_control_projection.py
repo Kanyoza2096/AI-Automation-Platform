@@ -244,3 +244,87 @@ def test_summarize_objective_is_explicit_when_plan_is_unavailable():
     assert available["success_criteria"] == ["criterion"]
     assert available["constraints"] == ["constraint"]
     assert available["revision_version"] == 2
+
+
+def test_workspace_native_auto_admission_projection_does_not_claim_human_gates():
+    from services.director.orchestration.mission_control_projection import (
+        summarize_mission_admission,
+    )
+
+    admission = summarize_mission_admission([{
+        "event_type": "mission.admitted",
+        "payload": {
+            "plan_id": "wplan-1",
+            "admission_decision": "auto_admit",
+            "approval_mode": "none",
+            "policy_revision": 4,
+            "execution_authority_granted": False,
+            "external_action_authority_granted": False,
+        },
+    }])
+
+    assert admission["admission_type"] == "workspace_policy"
+    assert admission["decision"] == "auto_admit"
+    assert admission["approval_mode"] == "none"
+    assert admission["policy_revision"] == 4
+    assert admission["workspace_plan_id"] == "wplan-1"
+    assert admission["requires_human_approval"] is False
+    assert admission["strategic_plan_approval_required"] is False
+    assert admission["mission_admission_approval_required"] is False
+    assert admission["execution_authority_granted"] is False
+    assert admission["external_action_authority_granted"] is False
+
+
+def test_mission_admission_projection_keeps_legacy_gate_separate():
+    from services.director.orchestration.mission_control_projection import (
+        summarize_mission_admission,
+    )
+
+    admission = summarize_mission_admission([], plan_id="legacy-plan")
+
+    assert admission["admission_type"] == "legacy_or_unclassified"
+    assert admission["requires_human_approval"] is True
+    assert admission["strategic_plan_approval_required"] is True
+    assert admission["mission_admission_approval_required"] is True
+    assert admission["execution_authority_granted"] is False
+
+
+def test_workspace_native_plan_objective_projection_is_read_only():
+    from services.director.orchestration.mission_control_projection import (
+        summarize_workspace_objective,
+    )
+
+    objective = summarize_workspace_objective({
+        "objective": "Research the scheduled brand content topic.",
+        "tasks": [
+            {"acceptance_criteria": ["Evidence-backed research", "Citations recorded"]},
+            {"acceptance_criteria": ["Evidence-backed research", "Editorial gaps identified"]},
+        ],
+    }, plan_id="wplan-1")
+
+    assert objective["status"] == "available"
+    assert objective["plan_type"] == "workspace_native"
+    assert objective["description"] == "Research the scheduled brand content topic."
+    assert objective["success_criteria"] == [
+        "Evidence-backed research", "Citations recorded", "Editorial gaps identified"
+    ]
+    assert objective["advisory_only"] is True
+    assert objective["execution_authority_granted"] is False
+
+
+def test_non_none_auto_admission_mode_does_not_appear_automatically_approved():
+    from services.director.orchestration.mission_control_projection import (
+        summarize_mission_admission,
+    )
+
+    admission = summarize_mission_admission([{
+        "event_type": "mission.admitted",
+        "payload": {
+            "admission_decision": "auto_admit",
+            "approval_mode": "dual",
+            "policy_revision": 5,
+        },
+    }], plan_id="legacy-plan")
+
+    assert admission["admission_type"] == "legacy_or_unclassified"
+    assert admission["requires_human_approval"] is True

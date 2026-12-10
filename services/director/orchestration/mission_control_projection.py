@@ -108,6 +108,95 @@ def summarize_objective(
     }
 
 
+def summarize_workspace_objective(
+    plan_payload: Any,
+    *,
+    plan_id: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Project a workspace-native plan without pretending it is a strategic plan."""
+    plan = _mapping(plan_payload)
+    if not plan:
+        return {
+            "status": "unavailable",
+            "plan_id": _text(plan_id) or None,
+            "reason": reason or "workspace_plan_not_available",
+            "advisory_only": True,
+            "execution_authority_granted": False,
+        }
+    objective = _bounded_text(plan.get("objective"), 2000)
+    tasks = plan.get("tasks") if isinstance(plan.get("tasks"), list) else []
+    criteria: list[str] = []
+    for task in tasks[:_MAX_TASKS]:
+        for item in (_mapping(task).get("acceptance_criteria") or [])[:20]:
+            value = _bounded_text(item, 300)
+            if value and value not in criteria and len(criteria) < _MAX_ITEMS:
+                criteria.append(value)
+    return {
+        "status": "available",
+        "plan_id": _text(plan_id) or None,
+        "summary": objective,
+        "description": objective,
+        "success_criteria": criteria,
+        "constraints": [],
+        "revision_version": 1,
+        "plan_type": "workspace_native",
+        "advisory_only": True,
+        "execution_authority_granted": False,
+    }
+
+
+def summarize_mission_admission(
+    events: Any,
+    *,
+    plan_id: str | None = None,
+) -> dict[str, Any]:
+    """Project the actual admission evidence; never infer approval from mission status."""
+    rows = events if isinstance(events, (list, tuple)) else []
+    for event in rows:
+        event = _mapping(event)
+        if _text(event.get("event_type")) != "mission.admitted":
+            continue
+        payload = _mapping(event.get("payload"))
+        decision = _text(payload.get("admission_decision"))
+        approval_mode = _text(payload.get("approval_mode"))
+        if decision == "auto_admit" and approval_mode == "none":
+            policy_revision = payload.get("policy_revision")
+            workspace_plan_id = _text(payload.get("plan_id")) or None
+            return {
+                "admission_type": "workspace_policy",
+                "decision": decision,
+                "approval_mode": approval_mode,
+                "policy_revision": policy_revision,
+                "workspace_plan_id": workspace_plan_id,
+                "requires_human_approval": False,
+                "strategic_plan_approval_required": False,
+                "mission_admission_approval_required": False,
+                "recommendation_to_strategic_plan": "not_applicable_workspace_native_plan",
+                "strategic_plan_to_mission_admission": "auto_admitted_by_workspace_policy",
+                "approval_endpoint": None,
+                "check_endpoint": None,
+                "read_only": True,
+                "execution_authority_granted": False,
+                "external_action_authority_granted": False,
+            }
+    return {
+        "admission_type": "legacy_or_unclassified",
+        "decision": "approval_ledger",
+        "approval_mode": "legacy_dual_gate" if plan_id else "unknown",
+        "requires_human_approval": True,
+        "strategic_plan_approval_required": True,
+        "mission_admission_approval_required": True,
+        "recommendation_to_strategic_plan": "separate_governed_action",
+        "strategic_plan_to_mission_admission": "separate_governed_action",
+        "approval_endpoint": "/admission/approvals",
+        "check_endpoint": "/admission/check",
+        "read_only": True,
+        "execution_authority_granted": False,
+        "external_action_authority_granted": False,
+    }
+
+
 def summarize_consultations(state: Mapping[str, Any] | None) -> dict[str, Any]:
     """Project per-engine consultation progress and follow-up visibility."""
     state = _mapping(state)

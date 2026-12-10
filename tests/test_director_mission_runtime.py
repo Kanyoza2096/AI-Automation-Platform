@@ -4019,6 +4019,70 @@ async def test_verify_task_auto_complete_skips_when_outcomes_not_healthy():
 
 
 @pytest.mark.asyncio
+async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
+    from types import SimpleNamespace
+    from services.director.orchestration.store import MissionRuntimeStore
+
+    class Query:
+        def __init__(self):
+            self.filters = []
+            self.selected = None
+
+        def select(self, columns):
+            self.selected = columns
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def limit(self, count):
+            self.limit_value = count
+            return self
+
+        def execute(self):
+            assert self.filters == [
+                ("workspace_id", "ws-owned"), ("plan_id", "wplan-owned")
+            ]
+            assert self.limit_value == 1
+            return SimpleNamespace(data=[{
+                "workspace_id": "ws-owned",
+                "plan_id": "wplan-owned",
+                "plan_payload": {"objective": "Research only"},
+            }])
+
+    class Supabase:
+        def __init__(self):
+            self.query = Query()
+
+        def table(self, name):
+            assert name == "director_workspace_mission_plans"
+            return self.query
+
+    class Backend:
+        def __init__(self):
+            self.supabase = Supabase()
+
+        async def _execute_with_retry(self, _operation, fn):
+            return fn()
+
+    backend = Backend()
+    store = MissionRuntimeStore(backend)
+    plan = await store.get_workspace_mission_plan(
+        workspace_id="ws-owned", plan_id="wplan-owned"
+    )
+
+    assert plan["workspace_id"] == "ws-owned"
+    assert plan["plan_payload"]["objective"] == "Research only"
+    assert backend.supabase.query.filters == [
+        ("workspace_id", "ws-owned"), ("plan_id", "wplan-owned")
+    ]
+
+    with pytest.raises(ValueError, match="workspace_mission_plan_scope_required"):
+        await store.get_workspace_mission_plan(workspace_id="", plan_id="wplan-owned")
+
+
+@pytest.mark.asyncio
 async def test_policy_admitted_planned_task_allows_advisory_agents_but_not_governed_assignment():
     store = MemoryMissionStore()
     store.task["status"] = "planned"
