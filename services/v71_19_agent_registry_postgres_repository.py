@@ -60,13 +60,13 @@ class PostgresAgentRegistryRepository:
                     # Reject accidental use of postgres/service_role or any
                     # other BYPASSRLS connection before touching registry data.
                     cursor.execute(
-                        """SELECT r.rolbypassrls,
+                        """SELECT r.rolsuper, r.rolbypassrls,
                                   pg_has_role(current_user, 'kdo_agent_registry_writer', 'member')
                              FROM pg_roles AS r
                             WHERE r.rolname = current_user"""
                     )
                     role_state = cursor.fetchone()
-                    if not role_state or role_state[0] or not role_state[1]:
+                    if not role_state or role_state[0] or role_state[1] or not role_state[2]:
                         raise RegistryPersistenceUnavailable(
                             "database login must be NOBYPASSRLS and a member of kdo_agent_registry_writer"
                         )
@@ -146,15 +146,12 @@ class PostgresAgentRegistryRepository:
                        (permission_id, workspace_id, agent_id, capability, effect,
                         scope_json, version, permission_fingerprint)
                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                   ON CONFLICT (permission_id) DO UPDATE SET
-                       agent_id = EXCLUDED.agent_id, capability = EXCLUDED.capability,
-                       effect = EXCLUDED.effect, scope_json = EXCLUDED.scope_json,
-                       version = EXCLUDED.version,
-                       permission_fingerprint = EXCLUDED.permission_fingerprint
-                   WHERE agent_capability_permissions.workspace_id = %s""",
+                   ON CONFLICT (permission_id) DO NOTHING""",
                 (permission.permission_id, workspace, permission.agent_id,
                  permission.capability, permission.effect.value, self._json(dict(permission.scope)),
-                 permission.version, permission.permission_fingerprint, workspace),
+                 permission.version, permission.permission_fingerprint),
             )
             if cursor.rowcount != 1:
-                raise RegistryPersistenceUnavailable("permission write did not affect exactly one workspace row")
+                raise RegistryPersistenceUnavailable(
+                    "permission write conflicted or did not affect exactly one row; existing permission records are immutable"
+                )
