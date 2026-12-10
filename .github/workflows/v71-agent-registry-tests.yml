@@ -8,8 +8,8 @@ on:
     paths:
       - "services/v71_1_agent_identity.py"
       - "services/v71_2_agent_capability_permissions.py"
-      - "services/v71_19_agent_registry_postgres_repository.py"
-      - "core/director_workload_identity.py"
+      - "services/v71_19_agent_registry_postgres_repository.py" \
+      - "core/director_workload_identity.py" \
       - "core/director_workload_grant_resolver.py"
       - "services/v71_13_production_runtime_convergence.py"
       - "services/v71_18_workforce_control_plane_persistence.py"
@@ -19,6 +19,7 @@ on:
       - "migrations/213_v71_20_director_workload_key_sessions.sql"
       - "tests/test_v71_19_agent_registry_postgres_repository.py"
       - "tests/test_director_workload_grant_resolver.py"
+      - "tests/test_director_workload_identity.py"
       - ".github/workflows/v71-agent-registry-tests.yml"
   pull_request:
     branches:
@@ -26,8 +27,8 @@ on:
     paths:
       - "services/v71_1_agent_identity.py"
       - "services/v71_2_agent_capability_permissions.py"
-      - "services/v71_19_agent_registry_postgres_repository.py"
-      - "core/director_workload_identity.py"
+      - "services/v71_19_agent_registry_postgres_repository.py" \
+      - "core/director_workload_identity.py" \
       - "core/director_workload_grant_resolver.py"
       - "tests/test_director_workload_grant_resolver.py"
       - "tests/test_director_workload_identity.py"
@@ -77,8 +78,8 @@ jobs:
           python -m compileall -q \
             services/v71_1_agent_identity.py \
             services/v71_2_agent_capability_permissions.py \
-            services/v71_19_agent_registry_postgres_repository.py \\
-            core/director_workload_identity.py \\
+            services/v71_19_agent_registry_postgres_repository.py  \
+            core/director_workload_identity.py  \
             core/director_workload_grant_resolver.py \
             services/v71_13_production_runtime_convergence.py \
             services/v71_18_workforce_control_plane_persistence.py \
