@@ -142,7 +142,7 @@ def issue_token(issuer, jwk, scopes=None):
         workspace_id="ws-alpha",
         agent_id="agent-director",
         public_jwk=jwk,
-        requested_scopes=scopes or {"director:read", "director:dispatch"},
+        requested_scopes={"director:read", "director:dispatch"} if scopes is None else scopes,
     )
 
 
