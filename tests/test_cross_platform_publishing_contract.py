@@ -154,3 +154,82 @@ def test_twitter_media_upload_failure_never_degrades_to_text_only():
     assert result.ok is False
     assert result.outcome == "uncertain"
     assert post.call_count == 1
+
+
+
+def test_facebook_credentials_are_resolved_with_brand_workspace():
+    from types import SimpleNamespace
+    from plugins.facebook.plugin import FacebookPlugin
+
+    calls = []
+    account = SimpleNamespace(
+        id="social-a",
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        platform_account_id="page-a",
+        access_token="page-token-a",
+        platform_config={},
+    )
+
+    class Repository:
+        def find_by_brand_and_platform(self, brand_id, platform, *, workspace_id):
+            calls.append((brand_id, platform, workspace_id))
+            return account
+
+    plugin = FacebookPlugin(MagicMock(), Repository())
+    page_id, token = plugin._resolve_credentials(
+        SimpleNamespace(id="brand-a", name="Brand A", workspace_id="workspace-a")
+    )
+
+    assert calls == [("brand-a", "facebook", "workspace-a")]
+    assert page_id == "page-a"
+    assert token == "page-token-a"
+
+
+def test_facebook_credentials_reject_missing_brand_workspace():
+    from types import SimpleNamespace
+    import pytest
+    from core.errors import TokenMissingError
+    from plugins.facebook.plugin import FacebookPlugin
+
+    plugin = FacebookPlugin(MagicMock(), MagicMock())
+    with pytest.raises(TokenMissingError, match="concrete workspace"):
+        plugin._resolve_credentials(
+            SimpleNamespace(id="brand-a", name="Brand A", workspace_id="")
+        )
+
+
+def test_linkedin_brand_publish_never_falls_back_to_global_connector():
+    from types import SimpleNamespace
+    from plugins.linkedin.plugin import LinkedInPlugin
+
+    plugin = LinkedInPlugin(MagicMock(), social_repo=None)
+    plugin._active = True
+    plugin._connector = MagicMock()
+
+    result = plugin.publish(
+        "tenant content",
+        brand=SimpleNamespace(id="brand-a", name="Brand A", workspace_id="workspace-a"),
+    )
+
+    assert result["ok"] is False
+    assert "workspace-scoped" in result["error"].lower()
+    plugin._connector.publish.assert_not_called()
+
+
+def test_twitter_brand_publish_never_falls_back_to_global_connector():
+    from types import SimpleNamespace
+    from plugins.twitter.plugin import TwitterPlugin
+
+    plugin = TwitterPlugin(social_repo=None)
+    plugin._started = True
+    plugin._connector = MagicMock()
+
+    result = plugin.publish(
+        "tenant content",
+        brand=SimpleNamespace(id="brand-a", name="Brand A", workspace_id="workspace-a"),
+    )
+
+    assert result["ok"] is False
+    assert "workspace-scoped" in result["reason"].lower()
+    plugin._connector.publish.assert_not_called()
