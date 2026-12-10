@@ -493,7 +493,7 @@ class BusinessOnboardingKernel:
             return {
                 "plan_id": plan_id, "status": status, "provisioned": provisioned,
                 "required_connectors": plan.get("connectors", []),
-                "activation_allowed": False,
+                "activation_allowed": bool(activate and status == "ready"),
             }
         except Exception:
             # Preserve completed checkpoints and leave a resumable failed plan.
