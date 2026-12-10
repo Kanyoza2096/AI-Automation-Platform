@@ -531,18 +531,22 @@ class JobService:
                 cause=exc,
             )
 
-    async def is_slot_claimed(self, idempotency_key: str) -> bool:
+    async def is_slot_claimed(
+        self, idempotency_key: str, *, workspace_id: str | None = None,
+    ) -> bool:
+        if workspace_id is not None and not str(workspace_id).strip():
+            raise ValueError("workspace_id must be a concrete value when supplied")
         client = self._require_client()
         try:
             loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                None,
-                lambda: client.table(self._table)
-                .select("id")
-                .eq("idempotency_key", idempotency_key)
-                .limit(1)
-                .execute(),
-            )
+
+            def _query():
+                query = client.table(self._table).select("id").eq("idempotency_key", idempotency_key)
+                if workspace_id is not None:
+                    query = query.eq("workspace_id", workspace_id)
+                return query.limit(1).execute()
+
+            result = await loop.run_in_executor(None, _query)
             return bool(result.data)
         except Exception as e:
             logger.error("Database unavailable — failing closed: %s", e)
