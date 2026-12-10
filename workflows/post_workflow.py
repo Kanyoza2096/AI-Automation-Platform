@@ -2130,6 +2130,7 @@ class RecordAnalyticsStep(Step):
                     asyncio.to_thread(
                         self._repo.record_post_published,
                         topic, platform, post_id,
+                        workspace_id=str(getattr(self._brand, "workspace_id", "") or "").strip(),
                     ),
                     timeout=POST_PUBLISH_SIDE_EFFECT_TIMEOUT_SECONDS,
                 )
@@ -2161,6 +2162,7 @@ class RecordAnalyticsStep(Step):
                     topic=topic,
                     platform=platform,
                     post_id=result.get("post_id", ""),
+                    workspace_id=str(getattr(self._brand, "workspace_id", "") or "").strip(),
                 )
                 recorded += 1
         return {"recorded": recorded}
