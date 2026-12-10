@@ -346,3 +346,34 @@ def test_identity_status_update_rejects_stale_fingerprint():
     with pytest.raises(RegistryRecordConflict, match="changed or disappeared"):
         repository.update_identity(identity, expected_fingerprint="stale-fingerprint")
     assert connection.committed is False
+
+
+
+def test_repository_rejects_identity_with_missing_or_invalid_fingerprint():
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    identity = AgentIdentity(
+        agent_id="a1", workspace_id="workspace-a", name="Research",
+        purpose="Research tasks", status=AgentStatus.PROPOSED,
+    )
+
+    with pytest.raises(ValueError, match="identity fingerprint is missing or invalid"):
+        repository.create_identity(identity)
+    assert connection.cursor_instance.calls == []
+
+
+def test_repository_rejects_permission_with_invalid_fingerprint():
+    from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
+
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    permission = AgentCapabilityPermission(
+        permission_id="p1", workspace_id="workspace-a", agent_id="a1",
+        capability="research", effect=PermissionEffect.ALLOW,
+    )
+
+    with pytest.raises(ValueError, match="permission fingerprint is missing or invalid"):
+        repository.save_permission(permission)
+    assert connection.cursor_instance.calls == []
