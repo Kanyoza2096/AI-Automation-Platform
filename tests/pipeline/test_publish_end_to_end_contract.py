@@ -41,16 +41,25 @@ def test_internal_publish_decision_is_bounded_to_low_risk_and_trusted_triggers()
     from core.publish_authorization import issue_internal_publish_decision
     from core.decision_gate import DecisionGateError, decision_gate
 
+    from core.decision_gate import decision_gate
+    action_parameters = {
+        "brand_id": "brand-1", "platform": "facebook", "topic": "topic",
+        "caption": "caption", "decision_id": None, "scheduled_post_id": None,
+        "automation_job_id": "job-1", "image_url": None, "dry_run": False,
+        "container": None,
+    }
     d = issue_internal_publish_decision(
         workspace_id="ws-safe",
         source="manual",
         risk_level="low",
         brand_id="brand-1",
         platform="facebook",
+        action_parameters=action_parameters,
     )
     assert d.approved is True
     assert d.workspace_id == "ws-safe"
     assert d.metadata["trigger_source"] == "manual"
+    assert d.metadata["action_parameter_digest"] == decision_gate.canonical_parameter_digest(action_parameters)
 
     retry = issue_internal_publish_decision(
         workspace_id="ws-safe",
