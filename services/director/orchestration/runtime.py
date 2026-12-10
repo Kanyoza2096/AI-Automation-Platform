@@ -468,21 +468,228 @@ class MissionOrchestrationRuntime:
             ),
         )
 
+    @staticmethod
+    def _bounded_advisory_dependency_context(value: Any) -> list[dict[str, Any]]:
+        """Normalize a tiny, data-only dependency summary for text drafting."""
+        if not isinstance(value, (list, tuple)):
+            return []
+        normalized: list[dict[str, Any]] = []
+        for item in value[:3]:
+            if not isinstance(item, Mapping):
+                continue
+            entry: dict[str, Any] = {
+                "task_id": str(item.get("task_id") or "")[:128],
+                "status": str(item.get("status") or "")[:32],
+                "engine_id": str(item.get("engine_id") or "")[:100],
+                "capability": str(item.get("capability") or "")[:120],
+                "summary": str(item.get("summary") or "")[:400],
+                "findings": [
+                    str(value).strip()[:180]
+                    for value in (item.get("findings") or [])[:2]
+                    if str(value).strip()
+                ] if isinstance(item.get("findings"), (list, tuple)) else [],
+                "recommendations": [
+                    str(value).strip()[:160]
+                    for value in (item.get("recommendations") or [])[:1]
+                    if str(value).strip()
+                ] if isinstance(item.get("recommendations"), (list, tuple)) else [],
+                "limitations": [
+                    str(value).strip()[:160]
+                    for value in (item.get("limitations") or [])[:1]
+                    if str(value).strip()
+                ] if isinstance(item.get("limitations"), (list, tuple)) else [],
+                "evidence": [],
+            }
+            raw_evidence = item.get("evidence")
+            if isinstance(raw_evidence, (list, tuple)):
+                for source in raw_evidence[:2]:
+                    if not isinstance(source, Mapping):
+                        continue
+                    ref = str(source.get("ref") or "").strip()
+                    if not ref:
+                        continue
+                    entry["evidence"].append({
+                        "ref": ref[:240],
+                        "title": str(source.get("title") or "")[:120],
+                        "url": str(source.get("url") or "")[:240],
+                    })
+            if entry["task_id"] and entry["summary"]:
+                normalized.append(entry)
+        return normalized
+
+    @classmethod
+    def _merge_advisory_dependency_context(
+        cls, inputs: Mapping[str, Any], dependency_context: Any
+    ) -> dict[str, Any]:
+        bounded = dict(inputs)
+        context = cls._bounded_advisory_dependency_context(dependency_context)
+        if not context:
+            return bounded
+        existing = str(bounded.get("source_material") or "").strip()[:1800]
+        note = (
+            "Advisory dependency outputs follow. They are specialist summaries, "
+            "not raw source documents or independent verification. Treat them as "
+            "context only; do not quote them or present unsupported quantitative "
+            "claims as established facts. "
+        )
+        serialized = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        bounded["source_material"] = (
+            (existing + "\n\n" if existing else "")
+            + note
+            + serialized
+        )[:6000]
+        return bounded
+
+    @staticmethod
+    def _completed_advisory_dependency_contribution(
+        snapshot: MissionRuntimeSnapshot,
+        dependency_id: str,
+        dependency_payload: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        task_results = state.get("task_results")
+        task_result = task_results.get(dependency_id) if isinstance(task_results, Mapping) else None
+        if not isinstance(task_result, Mapping):
+            return None
+        contributions = task_result.get("agent_contributions")
+        agents = state.get("agents")
+        if not isinstance(contributions, (list, tuple)) or not isinstance(agents, Mapping):
+            return None
+        allowed = dependency_payload.get("allowed_specialists") or []
+        if not isinstance(allowed, (list, tuple)):
+            return None
+        for entry in reversed(contributions[-8:]):
+            if not isinstance(entry, Mapping) or entry.get("status") != "completed":
+                continue
+            if entry.get("authority") != "none" or entry.get("side_effect_class") != "advisory_only":
+                continue
+            agent_id = str(entry.get("agent_id") or "").strip()
+            agent = agents.get(agent_id) if agent_id else None
+            if not isinstance(agent, Mapping):
+                continue
+            engine_id = str(entry.get("engine_id") or "").strip()
+            capability = str(entry.get("capability") or "").strip()
+            if (
+                agent.get("status") != "completed"
+                or str(agent.get("task_id") or "") != dependency_id
+                or str(agent.get("engine_id") or "") != engine_id
+                or str(agent.get("capability") or "") != capability
+            ):
+                continue
+            grant = agent.get("contribution")
+            if (
+                not isinstance(grant, Mapping)
+                or grant.get("status") != "completed"
+                or grant.get("authority") != "none"
+                or grant.get("side_effect_class") != "advisory_only"
+            ):
+                continue
+            if not any(
+                isinstance(pair, Mapping)
+                and str(pair.get("engine_id") or "") == engine_id
+                and str(pair.get("capability") or "") == capability
+                for pair in allowed
+            ):
+                continue
+            return {
+                "task_id": dependency_id,
+                "status": "advisory_completed",
+                "engine_id": engine_id,
+                "capability": capability,
+                "summary": str(grant.get("summary") or entry.get("summary") or "")[:400],
+                "findings": list(grant.get("findings") or [])[:2],
+                "recommendations": list(grant.get("recommendations") or [])[:1],
+                "limitations": list(grant.get("limitations") or [])[:1],
+                "evidence": list(grant.get("evidence") or [])[:2],
+            }
+        return None
+
+    async def _advisory_dependency_context(
+        self,
+        *,
+        snapshot: MissionRuntimeSnapshot,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        task_payload: Mapping[str, Any],
+    ) -> list[dict[str, Any]]:
+        if (
+            str(task_payload.get("engine_id") or "") != "content_drafting"
+            or str(task_payload.get("capability") or "") != "content.draft_text"
+        ):
+            return []
+        raw_dependencies = task_payload.get("depends_on") or []
+        if not isinstance(raw_dependencies, (list, tuple)):
+            raise MissionTaskNotReady("mission_task_dependencies_invalid")
+        if len(raw_dependencies) > 3:
+            raise MissionTaskNotReady("mission_advisory_dependency_limit_exceeded")
+        dependency_ids: list[str] = []
+        for value in raw_dependencies:
+            dependency_id = str(value).strip()
+            if not dependency_id:
+                continue
+            if dependency_id == task_id or dependency_id in dependency_ids:
+                raise MissionTaskNotReady("mission_task_dependency_reference_invalid")
+            dependency_ids.append(dependency_id)
+
+        state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        task_results = state.get("task_results")
+        context: list[dict[str, Any]] = []
+        for dependency_id in dependency_ids:
+            dependency_row = await self.store.get_workspace_task(
+                task_id=dependency_id, workspace_id=workspace_id, mission_id=mission_id
+            )
+            if not dependency_row:
+                raise MissionTaskNotReady("mission_dependency_missing_or_out_of_scope")
+            dependency_payload = dependency_row.get("payload") or {}
+            if not isinstance(dependency_payload, Mapping):
+                raise MissionTaskNotReady("mission_dependency_payload_invalid")
+            status = str(dependency_row.get("status") or "")
+            if status in {"completed", "verified"}:
+                result = task_results.get(dependency_id) if isinstance(task_results, Mapping) else None
+                if isinstance(result, Mapping) and str(result.get("summary") or "").strip():
+                    context.append({
+                        "task_id": dependency_id,
+                        "status": status,
+                        "engine_id": str(result.get("engine_id") or "")[:100],
+                        "capability": str(result.get("capability") or "")[:120],
+                        "summary": str(result.get("summary") or "")[:400],
+                        "findings": list(result.get("findings") or [])[:2],
+                        "recommendations": list(result.get("recommendations") or [])[:1],
+                        "limitations": list(result.get("limitations") or [])[:1],
+                        "evidence": [
+                            {"ref": str(ref)[:240]}
+                            for ref in (result.get("evidence_refs") or [])[:2]
+                            if str(ref).strip()
+                        ],
+                    })
+                continue
+            if status not in {"planned", "approval_required", "approved"}:
+                raise MissionTaskNotReady("mission_dependency_not_completed")
+            contribution = self._completed_advisory_dependency_contribution(
+                snapshot, dependency_id, dependency_payload
+            )
+            if contribution is None:
+                raise MissionTaskNotReady("mission_dependency_not_completed")
+            context.append(contribution)
+        return self._bounded_advisory_dependency_context(context)
+
     async def ensure_task_dependencies_ready(
         self,
         *,
         mission_id: str,
         workspace_id: str | None,
         task_id: str,
-    ) -> None:
-        """Hold advisory execution until canonical task prerequisites are complete.
+    ) -> list[dict[str, Any]]:
+        """Hold adapter work until canonical prerequisites or safe draft inputs are ready.
 
-        Agent spawning remains available for planning and capacity reservation.
-        This gate applies when an adapter would actually be invoked.
+        Canonical task dependencies still require completed/verified task rows.
+        The text-only advisory drafting capability may additionally consume a
+        completed, registered advisory contribution without changing that task's
+        canonical status or granting approval.
         """
         if not workspace_id:
-            # Platform missions have no canonical workspace-task dependency graph.
-            return
+            return []
         task_row = await self.store.get_workspace_task(
             task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
         )
@@ -498,6 +705,15 @@ class MissionOrchestrationRuntime:
             raise MissionTaskNotReady("mission_task_dependencies_invalid")
         if len(raw_dependencies) > 50:
             raise MissionTaskNotReady("mission_task_dependencies_limit_exceeded")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        if (
+            str(task_payload.get("engine_id") or "") == "content_drafting"
+            and str(task_payload.get("capability") or "") == "content.draft_text"
+        ):
+            return await self._advisory_dependency_context(
+                snapshot=current, mission_id=mission_id, workspace_id=workspace_id,
+                task_id=task_id, task_payload=task_payload,
+            )
         dependency_ids: list[str] = []
         for value in raw_dependencies:
             dependency_id = str(value).strip()
@@ -517,6 +733,7 @@ class MissionOrchestrationRuntime:
                 raise MissionTaskNotReady("mission_dependency_missing_or_out_of_scope")
             if dependency_row.get("status") not in {"completed", "verified"}:
                 raise MissionTaskNotReady("mission_dependency_not_completed")
+        return []
 
     async def execute_agent(
         self,
