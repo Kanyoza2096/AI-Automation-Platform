@@ -10,6 +10,7 @@ on:
       - "services/v71_2_agent_capability_permissions.py"
       - "services/v71_19_agent_registry_postgres_repository.py"
       - "services/director/workload_identity_api.py"
+      - "services/director/workload_issuer_service.py"
       - "services/director/api.py"
       - "main.py"
       - "core/director_workload_identity.py"
@@ -77,7 +78,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test runner
-        run: python -m pip install --upgrade pip pytest pytest-asyncio 'psycopg[binary]>=3.1' cryptography fastapi
+        run: python -m pip install --upgrade pip pytest pytest-asyncio 'psycopg[binary]>=3.1' cryptography fastapi httpx
       - name: Compile touched Python modules
         run: |
           python -m compileall -q \
@@ -87,6 +88,7 @@ jobs:
             core/director_workload_identity.py \
             core/director_workload_grant_resolver.py \
             services/director/workload_identity_api.py \
+            services/director/workload_issuer_service.py \
             services/director/api.py \
             main.py
       - name: Run focused registry and workload identity tests
