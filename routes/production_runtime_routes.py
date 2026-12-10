@@ -10,6 +10,12 @@ def _auth():
     return require_auth
 
 
+def _gateway_human_auth():
+    # Validate the KCPG service credential and bind its signed human envelope.
+    from core.security.deps import require_auth_context
+    return require_auth_context
+
+
 @router.get("/convergence", dependencies=[Depends(_auth())])
 async def convergence_status(request: Request):
     runtime = getattr(request.app.state, "production_runtime", None)
@@ -33,7 +39,7 @@ async def workspace_convergence_status(workspace_id: str, request: Request):
 
 @router.get(
     "/convergence/workspace/{workspace_id}/registry-read-check",
-    dependencies=[Depends(_auth())],
+    dependencies=[Depends(_gateway_human_auth())],
 )
 async def workspace_registry_read_check(workspace_id: str, request: Request):
     """Read-only proof that the restricted registry login can read this workspace."""
@@ -41,9 +47,13 @@ async def workspace_registry_read_check(workspace_id: str, request: Request):
     if runtime is None:
         raise HTTPException(503, detail="production runtime convergence is not initialized")
 
-    identity = getattr(request.state, "auth_identity", None)
+    # require_auth validates the service credential and, when present, the
+    # Gateway HMAC envelope. Only that verified RequestContext may establish
+    # the human workspace identity for this diagnostic.
+    identity = getattr(request.state, "request_context", None)
     claimed = getattr(identity, "workspace_id", None)
-    if not claimed:
+    principal_type = getattr(identity, "principal_type", None)
+    if not identity or principal_type != "human" or not claimed:
         raise HTTPException(403, detail="authenticated workspace identity is required")
     if str(claimed) != str(workspace_id):
         raise HTTPException(403, detail="workspace mismatch")

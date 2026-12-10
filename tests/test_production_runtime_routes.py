@@ -37,7 +37,7 @@ def _request(runtime, workspace_id="ws-1"):
             state=SimpleNamespace(production_runtime=runtime)
         ),
         state=SimpleNamespace(
-            auth_identity=SimpleNamespace(workspace_id=workspace_id)
+            request_context=SimpleNamespace(workspace_id=workspace_id, principal_type="human")
         ),
     )
 
@@ -85,7 +85,7 @@ def test_registry_read_check_fails_closed_when_restricted_store_is_missing():
 def test_registry_read_check_requires_authenticated_workspace_identity():
     runtime = _Runtime(_RegistryStore())
     request = _request(runtime)
-    request.state.auth_identity.workspace_id = None
+    request.state.request_context.workspace_id = None
 
     with pytest.raises(HTTPException) as exc:
         asyncio.run(workspace_registry_read_check("ws-1", request))
