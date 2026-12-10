@@ -239,7 +239,7 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
         }
         for field in (
             "inputs_preview", "topic", "brief", "brand_name", "audience",
-            "voice", "source_material",
+            "voice", "platform", "source_material",
         ):
             self.assertIn(field, constants)
         self.assertIn("preview_inputs", {
