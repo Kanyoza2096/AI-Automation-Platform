@@ -41,7 +41,6 @@ on:
       - "tests/director/test_mission_task_restart_hydration_contract.py"
       - "tests/reliability/test_wp5_end_to_end_mission_proof.py"
       - "tests/test_director_mission_graph.py"
-      - "tests/reliability/test_wp5_end_to_end_mission_proof.py"
       - "tests/test_director_worker_wave_reconciliation_api.py"
       - "migrations/191_director_durable_worker_wave_admission.sql"
       - "migrations/192_director_worker_wave_reconciliation.sql"
