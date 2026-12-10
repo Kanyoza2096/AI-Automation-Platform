@@ -64,9 +64,27 @@ class PostgresAgentRegistryRepository:
                     # Reject accidental use of postgres/service_role or any
                     # other BYPASSRLS connection before touching registry data.
                     cursor.execute(
-                        """SELECT r.rolsuper, r.rolbypassrls, r.rolinherit,
+                        """SELECT (
+                                      r.rolsuper OR r.rolbypassrls OR NOT r.rolinherit
+                                      OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication
+                                  ),
                                   pg_has_role(current_user, 'kdo_agent_registry_writer', 'member'),
-                                  pg_has_role(current_user, 'service_role', 'member')
+                                  pg_has_role(current_user, 'service_role', 'member'),
+                                  NOT EXISTS (
+                                      SELECT 1
+                                        FROM pg_auth_members AS m
+                                        JOIN pg_roles AS granted ON granted.oid = m.roleid
+                                       WHERE m.member = r.oid
+                                         AND granted.rolname <> 'kdo_agent_registry_writer'
+                                  ),
+                                  NOT EXISTS (
+                                      SELECT 1
+                                        FROM pg_auth_members AS m
+                                       WHERE m.member = (
+                                           SELECT oid FROM pg_roles
+                                            WHERE rolname = 'kdo_agent_registry_writer'
+                                       )
+                                  )
                              FROM pg_roles AS r
                             WHERE r.rolname = current_user"""
                     )
@@ -74,13 +92,13 @@ class PostgresAgentRegistryRepository:
                     if (
                         not role_state
                         or role_state[0]
-                        or role_state[1]
-                        or not role_state[2]
+                        or not role_state[1]
+                        or role_state[2]
                         or not role_state[3]
-                        or role_state[4]
+                        or not role_state[4]
                     ):
                         raise RegistryPersistenceUnavailable(
-                            "database login must be NOBYPASSRLS and a member of kdo_agent_registry_writer"
+                            "database login must be a least-privilege INHERIT member of kdo_agent_registry_writer only"
                         )
                     # RLS policies use this transaction-local setting. It cannot
                     # leak to a later transaction on a pooled/reused connection.
