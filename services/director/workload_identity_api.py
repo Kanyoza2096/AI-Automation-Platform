@@ -24,8 +24,6 @@ from pydantic import BaseModel, Field
 from core.director_workload_identity import (
     DPoPVerifier,
     RedisDPoPReplayStore,
-    WorkloadKeyPossessionVerifier,
-    WorkloadTokenIssuer,
     WorkloadTokenVerifier,
     WorkloadIdentityError,
     WorkloadKeyUnavailable,
@@ -41,51 +39,29 @@ from services.v71_19_agent_registry_postgres_repository import (
 )
 
 
-class _EnvironmentWorkloadKeyProvider:
-    """Dedicated env-injected Ed25519 key provider; never creates key material."""
+class _EnvironmentWorkloadPublicKeyProvider:
+    """Public verification keys only; Director never loads the issuer private key."""
 
-    def __init__(self, active_kid: str):
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+    def __init__(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-        encoded = os.getenv("KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64", "").strip()
-        if not encoded:
-            raise WorkloadKeyUnavailable("dedicated workload signing key is not configured")
-        raw = self._decode(encoded)
-        if len(raw) != 32:
-            raise WorkloadKeyUnavailable("workload signing key must be a 32-byte Ed25519 seed")
-        self.active_kid = active_kid
-        self._private = Ed25519PrivateKey.from_private_bytes(raw)
-        self._public_type = Ed25519PublicKey
-        self._verification: dict[str, Any] = {}
         raw_keys = os.getenv("KDO_DIRECTOR_WORKLOAD_VERIFY_KEYS_JSON", "").strip()
-        if raw_keys:
-            try:
-                configured = json.loads(raw_keys)
-                if not isinstance(configured, dict):
-                    raise ValueError("verification key map must be an object")
-                for kid, value in configured.items():
-                    if not isinstance(kid, str) or not isinstance(value, str):
-                        raise ValueError("invalid verification key entry")
-                    public_raw = self._decode(value)
-                    if len(public_raw) != 32:
-                        raise ValueError("verification key must be 32 bytes")
-                    self._verification[kid] = Ed25519PublicKey.from_public_bytes(public_raw)
-            except Exception as exc:
-                raise WorkloadKeyUnavailable("workload verification key map is invalid") from exc
-        self._verification.setdefault(active_kid, self._private.public_key())
-
-    @staticmethod
-    def _decode(value: str) -> bytes:
+        if not raw_keys:
+            raise WorkloadKeyUnavailable("workload public verification keys are not configured")
+        self._verification: dict[str, Any] = {}
         try:
-            raw = value.encode("ascii")
-            return base64.urlsafe_b64decode(raw + b"=" * ((4 - len(raw) % 4) % 4))
+            configured = json.loads(raw_keys)
+            if not isinstance(configured, dict) or not configured:
+                raise ValueError("verification key map must be a non-empty object")
+            for kid, value in configured.items():
+                if not isinstance(kid, str) or not kid or not isinstance(value, str):
+                    raise ValueError("invalid verification key entry")
+                raw = base64.urlsafe_b64decode(value + "=" * ((4 - len(value) % 4) % 4))
+                if len(raw) != 32:
+                    raise ValueError("Ed25519 public key must be 32 bytes")
+                self._verification[kid] = Ed25519PublicKey.from_public_bytes(raw)
         except Exception as exc:
-            raise WorkloadKeyUnavailable("workload key encoding is invalid") from exc
-
-    def signing_key(self, kid: str):
-        if kid != self.active_kid:
-            raise WorkloadKeyUnavailable("requested workload signing key is not active")
-        return self._private
+            raise WorkloadKeyUnavailable("workload public verification key map is invalid") from exc
 
     def verification_key(self, kid: str):
         key = self._verification.get(kid)
@@ -151,40 +127,34 @@ def _runtime_for_request(request: Request) -> dict[str, Any]:
             raise WorkloadReplayStoreUnavailable("shared Redis replay store is unavailable")
         issuer = os.getenv("KDO_DIRECTOR_WORKLOAD_ISSUER", "").strip()
         audience = os.getenv("KDO_DIRECTOR_WORKLOAD_AUDIENCE", "").strip()
-        kid = os.getenv("KDO_DIRECTOR_WORKLOAD_ACTIVE_KID", "").strip()
-        token_url = os.getenv("KDO_DIRECTOR_WORKLOAD_TOKEN_ENDPOINT_URL", "").strip()
+        issuer_service_url = os.getenv("KDO_DIRECTOR_WORKLOAD_ISSUER_SERVICE_URL", "").strip()
+        issuer_service_token = os.getenv("KDO_DIRECTOR_WORKLOAD_ISSUER_SERVICE_TOKEN", "").strip()
         public_origin = os.getenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", "").strip()
         environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
-        if not all((issuer, audience, kid, token_url, public_origin, environment)):
-            raise WorkloadKeyUnavailable("workload issuer configuration is incomplete")
+        if not all((issuer, audience, issuer_service_url, issuer_service_token, public_origin, environment)):
+            raise WorkloadKeyUnavailable("workload verifier or isolated issuer service configuration is incomplete")
         origin = urlsplit(public_origin)
         if origin.scheme != "https" or not origin.hostname or origin.path not in ("", "/") or origin.query or origin.fragment:
             raise WorkloadKeyUnavailable("workload public origin must be an HTTPS origin without a path")
-        provider = _EnvironmentWorkloadKeyProvider(kid)
+        service_url = urlsplit(issuer_service_url)
+        if service_url.scheme not in {"http", "https"} or not service_url.hostname or service_url.username or service_url.password or service_url.query or service_url.fragment:
+            raise WorkloadKeyUnavailable("isolated workload issuer service URL is invalid")
+        provider = _EnvironmentWorkloadPublicKeyProvider()
         resolver = PostgresDirectorWorkloadGrantResolver(repository)
         replay_store = RedisDPoPReplayStore(redis_client)
         token_verifier = WorkloadTokenVerifier(
             issuer=issuer, audience=audience, key_provider=provider
         )
-        possession = WorkloadKeyPossessionVerifier(replay_store)
-        token_issuer = WorkloadTokenIssuer(
-            issuer=issuer,
-            audience=audience,
-            key_id=kid,
-            key_provider=provider,
-            grant_resolver=resolver,
-            possession_verifier=possession,
-            token_endpoint_uri=token_url,
-        )
         runtime = {
             "repository": repository,
             "resolver": resolver,
             "replay_store": replay_store,
-            "token_issuer": token_issuer,
             "token_verifier": token_verifier,
             "dpop_verifier": DPoPVerifier(replay_store, token_verifier=token_verifier),
             "public_origin": public_origin.rstrip("/"),
             "environment": environment,
+            "issuer_service_url": issuer_service_url.rstrip("/"),
+            "issuer_service_token": issuer_service_token,
         }
         request.app.state.kdo_director_workload_runtime = runtime
         return runtime
@@ -276,18 +246,35 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         if grant.environment != runtime["environment"]:
             raise HTTPException(403, "Registered workload session belongs to a different environment")
         try:
-            token = runtime["token_issuer"].issue(
-                workspace_id=body.workspace_id,
-                agent_id=body.agent_id,
-                public_jwk=jwk,
-                requested_scopes=body.requested_scopes,
-                possession_proof=body.possession_proof,
-            )
-        except (WorkloadIdentityError, ValueError) as exc:
-            raise HTTPException(401, "Workload credential or proof was rejected") from exc
-        except (WorkloadKeyUnavailable, WorkloadReplayStoreUnavailable, RegistryPersistenceUnavailable) as exc:
-            raise HTTPException(503, "Workload token issuance is unavailable") from exc
-        principal = runtime["token_verifier"].verify(token)
+            import httpx
+            async with httpx.AsyncClient(timeout=httpx.Timeout(10.0), follow_redirects=False) as client:
+                response = await client.post(
+                    runtime["issuer_service_url"] + "/internal/workload/token",
+                    headers={"Authorization": "Bearer " + runtime["issuer_service_token"]},
+                    json={
+                        "workspace_id": body.workspace_id,
+                        "agent_id": body.agent_id,
+                        "public_jwk": jwk,
+                        "requested_scopes": body.requested_scopes,
+                        "possession_proof": body.possession_proof,
+                    },
+                )
+            if response.status_code == 401:
+                raise HTTPException(401, "Workload credential or proof was rejected")
+            if response.status_code != 200:
+                raise HTTPException(503, "Isolated workload issuer is unavailable")
+            payload = response.json()
+            token = payload.get("access_token") if isinstance(payload, dict) else None
+            if not isinstance(token, str) or not token:
+                raise HTTPException(503, "Isolated workload issuer returned an invalid response")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, "Isolated workload issuer is unavailable") from exc
+        try:
+            principal = runtime["token_verifier"].verify(token)
+        except (WorkloadIdentityError, WorkloadKeyUnavailable) as exc:
+            raise HTTPException(503, "Isolated workload issuer returned an unverifiable token") from exc
         return {
             "access_token": token,
             "token_type": "DPoP",
