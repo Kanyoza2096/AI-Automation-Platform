@@ -3378,59 +3378,6 @@ def create_app(director: Director, *, redis_client=None):
 
     # ── Core ─────────────────────────────────────────────────────────
 
-    @app.post("/workload/nonce")
-    async def issue_director_workload_nonce(
-        request: Request,
-        credentials: Optional[HTTPAuthorizationCredentials] = None,
-    ):
-        """Issue a one-use DPoP resource nonce for an already enrolled workload session."""
-        await _require_auth(request, credentials, write=True)
-        workspace_id = await _require_workspace_mission(request)
-        _require_human_workspace_operator(request, workspace_id)
-        context = getattr(request.state, "request_context", None)
-        context_metadata = getattr(context, "metadata", {}) or {}
-        if context_metadata.get("authority_source") != "verified_kcpg_hmac":
-            raise HTTPException(403, "A signed KCPG human context is required")
-        token = str(request.headers.get("X-Director-Workload-Token") or "").strip()
-        authenticator = getattr(app.state, "director_workload_authenticator", None)
-        replay_store = getattr(app.state, "director_workload_replay_store", None)
-        if not token:
-            raise HTTPException(401, "Director workload token is required")
-        if authenticator is None or replay_store is None:
-            raise HTTPException(503, "Director workload authentication is unavailable")
-        try:
-            principal = authenticator.resolve_principal(
-                access_token=token,
-                workspace_id=workspace_id,
-            )
-            from core.director_workload_identity import issue_dpop_nonce
-            nonce = issue_dpop_nonce(
-                replay_store,
-                key_thumbprint=principal.confirmation_thumbprint,
-                session_id=principal.session_id,
-                purpose="resource",
-            )
-        except Exception as exc:
-            from core.director_workload_identity import (
-                WorkloadIdentityError,
-                WorkloadKeyUnavailable,
-                WorkloadReplayStoreUnavailable,
-            )
-            if isinstance(exc, (WorkloadKeyUnavailable, WorkloadReplayStoreUnavailable)):
-                raise HTTPException(503, "Director workload nonce service is unavailable") from exc
-            if isinstance(exc, WorkloadIdentityError):
-                raise HTTPException(401, str(exc)[:120]) from exc
-            log.warning("Director workload nonce rejected: %s", type(exc).__name__)
-            raise HTTPException(403, "Director workload nonce request rejected") from exc
-        return {
-            "nonce": nonce,
-            "purpose": "resource",
-            "expires_in": 60,
-            "workspace_id": workspace_id,
-            "session_id": principal.session_id,
-            "advisory_only": True,
-        }
-
     @app.get("/health")
     async def health_check():
         return {
