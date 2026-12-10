@@ -64,6 +64,46 @@ def test_human_enrollment_requires_verified_owner_or_admin():
     assert _human_workspace_operator(request) == ("workspace-a", "human-1")
 
 
+def test_human_enrollment_accepts_verified_kcpg_signed_admin_context():
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            request_context=SimpleNamespace(
+                principal_type="human",
+                auth_method="supabase_jwt",
+                species_privileges=False,
+                workspace_id="workspace-a",
+                principal_id="human-admin-1",
+                role="admin",
+                metadata={"authority_source": "verified_kcpg_hmac"},
+            ),
+            # KCPG service authentication is deliberately replaced by the
+            # signed human actor context; no raw auth_identity is attached.
+            auth_identity=None,
+        )
+    )
+    assert _human_workspace_operator(request) == ("workspace-a", "human-admin-1")
+
+
+def test_human_enrollment_rejects_unverified_gateway_metadata():
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            request_context=SimpleNamespace(
+                principal_type="human",
+                auth_method="supabase_jwt",
+                species_privileges=False,
+                workspace_id="workspace-a",
+                principal_id="human-1",
+                role="owner",
+                metadata={"authority_source": "client_supplied"},
+            ),
+            auth_identity=None,
+        )
+    )
+    with pytest.raises(HTTPException) as exc:
+        _human_workspace_operator(request)
+    assert exc.value.status_code == 403
+
+
 @pytest.mark.parametrize(
     "context",
     [
