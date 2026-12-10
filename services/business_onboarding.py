@@ -488,6 +488,7 @@ class BusinessOnboardingKernel:
                     provisioned["rules"].append(rid)
                     self._save_checkpoint(ws, plan_id, provisioned)
 
+            provisioned.pop("recovery", None)
             status = "needs_connectors" if plan.get("connectors") else "ready"
             self._save_checkpoint(ws, plan_id, provisioned, status=status)
             return {
