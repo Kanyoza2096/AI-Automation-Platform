@@ -1574,7 +1574,7 @@ def test_condition_engine_workspace_health_excludes_foreign_and_unattributed_obs
     assert result["observation_count"] == 1
     assert [item["ref"] for item in result["observation_refs"]] == ["condition-observation:obs-a"]
     assert result["provenance_status"] == "workspace_metadata_matched"
-    assert result["unattributed_observations_excluded"] == 2
+    assert result["non_matching_workspace_observations_excluded"] == 2
     assert engine._baselines == before_baselines
     assert engine._trends == before_trends
     assert engine._brand_health == before_health
@@ -1596,7 +1596,7 @@ def test_condition_engine_workspace_health_fails_closed_for_unattributed_history
     assert result["status"] == "unknown"
     assert result["observation_count"] == 0
     assert result["observation_refs"] == []
-    assert result["unattributed_observations_excluded"] == 1
+    assert result["non_matching_workspace_observations_excluded"] == 1
 
 
 @pytest.mark.asyncio
