@@ -45,7 +45,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test runner
-        run: python -m pip install --upgrade pip pytest
+        run: python -m pip install --upgrade pip pytest pytest-asyncio
       - name: Compile touched Python modules
         run: |
           python -m compileall -q \
@@ -53,6 +53,7 @@ jobs:
             services/v71_2_agent_capability_permissions.py \
             services/v71_19_agent_registry_postgres_repository.py \
             services/v71_13_production_runtime_convergence.py \
+            services/v71_18_workforce_control_plane_persistence.py \
             services/business_onboarding.py
       - name: Run focused registry tests
         run: python -m pytest -q tests/test_v71_19_agent_registry_postgres_repository.py
