@@ -8,6 +8,27 @@ from models.automation_job import JobStatus
 from services.job_service import JobService
 
 
+BASE_CREATED_JOB = {
+    "id": "created-row-1",
+    "job_id": "pub_20261208_created",
+    "idempotency_key": "brand-a-2026-12-08-20-content",
+    "workspace_id": "workspace-a",
+    "brand_id": "brand-a",
+    "source": "scheduled",
+    "workflow_type": "content_publish",
+    "status": "CREATED",
+    "attempt_count": 0,
+    "max_attempts": 3,
+    "started_at": None,
+    "completed_at": None,
+    "decision_id": None,
+    "platform_post_id": None,
+    "result": None,
+    "last_error_code": None,
+    "updated_at": "2026-12-08T20:00:00+00:00",
+}
+
+
 BASE_JOB = {
     "id": "row-1",
     "job_id": "pub_20261207_safe",
@@ -94,6 +115,14 @@ class FakeQuery:
         ):
             return SimpleNamespace(data=[])
 
+        if (
+            self.update_values is not None
+            and self.table_name == "automation_jobs"
+            and self.update_values.get("status") == JobStatus.QUEUED.value
+            and self.client.simulate_created_cas_miss
+        ):
+            return SimpleNamespace(data=[])
+
         if self.update_values is not None:
             for row in matches:
                 row.update(deepcopy(self.update_values))
@@ -107,9 +136,12 @@ class FakeSupabase:
         self.tables = {
             "automation_jobs": [deepcopy(job or BASE_JOB)],
             "publish_outbox": deepcopy(outbox or []),
+            "action_outbox": [],
+            "external_execution_ledger": [],
         }
         self.calls = []
         self.simulate_retry_cas_miss = False
+        self.simulate_created_cas_miss = False
 
     def table(self, name):
         self.calls.append(name)
@@ -258,3 +290,112 @@ def test_idempotency_lookup_rejects_partial_tenant_scope():
             BASE_JOB["idempotency_key"],
             workspace_id="workspace-a",
         ))
+
+
+def _recover_created(client, **overrides):
+    service = JobService(supabase_client=client)
+    args = {
+        "job_id": BASE_CREATED_JOB["job_id"],
+        "brand_id": BASE_CREATED_JOB["brand_id"],
+        "workspace_id": BASE_CREATED_JOB["workspace_id"],
+        "idempotency_key": BASE_CREATED_JOB["idempotency_key"],
+    }
+    args.update(overrides)
+    return asyncio.run(service.recover_unstarted_created_scheduled_job(**args))
+
+
+def test_stale_zero_attempt_created_scheduled_job_is_cas_requeued():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+    recovered = _recover_created(client)
+
+    assert recovered is not None
+    assert recovered.status == JobStatus.QUEUED
+    assert recovered.job_id == BASE_CREATED_JOB["job_id"]
+    assert recovered.idempotency_key == BASE_CREATED_JOB["idempotency_key"]
+    assert client.tables["automation_jobs"][0]["attempt_count"] == 0
+    assert client.tables["automation_jobs"][0]["started_at"] is None
+
+
+@pytest.mark.parametrize("changes", [
+    {"attempt_count": 1},
+    {"started_at": "2026-12-08T20:01:00+00:00"},
+    {"decision_id": "dec-existing"},
+    {"platform_post_id": "provider-post"},
+    {"result": {"publish_started": True}},
+    {"last_error_code": "WORKFLOW_FAILED"},
+    {"source": "manual"},
+    {"workflow_type": "news_publish"},
+])
+def test_created_job_with_execution_evidence_or_wrong_type_is_held(changes):
+    job = deepcopy(BASE_CREATED_JOB)
+    job.update(deepcopy(changes))
+    client = FakeSupabase(job=job)
+
+    assert _recover_created(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+
+
+def test_created_job_with_publish_outbox_receipt_is_held():
+    client = FakeSupabase(job=BASE_CREATED_JOB, outbox=[{
+        "id": "outbox-1",
+        "automation_job_id": BASE_CREATED_JOB["job_id"],
+        "brand_id": BASE_CREATED_JOB["brand_id"],
+        "workspace_id": BASE_CREATED_JOB["workspace_id"],
+    }])
+
+    assert _recover_created(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+
+
+def test_created_job_with_action_kernel_intent_is_held():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+    client.tables["action_outbox"].append({
+        "id": "action-1",
+        "workspace_id": BASE_CREATED_JOB["workspace_id"],
+        "action_type": "publish_content",
+        "parameters->>automation_job_id": BASE_CREATED_JOB["job_id"],
+    })
+
+    assert _recover_created(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+
+
+def test_created_job_compare_and_set_race_is_held():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+    client.simulate_created_cas_miss = True
+
+    assert _recover_created(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+
+
+def test_created_job_recovery_requires_exact_workspace_and_brand():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+
+    assert _recover_created(client, workspace_id="workspace-b") is None
+    assert _recover_created(client, brand_id="brand-b") is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+
+
+def test_created_job_with_action_kernel_idempotency_record_is_held():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+    client.tables["action_outbox"].append({
+        "id": "action-2",
+        "workspace_id": BASE_CREATED_JOB["workspace_id"],
+        "idempotency_key": BASE_CREATED_JOB["idempotency_key"],
+    })
+
+    assert _recover_created(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+
+
+def test_created_job_with_external_execution_ledger_record_is_held():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+    client.tables["external_execution_ledger"].append({
+        "execution_id": "exe-1",
+        "workspace_id": BASE_CREATED_JOB["workspace_id"],
+        "idempotency_key": BASE_CREATED_JOB["idempotency_key"],
+        "status": "succeeded",
+    })
+
+    assert _recover_created(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"

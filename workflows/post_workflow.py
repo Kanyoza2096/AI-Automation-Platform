@@ -1727,7 +1727,9 @@ class PublishStep(Step):
                 },
             )
 
-        from services.publish_orchestration import execute_governed_publish
+        from services.publish_orchestration import (
+            execute_governed_publish, build_publish_action_parameters,
+        )
         from core.publish_authorization import issue_internal_publish_decision
 
         workspace_id = getattr(self._brand, "workspace_id", "")
@@ -1736,13 +1738,23 @@ class PublishStep(Step):
         risk_level = context.get("risk_level", "low")
         source = context.get("source", "workflow")
         decision_id = context.get("decision_id")
+        media_url = getattr(media_artifact, "media_url", None) if media_artifact else None
+        scheduled_post_id = context.get("scheduled_post_id")
+        dry_run = bool(context.get("dry_run", False))
+        publish_parameters = build_publish_action_parameters(
+            brand_id=getattr(self._brand, "id", None), platform=platform,
+            topic=context.get("topic", ""), caption=caption,
+            scheduled_post_id=scheduled_post_id, automation_job_id=job_id,
+            image_url=media_url, image_bytes=image_bytes, dry_run=dry_run,
+            container=getattr(self, "_container", None),
+        )
         if not decision_id:
             decision = issue_internal_publish_decision(
                 workspace_id=workspace_id, source=source, risk_level=risk_level,
                 brand_id=getattr(self._brand, "id", None), platform=platform,
+                action_parameters=publish_parameters,
             )
             decision_id = decision.decision_id
-        media_url = getattr(media_artifact, "media_url", None) if media_artifact else None
 
         result = await execute_governed_publish(
             container=getattr(self, "_container", None),
@@ -1750,7 +1762,8 @@ class PublishStep(Step):
             platform=platform, topic=context.get("topic", ""), caption=caption,
             risk_level=risk_level, decision_id=decision_id, approved=True,
             automation_job_id=job_id, source=source, image_url=media_url,
-            image_bytes=image_bytes, scheduled_post_id=context.get("scheduled_post_id"),
+            image_bytes=image_bytes, scheduled_post_id=scheduled_post_id,
+            dry_run=dry_run,
             correlation_id=context.get("correlation_id"),
             idempotency_key=(
                 context.get("publish_idempotency_key")

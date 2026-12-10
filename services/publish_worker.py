@@ -85,9 +85,15 @@ async def publish_job_task(job_id: str, container=None) -> Dict[str, Any]:
         # decision and is rejected by the helper.
         try:
             from core.publish_authorization import issue_internal_publish_decision
+            from services.publish_orchestration import build_publish_action_parameters
+            publish_parameters = build_publish_action_parameters(
+                brand_id=brand_id, platform=platform, topic=topic, caption=caption,
+                automation_job_id=job_id, dry_run=dry_run, container=container,
+            )
             decision = issue_internal_publish_decision(
-                workspace_id=workspace_id, source="scheduled" if getattr(job, "workflow_type", None) and "SCHEDULE" in str(getattr(job, "workflow_type", "")).upper() else "manual",
+                workspace_id=workspace_id, source=str(getattr(job, "source", None) or "manual").strip().lower(),
                 risk_level="low", brand_id=brand_id, platform=platform,
+                action_parameters=publish_parameters,
             )
             decision_id = decision.decision_id
         except Exception as exc:
@@ -112,6 +118,7 @@ async def publish_job_task(job_id: str, container=None) -> Dict[str, Any]:
         source="publish_worker",
         dry_run=dry_run,
         idempotency_key=getattr(job, "idempotency_key", None) or f"publish-job:{job_id}",
+        automation_job_id=job_id,
     )
     if isinstance(result, dict):
         result["job_id"] = job_id

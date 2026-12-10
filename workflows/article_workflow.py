@@ -133,17 +133,24 @@ class PublishArticleStep(Step):
         if not workspace_id or not brand_id:
             raise StepFailure("Publishing requires a concrete brand and workspace", code="article_publish_scope_missing")
         from core.publish_authorization import issue_internal_publish_decision
-        from services.publish_orchestration import execute_governed_publish
+        from services.publish_orchestration import (
+            execute_governed_publish, build_publish_action_parameters,
+        )
         platform = str(context.get("platform") or "website").lower()
         if platform != "website":
             raise StepFailure("Article workflow is restricted to website publishing", code="article_platform_invalid")
         source = str(context.get("source") or "scheduled")
-        decision = issue_internal_publish_decision(
-            workspace_id=workspace_id, source=source, risk_level=context.get("risk_level", "low"),
-            brand_id=brand_id, platform="website",
-        )
         job_id = context.get("job_id")
         scheduled_post_id = context.get("scheduled_post_id")
+        publish_parameters = build_publish_action_parameters(
+            brand_id=brand_id, platform="website", topic=article["title"],
+            caption=article["body"], automation_job_id=job_id,
+            scheduled_post_id=scheduled_post_id, container=self._container,
+        )
+        decision = issue_internal_publish_decision(
+            workspace_id=workspace_id, source=source, risk_level=context.get("risk_level", "low"),
+            brand_id=brand_id, platform="website", action_parameters=publish_parameters,
+        )
         result = await execute_governed_publish(
             container=self._container,
             workspace_id=workspace_id,

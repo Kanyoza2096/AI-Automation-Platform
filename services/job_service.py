@@ -621,6 +621,148 @@ class JobService:
     # Recovery (ASYNC — uses asyncio.Lock)
     # ═══════════════════════════════════════════════════════════════════
 
+    async def recover_unstarted_created_scheduled_job(
+        self,
+        *,
+        job_id: str,
+        brand_id: str,
+        workspace_id: str,
+        idempotency_key: str,
+        stale_minutes: int = 15,
+    ) -> Optional[AutomationJob]:
+        """CAS-requeue only a provably never-started scheduled job.
+
+        CREATED is not generally retryable. This narrow path requires the
+        canonical scheduled-job identity, zero attempts, no start/completion,
+        no decision/result/provider receipt, an expired age threshold, and no
+        durable publish or Action Kernel hand-off. Any lookup error or missing
+        evidence holds the row for reconciliation.
+        """
+        job_id = str(job_id or "").strip()
+        brand_id = str(brand_id or "").strip()
+        workspace_id = str(workspace_id or "").strip()
+        idempotency_key = str(idempotency_key or "").strip()
+        if not all((job_id, brand_id, workspace_id, idempotency_key)):
+            return None
+        client = self._require_client()
+        try:
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(
+                None,
+                lambda: (
+                    client.table(self._table).select("*")
+                    .eq("job_id", job_id).eq("brand_id", brand_id)
+                    .eq("workspace_id", workspace_id)
+                    .eq("idempotency_key", idempotency_key)
+                    .limit(1).execute()
+                ),
+            )
+            rows = getattr(result, "data", None) or []
+            if len(rows) != 1:
+                return None
+            row = dict(rows[0])
+            if (
+                str(row.get("status") or "").upper() != JobStatus.CREATED.value
+                or str(row.get("source") or "").lower() != "scheduled"
+                or str(row.get("workflow_type") or "") != WorkflowType.CONTENT_PUBLISH.value
+                or int(row.get("attempt_count") or 0) != 0
+                or row.get("started_at") is not None
+                or row.get("completed_at") is not None
+                or row.get("decision_id") is not None
+                or row.get("platform_post_id") is not None
+                or row.get("result") is not None
+                or row.get("last_error_code") is not None
+            ):
+                return None
+            row_id = str(row.get("id") or "").strip()
+            updated_at = row.get("updated_at")
+            if not row_id or not updated_at:
+                return None
+            updated = datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=timezone.utc)
+            age_seconds = (datetime.now(timezone.utc) - updated.astimezone(timezone.utc)).total_seconds()
+            if age_seconds < max(1, int(stale_minutes)) * 60:
+                return None
+
+            async def exists(table: str, filters: dict[str, str]) -> bool:
+                def _query():
+                    query = client.table(table).select("*")
+                    for key, value in filters.items():
+                        query = query.eq(key, value)
+                    return query.limit(1).execute()
+                check = await loop.run_in_executor(None, _query)
+                return bool(getattr(check, "data", None))
+
+            # A missing record is meaningful only after both durable hand-off
+            # surfaces were successfully queried. Query failures hold recovery.
+            if await exists("publish_outbox", {
+                "workspace_id": workspace_id, "brand_id": brand_id,
+                "automation_job_id": job_id,
+            }):
+                return None
+            if await exists("publish_outbox", {
+                "workspace_id": workspace_id, "brand_id": brand_id,
+                "idempotency_key": idempotency_key,
+            }):
+                return None
+            if await exists("action_outbox", {
+                "workspace_id": workspace_id, "action_type": "publish_content",
+                "parameters->>automation_job_id": job_id,
+            }):
+                return None
+            if await exists("action_outbox", {
+                "workspace_id": workspace_id, "idempotency_key": idempotency_key,
+            }):
+                return None
+            if await exists("external_execution_ledger", {
+                "workspace_id": workspace_id, "idempotency_key": idempotency_key,
+            }):
+                return None
+
+            now = datetime.now(timezone.utc).isoformat()
+            def _cas():
+                return (
+                    client.table(self._table)
+                    .update({"status": JobStatus.QUEUED.value, "updated_at": now})
+                    .eq("id", row_id).eq("job_id", job_id)
+                    .eq("brand_id", brand_id).eq("workspace_id", workspace_id)
+                    .eq("idempotency_key", idempotency_key)
+                    .eq("status", JobStatus.CREATED.value)
+                    .eq("source", "scheduled")
+                    .eq("workflow_type", WorkflowType.CONTENT_PUBLISH.value)
+                    .eq("attempt_count", 0).eq("updated_at", updated_at)
+                    .is_("started_at", "null").is_("completed_at", "null")
+                    .is_("decision_id", "null").is_("platform_post_id", "null")
+                    .is_("result", "null").is_("last_error_code", "null")
+                    .select("*").execute()
+                )
+            recovered_result = await loop.run_in_executor(None, _cas)
+            recovered_rows = getattr(recovered_result, "data", None) or []
+            if len(recovered_rows) != 1:
+                return None
+            recovered = AutomationJob(**dict(recovered_rows[0]))
+            if (
+                recovered.status != JobStatus.QUEUED
+                or str(recovered.workspace_id) != workspace_id
+                or str(recovered.brand_id) != brand_id
+                or str(recovered.idempotency_key) != idempotency_key
+                or str(recovered.job_id) != job_id
+            ):
+                return None
+            await self._emit("job.recovered_unstarted_created", {
+                "job_id": job_id, "brand_id": brand_id,
+                "workspace_id": workspace_id, "idempotency_key": idempotency_key,
+                "recovery_basis": "stale_created_zero_attempts_no_dispatch_receipt",
+            })
+            return recovered
+        except Exception as exc:
+            logger.warning(
+                "Evidence-gated CREATED job recovery held: job=%s brand=%s workspace=%s error=%s",
+                job_id, brand_id, workspace_id, type(exc).__name__,
+            )
+            return None
+
     async def recover_safe_pre_publish_stale_job(
         self,
         *,
