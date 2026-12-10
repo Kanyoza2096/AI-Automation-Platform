@@ -41,9 +41,13 @@ async def workspace_registry_read_check(workspace_id: str, request: Request):
     if runtime is None:
         raise HTTPException(503, detail="production runtime convergence is not initialized")
 
-    identity = getattr(request.state, "auth_identity", None)
+    # require_auth validates the service credential and, when present, the
+    # Gateway HMAC envelope. Only that verified RequestContext may establish
+    # the human workspace identity for this diagnostic.
+    identity = getattr(request.state, "request_context", None)
     claimed = getattr(identity, "workspace_id", None)
-    if not claimed:
+    principal_type = getattr(identity, "principal_type", None)
+    if not identity or principal_type != "human" or not claimed:
         raise HTTPException(403, detail="authenticated workspace identity is required")
     if str(claimed) != str(workspace_id):
         raise HTTPException(403, detail="workspace mismatch")
