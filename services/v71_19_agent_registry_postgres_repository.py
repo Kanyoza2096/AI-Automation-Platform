@@ -206,3 +206,133 @@ class PostgresAgentRegistryRepository:
                 raise RegistryPersistenceUnavailable(
                     "permission write conflicted or did not affect exactly one row; existing permission records are immutable"
                 )
+
+    def register_workload_key(
+        self, *, workspace_id: str, agent_id: str, key_id: str,
+        key_thumbprint: str, public_jwk: Mapping[str, Any],
+        expires_at: Any, created_by: str, creation_reason: str,
+    ) -> None:
+        """Register public-key material only; private keys are never accepted or stored."""
+        from core.director_workload_identity import public_jwk_thumbprint
+        workspace, agent = str(workspace_id or "").strip(), str(agent_id or "").strip()
+        kid, thumbprint = str(key_id or "").strip(), str(key_thumbprint or "").strip()
+        actor, reason = str(created_by or "").strip(), str(creation_reason or "").strip()
+        if not all((workspace, agent, kid, thumbprint, actor, reason)):
+            raise ValueError("workspace, agent, key, actor and reason are required")
+        if public_jwk_thumbprint(public_jwk) != thumbprint:
+            raise ValueError("public JWK thumbprint mismatch")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """INSERT INTO public.agent_workload_key_bindings
+                       (workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
+                        expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (workspace, agent, kid, thumbprint, self._json(dict(public_jwk)),
+                 expires_at, actor, reason),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("workload key already exists or conflicts with a registered key")
+
+    def revoke_workload_key(self, *, workspace_id: str, agent_id: str, key_thumbprint: str) -> None:
+        workspace = str(workspace_id or "").strip()
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """UPDATE public.agent_workload_key_bindings
+                      SET status = 'revoked', revoked_at = now()
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND key_thumbprint = %s AND status = 'active'""",
+                (workspace, str(agent_id), str(key_thumbprint)),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("active workload key not found; refusing ambiguous revocation")
+
+    def create_workload_session(
+        self, *, workspace_id: str, agent_id: str, session_id: str,
+        key_thumbprint: str, environment: str, expires_at: Any,
+        created_by: str, creation_reason: str,
+    ) -> None:
+        workspace, agent = str(workspace_id or "").strip(), str(agent_id or "").strip()
+        sid, thumbprint = str(session_id or "").strip(), str(key_thumbprint or "").strip()
+        env, actor, reason = str(environment or "").strip(), str(created_by or "").strip(), str(creation_reason or "").strip()
+        if not all((workspace, agent, sid, thumbprint, env, actor, reason)):
+            raise ValueError("workspace, agent, session, key, environment, actor and reason are required")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """INSERT INTO public.agent_workload_sessions
+                       (workspace_id, agent_id, session_id, key_thumbprint, environment,
+                        expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (workspace, agent, sid, thumbprint, env, expires_at, actor, reason),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("workload session already exists or conflicts with a registered session")
+
+    def revoke_workload_session(self, *, workspace_id: str, agent_id: str, session_id: str) -> None:
+        workspace = str(workspace_id or "").strip()
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """UPDATE public.agent_workload_sessions
+                      SET status = 'revoked', revoked_at = now()
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND session_id = %s AND status = 'active'""",
+                (workspace, str(agent_id), str(session_id)),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("active workload session not found; refusing ambiguous revocation")
+
+    @staticmethod
+    def _rows(cursor) -> list[dict[str, Any]]:
+        columns = [item.name for item in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def get_workload_grant_records(
+        self, *, workspace_id: str, agent_id: str, key_thumbprint: str
+    ) -> dict[str, Any]:
+        """Read live identity, key, sessions and V71.2 permissions in one transaction."""
+        workspace, agent = str(workspace_id or "").strip(), str(agent_id or "").strip()
+        thumbprint = str(key_thumbprint or "").strip()
+        if not workspace or not agent or not thumbprint:
+            raise ValueError("workspace_id, agent_id and key_thumbprint are required")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """SELECT workspace_id, agent_id, name, purpose, agent_class, version,
+                          status, declared_capabilities, metadata, identity_fingerprint
+                     FROM public.agent_identities
+                    WHERE workspace_id = %s AND agent_id = %s""",
+                (workspace, agent),
+            )
+            identity_rows = self._rows(cursor)
+            cursor.execute(
+                """SELECT workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
+                          status, valid_from, expires_at
+                     FROM public.agent_workload_key_bindings
+                    WHERE workspace_id = %s AND agent_id = %s AND key_thumbprint = %s""",
+                (workspace, agent, thumbprint),
+            )
+            key_rows = self._rows(cursor)
+            cursor.execute(
+                """SELECT workspace_id, agent_id, session_id, key_thumbprint,
+                          environment, status, valid_from, expires_at
+                     FROM public.agent_workload_sessions
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND key_thumbprint = %s AND status = 'active'""",
+                (workspace, agent, thumbprint),
+            )
+            session_rows = self._rows(cursor)
+            cursor.execute(
+                """SELECT permission_id, workspace_id, agent_id, capability, effect,
+                          scope_json, version, permission_fingerprint
+                     FROM public.agent_capability_permissions
+                    WHERE workspace_id = %s AND agent_id = %s
+                    ORDER BY permission_id""",
+                (workspace, agent),
+            )
+            permission_rows = self._rows(cursor)
+            return {
+                "identity": identity_rows[0] if len(identity_rows) == 1 else None,
+                "key": key_rows[0] if len(key_rows) == 1 else None,
+                "sessions": session_rows,
+                "permissions": permission_rows,
+            }
