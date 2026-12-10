@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ from services.director.orchestration.contracts import (
     MissionTaskContext,
 )
 from services.director.orchestration.native_adapters import ContentIntelligenceMissionAdapter
+from services.director.orchestration.condition_engine_adapter import ConditionEngineMissionAdapter
 
 
 def _context(**overrides):
@@ -199,3 +201,125 @@ def test_adapter_reconciliation_identity_mismatch_fails_closed():
 
     assert result.status == "unknown"
     assert result.authoritative is False
+
+
+def test_condition_engine_adapter_rejects_platform_scope_before_any_brand_read():
+    calls = {"ownership": [], "health": []}
+
+    class FakeEngine:
+        def calculate_brand_health(self, brand_id, **kwargs):
+            calls["health"].append((brand_id, kwargs))
+            return {"score": 70, "status": "stable", "observation_count": 1}
+
+    def verify_brand(brand_id, workspace_id):
+        calls["ownership"].append((brand_id, workspace_id))
+        return True
+
+    adapter = ConditionEngineMissionAdapter(
+        engine=FakeEngine(),
+        brand_ownership_verifier=verify_brand,
+    )
+    context = _context(
+        workspace_id=None,
+        scope_type="platform",
+        inputs={"brand_id": "brand-platform-probe"},
+    )
+
+    async def run():
+        with pytest.raises(ValueError, match="condition_engine_requires_workspace_scope"):
+            await adapter.invoke(context)
+
+    asyncio.run(run())
+    assert calls == {"ownership": [], "health": []}
+
+
+def test_condition_engine_adapter_is_advisory_and_never_invokes_plan_executor():
+    calls = {"health": 0, "execute": 0}
+
+    class FakeEngine:
+        def calculate_brand_health(self, brand_id, *, emit_event=True, workspace_id=None):
+            calls["health"] += 1
+            assert brand_id == "brand-workspace"
+            assert emit_event is False
+            assert workspace_id == "workspace-1"
+            return {
+                "score": 50,
+                "status": "unknown",
+                "observation_count": 0,
+                "latest_observed_at": None,
+                "observation_refs": [],
+            }
+
+        def execute_plan(self, plan):
+            calls["execute"] += 1
+            raise AssertionError("advisory adapter must not invoke the action executor")
+
+    adapter = ConditionEngineMissionAdapter(
+        engine=FakeEngine(),
+        brand_ownership_verifier=lambda brand_id, workspace_id: (
+            brand_id == "brand-workspace" and workspace_id == "workspace-1"
+        ),
+    )
+    context = _context(inputs={"brand_id": "brand-workspace"})
+
+    result = asyncio.run(adapter.invoke(context))
+
+    assert calls == {"health": 1, "execute": 0}
+    assert result.status == "unavailable"
+    assert result.authority == "none"
+    assert result.side_effect_class == "internal_record"
+    assert result.source_metadata["action_execution_performed"] is False
+
+
+def test_content_intelligence_adapter_rejects_platform_scope_before_research():
+    calls = []
+
+    class FakeEngine:
+        async def analyze(self, topic, **kwargs):
+            calls.append((topic, kwargs))
+            raise AssertionError("platform task must not trigger workspace research")
+
+    adapter = ContentIntelligenceMissionAdapter(engine=FakeEngine())
+    context = _context(workspace_id=None, scope_type="platform")
+
+    async def run():
+        with pytest.raises(ValueError, match="content_intelligence_requires_workspace_scope"):
+            await adapter.invoke(context)
+
+    asyncio.run(run())
+    assert calls == []
+
+
+def test_meta_engine_adapter_is_platform_only_and_never_relabels_snapshot_as_workspace():
+    from services.director.orchestration.meta_engine_adapter import MetaEngineMissionAdapter
+
+    calls = []
+
+    class FakeMetaEngine:
+        def get_status(self):
+            calls.append("get_status")
+            return {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "overall": "nominal",
+                "engines": {"director": {"status": "healthy", "health_score": 95}},
+            }
+
+    adapter = MetaEngineMissionAdapter(engine=FakeMetaEngine())
+    workspace_context = _context(capability="platform.health.snapshot")
+
+    async def reject_workspace():
+        with pytest.raises(ValueError, match="meta_engine_requires_platform_scope"):
+            await adapter.invoke(workspace_context)
+
+    asyncio.run(reject_workspace())
+    assert calls == []
+
+    platform_context = _context(
+        workspace_id=None,
+        scope_type="platform",
+        capability="platform.health.snapshot",
+    )
+    result = asyncio.run(adapter.invoke(platform_context))
+    assert calls == ["get_status"]
+    assert result.scope_type == "platform"
+    assert result.workspace_id is None

@@ -461,6 +461,24 @@ This entry supersedes earlier WS-4 notes above where source status or acceptance
 **WS-4 is not complete.** Close WS-4E only after a real authenticated workspace task is available and successfully read after restart, plus the remaining authorized concurrency/reconciliation acceptance. Do not synthesize production mission/task/wave records or activate dormant execution infrastructure merely to make the checklist pass. Preserve `outcome_unknown` holds.
 
 
+## WS-5 specialist boundary review — Guardian and Council
+
+- **Guardian:** the current `GuardianService` is a platform repository scanner with a cached global report and an optional auto-fix path that can create GitHub pull requests. It has no trusted workspace repository-ownership contract or workspace-scoped evidence store in the inspected integration. It is therefore not registered as a workspace specialist adapter. Any future workspace-specific Guardian adapter must begin with an authenticated workspace-to-repository allowlist and must keep scan findings advisory; auto-fix remains a separate governed action.
+- **Council:** Council is a deliberation/authorization service, not a specialist evidence engine. The legacy `DirectorCouncilIntegration` wraps selected consequential capabilities; its module docstring saying every Director task requires Council approval is broader than the actual code, because read-only brand-health calculation explicitly bypasses deliberation. Do not register Council as an adapter or add a blanket approval gate. Existing risk/action-specific policy and Action Kernel execution boundaries remain authoritative.
+- **Condition Engine:** its Director adapter is workspace-only and rejects platform or missing-workspace contexts before brand ownership lookup or health reads. It remains read-only: it may calculate workspace-scoped health and produce an advisory contribution; it does not call `execute_plan`, publish, or invoke a content mutation.
+- **Content Intelligence:** its native research adapter is workspace-only and rejects platform contexts before calling the research provider; existing tests prove the exact workspace ID is passed through.
+- **Meta Engine:** its native health adapter is platform-only, rejects workspace contexts before reading the global snapshot, and labels its contribution `scope_type=platform` with `workspace_id=NULL`.
+- **Guardian:** retain platform-wide until its tenant-safe repository boundary exists; it is not registered as a workspace adapter.
+- **Council:** retain as governance/authorization infrastructure, not a specialist adapter. Correct the legacy integration's overbroad "every task" description separately; selected consequential capabilities are wrapped while read-only health bypasses deliberation. No blanket approval gate or duplicate Action Kernel layer is introduced.
+
+## WS-5 follow-up — Condition Engine platform-scope rejection
+
+- **Branch:** `fix/ws5-condition-engine-platform-scope-guard`.
+- **Finding:** `MissionTaskContext` supports both workspace and platform scope. The Condition Engine adapter previously relied on its default workspace context but did not explicitly reject platform scope. A platform context with no workspace ID could therefore reach the legacy unscoped brand-health reader before contribution validation failed.
+- **Fix:** reject non-workspace contexts and blank workspace IDs before brand ownership lookup or Condition Engine access.
+- **Regression test:** platform-scoped context must raise `condition_engine_requires_workspace_scope` with zero ownership-verifier calls and zero health-reader calls.
+- **Safety:** no platform-wide Condition Engine access, action execution, worker activation, production data mutation, or feature-flag change.
+
 ## WS-5 implementation checkpoint — Condition Engine workspace evidence
 
 - **Owner:** ChatGPT (sole active engineering owner).

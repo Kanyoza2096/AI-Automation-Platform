@@ -703,11 +703,12 @@ async def test_meta_engine_adapter_uses_fresh_read_only_snapshot_and_marks_stale
     context = MissionTaskContext(
         task_id="meta-task",
         mission_id="meta-mission",
-        workspace_id="workspace-runtime-test",
+        workspace_id=None,
         capability="platform.health.snapshot",
         objective="Review the platform health snapshot.",
         inputs={},
         correlation_id="meta-correlation",
+        scope_type="platform",
     )
     result = await adapter.invoke(context)
     assert result.status == "completed"

@@ -26,6 +26,11 @@ class MetaEngineMissionAdapter:
         self.engine = engine
 
     async def invoke(self, context: MissionTaskContext) -> EngineContribution:
+        # Meta Engine is platform-supervisory; never relabel its global
+        # snapshot as evidence belonging to an organisation workspace.
+        if context.scope_type != "platform" or context.workspace_id is not None:
+            raise ValueError("meta_engine_requires_platform_scope")
+
         started = datetime.now(timezone.utc)
         snapshot = self.engine.get_status()
         if not isinstance(snapshot, Mapping):
@@ -71,7 +76,8 @@ class MetaEngineMissionAdapter:
             capability=context.capability,
             task_id=context.task_id,
             mission_id=context.mission_id,
-            workspace_id=context.workspace_id,
+            workspace_id=None,
+            scope_type="platform",
             status="completed" if fresh and engines else "partial" if timestamp and engines else "unavailable",
             summary=summary,
             findings=tuple(findings[:12]),
