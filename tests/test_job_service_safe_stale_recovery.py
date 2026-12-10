@@ -137,6 +137,7 @@ class FakeSupabase:
             "automation_jobs": [deepcopy(job or BASE_JOB)],
             "publish_outbox": deepcopy(outbox or []),
             "action_outbox": [],
+            "external_execution_ledger": [],
         }
         self.calls = []
         self.simulate_retry_cas_miss = False
@@ -381,6 +382,19 @@ def test_created_job_with_action_kernel_idempotency_record_is_held():
         "id": "action-2",
         "workspace_id": BASE_CREATED_JOB["workspace_id"],
         "idempotency_key": BASE_CREATED_JOB["idempotency_key"],
+    })
+
+    assert _recover_created(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+
+
+def test_created_job_with_external_execution_ledger_record_is_held():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+    client.tables["external_execution_ledger"].append({
+        "execution_id": "exe-1",
+        "workspace_id": BASE_CREATED_JOB["workspace_id"],
+        "idempotency_key": BASE_CREATED_JOB["idempotency_key"],
+        "status": "succeeded",
     })
 
     assert _recover_created(client) is None
