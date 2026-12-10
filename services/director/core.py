@@ -1331,7 +1331,10 @@ class Director:
             "version": self.VERSION,
             "observers": len(self.observers),
             "capabilities": len(self.capabilities),
-            "pending_approvals": sum(1 for t in self.tasks.values() if t.status == Status.APPROVAL),
+            "pending_approvals": sum(
+                1 for t in self.tasks.values()
+                if self._is_platform_task(t) and t.status == Status.APPROVAL
+            ),
             "pending_proposals": sum(1 for p in self.proposals.values() if p.status == ProposalStatus.PENDING),
             "event_queue_depth": len(self._event_queue),
             "executing_tasks": len(self._executing),
@@ -3508,6 +3511,11 @@ class Director:
                     "changed": bool(persisted.get("changed")),
                 }
 
+            # Workspace graph mutation requires the canonical transactional
+            # store so cycle detection never depends on a partial process cache.
+            if task_scope == "workspace":
+                raise RuntimeError("workspace_task_dependency_requires_atomic_store")
+
             # In-memory/test stores do not expose a transactional RPC. Keep their
             # behavior isolated from the production durable path.
             if dependency_id in (getattr(task, "depends_on", []) or []):
@@ -3823,7 +3831,7 @@ class Director:
         dependency_tasks: Optional[Mapping[str, Task]] = None,
     ) -> dict:
         task = task or self.tasks.get(task_id)
-        if task is None:
+        if task is None or task.id != task_id:
             raise KeyError("task not found")
 
         status = task.status.value if hasattr(task.status, "value") else str(task.status)
@@ -4980,7 +4988,7 @@ class Director:
         self, task_id: str, actor: str = "admin", *, task: Optional[Task] = None,
     ) -> Task:
         task = task or self.tasks.get(task_id)
-        if task is None:
+        if task is None or task.id != task_id:
             raise KeyError(f"Task {task_id} not found")
         if task.status == Status.APPROVED and task.approved_by == actor:
             return task
@@ -4996,7 +5004,7 @@ class Director:
         task: Optional[Task] = None,
     ) -> Task:
         task = task or self.tasks.get(task_id)
-        if task is None:
+        if task is None or task.id != task_id:
             raise KeyError(f"Task {task_id} not found")
         task.status = Status.CANCELLED
         task.error = f"Rejected by {actor}: {reason}"
@@ -5469,23 +5477,26 @@ class Director:
         ]
 
         tasks = sorted(
-            self.tasks.values(),
+            (item for item in self.tasks.values() if self._is_platform_task(item)),
             key=lambda item: item.created_at or datetime.min.replace(tzinfo=timezone.utc),
             reverse=True,
         )
+        platform_tasks = [
+            item for item in self.tasks.values() if self._is_platform_task(item)
+        ]
         status_counts = Counter(
-            getattr(item.status, "value", str(item.status)) for item in self.tasks.values()
+            getattr(item.status, "value", str(item.status)) for item in platform_tasks
         )
         sector_counts = Counter(
-            getattr(item.sector, "value", str(item.sector)) for item in self.tasks.values()
+            getattr(item.sector, "value", str(item.sector)) for item in platform_tasks
         )
-        mission_ids = {item.mission_id for item in self.tasks.values() if item.mission_id}
-        dependency_edges = sum(len(getattr(item, "depends_on", []) or []) for item in self.tasks.values())
+        mission_ids = {item.mission_id for item in platform_tasks if item.mission_id}
+        dependency_edges = sum(len(getattr(item, "depends_on", []) or []) for item in platform_tasks)
         unresolved_dependencies = sum(
             1
-            for item in self.tasks.values()
+            for item in platform_tasks
             for dependency_id in (getattr(item, "depends_on", []) or [])
-            if dependency_id not in self.tasks
+            if dependency_id not in {platform_task.id for platform_task in platform_tasks}
         )
         terminal = {Status.COMPLETED, Status.VERIFIED, Status.FAILED, Status.SKIPPED, Status.CANCELLED, Status.INEFFECTIVE, Status.BLOCKED}
         recent_tasks = [
@@ -5725,7 +5736,9 @@ class Director:
 
     def status(self) -> dict:
         health = self.health()
-        counts = Counter(t.status.value for t in self.tasks.values())
+        counts = Counter(
+            t.status.value for t in self.tasks.values() if self._is_platform_task(t)
+        )
         mode = "running" if self.running else "stopped"
         status_label = str(health.get("status") or mode)
         subsystems = []
@@ -5768,7 +5781,10 @@ class Director:
             "capabilities": len(self.capabilities),
             "sectors": len(Sector),
             "tasks": dict(counts),
-            "pending_approvals": sum(1 for t in self.tasks.values() if t.status == Status.APPROVAL),
+            "pending_approvals": sum(
+                1 for t in self.tasks.values()
+                if self._is_platform_task(t) and t.status == Status.APPROVAL
+            ),
             "pending_proposals": sum(1 for p in self.proposals.values() if p.status == ProposalStatus.PENDING),
             "total_proposals": len(self.proposals),
             "total_signals": len(self.signals),
