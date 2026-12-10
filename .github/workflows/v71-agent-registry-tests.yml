@@ -77,7 +77,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test runner
-        run: python -m pip install --upgrade pip pytest pytest-asyncio 'psycopg[binary]>=3.1' cryptography
+        run: python -m pip install --upgrade pip pytest pytest-asyncio 'psycopg[binary]>=3.1' cryptography fastapi
       - name: Compile touched Python modules
         run: |
           python -m compileall -q \
