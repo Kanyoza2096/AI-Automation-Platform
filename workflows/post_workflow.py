@@ -2126,12 +2126,16 @@ class RecordAnalyticsStep(Step):
             if not result.get("ok"):
                 continue
             post_id = result.get("post_id", "")
+            workspace_id = str(getattr(self._brand, "workspace_id", "") or "").strip()
+            if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                logger.warning("PostWorkflow: refusing analytics write without concrete workspace identity")
+                continue
             try:
                 await asyncio.wait_for(
                     asyncio.to_thread(
                         self._repo.record_post_published,
                         topic, platform, post_id,
-                        workspace_id=str(getattr(self._brand, "workspace_id", "") or "").strip(),
+                        workspace_id=workspace_id,
                     ),
                     timeout=POST_PUBLISH_SIDE_EFFECT_TIMEOUT_SECONDS,
                 )
@@ -2159,11 +2163,14 @@ class RecordAnalyticsStep(Step):
         recorded = 0
         for platform, result in publish_results.items():
             if result.get("ok"):
+                workspace_id = str(getattr(self._brand, "workspace_id", "") or "").strip()
+                if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                    raise RuntimeError("PostWorkflow analytics requires a concrete workspace identity")
                 self._repo.record_post_published(
                     topic=topic,
                     platform=platform,
                     post_id=result.get("post_id", ""),
-                    workspace_id=str(getattr(self._brand, "workspace_id", "") or "").strip(),
+                    workspace_id=workspace_id,
                 )
                 recorded += 1
         return {"recorded": recorded}
