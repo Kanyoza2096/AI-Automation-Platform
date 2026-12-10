@@ -162,3 +162,42 @@ def test_permission_registry_does_not_mutate_memory_when_durable_write_fails():
     with pytest.raises(RuntimeError, match="database unavailable"):
         permissions.grant(permission_id="p1", agent_id="a1", capability="research")
     assert permissions.list_permissions() == ()
+
+def test_permission_repository_writes_scope_as_jsonb():
+    from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
+
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    permission = AgentCapabilityPermission(
+        permission_id="p1",
+        workspace_id="workspace-a",
+        agent_id="a1",
+        capability="research",
+        effect=PermissionEffect.ALLOW,
+        scope={"sources": ["approved"]},
+        version="1",
+        permission_fingerprint="fingerprint",
+    )
+
+    repository.save_permission(permission)
+
+    query, params = connection.cursor_instance.calls[2]
+    assert "scope_json" in query
+    assert "%s::jsonb" in query
+    assert params[5] == '{"sources":["approved"]}'
+    assert connection.committed is True
+    assert connection.closed is True
+
+
+def test_permission_registry_does_not_mutate_memory_when_deny_persistence_fails():
+    from services.v71_1_agent_identity import AgentIdentityRegistry
+    from services.v71_2_agent_capability_permissions import AgentCapabilityPermissionRegistry
+
+    identities = AgentIdentityRegistry("w1")
+    identities.register(agent_id="a1", name="Research", purpose="Research tasks",
+                        declared_capabilities=("research",))
+    permissions = AgentCapabilityPermissionRegistry("w1", identities,
+                                                     persistence=RecordingPersistence(fail=True))
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        permissions.deny(permission_id="p1", agent_id="a1", capability="research")
+    assert permissions.list_permissions() == ()
