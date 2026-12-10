@@ -410,7 +410,7 @@ class BusinessOnboardingKernel:
             }
             # Declared capabilities are metadata and do not create permission grants.
             if registry_store is not None:
-                registry_store.save_identity(identity)
+                registry_store.create_identity(identity)
             else:
                 # Legacy Supabase write remains only during staged rollout.
                 self.db.table("agent_identities").upsert(
