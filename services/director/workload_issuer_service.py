@@ -44,7 +44,7 @@ class InternalWorkloadTokenBody(BaseModel):
     workspace_id: str = Field(..., min_length=1, max_length=128)
     agent_id: str = Field(..., min_length=1, max_length=128)
     public_jwk: Ed25519PublicJWK
-    requested_scopes: list[str] = Field(..., min_length=1, max_length=2)
+    requested_scopes: list[str] = Field(..., min_length=1, max_length=3)
     possession_proof: str = Field(..., min_length=1, max_length=16384)
 
 
