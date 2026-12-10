@@ -11,9 +11,9 @@ Architecture §9 — Remove Dangerous Silent In-Memory Fallback:
   - In-memory storage is for tests/local dev only
 
 Architecture §31 — Tenant Isolation:
-  Every query scoped by brand_id + platform.
+  Every publishing credential lookup is scoped by workspace_id + brand_id + platform.
   Never: accounts[0]
-  Always: find_by_brand_and_platform(brand_id, "facebook")
+  Always: find_by_brand_and_platform(brand_id, "facebook", workspace_id=workspace_id)
 """
 
 import logging
@@ -265,14 +265,20 @@ class SocialAccountRepository(Repository[SocialAccount]):
 
         client = self._require_client()
         if not client:
-            for account in self._in_memory.values():
+            matches = [
+                account for account in self._in_memory.values()
                 if (
                     account.brand_id == brand_id
                     and account.platform == platform
                     and account.workspace_id == workspace_id
-                ):
-                    return account
-            return None
+                )
+            ]
+            if len(matches) > 1:
+                raise DatabaseQueryError(
+                    message="Ambiguous in-memory social account for workspace/brand/platform",
+                    context={"workspace_id": workspace_id, "brand_id": brand_id, "platform": platform},
+                )
+            return matches[0] if matches else None
         try:
             response = (
                 client.table("social_accounts")
@@ -312,14 +318,20 @@ class SocialAccountRepository(Repository[SocialAccount]):
                     cause=exc,
                     context={"workspace_id": workspace_id, "brand_id": brand_id, "platform": platform},
                 )
-            for account in self._in_memory.values():
+            matches = [
+                account for account in self._in_memory.values()
                 if (
                     account.brand_id == brand_id
                     and account.platform == platform
                     and account.workspace_id == workspace_id
-                ):
-                    return account
-            return None
+                )
+            ]
+            if len(matches) > 1:
+                raise DatabaseQueryError(
+                    message="Ambiguous in-memory social account for workspace/brand/platform",
+                    context={"workspace_id": workspace_id, "brand_id": brand_id, "platform": platform},
+                )
+            return matches[0] if matches else None
 
     def find_by_platform(self, platform: str) -> List[SocialAccount]:
         """Find all social accounts for a given platform."""
