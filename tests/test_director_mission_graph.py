@@ -235,6 +235,33 @@ async def test_workspace_task_is_excluded_from_global_startup_restore_and_hydrat
     assert restored.workspace_id == "workspace-alpha"
     assert restored.scope_type == "workspace"
     assert restored.mission_id == "mission-alpha"
+    # Request hydration must not pollute the shared Director scheduler map.
+    assert "workspace-task" not in restarted.tasks
+
+
+@pytest.mark.asyncio
+async def test_legacy_scheduler_never_dispatches_workspace_tasks_from_shared_map():
+    director = Director(supabase_client=None)
+    workspace_task = _task("workspace-approved", Status.APPROVED)
+    workspace_task.workspace_id = "ws-alpha"
+    workspace_task.scope_type = "workspace"
+    workspace_task.mission_id = "mission-alpha"
+    platform_task = _task("platform-approved", Status.APPROVED)
+    platform_task.workspace_id = None
+    platform_task.scope_type = "platform"
+    director.tasks = {
+        workspace_task.id: workspace_task,
+        platform_task.id: platform_task,
+    }
+    dispatched = []
+
+    async def record_dispatch(task_id):
+        dispatched.append(task_id)
+
+    director._execute_async = record_dispatch
+    await director._execute_due_async()
+
+    assert dispatched == ["platform-approved"]
 
 
 @pytest.mark.asyncio
