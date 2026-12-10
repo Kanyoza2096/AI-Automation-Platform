@@ -31,8 +31,9 @@ class FakeChild:
 
 
 def test_disabled_supervisor_starts_inert_worker_and_is_live_not_ready(monkeypatch):
-    child = FakeChild()
-    monkeypatch.setattr(web.subprocess, "Popen", lambda *a, **k: child)
+    def forbidden_spawn(*args, **kwargs):
+        raise AssertionError("disabled worker must not be spawned")
+    monkeypatch.setattr(web.subprocess, "Popen", forbidden_spawn)
     supervisor = web.Supervisor({
         "KDO_ENGINEERING_WORKER_ENABLED": "false",
         "KDO_ENGINEERING_WORKER_ID": "test-worker",
@@ -41,13 +42,10 @@ def test_disabled_supervisor_starts_inert_worker_and_is_live_not_ready(monkeypat
     assert supervisor.live() is True
     assert supervisor.ready() is False
     supervisor.stop()
-    assert child.terminated is True
 
 
 def test_supervisor_prevents_duplicate_start(monkeypatch):
-    child = FakeChild()
-    monkeypatch.setattr(web.subprocess, "Popen", lambda *a, **k: child)
-    supervisor = web.Supervisor({})
+    supervisor = web.Supervisor({"KDO_ENGINEERING_WORKER_ENABLED": "false"})
     supervisor.start()
     with pytest.raises(RuntimeError, match="already_started"):
         supervisor.start()
