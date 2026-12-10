@@ -2845,9 +2845,7 @@ def create_app(director: Director):
         if body.task_id:
             task = await _load_visible_task(body.task_id, request, mission_id=mission_id)
             _require_workspace_task_operator(task, request)
-        actor_id = _trusted_actor(request, fallback="")
-        if not actor_id:
-            raise HTTPException(403, "A trusted human operator identity is required to record a disagreement")
+        actor_id = _trusted_human_actor(request)
         runtime = _get_mission_runtime()
         try:
             updated = await runtime.detect_disagreement(
@@ -2902,9 +2900,7 @@ def create_app(director: Director):
         """Resolve an open disagreement as a trusted operator/director."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor_id = _trusted_actor(request, fallback="")
-        if not actor_id:
-            raise HTTPException(403, "A trusted operator identity is required to resolve a disagreement")
+        actor_id = _trusted_human_actor(request)
         runtime = _get_mission_runtime()
         try:
             updated = await runtime.resolve_disagreement(
