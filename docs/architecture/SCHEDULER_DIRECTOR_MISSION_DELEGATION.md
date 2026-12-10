@@ -180,3 +180,10 @@ The native registry now includes `content_drafting` / `content.draft_text` as a 
 The capability is merely registered. A workspace policy must explicitly include this exact engine/capability pair before a task may be planned for it. Registration does not auto-expand existing workspace policy, admit missions, spawn agents, or authorize dispatch. The adapter's output remains an unapproved draft contribution; downstream editorial validation and the existing Guardian/Governance/Action Kernel publishing path remain separate.
 
 This increment does not change the existing scheduler intake or plan schema, apply migrations, enroll workload keys, alter workspace admission policy, enable feature flags, or dispatch agents. The remaining workload identity, durable grant, bounded dispatch, and Mission Control integration work is still required.
+
+
+## Bounded Swarm workload authorization
+
+The Director workload identity now has a separate code-level scope, `director:swarm:execute`, limited to the existing `swarm/assess` and `worker-wave` routes. It requires exact workspace binding and an explicit environment-scoped V71.2 ALLOW grant. It does not authorize direct roster injection, single-agent execution, task approval, arbitrary capability execution, Action Kernel, or external publishing.
+
+The scope is not granted to any agent, and no workload key, session, signing secret, issuer service, or replay-store configuration has been created. The workload token surface and mission runtime remain unavailable until their dependencies and flags are explicitly configured. Human owner/admin enrollment and revocation remain the control points.
