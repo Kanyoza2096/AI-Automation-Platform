@@ -18,10 +18,10 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+from starlette.responses import JSONResponse
 
 from core.security.deps import require_auth_context
-from starlette.responses import JSONResponse
-from pydantic import BaseModel, Field
 
 from core.director_workload_identity import (
     DPoPVerifier,
