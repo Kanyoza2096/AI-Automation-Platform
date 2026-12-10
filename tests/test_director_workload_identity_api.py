@@ -138,10 +138,30 @@ def test_upstash_replay_adapter_uses_only_distributed_atomic_commands():
     assert redis.commands[0][2] == "2"
 
 
-def test_workload_signing_key_provider_never_generates_missing_key(monkeypatch):
+def test_director_process_uses_public_keys_only(monkeypatch):
+    import base64
+    import json
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from services.director.workload_identity_api import _EnvironmentWorkloadPublicKeyProvider
+
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64", raising=False)
+    private = Ed25519PrivateKey.generate()
+    public = private.public_key().public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    encoded = base64.urlsafe_b64encode(public).rstrip(b"=").decode()
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_VERIFY_KEYS_JSON", json.dumps({"active-key": encoded}))
+    provider = _EnvironmentWorkloadPublicKeyProvider()
+    assert provider.verification_key("active-key") is not None
+    assert not hasattr(provider, "signing_key")
+
+
+def test_private_signing_key_is_required_only_in_isolated_issuer(monkeypatch):
     from core.director_workload_identity import WorkloadKeyUnavailable
-    from services.director.workload_identity_api import _EnvironmentWorkloadKeyProvider
+    from services.director.workload_issuer_service import _IsolatedWorkloadSigningKeyProvider
 
     monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64", raising=False)
     with pytest.raises(WorkloadKeyUnavailable):
-        _EnvironmentWorkloadKeyProvider("active-key")
+        _IsolatedWorkloadSigningKeyProvider("active-key")
