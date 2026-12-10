@@ -23,6 +23,9 @@ class ContentIntelligenceMissionAdapter:
         self._engine = engine
 
     async def invoke(self, context: MissionTaskContext) -> EngineContribution:
+        if context.scope_type != "workspace" or not str(context.workspace_id or "").strip():
+            raise ValueError("content_intelligence_requires_workspace_scope")
+
         started = datetime.now(timezone.utc)
         topic = str(context.inputs.get("topic") or context.objective).strip()
         if not topic:
