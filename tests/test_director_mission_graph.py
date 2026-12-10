@@ -264,6 +264,43 @@ async def test_legacy_scheduler_never_dispatches_workspace_tasks_from_shared_map
     assert dispatched == ["platform-approved"]
 
 
+def test_workspace_task_can_be_approved_and_rejected_without_global_scheduler_registration():
+    director = Director(supabase_client=None)
+    approved = _task("workspace-approval", Status.APPROVAL)
+    approved.workspace_id = "ws-alpha"
+    approved.scope_type = "workspace"
+
+    result = director.approve(approved.id, "workspace-operator", task=approved)
+    assert result.status == Status.APPROVED
+    assert result.approved_by == "workspace-operator"
+    assert approved.id not in director.tasks
+
+    rejected = _task("workspace-rejection", Status.APPROVAL)
+    rejected.workspace_id = "ws-alpha"
+    rejected.scope_type = "workspace"
+    result = director.reject(rejected.id, "workspace-operator", "not appropriate", task=rejected)
+    assert result.status == Status.CANCELLED
+    assert "not appropriate" in result.error
+    assert rejected.id not in director.tasks
+
+
+@pytest.mark.asyncio
+async def test_workspace_dependency_fails_closed_without_atomic_store():
+    director = Director(supabase_client=None)
+    dependent = _task("workspace-dependent")
+    prerequisite = _task("workspace-prerequisite")
+    for task in (dependent, prerequisite):
+        task.workspace_id = "ws-alpha"
+        task.scope_type = "workspace"
+        task.mission_id = "mission-alpha"
+
+    with pytest.raises(RuntimeError, match="requires_atomic_store"):
+        await director.add_task_dependency(
+            dependent.id, prerequisite.id,
+            task=dependent, dependency=prerequisite,
+        )
+
+
 @pytest.mark.asyncio
 async def test_mission_dependency_rejects_cycles_and_self_edges():
     director = Director(supabase_client=None)
