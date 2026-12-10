@@ -1,6 +1,9 @@
 """
-Director Integration with Democracy Engine.
-Every Director task requires Council approval.
+Director integration with Council for selected consequential actions.
+
+Council deliberation is applied to configured high-impact capabilities. Read-only
+health observation remains outside the approval path; this integration does not
+impose a blanket approval requirement on every Director task.
 """
 
 from __future__ import annotations
@@ -22,7 +25,11 @@ class DirectorCouncilIntegration:
         self._bind_capabilities()
     
     def _bind_capabilities(self) -> None:
-        """Wrap Director capabilities with Council approval."""
+        """Wrap selected consequential capabilities with Council deliberation.
+
+        Read-only health observation is intentionally not approval-gated.
+        Other Director tasks retain their existing policy and Action Kernel paths.
+        """
         
         # Preserve the real production handlers. Council is an authorization
         # layer; it must not replace the actual "hands" with advisory stubs.
