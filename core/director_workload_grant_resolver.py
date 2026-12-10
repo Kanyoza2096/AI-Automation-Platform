@@ -81,12 +81,17 @@ class PostgresDirectorWorkloadGrantResolver:
         if not isinstance(sessions, (list, tuple)) or not isinstance(permission_rows, (list, tuple)):
             return None
         try:
+            declared = identity_row["declared_capabilities"]
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            if not isinstance(declared, (list, tuple)) or any(not isinstance(x, str) for x in declared):
+                return None
             identity = AgentIdentity(
                 agent_id=str(identity_row["agent_id"]), workspace_id=str(identity_row["workspace_id"]),
                 name=str(identity_row["name"]), purpose=str(identity_row["purpose"]),
                 agent_class=str(identity_row["agent_class"]), version=str(identity_row["version"]),
                 status=AgentStatus(str(identity_row["status"])),
-                declared_capabilities=tuple(identity_row["declared_capabilities"] or ()),
+                declared_capabilities=tuple(declared),
                 metadata=_json_mapping(identity_row["metadata"]),
                 identity_fingerprint=str(identity_row["identity_fingerprint"]),
             )
