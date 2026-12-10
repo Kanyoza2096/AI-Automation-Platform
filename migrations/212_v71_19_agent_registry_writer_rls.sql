@@ -33,7 +33,10 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_roles
      WHERE rolname = 'kdo_agent_registry_writer'
-       AND (rolcanlogin OR rolsuper OR rolbypassrls OR NOT rolinherit)
+       AND (
+         rolcanlogin OR rolsuper OR rolbypassrls OR NOT rolinherit
+         OR rolcreatedb OR rolcreaterole OR rolreplication
+       )
   ) THEN
     RAISE EXCEPTION 'kdo_agent_registry_writer must remain NOLOGIN, NOSUPERUSER, NOBYPASSRLS, INHERIT';
   END IF;
@@ -41,6 +44,15 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')
      AND pg_has_role('service_role', 'kdo_agent_registry_writer', 'member') THEN
     RAISE EXCEPTION 'service_role must not inherit kdo_agent_registry_writer';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_auth_members
+     WHERE member = (
+       SELECT oid FROM pg_roles WHERE rolname = 'kdo_agent_registry_writer'
+     )
+  ) THEN
+    RAISE EXCEPTION 'kdo_agent_registry_writer must not inherit any other role';
   END IF;
 END
 $$;
