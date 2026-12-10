@@ -715,6 +715,10 @@ class JobService:
                 "workspace_id": workspace_id, "idempotency_key": idempotency_key,
             }):
                 return None
+            if await exists("external_execution_ledger", {
+                "workspace_id": workspace_id, "idempotency_key": idempotency_key,
+            }):
+                return None
 
             now = datetime.now(timezone.utc).isoformat()
             def _cas():
