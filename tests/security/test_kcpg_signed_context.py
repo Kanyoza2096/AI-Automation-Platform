@@ -18,12 +18,15 @@ class FakeRequest:
         self.state = SimpleNamespace()
 
 
-def signed_headers(secret, workspace="ws-test", actor="owner-1", role="owner", age_ms=0, platform_role=""):
+def signed_headers(secret, workspace="ws-test", actor="owner-1", role="owner", age_ms=0, platform_role="", workload_htu=None):
     timestamp = str(int(time.time() * 1000) - age_ms)
     request_id = "req-test-1"
-    canonical = "|".join((timestamp, request_id, workspace, actor, role, platform_role))
+    canonical_parts = [timestamp, request_id, workspace, actor, role, platform_role]
+    if workload_htu is not None:
+        canonical_parts.append(workload_htu)
+    canonical = "|".join(canonical_parts)
     signature = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
-    return {
+    headers = {
         "x-kcpg-context-timestamp": timestamp,
         "x-kcpg-context-request-id": request_id,
         "x-kcpg-context-workspace-id": workspace,
@@ -33,6 +36,9 @@ def signed_headers(secret, workspace="ws-test", actor="owner-1", role="owner", a
         "x-kcpg-context-signature": signature,
         "X-Workspace-ID": workspace,
     }
+    if workload_htu is not None:
+        headers["x-kcpg-context-workload-htu"] = workload_htu
+    return headers
 
 
 def machine_context():
@@ -150,3 +156,34 @@ def test_workspace_owner_without_platform_grant_remains_workspace_scoped():
         auth_method="supabase_jwt",
     )
     assert _is_platform_supervisor_scope(context) is False
+
+
+
+def test_signed_workload_target_is_bound_to_kcpg_hmac_context(monkeypatch):
+    secret = "test-kcpg-context-secret-that-is-long-enough"
+    monkeypatch.setenv("KCPG_CONTEXT_SIGNING_SECRET", secret)
+    htu = "https://gateway.example/api/v1/commands/director.mission.runtime.swarm.assess"
+    request = FakeRequest(signed_headers(secret, workload_htu=htu))
+    result = _bind_verified_gateway_human_context(request, machine_context(), "req-test-1")
+    assert result is not None
+    assert request.state.director_workload_htu == htu
+
+
+def test_tampered_workload_target_or_non_swarm_target_is_rejected(monkeypatch):
+    secret = "test-kcpg-context-secret-that-is-long-enough"
+    monkeypatch.setenv("KCPG_CONTEXT_SIGNING_SECRET", secret)
+    htu = "https://gateway.example/api/v1/commands/director.mission.runtime.swarm.assess"
+    headers = signed_headers(secret, workload_htu=htu)
+    headers["x-kcpg-context-workload-htu"] = "https://gateway.example/api/v1/commands/director.task.approve"
+    with pytest.raises(HTTPException) as exc:
+        _bind_verified_gateway_human_context(FakeRequest(headers), machine_context(), "req-test-1")
+    assert exc.value.status_code == 403
+
+    bad = "https://gateway.example/api/v1/commands/director.task.approve"
+    with pytest.raises(HTTPException) as exc:
+        _bind_verified_gateway_human_context(
+            FakeRequest(signed_headers(secret, workload_htu=bad)),
+            machine_context(),
+            "req-test-1",
+        )
+    assert exc.value.status_code == 403
