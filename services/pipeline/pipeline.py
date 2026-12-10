@@ -862,8 +862,9 @@ class AnalyticsStep(Step):
         
         published_count = 0
         failed_count = 0
-        workspace_id = str(getattr(self._brand, "workspace_id", "") or "").strip()
-        brand_id = str(getattr(self._brand, "id", "") or "").strip()
+        brand = context.get("brand")
+        workspace_id = str(getattr(brand, "workspace_id", "") or "").strip()
+        brand_id = str(getattr(brand, "id", "") or "").strip()
         if not workspace_id or not brand_id:
             raise RuntimeError("Analytics recording requires concrete brand and workspace identity")
 
