@@ -443,7 +443,21 @@ def test_director_identity_provisioning_is_owner_admin_only_and_least_privilege(
             captured.update(kwargs)
     monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "production")
     monkeypatch.setattr(module, "_registry_for_request", lambda _request: Repository())
-    monkeypatch.setattr(module, "_human_workspace_operator", lambda _request: ("workspace-a", "human-owner"))
+    auth_bind_calls = []
+
+    async def bind_verified_gateway_actor(request):
+        auth_bind_calls.append(True)
+        request.state.request_context = SimpleNamespace(
+            principal_type="human",
+            auth_method="supabase_jwt",
+            species_privileges=False,
+            workspace_id="workspace-a",
+            principal_id="human-owner",
+            role="owner",
+            metadata={"authority_source": "verified_kcpg_hmac"},
+        )
+
+    monkeypatch.setattr(module, "require_auth_context", bind_verified_gateway_actor)
     app = FastAPI()
     module.install_director_workload_identity(app, redis_client=object())
     response = TestClient(app).post(
@@ -451,6 +465,7 @@ def test_director_identity_provisioning_is_owner_admin_only_and_least_privilege(
         json={"reason": "Provision bounded Director workload identity"},
     )
     assert response.status_code == 201
+    assert auth_bind_calls == [True]
     payload = response.json()
     assert payload["granted_scopes"] == ["director:read", "director:dispatch"]
     assert payload["key_enrolled"] is False and payload["session_created"] is False
