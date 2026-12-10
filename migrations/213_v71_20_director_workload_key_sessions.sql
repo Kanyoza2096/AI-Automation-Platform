@@ -89,6 +89,7 @@ BEGIN
           IS DISTINCT FROM (to_jsonb(OLD) - 'status' - 'revoked_at') THEN
         RAISE EXCEPTION 'workload key/session records are immutable except one-way revocation';
     END IF;
+    NEW.revoked_at := now();
     NEW.status := 'revoked';
     RETURN NEW;
 END;
