@@ -415,6 +415,34 @@ def _require_human_workspace_operator_context(context, workspace_id: str) -> str
     return principal_id[:128]
 
 
+
+def _require_swarm_operator_or_workload(request, workspace_id: str) -> str:
+    """Allow a human workspace operator or a narrowly scoped Director workload."""
+    from fastapi import HTTPException
+
+    context = getattr(request.state, "request_context", None)
+    identity = getattr(request.state, "auth_identity", None)
+    if identity is None or not bool(getattr(identity, "valid", False)):
+        raise HTTPException(403, "A verified workspace authority is required")
+
+    principal = getattr(request.state, "workload_principal", None)
+    if principal is None:
+        return _require_human_workspace_operator_context(context, workspace_id)
+
+    workspace = str(workspace_id or "").strip()
+    if (
+        context is None
+        or str(getattr(context, "principal_type", "") or "").lower() != "agent"
+        or str(getattr(context, "auth_method", "") or "").lower() != "workload_token"
+        or bool(getattr(context, "species_privileges", False))
+        or str(getattr(context, "workspace_id", "") or "").strip() != workspace
+        or str(getattr(context, "principal_id", "") or "").strip() != str(getattr(principal, "agent_id", "") or "").strip()
+        or str(getattr(principal, "workspace_id", "") or "").strip() != workspace
+        or "director:swarm:execute" not in frozenset(getattr(principal, "scopes", ()) or ())
+    ):
+        raise HTTPException(403, "A workspace-bound Director Swarm grant is required")
+    return str(principal.agent_id)[:128]
+
 def create_app(director: Director, *, redis_client=None):
     """Create FastAPI app with full authentication."""
     from fastapi import FastAPI, HTTPException
@@ -1932,7 +1960,7 @@ def create_app(director: Director, *, redis_client=None):
         """Let Director assess complexity and select a bounded advisory specialist roster."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        _require_human_workspace_operator(request, workspace_id)
+        _require_swarm_operator_or_workload(request, workspace_id)
         if len(set(body.task_ids)) != len(body.task_ids):
             raise HTTPException(422, "Duplicate mission task IDs are not allowed")
         runtime = _get_mission_runtime()
@@ -2029,7 +2057,7 @@ def create_app(director: Director, *, redis_client=None):
         """Run a bounded batch of already spawned advisory specialists."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        _require_human_workspace_operator(request, workspace_id)
+        _require_swarm_operator_or_workload(request, workspace_id)
         if len(set(body.agent_ids)) != len(body.agent_ids):
             raise HTTPException(422, "Duplicate agent IDs are not allowed")
         runtime = _get_mission_runtime()
@@ -2056,7 +2084,7 @@ def create_app(director: Director, *, redis_client=None):
                     or getattr(context, "species_privileges", False)
                     or str(getattr(context, "workspace_id", "") or "") != workspace_id
                 ):
-                    raise HTTPException(403, "A signed human workspace operator is required for task decisions")
+                    raise HTTPException(403, "A signed workspace operator or scoped Director workload is required for task decisions")
                 # Bind each specialist to its canonical persisted task. Client-
                 # supplied objective/input text is intentionally ignored.
                 description = str(
@@ -2085,6 +2113,24 @@ def create_app(director: Director, *, redis_client=None):
                     "success_criteria": criteria,
                     "depends_on": depends_on,
                 }
+                # Forward only the server-persisted, planner-sanitized editorial
+                # inputs. Client-supplied objectives and inputs remain ignored.
+                preview_inputs = task_payload.get("inputs_preview")
+                if isinstance(preview_inputs, Mapping):
+                    input_limits = {
+                        "topic": 500,
+                        "brief": 3000,
+                        "brand_name": 200,
+                        "audience": 800,
+                        "voice": 500,
+                        "platform": 40,
+                        "source_material": 6000,
+                        "research_context": 5000,
+                    }
+                    for input_name, max_length in input_limits.items():
+                        input_value = preview_inputs.get(input_name)
+                        if isinstance(input_value, str) and input_value.strip():
+                            derived_inputs[agent_id][input_name] = input_value.strip()[:max_length]
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,
                 agent_ids=body.agent_ids, objectives=derived_objectives, inputs_by_agent=derived_inputs,
