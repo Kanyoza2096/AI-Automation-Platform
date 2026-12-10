@@ -86,7 +86,7 @@ class WorkloadNonceBody(BaseModel):
 
 
 class WorkloadTokenBody(WorkloadNonceBody):
-    requested_scopes: list[str] = Field(..., min_length=1, max_length=2)
+    requested_scopes: list[str] = Field(..., min_length=1, max_length=3)
     possession_proof: str = Field(..., min_length=1, max_length=16384)
 
 
@@ -206,6 +206,10 @@ def _route_policy(method: str, path: str) -> str | None:
         return "director:read"
     if method == "POST" and re.fullmatch(r"/strategic-plans/[^/]{1,128}/stage", path):
         return "director:dispatch"
+    if method == "POST" and re.fullmatch(r"/missions/[^/]{1,128}/orchestration/swarm/assess", path):
+        return "director:swarm:execute"
+    if method == "POST" and re.fullmatch(r"/missions/[^/]{1,128}/orchestration/worker-wave", path):
+        return "director:swarm:execute"
     return None
 
 
