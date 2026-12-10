@@ -1,0 +1,126 @@
+from datetime import date
+
+import pytest
+
+from services.director.scheduled_mission_requests import (
+    build_scheduled_mission_request,
+    validate_scheduled_mission_request,
+)
+
+
+def _request(**overrides):
+    values = {
+        "workspace_id": "workspace-a",
+        "brand_id": "brand-a",
+        "automation_job_id": "job_a",
+        "job_id": "pub_20261209_abcdef12",
+        "automation_job_idempotency_key": "brand-a-2026-12-09-7-content",
+        "slot_date": date(2026, 12, 9),
+        "slot_hour": 7,
+        "timezone_name": "Africa/Blantyre",
+        "platform": "facebook",
+        "source": "scheduled",
+    }
+    values.update(overrides)
+    return build_scheduled_mission_request(**values)
+
+
+def test_scheduled_request_has_stable_tenant_scoped_identity():
+    first = _request()
+    second = _request()
+    assert first == second
+    assert first["workspace_id"] == "workspace-a"
+    assert first["request_id"]
+    assert first["correlation_id"]
+    assert first["request_fingerprint"]
+    assert first["governance"]["advisory_only"] is True
+    assert first["governance"]["external_actions_authorized"] is False
+
+
+@pytest.mark.parametrize("workspace_id", ["", "default", "unbound", "platform"])
+def test_scheduled_request_rejects_missing_or_synthetic_workspace(workspace_id):
+    with pytest.raises(ValueError, match="workspace"):
+        _request(workspace_id=workspace_id)
+
+
+@pytest.mark.parametrize("slot_hour", [-1, 24, True])
+def test_scheduled_request_rejects_invalid_slot_hour(slot_hour):
+    with pytest.raises(ValueError, match="slot_hour"):
+        _request(slot_hour=slot_hour)
+
+
+def test_scheduled_request_rejects_unsupported_trigger_source():
+    with pytest.raises(ValueError, match="source"):
+        _request(source="manual")
+
+
+def test_scheduled_request_validator_detects_tampering():
+    request = _request()
+    request["brand_id"] = "different-brand"
+    with pytest.raises(ValueError, match="mismatch"):
+        validate_scheduled_mission_request(request)
+
+
+def test_scheduled_request_validator_rejects_authority_escalation():
+    request = _request()
+    request["governance"]["external_actions_authorized"] = True
+    with pytest.raises(ValueError, match="governance"):
+        validate_scheduled_mission_request(request)
+
+
+def test_retries_keep_the_same_request_id_for_the_same_automation_job_key():
+    original = _request(source="scheduled")
+    retry = _request(source="queued_retry")
+    # Retry-path labels are normalised to the stable scheduled-slot contract.
+    assert original["trigger_source"] == retry["trigger_source"] == "scheduled"
+    assert original["request_id"] == retry["request_id"]
+    assert original["idempotency_key"] == retry["idempotency_key"]
+    assert original["request_fingerprint"] == retry["request_fingerprint"]
+
+
+
+def test_validator_accepts_and_strips_trusted_bus_nerve_metadata():
+    request = _request()
+    event_payload = {
+        **request,
+        "_nerve": {
+            "workspace_id": request["workspace_id"],
+            "brand_id": request["brand_id"],
+            "correlation_id": request["correlation_id"],
+            "event_name": "director.scheduled_content_mission.requested",
+        },
+    }
+    assert validate_scheduled_mission_request(event_payload) == request
+
+
+
+def test_inbox_migration_keeps_tenant_and_idempotency_guards():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "212_director_scheduled_mission_request_inbox.sql"
+    ).read_text(encoding="utf-8")
+    assert "v_fingerprint !~ '^[0-9a-f]{64}$'" in migration
+    assert "b.id::text = v_brand AND b.workspace_id::text = v_workspace" in migration
+    assert "j.workspace_id::text = v_workspace" in migration
+    assert "j.brand_id::text = v_brand" in migration
+    assert "ON CONFLICT DO NOTHING" in migration
+    assert "record_director_scheduled_mission_request(JSONB)" in migration
+    assert "TO service_role" in migration
+    assert "ENABLE ROW LEVEL SECURITY" in migration
+
+
+
+def test_inbox_migration_has_no_executable_sql_after_commit():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "212_director_scheduled_mission_request_inbox.sql"
+    ).read_text(encoding="utf-8")
+    tail = migration.split("COMMIT;", 1)[1]
+    assert not tail.strip()
+    assert migration.count("COMMIT;") == 1

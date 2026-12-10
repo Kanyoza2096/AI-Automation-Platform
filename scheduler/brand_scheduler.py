@@ -1058,19 +1058,16 @@ class BrandScheduler:
         self._posts_published = 0
         self._posts_failed = 0
 
-    def _emit(self, event_name: str, payload: dict) -> None:
-        """Publish scheduler events without abandoning async bus coroutines.
+    def _emit(self, event_name: str, payload: dict) -> bool:
+        """Publish a tenant-scoped event and report durable bus acknowledgement.
 
-        BrandScheduler runs on a worker thread, while UnifiedEventBus is owned
-        by the application lifecycle loop. Awaitables must be submitted to that
-        loop; asyncio.run() here would create a second loop and violate bus
-        ownership.
+        Scheduler callbacks run on a worker thread; async bus publication is
+        submitted to the bus-owning application loop. A same-loop scheduled
+        task cannot prove persistence synchronously and therefore returns False.
         """
         if not self._event_bus:
-            return
+            return False
 
-        # Scheduler events are tenant-scoped. Carry trusted identity from the
-        # scheduler's hydrated Brand, never a caller-supplied/default workspace.
         workspace_id = str(getattr(self.brand, "workspace_id", "") or "").strip()
         brand_id = str(getattr(self.brand, "id", "") or "").strip()
         if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"} or not brand_id:
@@ -1078,7 +1075,7 @@ class BrandScheduler:
                 "[%s] Refusing scheduler event %s: concrete brand/workspace identity unavailable",
                 self.brand.name, event_name,
             )
-            return
+            return False
         scoped_payload = dict(payload or {})
         for key, trusted_value in (("workspace_id", workspace_id), ("brand_id", brand_id)):
             supplied_value = scoped_payload.get(key)
@@ -1087,7 +1084,7 @@ class BrandScheduler:
                     "[%s] Refusing scheduler event %s: %s scope mismatch",
                     self.brand.name, event_name, key,
                 )
-                return
+                return False
             scoped_payload[key] = trusted_value
 
         try:
@@ -1102,11 +1099,11 @@ class BrandScheduler:
                     "[%s] Event bus has no supported publish method for %s",
                     self.brand.name, event_name,
                 )
-                return
+                return False
 
             import inspect
             if not inspect.isawaitable(result):
-                return
+                return bool(result)
 
             loop = self._event_loop
             if loop is None or loop.is_closed() or not loop.is_running():
@@ -1117,7 +1114,7 @@ class BrandScheduler:
                     "[%s] Cannot dispatch scheduler event %s: owner event loop unavailable",
                     self.brand.name, event_name,
                 )
-                return
+                return False
 
             try:
                 running_loop = asyncio.get_running_loop()
@@ -1126,6 +1123,7 @@ class BrandScheduler:
 
             if running_loop is loop:
                 task = loop.create_task(result)
+
                 def _report_task_error(done_task):
                     if done_task.cancelled():
                         return
@@ -1136,21 +1134,19 @@ class BrandScheduler:
                             "[%s] Scheduler event publication failed: %s",
                             self.brand.name, event_name,
                         )
+
                 task.add_done_callback(_report_task_error)
-            else:
-                future = asyncio.run_coroutine_threadsafe(result, loop)
-                try:
-                    future.result(timeout=5.0)
-                except Exception:
-                    logger.exception(
-                        "[%s] Scheduler event publication failed: %s",
-                        self.brand.name, event_name,
-                    )
+                return False
+
+            future = asyncio.run_coroutine_threadsafe(result, loop)
+            acknowledged = future.result(timeout=10.0)
+            return bool(acknowledged)
         except Exception:
             logger.exception(
                 "[%s] Scheduler event dispatch failed: %s",
                 self.brand.name, event_name,
             )
+            return False
 
     def _emit_dashboard(self, event_name: str, payload: dict) -> None:
         _emit_dashboard_event(event_name, payload, loop=self._event_loop)
@@ -2142,6 +2138,73 @@ class BrandScheduler:
                         return False
                     if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD"}:
                         return False
+                    delegation_enabled = os.getenv(
+                        "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_ENABLED", "false"
+                    ).strip().lower() in {"1", "true", "yes", "on"}
+                    if (
+                        delegation_enabled
+                        and source in {"scheduled", "queued_retry", "dead_letter_retry"}
+                        and today is not None
+                        and hour is not None
+                    ):
+                        if automation_job is None or not idempotency_key:
+                            logger.error(
+                                "[%s] Cannot delegate scheduled slot without its durable automation job",
+                                self.brand.name,
+                            )
+                            return False
+                        try:
+                            from services.director.scheduled_mission_requests import (
+                                build_scheduled_mission_request,
+                            )
+                            request = build_scheduled_mission_request(
+                                workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
+                                brand_id=str(getattr(self.brand, "id", "") or ""),
+                                automation_job_id=str(getattr(automation_job, "id", "") or ""),
+                                job_id=str(getattr(automation_job, "job_id", "") or job_id),
+                                automation_job_idempotency_key=str(idempotency_key),
+                                slot_date=today,
+                                slot_hour=int(hour),
+                                timezone_name=self.timezone_name,
+                                platform=_brand_publish_platform(self.brand),
+                                source=source,
+                            )
+                        except Exception as request_error:
+                            logger.error(
+                                "[%s] Scheduled Director request rejected before dispatch: %s",
+                                self.brand.name, request_error,
+                            )
+                            return False
+
+                        # This event is durably persisted before the scheduler
+                        # acknowledges the slot. It records a request only; it
+                        # does not create a mission, run agents, or publish.
+                        if not self._emit(
+                            "director.scheduled_content_mission.requested", request
+                        ):
+                            logger.error(
+                                "[%s] Scheduled Director request was not durably acknowledged; slot remains retryable",
+                                self.brand.name,
+                            )
+                            return False
+
+                        self._fired_slots.add((today, hour, "content"))
+                        self._pipeline_status = {
+                            "status": "request_pending",
+                            "current_step": "durable_director_event_persisted",
+                            "progress": 5,
+                            "topic": "",
+                            "platforms": [],
+                            "job_id": job_id,
+                            "request_id": request["request_id"],
+                        }
+                        logger.info(
+                            "[%s] Scheduled Director request event persisted request_id=%s job=%s",
+                            self.brand.name, request["request_id"], job_id,
+                        )
+                        _release_publish_resources()
+                        return True
+
                     if automation_job:
                         try:
                             automation_job = _job_call(

@@ -1,0 +1,162 @@
+from types import SimpleNamespace
+
+import pytest
+
+from core.event_consumer import EventConsumer
+from services.director.scheduled_mission_requests import build_scheduled_mission_request
+
+
+def _request():
+    return build_scheduled_mission_request(
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        automation_job_id="job_a",
+        job_id="pub_20261209_abcdef12",
+        automation_job_idempotency_key="brand-a-2026-12-09-7-content",
+        slot_date="2026-12-09",
+        slot_hour=7,
+        timezone_name="Africa/Blantyre",
+        platform="facebook",
+        source="scheduled",
+    )
+
+
+def test_event_consumer_persists_valid_scheduled_request(monkeypatch):
+    calls = []
+
+    class FakeRpc:
+        def execute(self):
+            return SimpleNamespace(data={
+                "received": True,
+                "replayed": False,
+                "request_id": _request()["request_id"],
+                "status": "received",
+            })
+
+    class FakeSupabase:
+        def rpc(self, name, args):
+            calls.append((name, args))
+            return FakeRpc()
+
+    director = SimpleNamespace(store=SimpleNamespace(supabase=FakeSupabase()))
+
+    async def fake_get_director():
+        return director
+
+    import services.director as director_package
+    monkeypatch.setattr(director_package, "get_director", fake_get_director)
+
+    processor_calls = []
+
+    class FakeProposalProcessor:
+        def __init__(self, *, director_store, supabase_client):
+            assert director_store is director.store
+            assert supabase_client is director.store.supabase
+
+        async def process(self, request):
+            processor_calls.append(dict(request))
+            return True
+
+    import services.director.scheduled_mission_processor as processor_module
+    monkeypatch.setattr(
+        processor_module,
+        "ScheduledMissionProposalProcessor",
+        FakeProposalProcessor,
+    )
+
+    request = _request()
+    request["_nerve"] = {
+        "workspace_id": request["workspace_id"],
+        "brand_id": request["brand_id"],
+        "correlation_id": request["correlation_id"],
+        "event_name": "director.scheduled_content_mission.requested",
+    }
+    consumer = EventConsumer(supabase_client=FakeSupabase())
+    assert consumer._handle_scheduled_content_mission_request(request) is True
+    assert len(calls) == 1
+    name, args = calls[0]
+    assert name == "record_director_scheduled_mission_request"
+    assert args["p_request"]["workspace_id"] == "workspace-a"
+    assert "_nerve" not in args["p_request"]
+    assert args["p_request"]["governance"]["external_actions_authorized"] is False
+    assert processor_calls and processor_calls[0]["request_id"] == request["request_id"]
+
+
+def test_event_consumer_does_not_persist_tampered_request(monkeypatch):
+    class UnexpectedSupabase:
+        def rpc(self, *_args, **_kwargs):
+            pytest.fail("RPC must not run for an invalid envelope")
+
+    async def fake_get_director():
+        return SimpleNamespace(store=SimpleNamespace(supabase=UnexpectedSupabase()))
+
+    import services.director as director_package
+    monkeypatch.setattr(director_package, "get_director", fake_get_director)
+
+    request = _request()
+    request["workspace_id"] = "workspace-b"
+    consumer = EventConsumer()
+    assert consumer._handle_scheduled_content_mission_request(request) is False
+
+
+def test_event_consumer_keeps_event_unacknowledged_when_inbox_rpc_rejects(monkeypatch):
+    class FakeRpc:
+        def execute(self):
+            return SimpleNamespace(data={
+                "received": False,
+                "error": "brand_workspace_mismatch",
+            })
+
+    class FakeSupabase:
+        def rpc(self, *_args, **_kwargs):
+            return FakeRpc()
+
+    async def fake_get_director():
+        return SimpleNamespace(store=SimpleNamespace(supabase=FakeSupabase()))
+
+    import services.director as director_package
+    monkeypatch.setattr(director_package, "get_director", fake_get_director)
+
+    consumer = EventConsumer()
+    assert consumer._handle_scheduled_content_mission_request(_request()) is False
+
+
+
+def test_event_consumer_keeps_request_retryable_until_proposal_is_durable(monkeypatch):
+    class FakeRpc:
+        def execute(self):
+            return SimpleNamespace(data={
+                "received": True,
+                "replayed": False,
+                "request_id": _request()["request_id"],
+                "status": "received",
+            })
+
+    class FakeSupabase:
+        def rpc(self, *_args, **_kwargs):
+            return FakeRpc()
+
+    director = SimpleNamespace(store=SimpleNamespace(supabase=FakeSupabase()))
+
+    async def fake_get_director():
+        return director
+
+    import services.director as director_package
+    monkeypatch.setattr(director_package, "get_director", fake_get_director)
+
+    class RetryableProposalProcessor:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def process(self, _request):
+            return False
+
+    import services.director.scheduled_mission_processor as processor_module
+    monkeypatch.setattr(
+        processor_module,
+        "ScheduledMissionProposalProcessor",
+        RetryableProposalProcessor,
+    )
+
+    consumer = EventConsumer()
+    assert consumer._handle_scheduled_content_mission_request(_request()) is False

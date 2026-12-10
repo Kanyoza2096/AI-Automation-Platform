@@ -1,0 +1,217 @@
+"""Deterministic contract for scheduled content mission intake.
+
+This module builds and validates a durable request envelope only. It does not
+admit a Director mission, start an agent, or authorise external actions.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import uuid
+from datetime import date
+from typing import Any, Mapping
+
+REQUEST_SCHEMA = "kdo.director.scheduled-content-mission-request.v1"
+_REQUEST_NAMESPACE = uuid.UUID("3e6957fd-b34e-44e4-83f7-c96a59b4e63d")
+_VALID_SOURCES = {"scheduled", "queued_retry", "dead_letter_retry"}
+_INVALID_WORKSPACE_IDS = {"", "default", "unbound", "platform"}
+
+
+def _canonical_sha256(value: Mapping[str, Any]) -> str:
+    encoded = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False, default=str,
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def build_scheduled_mission_request(
+    *,
+    workspace_id: str,
+    brand_id: str,
+    automation_job_id: str,
+    job_id: str,
+    automation_job_idempotency_key: str,
+    slot_date: str | date,
+    slot_hour: int,
+    timezone_name: str,
+    platform: str,
+    source: str = "scheduled",
+) -> dict[str, Any]:
+    """Build a stable, tenant-scoped request envelope for one scheduled slot."""
+    workspace = str(workspace_id or "").strip()
+    brand = str(brand_id or "").strip()
+    automation_job = str(automation_job_id or "").strip()
+    public_job = str(job_id or "").strip()
+    job_key = str(automation_job_idempotency_key or "").strip()
+    zone = str(timezone_name or "").strip()
+    target_platform = str(platform or "").strip().lower()
+    trigger = str(source or "").strip().lower()
+
+    if not workspace or workspace.lower() in _INVALID_WORKSPACE_IDS:
+        raise ValueError("scheduled_mission_workspace_required")
+    if not brand or not automation_job or not public_job or not job_key:
+        raise ValueError("scheduled_mission_job_identity_required")
+    if len(workspace) > 128 or len(brand) > 128 or len(automation_job) > 128:
+        raise ValueError("scheduled_mission_identity_too_long")
+    if len(public_job) > 128 or len(job_key) > 160:
+        raise ValueError("scheduled_mission_job_key_too_long")
+    if isinstance(slot_hour, bool) or not isinstance(slot_hour, int) or not 0 <= slot_hour <= 23:
+        raise ValueError("scheduled_mission_slot_hour_invalid")
+    if not zone or len(zone) > 100 or not target_platform or len(target_platform) > 40:
+        raise ValueError("scheduled_mission_slot_context_invalid")
+    if trigger not in _VALID_SOURCES:
+        raise ValueError("scheduled_mission_source_invalid")
+
+    try:
+        slot_day = date.fromisoformat(slot_date) if isinstance(slot_date, str) else slot_date
+    except (TypeError, ValueError) as exc:
+        raise ValueError("scheduled_mission_slot_date_invalid") from exc
+    if not isinstance(slot_day, date):
+        raise ValueError("scheduled_mission_slot_date_invalid")
+
+    # The automation job's own idempotency identity is the canonical slot key.
+    idempotency_key = f"scheduled-content:{job_key}"
+    if len(idempotency_key) > 190:
+        raise ValueError("scheduled_mission_idempotency_key_too_long")
+    identity = f"{workspace}|{idempotency_key}"
+    request_id = str(uuid.uuid5(_REQUEST_NAMESPACE, identity))
+    correlation_id = str(uuid.uuid5(_REQUEST_NAMESPACE, f"correlation|{identity}"))
+
+    request = {
+        "schema_version": REQUEST_SCHEMA,
+        "request_id": request_id,
+        "workspace_id": workspace,
+        "brand_id": brand,
+        "automation_job_id": automation_job,
+        "job_id": public_job,
+        "automation_job_idempotency_key": job_key,
+        "idempotency_key": idempotency_key,
+        "correlation_id": correlation_id,
+        # The source describes the scheduled mission class, not the delivery
+        # attempt. Normalising retries keeps the same automation-job request
+        # fingerprint stable across scheduler recovery paths.
+        "trigger_source": "scheduled",
+        "scheduled_slot": {
+            "date": slot_day.isoformat(),
+            "hour": slot_hour,
+            "timezone": zone,
+        },
+        "platform": target_platform,
+        "objective": (
+            "Fulfil the brand's scheduled content slot using its approved brand, "
+            "audience, editorial, and evidence requirements."
+        ),
+        "expected_outcome": (
+            "A reviewed content draft with supporting evidence and a governed "
+            "publication proposal for the existing authorised publishing path."
+        ),
+        "governance": {
+            "advisory_only": True,
+            "mission_admission_required": True,
+            "external_actions_authorized": False,
+            "publishing_must_use_existing_action_kernel": True,
+        },
+    }
+    request["request_fingerprint"] = _canonical_sha256(request)
+    validate_scheduled_mission_request(request)
+    return request
+
+
+def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate envelope shape, tenant identity and deterministic fingerprint."""
+    if not isinstance(request, Mapping):
+        raise ValueError("scheduled_mission_request_must_be_object")
+    value = dict(request)
+    if value.get("schema_version") != REQUEST_SCHEMA:
+        raise ValueError("scheduled_mission_schema_version_invalid")
+    required_text = (
+        "request_id", "workspace_id", "brand_id", "automation_job_id", "job_id",
+        "automation_job_idempotency_key", "idempotency_key", "correlation_id",
+        "trigger_source", "platform", "request_fingerprint",
+    )
+    for key in required_text:
+        item = value.get(key)
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"scheduled_mission_{key}_required")
+    workspace = value["workspace_id"].strip()
+    if workspace.lower() in _INVALID_WORKSPACE_IDS:
+        raise ValueError("scheduled_mission_workspace_invalid")
+    if value["trigger_source"] != "scheduled":
+        raise ValueError("scheduled_mission_source_invalid")
+    if (
+        len(value["workspace_id"]) > 128
+        or len(value["brand_id"]) > 128
+        or len(value["automation_job_id"]) > 128
+        or len(value["job_id"]) > 128
+        or len(value["automation_job_idempotency_key"]) > 160
+        or len(value["idempotency_key"]) > 190
+        or len(value["platform"]) > 40
+    ):
+        raise ValueError("scheduled_mission_identity_too_long")
+    for key in ("objective", "expected_outcome"):
+        if not isinstance(value.get(key), str) or not value[key].strip() or len(value[key]) > 4000:
+            raise ValueError(f"scheduled_mission_{key}_invalid")
+    slot = value.get("scheduled_slot")
+    if not isinstance(slot, dict) or set(slot) != {"date", "hour", "timezone"}:
+        raise ValueError("scheduled_mission_slot_invalid")
+    try:
+        date.fromisoformat(str(slot["date"]))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("scheduled_mission_slot_date_invalid") from exc
+    hour = slot["hour"]
+    if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23:
+        raise ValueError("scheduled_mission_slot_hour_invalid")
+    if not isinstance(slot["timezone"], str) or not slot["timezone"].strip():
+        raise ValueError("scheduled_mission_slot_timezone_invalid")
+
+    nerve = value.pop("_nerve", None)
+    if nerve is not None:
+        if not isinstance(nerve, dict):
+            raise ValueError("scheduled_mission_nerve_envelope_invalid")
+        if nerve.get("event_name") not in (
+            None, "director.scheduled_content_mission.requested"
+        ):
+            raise ValueError("scheduled_mission_nerve_event_name_mismatch")
+        for key, expected in (
+            ("workspace_id", value["workspace_id"]),
+            ("brand_id", value["brand_id"]),
+            ("correlation_id", value["correlation_id"]),
+        ):
+            if nerve.get(key) not in (None, expected):
+                raise ValueError(f"scheduled_mission_nerve_{key}_mismatch")
+
+    governance = value.get("governance")
+    expected_governance = {
+        "advisory_only": True,
+        "mission_admission_required": True,
+        "external_actions_authorized": False,
+        "publishing_must_use_existing_action_kernel": True,
+    }
+    if governance != expected_governance:
+        raise ValueError("scheduled_mission_governance_contract_invalid")
+
+    expected_key = f"scheduled-content:{value['automation_job_idempotency_key']}"
+    if value["idempotency_key"] != expected_key:
+        raise ValueError("scheduled_mission_idempotency_key_mismatch")
+    identity = f"{workspace}|{expected_key}"
+    if value["request_id"] != str(uuid.uuid5(_REQUEST_NAMESPACE, identity)):
+        raise ValueError("scheduled_mission_request_id_mismatch")
+    if value["correlation_id"] != str(uuid.uuid5(_REQUEST_NAMESPACE, f"correlation|{identity}")):
+        raise ValueError("scheduled_mission_correlation_id_mismatch")
+
+    fingerprint = value.pop("request_fingerprint")
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        raise ValueError("scheduled_mission_fingerprint_invalid")
+    if _canonical_sha256(value) != fingerprint:
+        raise ValueError("scheduled_mission_fingerprint_mismatch")
+    value["request_fingerprint"] = fingerprint
+    return value
+
+
+__all__ = [
+    "REQUEST_SCHEMA",
+    "build_scheduled_mission_request",
+    "validate_scheduled_mission_request",
+]

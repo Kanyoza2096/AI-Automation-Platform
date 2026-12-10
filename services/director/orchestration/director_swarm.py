@@ -99,6 +99,14 @@ def _task_snapshot(tasks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             ],
             "impact_score": task.get("impact_score"),
             "mission_priority": task.get("mission_priority"),
+            "allowed_specialists": [
+                {
+                    "engine_id": _bounded_text(item.get("engine_id"), 100),
+                    "capability": _bounded_text(item.get("capability"), 120),
+                }
+                for item in (task.get("allowed_specialists") or [])[:16]
+                if isinstance(item, Mapping)
+            ],
         })
     return output
 
@@ -182,6 +190,29 @@ async def assess_swarm_roster(
         })
     if not allowed_pairs:
         raise SwarmAssessmentError("no_registered_advisory_specialists")
+
+    allowed_pairs_by_task: dict[str, set[tuple[str, str]]] = {}
+    for task in tasks:
+        task_id = _bounded_text(task.get("task_id"), 128)
+        scoped = task.get("allowed_specialists")
+        if scoped is None:
+            continue
+        if not isinstance(scoped, (list, tuple)) or not scoped:
+            raise SwarmAssessmentError("task_specialist_scope_invalid")
+        pairs: set[tuple[str, str]] = set()
+        for item in scoped:
+            if not isinstance(item, Mapping):
+                raise SwarmAssessmentError("task_specialist_scope_invalid")
+            pair = (
+                _bounded_text(item.get("engine_id"), 100),
+                _bounded_text(item.get("capability"), 120),
+            )
+            if pair not in allowed_pairs:
+                raise SwarmAssessmentError("task_specialist_scope_unregistered")
+            pairs.add(pair)
+        if not task_id or not pairs:
+            raise SwarmAssessmentError("task_specialist_scope_invalid")
+        allowed_pairs_by_task[task_id] = pairs
 
     prompt_data = {
         "mission_id": mission_id,
@@ -282,7 +313,14 @@ async def assess_swarm_roster(
             task_id, engine_id, capability, role
         )):
             raise SwarmAssessmentError("director_swarm_assignment_identity_invalid")
-        if task_id not in task_ids or (engine_id, capability) not in allowed_pairs:
+        if (
+            task_id not in task_ids
+            or (engine_id, capability) not in allowed_pairs
+            or (
+                task_id in allowed_pairs_by_task
+                and (engine_id, capability) not in allowed_pairs_by_task[task_id]
+            )
+        ):
             raise SwarmAssessmentError("director_swarm_assignment_outside_registered_scope")
         if len(role) > 120:
             raise SwarmAssessmentError("director_swarm_role_invalid")

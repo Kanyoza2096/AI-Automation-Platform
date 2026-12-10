@@ -4016,3 +4016,55 @@ async def test_verify_task_auto_complete_skips_when_outcomes_not_healthy():
         mission_id=store.mission_id, workspace_id=store.workspace_id
     )
     assert health.classification != "HEALTHY"
+
+
+@pytest.mark.asyncio
+async def test_policy_admitted_planned_task_allows_advisory_agents_but_not_governed_assignment():
+    store = MemoryMissionStore()
+    store.task["status"] = "planned"
+    store.task["payload"]["status"] = "planned"
+    registry = AdapterRegistry()
+    researcher = FakeNativeAdapter(
+        "content_intelligence",
+        "Read-only evidence gathered for the admitted mission.",
+    )
+    registry.register(researcher)
+    runtime = MissionOrchestrationRuntime(store=store, adapters=registry)
+
+    with pytest.raises(MissionTaskNotReady, match="canonical_task_not_awaiting_approval"):
+        await runtime.assign_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            engine_id="content_intelligence",
+            capability="research.analyze",
+            idempotency_key="assign-policy-admitted",
+            correlation_id="corr-policy-admitted",
+        )
+
+    await runtime.spawn_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        agent_id="swarm-policy-admitted",
+        engine_id="content_intelligence",
+        capability="research.analyze",
+        role="Read-only evidence researcher",
+        estimated_tokens=500,
+        idempotency_key="spawn-policy-admitted",
+        correlation_id="corr-policy-admitted",
+    )
+    result = await runtime.execute_agent(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        agent_id="swarm-policy-admitted",
+        objective="Collect evidence only; do not perform external actions.",
+        inputs={"topic": "brand research"},
+        idempotency_prefix="run-policy-admitted",
+        correlation_id="corr-policy-admitted",
+    )
+
+    assert result.authority == "none"
+    assert store.task["status"] == "planned"
+    assert store.task["payload"].get("execution_authority_granted") is not True
+    assert len(researcher.calls) == 1
