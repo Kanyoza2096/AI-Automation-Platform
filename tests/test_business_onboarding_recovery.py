@@ -60,7 +60,7 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     class DB:
         def __init__(self):
             self.rows = {}
-            self.fail_table = "agent_identities"
+            self.fail_table = "business_automation_rules"
 
         def table(self, name):
             return Query(self, name)
@@ -83,7 +83,8 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     assert plan_row["status"] == "failed"
     assert plan_row["provisioned"]["brand"].startswith("onboard_")
     assert len(db.rows["brands"]) == 1
-    assert "agent_identities" not in db.rows
+    assert len(db.rows["agent_identities"]) == 1
+    assert "business_automation_rules" not in db.rows
 
     result = kernel.provision("ws-resume", plan)
     assert result["status"] == "ready"
