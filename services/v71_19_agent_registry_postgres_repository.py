@@ -266,12 +266,23 @@ class PostgresAgentRegistryRepository:
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("active workload key not found; refusing ambiguous revocation")
             # Revoke every session bound to this key in the same transaction.
+            # The key row is now revoked; the workspace-unique thumbprint keeps
+            # the subquery unambiguous without trusting a caller-supplied agent id.
             cursor.execute(
-                """UPDATE public.agent_workload_sessions
+                """UPDATE public.agent_workload_sessions AS s
                       SET revoked_at = now()
-                    WHERE workspace_id = %s AND agent_id = %s
-                      AND key_thumbprint = %s AND status = 'active'""",
-                (workspace, str(agent_id), str(key_thumbprint)),
+                    WHERE s.workspace_id = %s AND s.status = 'active'
+                      AND EXISTS (
+                          SELECT 1
+                            FROM public.agent_workload_key_bindings AS k
+                           WHERE k.workspace_id = s.workspace_id
+                             AND k.agent_id = s.agent_id
+                             AND k.key_thumbprint = s.key_thumbprint
+                             AND k.workspace_id = %s
+                             AND k.key_thumbprint = %s
+                             AND k.status = 'revoked'
+                      )""",
+                (workspace, workspace, str(key_thumbprint)),
             )
 
     def register_workload_binding(
