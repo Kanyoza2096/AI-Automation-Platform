@@ -239,3 +239,28 @@ def test_permission_fingerprint_tampering_fails_closed(valid_state):
     ) is None
 
 # Grant tests intentionally require live, environment-scoped V71.2 ALLOW records.
+
+
+
+def test_resolver_grants_advisory_swarm_only_with_explicit_declared_allow_permission(valid_state):
+    state = json.loads(json.dumps(valid_state, default=str))
+    state["identity"]["declared_capabilities"].append("director:swarm")
+    permission = _permission("swarm", "director:swarm", PermissionEffect.ALLOW)
+    state["permissions"].append({
+        "permission_id": permission.permission_id,
+        "workspace_id": permission.workspace_id,
+        "agent_id": permission.agent_id,
+        "capability": permission.capability,
+        "effect": permission.effect.value,
+        "scope_json": dict(permission.scope),
+        "version": permission.version,
+        "permission_fingerprint": permission.permission_fingerprint,
+    })
+    resolver, _ = _resolver(state)
+    grant = resolver.resolve_active_grant(
+        workspace_id="workspace-a",
+        agent_id="agent-a",
+        key_thumbprint=state["key"]["key_thumbprint"],
+    )
+    assert grant is not None
+    assert "director:swarm" in grant.granted_scopes
