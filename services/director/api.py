@@ -471,7 +471,6 @@ def create_app(director: Director, *, redis_client=None):
                 WorkloadTokenVerifier,
             )
             from services.director_workload_runtime import (
-                DIRECTOR_SIGNING_KEY_ID,
                 DirectorWorkloadRequestAuthenticator,
                 PostgresDirectorWorkloadGrantResolver,
                 VaultDirectorWorkloadKeyProvider,
@@ -526,11 +525,12 @@ def create_app(director: Director, *, redis_client=None):
         try:
             from core.security.deps import require_auth_context
             context = await require_auth_context(request)
+            context_metadata = getattr(context, "metadata", {}) or {}
             if (
                 context is None
                 or getattr(context, "principal_type", "") != "human"
                 or getattr(context, "auth_method", "") != "supabase_jwt"
-                or getattr(context, "metadata", {}).get("authority_source") != "verified_kcpg_hmac"
+                or context_metadata.get("authority_source") != "verified_kcpg_hmac"
             ):
                 from starlette.responses import JSONResponse
                 return JSONResponse({"detail": "signed_kcpg_human_context_required"}, status_code=403)
@@ -548,11 +548,14 @@ def create_app(director: Director, *, redis_client=None):
             request.state.workload_principal = principal
         except Exception as exc:
             from starlette.responses import JSONResponse
+            from fastapi import HTTPException
             from core.director_workload_identity import (
                 WorkloadIdentityError,
                 WorkloadKeyUnavailable,
                 WorkloadReplayStoreUnavailable,
             )
+            if isinstance(exc, HTTPException):
+                return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
             if isinstance(exc, (WorkloadKeyUnavailable, WorkloadReplayStoreUnavailable)):
                 log.warning("Director workload verification unavailable: %s", type(exc).__name__)
                 return JSONResponse({"detail": "workload_verification_unavailable"}, status_code=503)
