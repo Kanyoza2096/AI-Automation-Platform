@@ -2286,6 +2286,8 @@ class Director:
                 return None
         if not isinstance(raw, dict):
             return None
+        if str(raw.get("id") or "").strip() != str(task_id):
+            return None
 
         payload_workspace_id = str(raw.get("workspace_id") or "").strip()
         payload_scope = str(raw.get("scope_type") or "").strip().lower()
@@ -3768,7 +3770,12 @@ class Director:
                     payload = json.loads(payload)
                 except ValueError:
                     continue
-            if not isinstance(payload, dict) or not payload.get("id"):
+            row_id = str(row.get("id") or "").strip()
+            if (
+                not isinstance(payload, dict)
+                or not payload.get("id")
+                or str(payload.get("id") or "").strip() != row_id
+            ):
                 continue
             # Ownership is authoritative in the canonical row metadata. Older
             # payloads may predate the explicit scope fields, so carry the row
