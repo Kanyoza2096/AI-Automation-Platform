@@ -11,6 +11,7 @@ from services.director.orchestration.contracts import (
     MissionTaskContext,
 )
 from services.director.orchestration.native_adapters import ContentIntelligenceMissionAdapter
+from services.director.orchestration.condition_engine_adapter import ConditionEngineMissionAdapter
 
 
 def _context(**overrides):
@@ -199,3 +200,33 @@ def test_adapter_reconciliation_identity_mismatch_fails_closed():
 
     assert result.status == "unknown"
     assert result.authoritative is False
+
+
+def test_condition_engine_adapter_rejects_platform_scope_before_any_brand_read():
+    calls = {"ownership": [], "health": []}
+
+    class FakeEngine:
+        def calculate_brand_health(self, brand_id, **kwargs):
+            calls["health"].append((brand_id, kwargs))
+            return {"score": 70, "status": "stable", "observation_count": 1}
+
+    def verify_brand(brand_id, workspace_id):
+        calls["ownership"].append((brand_id, workspace_id))
+        return True
+
+    adapter = ConditionEngineMissionAdapter(
+        engine=FakeEngine(),
+        brand_ownership_verifier=verify_brand,
+    )
+    context = _context(
+        workspace_id=None,
+        scope_type="platform",
+        inputs={"brand_id": "brand-platform-probe"},
+    )
+
+    async def run():
+        with pytest.raises(ValueError, match="condition_engine_requires_workspace_scope"):
+            await adapter.invoke(context)
+
+    asyncio.run(run())
+    assert calls == {"ownership": [], "health": []}
