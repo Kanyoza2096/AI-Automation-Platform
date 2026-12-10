@@ -456,7 +456,7 @@ def test_v71_19_migration_on_disposable_postgres():
               FROM pg_class AS c
               JOIN pg_namespace AS n ON n.oid = c.relnamespace
              WHERE n.nspname = 'public'
-               AND c.relname IN ('agent_identities', 'agent_capability_permissions')
+               AND c.relname IN ('agent_identities', 'agent_capability_permissions', 'agent_workload_key_bindings', 'agent_workload_sessions')
         """).fetchone()[0]
         assert rls is True
 
@@ -466,10 +466,12 @@ def test_v71_19_migration_on_disposable_postgres():
              WHERE schemaname = 'public'
                AND policyname IN (
                    'kdo_registry_writer_workspace_identity',
-                   'kdo_registry_writer_workspace_permissions'
+                   'kdo_registry_writer_workspace_permissions',
+                   'kdo_registry_writer_workspace_workload_keys',
+                   'kdo_registry_writer_workspace_workload_sessions'
                )
         """).fetchone()[0]
-        assert policies == 2
+        assert policies == 4
 
         privileges = conn.execute("""
             SELECT
@@ -479,9 +481,17 @@ def test_v71_19_migration_on_disposable_postgres():
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'INSERT'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'UPDATE'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'DELETE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'SELECT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'INSERT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'UPDATE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'DELETE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'SELECT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'INSERT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'UPDATE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'DELETE'),
                 pg_has_role('service_role', 'kdo_agent_registry_writer', 'member')
         """).fetchone()
-        assert privileges == (True, False, True, True, True, False, False)
+        assert privileges == (True, False, True, True, True, False, True, True, True, False, True, True, True, False, False)
 
 
 
