@@ -524,6 +524,96 @@ def test_onboarding_persists_canonical_agent_identity_fingerprint():
     assert len(db.store["agent_identities"]) == 1
 
 
+
+def test_business_onboarding_resumes_after_partial_provisioning_without_duplicates():
+    from types import SimpleNamespace
+    from services.business_onboarding import BusinessOnboardingKernel
+
+    class Query:
+        def __init__(self, db, table):
+            self.db, self.table = db, table
+            self.filters, self.payload, self.operation = [], None, "select"
+
+        def select(self, *args, **kwargs):
+            self.operation = "select"
+            return self
+
+        def eq(self, key, value):
+            self.filters.append((key, value))
+            return self
+
+        def maybe_single(self):
+            return self
+
+        def insert(self, row):
+            self.operation, self.payload = "insert", dict(row)
+            return self
+
+        def update(self, row):
+            self.operation, self.payload = "update", dict(row)
+            return self
+
+        def execute(self):
+            rows = self.db.rows.setdefault(self.table, [])
+            matches = [row for row in rows if all(row.get(k) == v for k, v in self.filters)]
+            if self.operation == "select":
+                return SimpleNamespace(data=dict(matches[0]) if matches else None)
+            if self.operation == "insert":
+                if self.db.fail_table == self.table:
+                    self.db.fail_table = None
+                    raise RuntimeError("injected_interruption")
+                unique = {
+                    "business_onboarding_plans": ("plan_id",),
+                    "brands": ("id",),
+                    "agent_identities": ("workspace_id", "agent_id"),
+                    "business_automation_rules": ("rule_id",),
+                }.get(self.table, ())
+                if unique and any(all(row.get(k) == self.payload.get(k) for k in unique) for row in rows):
+                    raise ValueError("duplicate_resource")
+                rows.append(dict(self.payload))
+                return SimpleNamespace(data=dict(self.payload))
+            if self.operation == "update":
+                for row in matches:
+                    row.update(self.payload)
+                return SimpleNamespace(data=matches)
+            raise AssertionError(self.operation)
+
+    class DB:
+        def __init__(self):
+            self.rows = {}
+            self.fail_table = "agent_identities"
+
+        def table(self, name):
+            return Query(self, name)
+
+    db = DB()
+    plan = {
+        "plan_id": "plan-resume-1",
+        "business_profile": {"business_type": "coffee_shop", "audience": "local customers"},
+        "content_pillars": ["coffee"],
+        "workers": [{"role": "content_writer", "purpose": "write posts", "capabilities": ["content.write"]}],
+        "rules": [{"id": "daily-post", "name": "Daily post", "trigger": "schedule",
+                   "action": "draft_content", "risk": "low"}],
+        "connectors": [],
+    }
+    kernel = BusinessOnboardingKernel(db)
+    with pytest.raises(RuntimeError, match="injected_interruption"):
+        kernel.provision("ws-resume", plan)
+
+    plan_row = db.rows["business_onboarding_plans"][0]
+    assert plan_row["status"] == "failed"
+    assert plan_row["provisioned"]["brand"].startswith("onboard_")
+    assert len(db.rows["brands"]) == 1
+    assert "agent_identities" not in db.rows
+
+    result = kernel.provision("ws-resume", plan)
+    assert result["status"] == "ready"
+    assert len(db.rows["brands"]) == 1
+    assert len(db.rows["agent_identities"]) == 1
+    assert len(db.rows["business_automation_rules"]) == 1
+    assert db.rows["business_automation_rules"][0]["enabled"] is False
+    assert db.rows["business_onboarding_plans"][0]["status"] == "ready"
+
 def test_advisory_swarm_plan_is_bounded_and_never_authorizes_execution():
     from services.director.orchestration.advisory_plan import build_advisory_swarm_plan
 
