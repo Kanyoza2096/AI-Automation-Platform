@@ -39,11 +39,10 @@ The replay adapter uses strict distributed Redis operations. It never accepts Up
 
 ## Exact workload route allowlist
 
-Only these Director routes accept workload principals:
+Only these Director routes accept workload principals. Platform-wide `/director/status` is deliberately excluded because it can expose global state outside a single workspace:
 
 | Method | Route | Required scope | Authority |
 |---|---|---|---|
-| GET | `/director/status` | `director:read` | Read Director status |
 | GET | `/director/missions` | `director:read` | Read missions through the existing workspace-scoped query |
 | POST | `/director/strategic-plans/{plan_id}/stage` | `director:dispatch` | Submit typed parameters to existing governed mission admission; stages approval tasks and does not execute them |
 | POST | `/director/workload/resource-nonce` | `director:read` | Obtain a one-time resource proof nonce after live grant verification |
