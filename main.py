@@ -685,7 +685,7 @@ def _mount_director_routes_directly(app: FastAPI) -> None:
                 return
             if getattr(app.state, "director_routes_mounted", False):
                 return
-            app.mount("/director", create_director_app(director))
+app.mount("/director", create_director_app(director, redis_client=getattr(app.state, "redis_client", None)))
             app.state.director_routes_mounted = True
             logger.info("✅ Director routes mounted directly at /director/*")
         except Exception as exc:
@@ -1277,6 +1277,7 @@ async def lifespan(app: FastAPI):
             )
 
         redis_client = _resolve_redis(container)
+        app.state.redis_client = redis_client
     except Exception as exc:
         _record_boot_warning("container_build", exc)
         app.state.boot_warnings = list(_boot_warnings)
