@@ -341,7 +341,7 @@ def test_dpop_valid_proof_consumes_nonce_and_rejects_replay(
     proof = make_dpop_proof(
         private, jwk, token=token, nonce=nonce, iat=clock[0]
     )
-    dpop = DPoPVerifier(store, clock=lambda: clock[0])
+    dpop = DPoPVerifier(store, token_verifier=verifier, clock=lambda: clock[0])
     dpop.verify(
         access_token=token,
         principal=principal,
@@ -390,7 +390,7 @@ def test_dpop_rejects_wrong_request_binding(
         iat=clock[0],
     )
     with pytest.raises(WorkloadIdentityError, match=error):
-        DPoPVerifier(store, clock=lambda: clock[0]).verify(
+        DPoPVerifier(store, token_verifier=verifier, clock=lambda: clock[0]).verify(
             access_token=token,
             principal=principal,
             proof=proof,
@@ -413,7 +413,7 @@ def test_dpop_rejects_wrong_key_binding(issuer, verifier, dpop_key, clock):
         other_private, other_jwk, token=token, iat=clock[0]
     )
     with pytest.raises(WorkloadIdentityError, match="key_binding"):
-        DPoPVerifier(MemoryReplayStore(), clock=lambda: clock[0]).verify(
+        DPoPVerifier(MemoryReplayStore(), token_verifier=verifier, clock=lambda: clock[0]).verify(
             access_token=token,
             principal=principal,
             proof=proof,
@@ -437,9 +437,31 @@ def test_dpop_fails_closed_when_replay_store_is_unavailable(
     from core.director_workload_identity import WorkloadReplayStoreUnavailable
 
     with pytest.raises(WorkloadReplayStoreUnavailable):
-        DPoPVerifier(BrokenStore(), clock=lambda: clock[0]).verify(
+        DPoPVerifier(BrokenStore(), token_verifier=verifier, clock=lambda: clock[0]).verify(
             access_token=token,
             principal=principal,
+            proof=proof,
+            method="GET",
+            target_uri="https://api.kdo.internal/director/state",
+        )
+
+
+def test_dpop_rejects_principal_not_derived_from_the_supplied_access_token(
+    issuer, verifier, dpop_key, clock
+):
+    from dataclasses import replace
+
+    private, jwk = dpop_key
+    token = issue_token(issuer, jwk)
+    verified = verifier.verify(token)
+    mismatched_principal = replace(verified, workspace_id="ws-other")
+    proof = make_dpop_proof(private, jwk, token=token, iat=clock[0])
+    with pytest.raises(WorkloadIdentityError, match="principal_token_mismatch"):
+        DPoPVerifier(
+            MemoryReplayStore(), token_verifier=verifier, clock=lambda: clock[0]
+        ).verify(
+            access_token=token,
+            principal=mismatched_principal,
             proof=proof,
             method="GET",
             target_uri="https://api.kdo.internal/director/state",
