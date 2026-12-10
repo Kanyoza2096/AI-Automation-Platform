@@ -7,7 +7,10 @@
 -- Provision a dedicated LOGIN role out-of-band, store its DSN only in the KDO
 -- backend secret store as KDO_AGENT_REGISTRY_DATABASE_URL, and grant it
 -- membership in kdo_agent_registry_writer. The LOGIN role must be NOBYPASSRLS
--- and INHERIT. Never grant this membership to service_role or an agent runtime.
+-- and INHERIT. The LOGIN role must not be a member of service_role or any
+-- other privileged platform role. Never grant this membership to service_role
+-- or an agent runtime. The repository checks both direct role attributes and
+-- service_role membership before every operation.
 --
 -- SECURITY LIMITATION: app.workspace_id is supplied by the backend process.
 -- These policies defend against accidental unscoped queries but do not
