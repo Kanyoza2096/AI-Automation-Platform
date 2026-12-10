@@ -2008,3 +2008,58 @@ def test_mission_runtime_mutations_require_verified_human_workspace_operator():
     with pytest.raises(HTTPException) as exc:
         _require_human_workspace_operator_context(viewer, "ws-a")
     assert exc.value.status_code == 403
+
+
+
+def test_advisory_swarm_workload_requires_both_signed_human_operator_and_live_agent_scope():
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    human_context = SimpleNamespace(
+        principal_id="human-owner",
+        workspace_id="ws-a",
+        role="owner",
+        species_privileges=False,
+        principal_type="human",
+        auth_method="supabase_jwt",
+    )
+    valid_identity = SimpleNamespace(valid=True)
+    workload = SimpleNamespace(
+        agent_id="director-agent",
+        workspace_id="ws-a",
+        actor_type="agent",
+        scopes=frozenset({"director:swarm"}),
+    )
+
+    assert _require_human_or_advisory_swarm_director_context(
+        human_context, valid_identity, workload, "ws-a"
+    ) == "director-agent"
+
+
+def test_advisory_swarm_workload_rejects_cross_workspace_and_missing_scope():
+    from fastapi import HTTPException
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    human_context = SimpleNamespace(
+        principal_id="human-owner",
+        workspace_id="ws-a",
+        role="owner",
+        species_privileges=False,
+        principal_type="human",
+        auth_method="supabase_jwt",
+    )
+    identity = SimpleNamespace(valid=True)
+    for workload in (
+        SimpleNamespace(
+            agent_id="director-agent", workspace_id="ws-b", actor_type="agent",
+            scopes=frozenset({"director:swarm"}),
+        ),
+        SimpleNamespace(
+            agent_id="director-agent", workspace_id="ws-a", actor_type="agent",
+            scopes=frozenset({"director:read"}),
+        ),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            _require_human_or_advisory_swarm_director_context(
+                human_context, identity, workload, "ws-a"
+            )
+        assert exc.value.status_code == 403
