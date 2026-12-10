@@ -514,6 +514,12 @@ def create_app(director: Director, *, redis_client=None):
         if token is None and proof is None:
             return await call_next(request)
 
+        if request.url.path == "/workload/nonce":
+            if not token or proof:
+                from starlette.responses import JSONResponse
+                return JSONResponse({"detail": "workload_token_only_nonce_challenge_required"}, status_code=401)
+            return await call_next(request)
+
         allowed_path = re.fullmatch(
             r"/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave)",
             request.url.path,
