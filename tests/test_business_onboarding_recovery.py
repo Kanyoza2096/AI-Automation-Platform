@@ -96,7 +96,6 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     assert plan_row["status"] == "failed"
     assert plan_row["provisioned"]["brand"].startswith("onboard_")
     assert len(db.rows["brands"]) == 1
-    assert db.rows["brands"][0]["id"] == legacy_brand_id
     assert len(db.rows["agent_identities"]) == 1
     assert "business_automation_rules" not in db.rows
     legacy_brand_id = plan_row["provisioned"]["brand"]
@@ -110,6 +109,7 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     result = kernel.provision("ws-resume", plan)
     assert result["status"] == "ready"
     assert len(db.rows["brands"]) == 1
+    assert db.rows["brands"][0]["id"] == legacy_brand_id
     assert len(db.rows["agent_identities"]) == 1
     assert len(db.rows["business_automation_rules"]) == 1
     assert db.rows["business_automation_rules"][0]["enabled"] is False
