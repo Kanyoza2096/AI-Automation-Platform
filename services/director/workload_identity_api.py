@@ -282,7 +282,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         runtime = _runtime_for_request(request)
         authorization = request.headers.get("authorization", "")
         scheme, _, token = authorization.partition(" ")
-        if scheme.lower() != "bearer" or not token:
+        if scheme.lower() != "dpop" or not token:
             raise HTTPException(401, "Bearer workload token required")
         try:
             principal = runtime["token_verifier"].verify(token)
@@ -419,10 +419,9 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     async def director_workload_authorization(request: Request, call_next):
         authorization = request.headers.get("authorization", "")
         scheme, _, token = authorization.partition(" ")
-        # Preserve the existing human/service authentication path for non-JWT
-        # credentials. A compact JWT presented as Bearer is treated as a
-        # workload credential and can never fall back to a shared secret.
-        if scheme.lower() != "bearer" or token.count(".") != 2:
+        # RFC 9449 uses the distinct DPoP authorization scheme. This avoids
+        # confusing human Supabase Bearer JWTs with agent workload tokens.
+        if scheme.lower() != "dpop" or token.count(".") != 2:
             return await call_next(request)
         path = request.url.path
         if path in {"/workload/nonce", "/workload/token", "/workload/keys"} or re.fullmatch(
