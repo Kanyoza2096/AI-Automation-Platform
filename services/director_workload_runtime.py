@@ -70,8 +70,8 @@ class VaultDirectorWorkloadKeyProvider:
         if self.connection_factory is not None:
             return self.connection_factory()
         try:
-            import psycopg2
-            return psycopg2.connect(
+            import psycopg
+            return psycopg.connect(
                 self.database_url,
                 connect_timeout=3,
                 application_name="kdo-director-workload-signer",
