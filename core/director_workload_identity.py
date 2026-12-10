@@ -205,6 +205,83 @@ def canonicalize_htu(uri: str) -> str:
         raise WorkloadIdentityError("invalid_target_uri") from exc
 
 
+class WorkloadKeyPossessionVerifier:
+    """Require a nonce-bound signature from the registered key before issuance."""
+
+    def __init__(
+        self,
+        replay_store: DPoPReplayStore,
+        *,
+        clock=time.time,
+        clock_skew_seconds: int = DPOP_CLOCK_SKEW_SECONDS,
+    ):
+        self.replay_store = replay_store
+        self.clock = clock
+        self.clock_skew_seconds = int(clock_skew_seconds)
+
+    def verify(
+        self,
+        *,
+        proof: str,
+        expected_thumbprint: str,
+        session_id: str,
+        method: str,
+        target_uri: str,
+    ) -> None:
+        header, claims, signature = _decode_compact_jws(proof)
+        if set(header) != {"typ", "alg", "jwk"}:
+            raise WorkloadIdentityError("invalid_workload_possession_header")
+        if header.get("typ") != "dpop+jwt" or header.get("alg") != "EdDSA":
+            raise WorkloadIdentityError("invalid_workload_possession_type_or_algorithm")
+        jwk = header.get("jwk")
+        if not isinstance(jwk, dict):
+            raise WorkloadIdentityError("workload_possession_public_jwk_required")
+        thumbprint = public_jwk_thumbprint(jwk)
+        if thumbprint != expected_thumbprint:
+            raise WorkloadIdentityError("workload_possession_key_binding_mismatch")
+        try:
+            _public_key_from_jwk(jwk).verify(
+                signature, ".".join(proof.split(".")[:2]).encode("ascii")
+            )
+        except InvalidSignature as exc:
+            raise WorkloadIdentityError("invalid_workload_possession_signature") from exc
+
+        required = {"htm", "htu", "iat", "jti", "nonce"}
+        if not required.issubset(claims):
+            raise WorkloadIdentityError("missing_workload_possession_claim")
+        if claims["htm"] != str(method).upper():
+            raise WorkloadIdentityError("workload_possession_method_mismatch")
+        if canonicalize_htu(claims["htu"]) != canonicalize_htu(target_uri):
+            raise WorkloadIdentityError("workload_possession_target_uri_mismatch")
+        issued_at = claims["iat"]
+        if isinstance(issued_at, bool) or not isinstance(issued_at, int):
+            raise WorkloadIdentityError("invalid_workload_possession_issued_at")
+        if abs(int(self.clock()) - issued_at) > self.clock_skew_seconds:
+            raise WorkloadIdentityError("workload_possession_proof_expired")
+        proof_jti = claims["jti"]
+        nonce = claims["nonce"]
+        if not isinstance(proof_jti, str) or not proof_jti or len(proof_jti) > 128:
+            raise WorkloadIdentityError("invalid_workload_possession_jti")
+        if not isinstance(nonce, str) or not nonce:
+            raise WorkloadIdentityError("invalid_workload_possession_nonce")
+        try:
+            consumed = self.replay_store.consume_nonce_and_claim_proof(
+                key_thumbprint=thumbprint,
+                session_id=session_id,
+                nonce=nonce,
+                proof_jti=proof_jti,
+                ttl_seconds=DPOP_REPLAY_TTL_SECONDS,
+            )
+        except Exception as exc:
+            raise WorkloadReplayStoreUnavailable(
+                "workload key-possession replay check unavailable"
+            ) from exc
+        if not consumed:
+            raise WorkloadIdentityError(
+                "workload_possession_nonce_invalid_or_proof_replayed"
+            )
+
+
 class WorkloadTokenIssuer:
     """Issue short-lived EdDSA tokens from server-resolved Agent Registry grants."""
 
@@ -216,6 +293,8 @@ class WorkloadTokenIssuer:
         key_id: str,
         key_provider: WorkloadKeyProvider,
         grant_resolver: WorkloadGrantResolver,
+        possession_verifier: WorkloadKeyPossessionVerifier,
+        token_endpoint_uri: str,
         token_lifetime_seconds: int = MAX_WORKLOAD_TOKEN_LIFETIME_SECONDS,
         clock=time.time,
     ):
@@ -228,6 +307,8 @@ class WorkloadTokenIssuer:
         self.key_id = key_id
         self.key_provider = key_provider
         self.grant_resolver = grant_resolver
+        self.possession_verifier = possession_verifier
+        self.token_endpoint_uri = canonicalize_htu(token_endpoint_uri)
         self.token_lifetime_seconds = int(token_lifetime_seconds)
         self.clock = clock
 
@@ -238,6 +319,7 @@ class WorkloadTokenIssuer:
         agent_id: str,
         public_jwk: Mapping[str, Any],
         requested_scopes: set[str] | frozenset[str] | tuple[str, ...] | list[str],
+        possession_proof: str,
     ) -> str:
         workspace = str(workspace_id or "").strip()
         agent = str(agent_id or "").strip()
@@ -277,6 +359,15 @@ class WorkloadTokenIssuer:
         scopes = requested.intersection(grant.granted_scopes)
         if not scopes:
             raise WorkloadIdentityError("no_requested_scope_is_granted")
+        if not isinstance(possession_proof, str) or not possession_proof:
+            raise WorkloadIdentityError("workload_key_possession_proof_required")
+        self.possession_verifier.verify(
+            proof=possession_proof,
+            expected_thumbprint=thumbprint,
+            session_id=grant.session_id,
+            method="POST",
+            target_uri=self.token_endpoint_uri,
+        )
 
         now = int(self.clock())
         claims = {
@@ -592,6 +683,7 @@ __all__ = [
     "ALLOWED_DIRECTOR_SCOPES",
     "DPoPVerifier",
     "RedisDPoPReplayStore",
+    "WorkloadKeyPossessionVerifier",
     "VerifiedWorkloadPrincipal",
     "WorkloadGrant",
     "WorkloadIdentityError",
