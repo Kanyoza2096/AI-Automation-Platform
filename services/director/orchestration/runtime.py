@@ -591,16 +591,19 @@ class MissionOrchestrationRuntime:
                 for pair in allowed
             ):
                 continue
+            def _items(value: Any, limit: int) -> list[Any]:
+                return list(value[:limit]) if isinstance(value, (list, tuple)) else []
+
             return {
                 "task_id": dependency_id,
                 "status": "advisory_completed",
                 "engine_id": engine_id,
                 "capability": capability,
                 "summary": str(grant.get("summary") or entry.get("summary") or "")[:400],
-                "findings": list(grant.get("findings") or [])[:2],
-                "recommendations": list(grant.get("recommendations") or [])[:1],
-                "limitations": list(grant.get("limitations") or [])[:1],
-                "evidence": list(grant.get("evidence") or [])[:2],
+                "findings": _items(grant.get("findings"), 2),
+                "recommendations": _items(grant.get("recommendations"), 1),
+                "limitations": _items(grant.get("limitations"), 1),
+                "evidence": _items(grant.get("evidence"), 2),
             }
         return None
 
@@ -648,18 +651,22 @@ class MissionOrchestrationRuntime:
             if status in {"completed", "verified"}:
                 result = task_results.get(dependency_id) if isinstance(task_results, Mapping) else None
                 if isinstance(result, Mapping) and str(result.get("summary") or "").strip():
+                    raw_findings = result.get("findings")
+                    raw_recommendations = result.get("recommendations")
+                    raw_limitations = result.get("limitations")
+                    raw_evidence_refs = result.get("evidence_refs")
                     context.append({
                         "task_id": dependency_id,
                         "status": status,
                         "engine_id": str(result.get("engine_id") or "")[:100],
                         "capability": str(result.get("capability") or "")[:120],
                         "summary": str(result.get("summary") or "")[:400],
-                        "findings": list(result.get("findings") or [])[:2],
-                        "recommendations": list(result.get("recommendations") or [])[:1],
-                        "limitations": list(result.get("limitations") or [])[:1],
+                        "findings": list(raw_findings[:2]) if isinstance(raw_findings, (list, tuple)) else [],
+                        "recommendations": list(raw_recommendations[:1]) if isinstance(raw_recommendations, (list, tuple)) else [],
+                        "limitations": list(raw_limitations[:1]) if isinstance(raw_limitations, (list, tuple)) else [],
                         "evidence": [
                             {"ref": str(ref)[:240]}
-                            for ref in (result.get("evidence_refs") or [])[:2]
+                            for ref in (raw_evidence_refs[:2] if isinstance(raw_evidence_refs, (list, tuple)) else [])
                             if str(ref).strip()
                         ],
                     })
