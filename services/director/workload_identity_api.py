@@ -248,7 +248,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     async def workload_issuance_nonce(body: WorkloadNonceBody, request: Request):
         runtime = _runtime_for_request(request)
         try:
-            jwk = body.public_jwk.model_dump()\n            thumbprint = public_jwk_thumbprint(jwk)
+            jwk = body.public_jwk.model_dump()
+            thumbprint = public_jwk_thumbprint(jwk)
         except WorkloadIdentityError as exc:
             raise HTTPException(422, "Registered Ed25519 public JWK is required") from exc
         grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
@@ -267,7 +268,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     async def workload_token(body: WorkloadTokenBody, request: Request):
         runtime = _runtime_for_request(request)
         try:
-            thumbprint = public_jwk_thumbprint(body.public_jwk)
+            jwk = body.public_jwk.model_dump()
+            thumbprint = public_jwk_thumbprint(jwk)
         except WorkloadIdentityError as exc:
             raise HTTPException(422, "Registered Ed25519 public JWK is required") from exc
         grant = _live_grant(runtime, body.workspace_id, body.agent_id, thumbprint)
@@ -367,7 +369,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             )
             if identity.status != AgentStatus.ACTIVE or identity.identity_fingerprint != identity.fingerprint():
                 raise ValueError("agent identity is not active and fingerprint-valid")
-            thumbprint = public_jwk_thumbprint(body.public_jwk)
+            jwk = body.public_jwk.model_dump()
+            thumbprint = public_jwk_thumbprint(jwk)
         except Exception as exc:
             raise HTTPException(409, "Agent identity or public key is invalid") from exc
         now = datetime.now(timezone.utc)
