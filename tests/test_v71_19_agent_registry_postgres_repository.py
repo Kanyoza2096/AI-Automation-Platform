@@ -267,3 +267,82 @@ def test_v71_18_reads_identity_and_permissions_from_restricted_registry_reposito
     assert persistence._rows("agent_capability_permissions") == [{"permission_id": "p1"}]
     assert persistence._rows("agent_memories") == []
     assert db.calls == ["agent_memories"]
+
+
+
+def test_identity_repository_create_is_insert_only():
+    from types import SimpleNamespace
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    identity = AgentIdentity(
+        agent_id="a1", workspace_id="workspace-a", name="Research",
+        purpose="Research tasks", status=AgentStatus.PROPOSED,
+        declared_capabilities=("research",),
+        identity_fingerprint="fingerprint",
+    )
+
+    repository.create_identity(identity)
+
+    query, params = connection.cursor_instance.calls[2]
+    assert "ON CONFLICT (workspace_id, agent_id) DO NOTHING" in query
+    assert "DO UPDATE" not in query
+    assert params[0:2] == ("workspace-a", "a1")
+    assert connection.committed is True
+
+
+def test_identity_repository_refuses_duplicate_create():
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_19_agent_registry_postgres_repository import RegistryRecordConflict
+
+    connection = FakeConnection()
+    connection.cursor_instance.rowcount = 0
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    identity = AgentIdentity(
+        agent_id="a1", workspace_id="workspace-a", name="Research",
+        purpose="Research tasks", status=AgentStatus.PROPOSED,
+        identity_fingerprint="fingerprint",
+    )
+
+    with pytest.raises(RegistryRecordConflict, match="already exists"):
+        repository.create_identity(identity)
+    assert connection.committed is False
+
+
+def test_identity_status_update_uses_compare_and_swap_fingerprint():
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    identity = AgentIdentity(
+        agent_id="a1", workspace_id="workspace-a", name="Research",
+        purpose="Research tasks", status=AgentStatus.ACTIVE,
+        identity_fingerprint="new-fingerprint",
+    )
+
+    repository.update_identity(identity, expected_fingerprint="old-fingerprint")
+
+    query, params = connection.cursor_instance.calls[2]
+    assert query.lstrip().startswith("UPDATE public.agent_identities")
+    assert "AND identity_fingerprint = %s" in query
+    assert params[-1] == "old-fingerprint"
+    assert connection.committed is True
+
+
+def test_identity_status_update_rejects_stale_fingerprint():
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_19_agent_registry_postgres_repository import RegistryRecordConflict
+
+    connection = FakeConnection()
+    connection.cursor_instance.rowcount = 0
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    identity = AgentIdentity(
+        agent_id="a1", workspace_id="workspace-a", name="Research",
+        purpose="Research tasks", status=AgentStatus.ACTIVE,
+        identity_fingerprint="new-fingerprint",
+    )
+
+    with pytest.raises(RegistryRecordConflict, match="changed or disappeared"):
+        repository.update_identity(identity, expected_fingerprint="stale-fingerprint")
+    assert connection.committed is False
