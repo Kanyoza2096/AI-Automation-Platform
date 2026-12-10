@@ -270,7 +270,11 @@ class ProductionRuntimeConvergence:
                 value["control_plane_persistence"] = None
                 value["control_plane_persistence_report"] = None
             else:
-                persistence = WorkforceControlPlanePersistence(workspace_id=ws, db=durable_db)
+                persistence = WorkforceControlPlanePersistence(
+                    workspace_id=ws,
+                    db=durable_db,
+                    registry_repository=registry_store,
+                )
                 report = persistence.hydrate(value)
                 value["control_plane_persistence"] = persistence
                 value["control_plane_persistence_report"] = report
