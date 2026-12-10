@@ -66,7 +66,7 @@ def test_canonical_path_prefers_brand_bound_social_account_when_available():
         def try_resolve(self, cls):
             return None
 
-    with patch("repositories.social_account_repository.SocialAccountRepository.find_by_brand_and_platform", return_value=account), \
+    with patch("repositories.social_account_repository.SocialAccountRepository.find_by_brand_and_platform", return_value=account) as lookup, \
          patch("services.connectors.connector_factory.create_connector", return_value=plugin) as create:
         result = asyncio.run(_connector_execute(
             container=Container(), workspace_id="ws-1", brand_id="brand-1",
