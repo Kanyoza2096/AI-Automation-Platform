@@ -1957,3 +1957,115 @@ def test_native_mission_handoff_acceptance_requires_pending_handoff(monkeypatch)
         },
     )
     assert response.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/tasks/machine-task/approve", {"actor": "forged-human"}),
+        ("/tasks/machine-task/reject", {"reason": "forged rejection"}),
+        ("/proposals/machine-proposal/approve", {"actor": "forged-human"}),
+        ("/proposals/machine-proposal/reject", {"actor": "forged-human", "reason": "forged rejection"}),
+    ],
+)
+def test_workspace_machine_operator_cannot_make_human_decisions(monkeypatch, path, payload):
+    from types import SimpleNamespace
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Proposal, ProposalStatus, Risk, Sector, Status, Task
+
+    director = Director(supabase_client=None)
+    task = Task(
+        id="machine-task",
+        sector=Sector.CONTENT,
+        description="machine must not approve or reject",
+        capability="self_diagnostic",
+        authority=Authority.SUGGEST,
+        risk=Risk.LOW,
+        status=Status.APPROVAL,
+        workspace_id="ws-machine",
+    )
+    proposal = Proposal(
+        id="machine-proposal",
+        workspace_id="ws-machine",
+        sector=Sector.CONTENT,
+        title="machine must not approve or reject",
+        rationale="auth boundary test",
+        capability="self_diagnostic",
+        params={},
+        target_param_value=None,
+        expected_benefit="test",
+        estimated_cost="0",
+        risk=Risk.LOW,
+        confidence=0.9,
+        signal_ids=[],
+        status=ProposalStatus.PENDING,
+    )
+    director.tasks[task.id] = task
+    director.proposals[proposal.id] = proposal
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def machine_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-machine",
+            principal_id="agent-123",
+            role="owner",
+            permissions=("read", "write", "admin", "owner"),
+            species_privileges=False,
+            principal_type="machine",
+            auth_method="workspace_token",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        path,
+        headers={"Authorization": "Bearer valid-machine-token"},
+        json=payload,
+    )
+
+    assert response.status_code == 403, response.text
+    assert task.status == Status.APPROVAL
+    assert task.approved_by is None
+    assert proposal.status == ProposalStatus.PENDING
+    assert proposal.approved_by is None
+
+
+def test_machine_operator_cannot_stage_strategic_plan_as_human(monkeypatch):
+    from types import SimpleNamespace
+
+    from services.director import Director, create_app
+
+    director = Director(supabase_client=None)
+    load_calls = []
+
+    async def load_plan(plan_id):
+        load_calls.append(plan_id)
+        return None
+
+    director.load_strategic_plan = load_plan
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def machine_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-machine",
+            principal_id="agent-123",
+            role="owner",
+            permissions=("read", "write", "admin", "owner"),
+            species_privileges=False,
+            principal_type="machine",
+            auth_method="workspace_token",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        "/strategic-plans/plan-machine/stage",
+        headers={"Authorization": "Bearer valid-machine-token"},
+        json={"idempotency_key": "machine-stage-test", "step_parameters": {"step-1": {}}},
+    )
+
+    assert response.status_code == 403, response.text
+    assert load_calls == []
