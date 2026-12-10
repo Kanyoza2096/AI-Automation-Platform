@@ -641,3 +641,34 @@ async def test_director_workspace_task_hydrates_from_postgres_after_process_reco
         mission_id=mission_id,
     ) is None
     assert task_id not in other_workspace.tasks
+    # A canonical row whose JSON payload claims a different task ID must
+    # not redirect hydration to that foreign payload identity.
+    mismatched_row_id = f"task-canonical-{suffix}"
+    mismatched_payload_id = f"task-payload-{suffix}"
+    mismatched_payload = {
+        **payload,
+        "id": mismatched_payload_id,
+        "workspace_id": workspace_id,
+        "scope_type": "workspace",
+        "mission_id": mission_id,
+    }
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO public.director_tasks
+                (id, workspace_id, scope_type, status, payload)
+            VALUES (%s, %s, 'workspace', 'completed', %s)
+            """,
+            (mismatched_row_id, workspace_id, Jsonb(mismatched_payload)),
+        )
+
+    identity_guard = Director(supabase_client=None)
+    identity_guard.store = AsyncSupabaseStore(_PostgresSupabase())
+    assert await identity_guard.hydrate_task(
+        mismatched_row_id,
+        workspace_id=workspace_id,
+        mission_id=mission_id,
+    ) is None
+    assert mismatched_row_id not in identity_guard.tasks
+    assert mismatched_payload_id not in identity_guard.tasks
+
