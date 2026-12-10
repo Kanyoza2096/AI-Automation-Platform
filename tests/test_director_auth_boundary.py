@@ -2008,3 +2008,65 @@ def test_mission_runtime_mutations_require_verified_human_workspace_operator():
     with pytest.raises(HTTPException) as exc:
         _require_human_workspace_operator_context(viewer, "ws-a")
     assert exc.value.status_code == 403
+
+
+
+def test_swarm_route_authority_accepts_only_exact_scoped_workload_principal():
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from services.director.api import _require_swarm_operator_or_workload
+
+    principal = SimpleNamespace(
+        agent_id="director-agent",
+        workspace_id="workspace-a",
+        scopes=frozenset({"director:swarm:execute"}),
+    )
+    request = SimpleNamespace(state=SimpleNamespace(
+        workload_principal=principal,
+        auth_identity=SimpleNamespace(valid=True),
+        request_context=SimpleNamespace(
+            principal_type="agent",
+            auth_method="workload_token",
+            principal_id="director-agent",
+            workspace_id="workspace-a",
+            species_privileges=False,
+        ),
+    ))
+    assert _require_swarm_operator_or_workload(request, "workspace-a") == "director-agent"
+
+    with pytest.raises(HTTPException) as wrong_workspace:
+        _require_swarm_operator_or_workload(request, "workspace-b")
+    assert wrong_workspace.value.status_code == 403
+
+    request.state.workload_principal = SimpleNamespace(
+        agent_id="director-agent",
+        workspace_id="workspace-a",
+        scopes=frozenset({"director:read"}),
+    )
+    with pytest.raises(HTTPException) as missing_scope:
+        _require_swarm_operator_or_workload(request, "workspace-a")
+    assert missing_scope.value.status_code == 403
+
+
+def test_swarm_route_authority_keeps_human_path_verified_and_workspace_bound():
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from services.director.api import _require_swarm_operator_or_workload
+
+    request = SimpleNamespace(state=SimpleNamespace(
+        workload_principal=None,
+        auth_identity=SimpleNamespace(valid=True),
+        request_context=SimpleNamespace(
+            principal_type="human",
+            auth_method="supabase_jwt",
+            principal_id="human-1",
+            workspace_id="workspace-a",
+            role="owner",
+            platform_role="",
+            species_privileges=False,
+        ),
+    ))
+    assert _require_swarm_operator_or_workload(request, "workspace-a") == "human-1"
+    with pytest.raises(HTTPException) as denied:
+        _require_swarm_operator_or_workload(request, "workspace-b")
+    assert denied.value.status_code == 403
