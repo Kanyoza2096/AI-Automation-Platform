@@ -1404,10 +1404,7 @@ class ValidateContentStep(Step):
         )
 
     async def async_run(self, context: dict[str, Any]) -> Any:
-        from services.content_evidence import (
-            validate_caption_evidence,
-            validate_editorial_specificity,
-        )
+        from services.content_evidence import validate_editorial_specificity
 
         caption = str(
             context.get("caption")
@@ -1471,17 +1468,15 @@ class ValidateContentStep(Step):
                     editorial_reason,
                 )
 
-            # Only explicit quantitative/performance claims require verified,
-            # traceable evidence. Ordinary conceptual, devotional and business
-            # copy is not dependent on historical KB approval.
-            evidence_ok, evidence_reason, supporting_ids = validate_caption_evidence(
-                candidate, context.get("knowledge_evidence") or [],
-            )
-            if not evidence_ok:
-                raise AIValidationError(
-                    message=f"KDO evidence gate rejected the caption: {evidence_reason}",
-                    context={"topic": context.get("topic", ""), "reason": evidence_reason},
-                )
+            # Caption-to-KB evidence enforcement is intentionally disabled
+            # by operator direction. Keep policy validation authoritative;
+            # retrieved evidence remains available to generation and advisory review.
+            evidence_result = {
+                "ok": True,
+                "status": "disabled",
+                "reason": "disabled_by_operator",
+                "supporting_source_ids": [],
+            }
 
             review = None
             if self._semantic_reviewer is not None:
@@ -1513,7 +1508,7 @@ class ValidateContentStep(Step):
                 ),
                 "reason": (
                     review.get("reason") if isinstance(review, dict)
-                    else "Semantic review unavailable; mandatory policy and evidence checks passed"
+                    else "Semantic review unavailable; mandatory policy check passed; evidence gate disabled"
                 ),
                 "improvements": (
                     review.get("improvements") or [] if isinstance(review, dict) else []
@@ -1524,11 +1519,7 @@ class ValidateContentStep(Step):
                 ),
                 "reviewer_available": isinstance(review, dict),
             }
-            return policy, {
-                "ok": True,
-                "reason": evidence_reason,
-                "supporting_source_ids": supporting_ids,
-            }, semantic
+            return policy, evidence_result, semantic
 
         policy_result, evidence_result, semantic_result = await check_candidate(caption)
 
@@ -1665,10 +1656,10 @@ class PublishStep(Step):
                 code="publish_validation_not_approved",
                 detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
             )
-        if not isinstance(evidence, dict) or evidence.get("ok") is not True:
+        if not isinstance(evidence, dict) or evidence.get("status") != "disabled":
             raise StepFailure(
-                message="Publishing blocked because evidence validation is not approved",
-                code="publish_evidence_not_approved",
+                message="Publishing blocked because the operator-disabled evidence gate state is missing",
+                code="publish_evidence_gate_state_invalid",
                 detail={"brand_id": getattr(self._brand, "id", None), "topic": context.get("topic", "")},
             )
         if (
