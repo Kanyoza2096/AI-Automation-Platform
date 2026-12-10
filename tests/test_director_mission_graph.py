@@ -1209,6 +1209,33 @@ async def test_canonical_mission_graph_rejects_payload_that_contradicts_row_owne
 
 
 @pytest.mark.asyncio
+async def test_canonical_mission_graph_rejects_row_payload_task_id_mismatch():
+    class MismatchedIdentityStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            return [{
+                "id": "canonical-task-id",
+                "scope_type": "workspace",
+                "workspace_id": "ws-a",
+                "payload": {
+                    "id": "different-payload-id",
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-a",
+                    "capability": "self_diagnostic",
+                },
+            }]
+
+    director = Director(supabase_client=None)
+    director.store = MismatchedIdentityStore()
+    graph = await director.canonical_mission_graph(
+        workspace_id="ws-a", mission_id="mission-a",
+    )
+    assert graph["task_count"] == 0
+    assert graph["nodes"] == []
+    assert graph["edges"] == []
+
+
+@pytest.mark.asyncio
 async def test_canonical_mission_graph_fails_closed_when_store_is_unavailable():
     class UnavailableStore:
         async def list_workspace_tasks(self, *, workspace_id, limit=2000):
@@ -1245,13 +1272,16 @@ async def test_canonical_workspace_graph_marks_limit_truncation_explicitly():
             assert limit == 2001
             return [
                 {
+                    "id": f"task-{index:04d}",
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
                     "payload": {
                         "id": f"task-{index:04d}",
                         "scope_type": "workspace",
                         "workspace_id": "ws-a",
                         "mission_id": "mission-a",
                         "depends_on": [],
-                    }
+                    },
                 }
                 for index in range(2001)
             ]
