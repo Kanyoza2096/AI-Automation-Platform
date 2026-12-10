@@ -397,20 +397,9 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     ):
         workspace, actor = _human_workspace_operator(request)
         repository = _registry_for_request(request)
-        # Resolve the agent from this workspace's active session rows without
-        # accepting an agent_id supplied by the revocation caller.
         try:
-            with repository._transaction(workspace) as cursor:
-                cursor.execute(
-                    """SELECT agent_id FROM public.agent_workload_sessions
-                         WHERE workspace_id = %s AND session_id = %s AND status = 'active'""",
-                    (workspace, session_id),
-                )
-                rows = cursor.fetchall()
-            if len(rows) != 1:
-                raise ValueError("session not found")
-            repository.revoke_workload_session(
-                workspace_id=workspace, agent_id=str(rows[0][0]), session_id=session_id,
+            repository.revoke_workload_session_by_id(
+                workspace_id=workspace, session_id=session_id,
                 revoked_by=actor, reason=body.reason,
             )
         except Exception as exc:
