@@ -3,7 +3,7 @@
 **Status:** Source-derived migration map; review required  
 **Inspection ref:** `staging` at PR #624 base `64b4e3699d8b4fe9a9ea931d9fd62487e91b8054`  
 **Primary source:** `services/director/api.py` (5,001 lines; 123 `@app` route declarations in the inspected snapshot)  
-**Runtime changes:** None  
+**Runtime changes:** Narrow `director:swarm` scope and two exact advisory routes added on the current integration branch  
 **Purpose:** Identify which Director endpoints could eventually accept the narrow workload scopes, and which must remain unavailable to a Director workload principal.
 
 This is a migration target, not a claim that the existing routes already enforce the proposed workload scopes. The current `_require_auth` helper accepts legacy shared credentials and, for writes, generally accepts a broad `species_privileges` context or a workspace operator/admin/owner. Some endpoints add stronger guards. These legacy semantics must not be carried into the workload verifier.
@@ -124,7 +124,7 @@ These are legacy compatibility behaviors, not acceptable workload-identity autho
 - `GET /engineering-awareness` and `GET /engineering-awareness/ledger` currently accept a workspace `owner` role or legacy species privilege while returning platform repository/deployment metadata. Their target should be explicit platform evidence scope, not an implicit workspace-owner exception.
 - `POST /tasks/{task_id}/approve` and `/reject` use `_require_workspace_task_operator`, which rejects `species_privileges` and checks workspace ownership but does not independently assert a verified human principal in this source snapshot. Add an explicit human identity check before any autonomous principal is introduced.\n- `POST /proposals/{proposal_id}/approve` and `/reject` were not shown using `_trusted_human_actor` in the route-level helper inventory. Inspect their full call paths and add human-only guards before any autonomous principal is introduced.
 - `POST /strategic-plans/{plan_id}/stage` uses `_trusted_actor` rather than `_trusted_human_actor`; it needs explicit actor provenance and a dedicated typed dispatch adapter before a workload may use it.
-- `POST /missions/{mission_id}/orchestration/swarm/assess` includes both model assessment and spawn behavior; it is not a read or harmless advisory route.
+- `POST /missions/{mission_id}/orchestration/swarm/assess` includes both model assessment and spawn behavior; it is permitted only under the new separate `director:swarm` grant and its exact persisted task allowlists.
 - `POST /capabilities/{cap_name}/execute` is a generic direct capability invocation endpoint, not a governed dispatch boundary.
 
 ## 7. Verification plan for the eventual route migration
@@ -140,4 +140,4 @@ For every route enabled for a workload scope, add tests proving:
 - legacy `kny_` tokens retain workspace-only behavior;
 - every authorization decision has structured reason codes and correlation/audit references.
 
-**Current conclusion:** the initial Director workload should initially have **zero direct access to existing mission execution, approval, capability-execution, or platform-control endpoints**. Implement `director:read` through a small explicit workspace-projection allowlist, and `director:dispatch` through one typed governed-admission adapter. All other endpoints deny by default.
+**Current conclusion:** the initial Director workload has workspace-scoped read and typed governed-admission scopes, plus a separate `director:swarm` scope for exactly the bounded advisory assessment and worker-wave routes above. It still has **zero authority for governed task execution, task approval/assignment/verification/completion, direct capability execution, publishing, or platform control**. Every other endpoint denies by default.
