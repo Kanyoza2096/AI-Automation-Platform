@@ -10,6 +10,12 @@ def _auth():
     return require_auth
 
 
+def _gateway_human_auth():
+    # Validate the KCPG service credential and bind its signed human envelope.
+    from core.security.deps import require_auth_context
+    return require_auth_context
+
+
 @router.get("/convergence", dependencies=[Depends(_auth())])
 async def convergence_status(request: Request):
     runtime = getattr(request.app.state, "production_runtime", None)
@@ -33,7 +39,7 @@ async def workspace_convergence_status(workspace_id: str, request: Request):
 
 @router.get(
     "/convergence/workspace/{workspace_id}/registry-read-check",
-    dependencies=[Depends(_auth())],
+    dependencies=[Depends(_gateway_human_auth())],
 )
 async def workspace_registry_read_check(workspace_id: str, request: Request):
     """Read-only proof that the restricted registry login can read this workspace."""
