@@ -25,7 +25,7 @@ END
 $$;
 
 -- Fail closed if a pre-existing role name has unsafe attributes.
-DO $
+DO $$
 BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_roles
@@ -40,7 +40,7 @@ BEGIN
     RAISE EXCEPTION 'service_role must not inherit kdo_agent_registry_writer';
   END IF;
 END
-$;
+$$;
 
 REVOKE ALL ON SCHEMA public FROM kdo_agent_registry_writer;
 GRANT USAGE ON SCHEMA public TO kdo_agent_registry_writer;
