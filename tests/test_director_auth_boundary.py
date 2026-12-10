@@ -1569,6 +1569,85 @@ def test_workspace_mission_graph_fails_closed_when_store_is_unavailable(monkeypa
     assert response.json()["detail"] == "Mission graph is temporarily unavailable"
 
 
+def test_workspace_mission_task_listing_reads_canonical_rows_after_restart(monkeypatch):
+    import asyncio
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Risk, Sector, Status, Task
+
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-user-123", role="viewer",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    task = Task(
+        id="task-a", sector=Sector.SELF, description="Inspect canonical task state",
+        capability="self_diagnostic", authority=Authority.SUGGEST,
+        risk=Risk.LOW, workspace_id="ws-a", mission_id="mission-a",
+    )
+    task.status = Status.APPROVED
+    task.approved_by = "operator-1"
+    asyncio.run(director.store.save_task(task))
+    # Simulate a process restart: startup restore is platform-scoped.
+    director.tasks = {}
+
+    response = TestClient(app).get(
+        "/missions/mission-a/orchestration/tasks",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["storage_scope"] == "canonical_workspace_tasks"
+    assert payload["mission_id"] == "mission-a"
+    assert payload["task_count"] == 1
+    assert payload["tasks"][0]["task_id"] == "task-a"
+    assert payload["tasks"][0]["status"] == Status.APPROVED.value
+    assert payload["tasks"][0]["approved_by"] == "operator-1"
+    assert director.tasks == {}
+
+
+def test_workspace_mission_task_listing_fails_closed_when_store_is_unavailable(monkeypatch):
+    from services.director import Director, create_app
+
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-a", principal_id="trusted-user-123", role="viewer",
+            species_privileges=False,
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class UnavailableStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            raise ConnectionError("supabase unavailable")
+
+    director.store = UnavailableStore()
+
+    response = TestClient(app).get(
+        "/missions/mission-a/orchestration/tasks",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Mission tasks are temporarily unavailable"
+
+
 def test_native_mission_handoff_request_is_operator_gated(monkeypatch):
     from types import SimpleNamespace
     from services.director import Director, create_app

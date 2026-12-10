@@ -3659,30 +3659,35 @@ class Director:
                 edges.append({"prerequisite": dep_id, "dependent": tid, "resolved": dep_id in self.tasks})
         return {"version": 1, "storage_scope": "current_memory_with_startup_restore", "mission_id": mission_id, "nodes": nodes, "edges": edges}
 
-    async def canonical_mission_graph(
-        self, *, workspace_id: str, mission_id: Optional[str] = None, limit: int = 2000,
-    ) -> dict:
-        """Project the persisted workspace task graph after a process restart.
+    async def _canonical_workspace_task_payloads(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: Optional[str] = None,
+        limit: int = 2000,
+        unavailable_error: str = "mission_graph_unavailable",
+    ) -> tuple[List[dict], bool, int]:
+        """Read persisted workspace task payloads with authoritative row ownership.
 
         Read-only by design: it never hydrates the legacy in-memory scheduling
         map and never widens beyond the requested workspace. An unreadable store
-        raises instead of returning an empty graph that could be mistaken for
+        raises instead of returning an empty page that could be mistaken for
         "this mission has no tasks".
         """
         scoped_workspace_id = str(workspace_id or "").strip()
         if not scoped_workspace_id:
-            raise ValueError("workspace_id is required for the canonical mission graph")
-        graph_limit = max(1, min(int(limit), 2000))
+            raise ValueError("workspace_id is required for canonical workspace task reads")
+        bounded_limit = max(1, min(int(limit), 2000))
         try:
             rows = await self.store.list_workspace_tasks(
-                workspace_id=scoped_workspace_id, limit=graph_limit + 1
+                workspace_id=scoped_workspace_id, limit=bounded_limit + 1
             )
         except Exception as exc:
-            raise RuntimeError("mission_graph_unavailable") from exc
+            raise RuntimeError(unavailable_error) from exc
 
         rows = list(rows or [])
-        truncated = len(rows) > graph_limit
-        rows = rows[:graph_limit]
+        truncated = len(rows) > bounded_limit
+        rows = rows[:bounded_limit]
 
         selected: List[dict] = []
         for row in rows:
@@ -3713,7 +3718,24 @@ class Director:
                 continue
             if mission_id is not None and payload.get("mission_id") != mission_id:
                 continue
+            if not payload.get("status") and row.get("status"):
+                payload = {**payload, "status": row.get("status")}
             selected.append(payload)
+        return selected, truncated, bounded_limit
+
+    async def canonical_mission_graph(
+        self, *, workspace_id: str, mission_id: Optional[str] = None, limit: int = 2000,
+    ) -> dict:
+        """Project the persisted workspace task graph after a process restart."""
+        scoped_workspace_id = str(workspace_id or "").strip()
+        if not scoped_workspace_id:
+            raise ValueError("workspace_id is required for the canonical mission graph")
+        selected, truncated, graph_limit = await self._canonical_workspace_task_payloads(
+            workspace_id=scoped_workspace_id,
+            mission_id=mission_id,
+            limit=limit,
+            unavailable_error="mission_graph_unavailable",
+        )
 
         known_ids = {str(item["id"]) for item in selected}
         nodes = []
@@ -3728,8 +3750,8 @@ class Director:
                 "status": payload.get("status"),
                 "success_criteria": list(payload.get("success_criteria") or []),
                 "recovery_policy": payload.get("recovery_policy", "require_review"),
-                "impact_score": float(payload.get("impact_score") or 50.0),
-                "mission_priority": float(payload.get("mission_priority") or 50.0),
+                "impact_score": self._canonical_score(payload.get("impact_score")),
+                "mission_priority": self._canonical_score(payload.get("mission_priority")),
             })
             for dependency_id in payload.get("depends_on") or []:
                 edges.append({
@@ -3750,6 +3772,70 @@ class Director:
             "nodes": nodes,
             "edges": edges,
         }
+
+    async def canonical_mission_tasks(
+        self, *, workspace_id: str, mission_id: str, limit: int = 2000,
+    ) -> dict:
+        """List persisted mission tasks after a process restart.
+
+        This is the restart-safe companion to ``GET /tasks``: the legacy route
+        projects only the process-local scheduling map, which startup restore
+        leaves empty for workspace tasks. Like the mission graph, this read is
+        scoped, bounded and never hydrates the legacy scheduling map.
+        """
+        scoped_workspace_id = str(workspace_id or "").strip()
+        if not scoped_workspace_id:
+            raise ValueError("workspace_id is required for canonical mission task reads")
+        scoped_mission_id = str(mission_id or "").strip()
+        if not scoped_mission_id:
+            raise ValueError("mission_id is required for canonical mission task reads")
+        selected, truncated, task_limit = await self._canonical_workspace_task_payloads(
+            workspace_id=scoped_workspace_id,
+            mission_id=scoped_mission_id,
+            limit=limit,
+            unavailable_error="mission_tasks_unavailable",
+        )
+        tasks = [
+            {
+                "task_id": str(payload["id"]),
+                "mission_id": payload.get("mission_id"),
+                "status": payload.get("status"),
+                "capability": payload.get("capability"),
+                "description": payload.get("description"),
+                "depends_on": [
+                    str(dependency_id)
+                    for dependency_id in (payload.get("depends_on") or [])
+                    if str(dependency_id).strip()
+                ],
+                "success_criteria": list(payload.get("success_criteria") or []),
+                "recovery_policy": payload.get("recovery_policy", "require_review"),
+                "impact_score": self._canonical_score(payload.get("impact_score")),
+                "mission_priority": self._canonical_score(payload.get("mission_priority")),
+                "approved_by": payload.get("approved_by"),
+                "approved_at": payload.get("approved_at"),
+                "correlation_id": payload.get("correlation_id"),
+            }
+            for payload in selected
+        ]
+        return {
+            "version": 1,
+            "storage_scope": "canonical_workspace_tasks",
+            "workspace_id": scoped_workspace_id,
+            "mission_id": scoped_mission_id,
+            "task_count": len(tasks),
+            "limit": task_limit,
+            "truncated": truncated,
+            "complete": not truncated,
+            "has_more": truncated,
+            "tasks": tasks,
+        }
+
+    @staticmethod
+    def _canonical_score(value: Any, default: float = 50.0) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
 
     def assess_task_recovery(self, task_id: str) -> dict:
         task = self.tasks.get(task_id)
