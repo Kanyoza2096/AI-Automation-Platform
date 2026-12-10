@@ -118,6 +118,8 @@ def _build_http_app(monkeypatch):
                 workspace_id="workspace-route-harness",
                 role="owner",
                 species_privileges=False,
+                principal_type="human",
+                auth_method="supabase_jwt",
                 principal_id="route-harness-operator",
             )
             request.state.auth_identity = SimpleNamespace(valid=True)

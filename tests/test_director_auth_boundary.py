@@ -25,6 +25,8 @@ def test_director_reuses_canonical_request_context(monkeypatch):
             workspace_id="ws-test",
             role="viewer",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -60,6 +62,8 @@ def test_director_viewer_cannot_mutate_with_canonical_context(monkeypatch):
             workspace_id="ws-test",
             role="viewer",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -111,6 +115,8 @@ def _workspace_context_app(monkeypatch, workspace_id="ws-a", role="owner"):
             principal_id="trusted-user-123",
             role=role,
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -128,7 +134,7 @@ def test_director_proposals_are_filtered_to_authenticated_workspace(monkeypatch)
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -163,7 +169,7 @@ def test_director_proposal_approval_uses_trusted_actor_and_hides_foreign_workspa
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -204,7 +210,7 @@ def test_workspace_task_approval_hydrates_after_restart(monkeypatch):
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -230,7 +236,7 @@ def test_director_task_list_hides_unscoped_and_foreign_workspace_tasks(monkeypat
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -280,7 +286,7 @@ def test_director_proposal_approval_defers_execution_without_governed_handoff(mo
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -632,6 +638,8 @@ def test_native_mission_assignment_endpoint_awaits_workspace_binding_and_calls_r
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -686,6 +694,8 @@ def test_native_mission_execution_endpoint_awaits_workspace_binding_and_returns_
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -733,6 +743,8 @@ def test_native_mission_reconciliation_endpoint_uses_trusted_workspace_operator(
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-recovery-operator", role="operator",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -815,6 +827,8 @@ def test_native_mission_engine_message_routes_are_workspace_scoped_and_use_assig
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -924,6 +938,8 @@ def test_native_mission_answer_route_allows_durable_replay_after_pending_questio
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -986,6 +1002,8 @@ def test_native_mission_question_reconciliation_is_operator_only_and_never_dispa
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1065,6 +1083,8 @@ def test_native_mission_agent_execute_replay_skips_follow_up_assessment(monkeypa
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1150,6 +1170,8 @@ def test_native_mission_task_rejection_is_journalled_through_runtime(monkeypatch
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1246,6 +1268,8 @@ def test_already_approved_retry_rechecks_canonical_persistence_before_journaling
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-user-123",
             role="owner", species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1308,6 +1332,8 @@ def test_already_approved_retry_does_not_journal_when_canonical_save_is_unacknow
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-user-123",
             role="owner", species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1381,6 +1407,8 @@ def test_concurrent_same_actor_approval_retries_each_acknowledge_canonical_store
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-user-123",
             role="owner", species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1440,6 +1468,8 @@ def test_legacy_non_mission_task_approval_keeps_existing_persistence_path(monkey
             principal_id="trusted-legacy-operator",
             role="operator",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1504,6 +1534,8 @@ def test_workspace_mission_graph_reads_canonical_rows_after_restart(monkeypatch)
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-user-123", role="viewer",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1550,6 +1582,8 @@ def test_workspace_mission_graph_fails_closed_when_store_is_unavailable(monkeypa
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-user-123", role="viewer",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1582,6 +1616,8 @@ def test_native_mission_handoff_request_is_operator_gated(monkeypatch):
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="viewer-user", role="viewer",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1616,6 +1652,8 @@ def test_native_mission_handoff_request_derives_owner_from_assignment(monkeypatc
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1692,6 +1730,8 @@ def test_native_mission_handoff_acceptance_derives_recipient_from_pending_state(
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1750,6 +1790,8 @@ def test_native_mission_handoff_acceptance_replays_after_pending_state_is_cleare
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1858,6 +1900,8 @@ def test_native_mission_handoff_requires_trusted_human_principal(
     async def workspace_without_principal(request, call_next):
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", role="owner", species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1894,6 +1938,8 @@ def test_native_mission_handoff_acceptance_requires_pending_handoff(monkeypatch)
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-operator", role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1919,3 +1965,193 @@ def test_native_mission_handoff_acceptance_requires_pending_handoff(monkeypatch)
         },
     )
     assert response.status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        ("/tasks/machine-task/approve", {"actor": "forged-human"}),
+        ("/tasks/machine-task/reject", {"reason": "forged rejection"}),
+        ("/proposals/machine-proposal/approve", {"actor": "forged-human"}),
+        ("/proposals/machine-proposal/reject", {"actor": "forged-human", "reason": "forged rejection"}),
+    ],
+)
+def test_workspace_machine_operator_cannot_make_human_decisions(monkeypatch, path, payload):
+    from types import SimpleNamespace
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Proposal, ProposalStatus, Risk, Sector, Status, Task
+
+    director = Director(supabase_client=None)
+    task = Task(
+        id="machine-task",
+        sector=Sector.CONTENT,
+        description="machine must not approve or reject",
+        capability="self_diagnostic",
+        authority=Authority.SUGGEST,
+        risk=Risk.LOW,
+        status=Status.APPROVAL,
+        workspace_id="ws-machine",
+    )
+    proposal = Proposal(
+        id="machine-proposal",
+        workspace_id="ws-machine",
+        sector=Sector.CONTENT,
+        title="machine must not approve or reject",
+        rationale="auth boundary test",
+        capability="self_diagnostic",
+        params={},
+        target_param_value=None,
+        expected_benefit="test",
+        estimated_cost="0",
+        risk=Risk.LOW,
+        confidence=0.9,
+        signal_ids=[],
+        status=ProposalStatus.PENDING,
+    )
+    director.tasks[task.id] = task
+    director.proposals[proposal.id] = proposal
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def machine_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-machine",
+            principal_id="agent-123",
+            role="owner",
+            permissions=("read", "write", "admin", "owner"),
+            species_privileges=False,
+            principal_type="machine",
+            auth_method="workspace_token",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        path,
+        headers={"Authorization": "Bearer valid-machine-token"},
+        json=payload,
+    )
+
+    assert response.status_code == 403, response.text
+    assert task.status == Status.APPROVAL
+    assert task.approved_by is None
+    assert proposal.status == ProposalStatus.PENDING
+    assert proposal.approved_by is None
+
+
+def test_machine_operator_cannot_stage_strategic_plan_as_human(monkeypatch):
+    from types import SimpleNamespace
+
+    from services.director import Director, create_app
+
+    director = Director(supabase_client=None)
+    load_calls = []
+
+    async def load_plan(plan_id):
+        load_calls.append(plan_id)
+        return None
+
+    director.load_strategic_plan = load_plan
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def machine_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-machine",
+            principal_id="agent-123",
+            role="owner",
+            permissions=("read", "write", "admin", "owner"),
+            species_privileges=False,
+            principal_type="machine",
+            auth_method="workspace_token",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    response = TestClient(app).post(
+        "/strategic-plans/plan-machine/stage",
+        headers={"Authorization": "Bearer valid-machine-token"},
+        json={"idempotency_key": "machine-stage-test", "step_parameters": {"step-1": {}}},
+    )
+
+    assert response.status_code == 403, response.text
+    assert load_calls == []
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        (
+            "/missions/mission-machine/orchestration/tasks/machine-task/verify",
+            {
+                "verification_ref": "evidence:verified",
+                "idempotency_key": "machine-verify-001",
+                "correlation_id": "machine-verify-correlation",
+            },
+        ),
+        (
+            "/missions/mission-machine/orchestration/tasks/machine-task/promote-advisory",
+            {
+                "verification_ref": "evidence:verified",
+                "agent_id": "agent-123",
+                "idempotency_key": "machine-promote-001",
+                "correlation_id": "machine-promote-correlation",
+            },
+        ),
+    ],
+)
+def test_machine_workspace_owner_cannot_attest_task_verification(monkeypatch, path, payload):
+    from types import SimpleNamespace
+
+    from services.director import Director, create_app
+    from services.director.models import Authority, Risk, Sector, Status, Task
+
+    director = Director(supabase_client=None)
+    task = Task(
+        id="machine-task",
+        sector=Sector.CONTENT,
+        description="machine cannot attest verification",
+        capability="self_diagnostic",
+        authority=Authority.SUGGEST,
+        risk=Risk.LOW,
+        status=Status.COMPLETED,
+        workspace_id="ws-machine",
+        mission_id="mission-machine",
+    )
+    director.tasks[task.id] = task
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def machine_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id="ws-machine",
+            principal_id="agent-123",
+            role="owner",
+            permissions=("read", "write", "admin", "owner"),
+            species_privileges=False,
+            principal_type="machine",
+            auth_method="workspace_token",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    class ForbiddenRuntime:
+        async def load_snapshot(self, **kwargs):
+            raise AssertionError("machine verification must be rejected before runtime access")
+
+        async def verify_task(self, **kwargs):
+            raise AssertionError("machine verification must not be recorded")
+
+        async def promote_advisory_task(self, **kwargs):
+            raise AssertionError("machine advisory promotion must not be recorded")
+
+    app.state.director_mission_runtime = ForbiddenRuntime()
+    response = TestClient(app).post(
+        path,
+        headers={"Authorization": "Bearer valid-machine-token"},
+        json=payload,
+    )
+
+    assert response.status_code == 403, response.text
+    assert task.status == Status.COMPLETED

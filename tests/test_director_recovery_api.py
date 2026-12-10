@@ -60,6 +60,8 @@ def _build_app(monkeypatch):
             principal_id="trusted-user-123",
             role="owner",
             species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)

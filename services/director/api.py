@@ -476,19 +476,42 @@ def create_app(director: Director):
         return str(principal_id)[:128]
 
     def _require_workspace_task_operator(task, request) -> None:
+        """Require a verified human operator bound to the task's workspace."""
         task_workspace_id = (
             task.get("workspace_id") if isinstance(task, dict)
             else getattr(task, "workspace_id", None)
         )
-        if not task_workspace_id:
-            return
         context = getattr(request.state, "request_context", None)
-        if (
-            context is None
-            or getattr(context, "species_privileges", False)
-            or str(getattr(context, "workspace_id", "") or "") != str(task_workspace_id)
-        ):
-            raise HTTPException(403, "A signed human workspace operator is required for task decisions")
+        workspace_id = str(getattr(context, "workspace_id", "") or "").strip()
+        role = str(getattr(context, "role", "") or "").strip().lower()
+        principal_id = str(getattr(context, "principal_id", "") or "").strip()
+        is_verified_human = (
+            bool(principal_id)
+            and context is not None
+            and str(getattr(context, "principal_type", "") or "").lower() == "human"
+            and str(getattr(context, "auth_method", "") or "").lower() == "supabase_jwt"
+            and not getattr(context, "species_privileges", False)
+        )
+        if not is_verified_human:
+            raise HTTPException(403, "Authenticated human operator identity is required")
+        if not workspace_id or role not in {"operator", "admin", "owner"}:
+            raise HTTPException(403, "A verified human workspace operator is required for task decisions")
+
+        if task_workspace_id:
+            if str(task_workspace_id) != workspace_id:
+                raise HTTPException(403, "Task decision workspace does not match the authenticated human")
+            return
+
+        # Legacy tasks without workspace_id are visible only through their
+        # workspace-owned proposal. Do not let an unscoped legacy task pass
+        # merely because its workspace field is absent.
+        proposal_id = (
+            task.get("proposal_id") if isinstance(task, dict)
+            else getattr(task, "proposal_id", None)
+        )
+        proposal = director.proposals.get(proposal_id) if proposal_id else None
+        if proposal is None or str(getattr(proposal, "workspace_id", "") or "") != workspace_id:
+            raise HTTPException(403, "Task decision requires a workspace-owned task or proposal")
 
     async def _load_visible_task(task_id: str, request, *, mission_id: Optional[str] = None):
         """Return a task visible to this request, hydrating one workspace task if needed."""
@@ -2146,9 +2169,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor_id = _trusted_actor(request, fallback="")
-        if not actor_id:
-            raise HTTPException(403, "A trusted signed operator identity is required for task verification")
+        actor_id = _trusted_human_actor(request)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
         try:
@@ -2453,9 +2474,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor_id = _trusted_actor(request, fallback="")
-        if not actor_id:
-            raise HTTPException(403, "A trusted signed operator identity is required for advisory verification")
+        actor_id = _trusted_human_actor(request)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
         try:
@@ -2824,9 +2843,7 @@ def create_app(director: Director):
         if body.task_id:
             task = await _load_visible_task(body.task_id, request, mission_id=mission_id)
             _require_workspace_task_operator(task, request)
-        actor_id = _trusted_actor(request, fallback="")
-        if not actor_id:
-            raise HTTPException(403, "A trusted human operator identity is required to record a disagreement")
+        actor_id = _trusted_human_actor(request)
         runtime = _get_mission_runtime()
         try:
             updated = await runtime.detect_disagreement(
@@ -2881,9 +2898,7 @@ def create_app(director: Director):
         """Resolve an open disagreement as a trusted operator/director."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor_id = _trusted_actor(request, fallback="")
-        if not actor_id:
-            raise HTTPException(403, "A trusted operator identity is required to resolve a disagreement")
+        actor_id = _trusted_human_actor(request)
         runtime = _get_mission_runtime()
         try:
             updated = await runtime.resolve_disagreement(
@@ -3464,6 +3479,7 @@ def create_app(director: Director):
     ):
         """Stage an operator-parameterized plan as workspace-owned approval tasks."""
         await _require_auth(request, credentials, write=True)
+        trusted_actor = _trusted_human_actor(request)
         workspace_id = _workspace_id(request)
         if not workspace_id:
             raise HTTPException(400, "A trusted workspace context is required")
@@ -3539,7 +3555,7 @@ def create_app(director: Director):
                 workspace_id=workspace_id,
                 idempotency_key=body.idempotency_key,
                 step_parameters=body.step_parameters,
-                actor=_trusted_actor(request),
+                actor=trusted_actor,
             )
         except AdmissionDenied as exc:
             raise HTTPException(403, str(exc))
@@ -3818,7 +3834,7 @@ def create_app(director: Director):
         task = await _load_visible_task(task_id, request)
         _require_workspace_task_operator(task, request)
         try:
-            trusted_actor = _trusted_actor(request, body.actor)
+            trusted_actor = _trusted_human_actor(request)
             if (
                 _mission_runtime_enabled()
                 and task is not None
@@ -3923,7 +3939,7 @@ def create_app(director: Director):
             task.error,
         )
         try:
-            trusted_actor = _trusted_actor(request, body.actor)
+            trusted_actor = _trusted_human_actor(request)
             if _mission_runtime_enabled() and task is not None and task.mission_id and task.workspace_id:
                 from .orchestration.runtime import MissionTaskNotReady
                 from .orchestration.state_machine import MissionTransitionRejected
@@ -4182,7 +4198,7 @@ def create_app(director: Director):
                 raise HTTPException(404, f"Proposal {proposal_id} not found")
             task = director.approve_proposal(
                 proposal_id,
-                actor=_trusted_actor(request, body.get("actor", "admin")),
+                actor=_trusted_human_actor(request),
             )
 
             # Approval is not execution authority. Execution is left to the
@@ -4219,7 +4235,7 @@ def create_app(director: Director):
                 raise HTTPException(404, f"Proposal {proposal_id} not found")
             proposal = director.reject_proposal(
                 proposal_id,
-                actor=_trusted_actor(request, body.get("actor", "admin")),
+                actor=_trusted_human_actor(request),
                 reason=body.get("reason", ""),
             )
             return {"ok": True, "proposal": safe(asdict(proposal))}
