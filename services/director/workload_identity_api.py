@@ -18,6 +18,8 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
+
+from core.security.deps import require_auth_context
 from starlette.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -315,6 +317,9 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     @router.post("/workload/identities/director", status_code=201)
     async def provision_director_workload_identity(body: DirectorIdentityProvisionBody, request: Request):
         """Create one workspace-bound, audited Director identity with read/stage only."""
+        # Bind KCPG's verified signed human envelope before checking authority.
+        # Otherwise this route sees only the gateway service principal context.
+        await require_auth_context(request)
         workspace, actor = _human_workspace_operator(request)
         environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
         if not environment:
@@ -364,6 +369,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
 
     @router.post("/workload/keys")
     async def enroll_workload_key(body: WorkloadKeyEnrollmentBody, request: Request):
+        await require_auth_context(request)
         workspace, actor = _human_workspace_operator(request)
         environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
         if not environment or body.environment != environment:
@@ -446,6 +452,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     async def revoke_workload_key(
         key_thumbprint: str, body: WorkloadRevocationBody, request: Request
     ):
+        await require_auth_context(request)
         workspace, actor = _human_workspace_operator(request)
         repository = _registry_for_request(request)
         try:
@@ -466,6 +473,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     async def revoke_workload_session(
         session_id: str, body: WorkloadRevocationBody, request: Request
     ):
+        await require_auth_context(request)
         workspace, actor = _human_workspace_operator(request)
         repository = _registry_for_request(request)
         try:
