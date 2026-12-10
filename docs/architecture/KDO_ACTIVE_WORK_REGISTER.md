@@ -511,3 +511,11 @@ This entry supersedes earlier WS-4 notes above where source status or acceptance
 - **Validation:** all required CI workflows passed on final implementation head `413d5ddc0147be05987c39be61a6af9181c5058e`. The Engineering Vertical run completed successfully after stabilizing an unrelated test fixture whose certification expiry coincided with the CI clock. No production analytics data has been rewritten or relabeled.
 - **Status:** PR #637 remains open; this is the first WS-6 implementation tranche, not completion of the entire WS-6/WS-7 programme.
 
+## WS-6 follow-up — social account credential workspace binding
+
+- **Branch:** `fix/ws6-social-account-workspace-binding`.
+- **Finding:** the canonical publisher and Facebook, LinkedIn and Twitter plugins resolved social credentials by `brand_id + platform` without requiring `workspace_id`. LinkedIn and Twitter could retain a configured plugin-level connector when a brand-specific account lookup was absent, allowing a tenant publish path to fall back to a non-tenant-bound connector.
+- **Implementation in progress:** make `SocialAccountRepository.find_by_brand_and_platform` require a concrete workspace and query by `workspace_id + brand_id + platform`; verify returned account identity; pass workspace identity from canonical publishing and all three plugins; fail closed for brand-bound LinkedIn/Twitter publishing when the scoped account/repository is unavailable.
+- **Safety:** no external publish, credential change, production data mutation, worker activation, or deployment. The existing brand-less plugin configuration path remains available for non-tenant/platform use.
+- **Validation pending:** regression tests and CI.
+
