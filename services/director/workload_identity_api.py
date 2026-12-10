@@ -74,6 +74,14 @@ class DirectorIdentityProvisionBody(BaseModel):
         extra = "forbid"
 
 
+class EngineeringWorkerIdentityProvisionBody(BaseModel):
+    worker_id: str = Field(..., min_length=1, max_length=96, pattern="^kdo-engineering-worker-[a-z0-9-]{1,64}$")
+    reason: str = Field(..., min_length=8, max_length=500)
+
+    class Config:
+        extra = "forbid"
+
+
 class WorkloadKeyEnrollmentBody(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=128)
     public_jwk: Ed25519PublicJWK
@@ -365,6 +373,74 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "key_enrolled": False, "session_created": False, "swarm_scope_granted": False,
             "execution_authority": False, "publishing_authority": False, "created_by": actor,
             "next_step": "Enroll a client-held Ed25519 public key through /workload/keys.",
+        }
+
+    @router.post("/workload/identities/engineering-worker", status_code=201)
+    async def provision_engineering_worker_identity(
+        body: EngineeringWorkerIdentityProvisionBody, request: Request,
+    ):
+        """Register a proposed Engineering Worker identity; never grant authority."""
+        await require_auth_context(request)
+        workspace, actor = _human_workspace_operator(request)
+        import hashlib
+        agent_id = "kdo-engineering-worker-" + hashlib.sha256(
+            workspace.encode("utf-8")
+        ).hexdigest()[:20]
+        from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+        identity = AgentIdentity(
+            agent_id=agent_id,
+            workspace_id=workspace,
+            name="KDO Engineering Worker",
+            purpose="Workspace-bound identity for the dedicated KDO Engineering Vertical worker",
+            agent_class="engineering_worker",
+            version="1",
+            status=AgentStatus.PROPOSED,
+            declared_capabilities=(),
+            metadata={
+                "worker_id": body.worker_id,
+                "provisioning": "verified_human_owner_admin",
+                "authority": "none",
+                "execution": "not_granted",
+                "publishing": "not_granted",
+                "director": "not_granted",
+            },
+        )
+        identity = AgentIdentity(**{
+            **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+        })
+        repository = _registry_for_request(request)
+        try:
+            repository.create_engineering_worker_identity(
+                identity=identity, actor_id=actor, worker_id=body.worker_id,
+                reason=body.reason,
+            )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(
+                409, "Engineering Worker identity already exists; refusing replacement"
+            ) from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(
+                503, "Engineering Worker identity registry is unavailable"
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                503, "Engineering Worker identity registration failed closed"
+            ) from exc
+        return {
+            "agent_id": agent_id,
+            "worker_id": body.worker_id,
+            "workspace_id": workspace,
+            "status": "proposed",
+            "declared_capabilities": [],
+            "permission_grants_created": 0,
+            "workload_keys_created": 0,
+            "workload_sessions_created": 0,
+            "execution_authority": False,
+            "publishing_authority": False,
+            "director_authority": False,
+            "created_by": actor,
+            "next_step": "Review identity and separately authorize it through the governed Agent Registry lifecycle.",
         }
 
     @router.post("/workload/keys")
