@@ -396,6 +396,10 @@ class BusinessOnboardingKernel:
                 })),
                 metadata={"onboarding_plan_id": plan_id, "role": worker["role"]},
             )
+            identity = AgentIdentity(**{
+                **identity.__dict__,
+                "identity_fingerprint": identity.fingerprint(),
+            })
             row = {
                 "workspace_id": ws,
                 "agent_id": aid,
