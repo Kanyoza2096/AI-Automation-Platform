@@ -45,6 +45,15 @@ import yaml
 logger = logging.getLogger("kanyoza.services.business_onboarding")
 
 
+def _resolve_onboarding_registry_backend(workers, registry_dsn: str) -> str:
+    """Select the only supported persistence plane for worker identities."""
+    if not workers:
+        return "none"
+    if not str(registry_dsn or "").strip():
+        raise RuntimeError("onboarding_registry_store_required")
+    return "postgres_v71"
+
+
 def _persist_onboarding_default_denials(registry_store, identity, plan_id: str) -> None:
     """Persist explicit DENY rows for every onboarding capability.
 
@@ -423,13 +432,9 @@ class BusinessOnboardingKernel:
 
         workers = plan.get("workers", [])
         registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
-        if workers and not registry_dsn:
-            # Worker identities and their default-deny permissions must share
-            # the restricted registry persistence plane. Never fall back to
-            # the general Supabase client, which cannot preserve the same
-            # permission guarantees or least-privilege boundary.
-            raise RuntimeError("onboarding_registry_store_required")
-        configured_backend = "postgres_v71" if workers else "none"
+        # Worker identities and default-deny permissions share the
+        # restricted registry persistence plane; there is no legacy fallback.
+        configured_backend = _resolve_onboarding_registry_backend(workers, registry_dsn)
         existing = self._read_one(
             "business_onboarding_plans", workspace_id=ws, plan_id=plan_id
         )
