@@ -2169,9 +2169,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor_id = _trusted_actor(request, fallback="")
-        if not actor_id:
-            raise HTTPException(403, "A trusted signed operator identity is required for task verification")
+        actor_id = _trusted_human_actor(request)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
         try:
@@ -2476,9 +2474,7 @@ def create_app(director: Director):
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor_id = _trusted_actor(request, fallback="")
-        if not actor_id:
-            raise HTTPException(403, "A trusted signed operator identity is required for advisory verification")
+        actor_id = _trusted_human_actor(request)
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
         try:
