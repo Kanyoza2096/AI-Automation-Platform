@@ -583,7 +583,7 @@ These values are owner-reported; they were not independently read from Render by
 
 ## 27. Phase 1 dependency-readiness classification — 2026-12-10
 
-- **Task:** `KDO-P1-DEP-002`; branch `automation/roadmap-20261210-0901`.
+- **Task:** `KDO-P1-DEP-002`; branch `automation/roadmap-20261210-0901`; [PR #638](https://github.com/Kanyoza2096/AI-Automation-Platform/pull/638) (open, not merged).
 - **Gate basis:** Phase 0 remains an owner attestation; Phase 1 remains the active gate. This run did not query live KDO, Render, or any provider.
 - **Gap:** `MissionOrchestrationRuntime.ensure_task_dependencies_ready` raised one `mission_dependency_not_completed` reason for every unmet prerequisite, so a prerequisite that had `failed`/`cancelled` (permanently unsatisfiable) was indistinguishable from one still `executing`/`approved`/`blocked` (transient). The legacy scheduler already classifies this as `mission_dependency_unavailable`; the canonical runtime did not, and neither reported which prerequisite blocked dispatch.
 - **Change:** the gate now classifies each unsatisfied prerequisite and reports the blocking ids (first 10). Permanently unsuccessful prerequisites (`failed`, `cancelled`, `ineffective`, `skipped`) raise `mission_dependency_unsuccessful:<ids>`; still-recoverable prerequisites (`blocked` and any pre-terminal status) raise `mission_dependency_not_completed:<ids>`; a permanent block is reported before a transient one. `completed`/`verified` prerequisites still satisfy the gate, and a missing/out-of-scope prerequisite still fails closed with `mission_dependency_missing_or_out_of_scope`. Self-reference, list-shape and 50-dependency limits are unchanged.
