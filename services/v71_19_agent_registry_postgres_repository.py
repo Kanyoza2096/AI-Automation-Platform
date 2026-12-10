@@ -314,6 +314,73 @@ class PostgresAgentRegistryRepository:
                 )
 
 
+    def create_director_workload_identity(
+        self, *, identity: Any, permissions: list[Any], actor_id: str,
+        reason: str, environment: str,
+    ) -> None:
+        """Atomically create the fixed Director identity, least-privilege grants and audit row."""
+        from services.v71_1_agent_identity import AgentStatus
+        from services.v71_2_agent_capability_permissions import PermissionEffect
+        workspace = str(getattr(identity, "workspace_id", "") or "").strip()
+        agent = str(getattr(identity, "agent_id", "") or "").strip()
+        actor, reason, env = str(actor_id or "").strip(), str(reason or "").strip(), str(environment or "").strip()
+        expected = {"director:read", "director:dispatch"}
+        if not all((workspace, agent, actor, reason, env)):
+            raise ValueError("workspace, agent, actor, reason and environment are required")
+        if identity.status != AgentStatus.ACTIVE or identity.identity_fingerprint != identity.fingerprint():
+            raise ValueError("Director identity must be active and fingerprint-valid")
+        if set(identity.declared_capabilities) != expected or len(identity.declared_capabilities) != 2:
+            raise ValueError("Director identity capability declaration is outside the provisioning contract")
+        if not isinstance(permissions, list) or len(permissions) != 2:
+            raise ValueError("exactly two Director scope grants are required")
+        seen = set()
+        for permission in permissions:
+            if (permission.workspace_id != workspace or permission.agent_id != agent
+                or permission.effect != PermissionEffect.ALLOW or permission.scope != {"environment": env}
+                or permission.capability not in expected or permission.capability in seen
+                or permission.permission_fingerprint != permission.fingerprint()):
+                raise ValueError("Director permission grant is outside the provisioning contract")
+            seen.add(permission.capability)
+        if seen != expected:
+            raise ValueError("Director read and dispatch grants are both required")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """INSERT INTO public.agent_identities
+                       (workspace_id, agent_id, name, purpose, agent_class, version, status,
+                        declared_capabilities, metadata, identity_fingerprint, updated_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, now())
+                   ON CONFLICT (workspace_id, agent_id) DO NOTHING""",
+                (workspace, agent, identity.name, identity.purpose, identity.agent_class,
+                 identity.version, identity.status.value, self._json(list(identity.declared_capabilities)),
+                 self._json(dict(identity.metadata)), identity.identity_fingerprint),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Director identity already exists; refusing replacement")
+            for permission in permissions:
+                cursor.execute(
+                    """INSERT INTO public.agent_capability_permissions
+                           (permission_id, workspace_id, agent_id, capability, effect,
+                            scope_json, version, permission_fingerprint)
+                       VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s)
+                       ON CONFLICT DO NOTHING""",
+                    (permission.permission_id, workspace, agent, permission.capability,
+                     permission.effect.value, self._json(dict(permission.scope)),
+                     permission.version, permission.permission_fingerprint),
+                )
+                if cursor.rowcount != 1:
+                    raise RegistryRecordConflict("Director permission insert conflicted; transaction rolled back")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_identity_audit
+                       (workspace_id, agent_id, actor_id, event_type, reason, details)
+                   VALUES (%s, %s, %s, 'director_identity_provisioned', %s, %s::jsonb)""",
+                (workspace, agent, actor, reason, self._json({
+                    "environment": env, "identity_status": "active",
+                    "granted_scopes": ["director:read", "director:dispatch"],
+                    "swarm_scope_granted": False, "execution_authority": False,
+                    "publishing_authority": False,
+                })),
+            )
+
     def register_workload_key(
         self, *, workspace_id: str, agent_id: str, key_id: str,
         key_thumbprint: str, public_jwk: Mapping[str, Any],
