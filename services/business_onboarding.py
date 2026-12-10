@@ -336,6 +336,16 @@ class BusinessOnboardingKernel:
         if getattr(existing, "data", None):
             return {"plan": existing.data, "replayed": True}
 
+        # Validate the dedicated registry path before creating any onboarding
+        # records, so an invalid DSN/role cannot leave a half-provisioned plan.
+        workers = plan.get("workers", [])
+        registry_store = None
+        registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
+        if workers and registry_dsn:
+            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+            registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
+            registry_store.verify(ws)
+
         self.db.table("business_onboarding_plans").insert({
             "plan_id": plan_id,
             "workspace_id": ws,
@@ -369,17 +379,8 @@ class BusinessOnboardingKernel:
         }).execute()
         provisioned["brand"] = brand_id
 
-        # Workers. Resolve the dedicated registry connection once per
-        # workspace onboarding operation, not once for every worker.
+        # Workers
         from services.v71_1_agent_identity import AgentIdentity, AgentStatus
-        workers = plan.get("workers", [])
-        registry_store = None
-        registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
-        if workers and registry_dsn:
-            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
-            registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
-            registry_store.verify(ws)
-
         for worker in workers:
             aid = f"{worker['role']}:{ws}"
             identity = AgentIdentity(
