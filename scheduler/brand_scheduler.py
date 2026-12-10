@@ -1237,6 +1237,10 @@ class BrandScheduler:
         if not self._job_service:
             return
         try:
+            workspace_id = str(getattr(self.brand, "workspace_id", "") or "").strip()
+            if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                logger.error("[%s] Refusing startup slot recovery without concrete workspace identity", self.brand.name)
+                return
             now_local = datetime.now(self.timezone)
             today = now_local.date()
             hour = now_local.hour
@@ -1244,7 +1248,10 @@ class BrandScheduler:
                 idempotency_key = (
                     f"{self.brand.id}-{today.isoformat()}-{hour:02d}-content"
                 )
-                if not _job_call(self._job_service, "is_slot_claimed", idempotency_key):
+                if not _job_call(
+                    self._job_service, "is_slot_claimed", idempotency_key,
+                    workspace_id=workspace_id,
+                ):
                     if now_local.minute < 30:
                         logger.info(
                             "BrandScheduler '%s': recovering missed slot hour=%d",
