@@ -862,15 +862,24 @@ class AnalyticsStep(Step):
         
         published_count = 0
         failed_count = 0
-        
+        brand = context.get("brand")
+        workspace_id = str(getattr(brand, "workspace_id", "") or "").strip()
+        brand_id = str(getattr(brand, "id", "") or "").strip()
+        if not workspace_id or not brand_id:
+            raise RuntimeError("Analytics recording requires concrete brand and workspace identity")
+
         for platform, res in publish_results.items():
             if res.get("status") in {"ok", "succeeded"} or res.get("ok") is True:
                 published_count += 1
                 try:
                     await loop.run_in_executor(
                         None,
-                        self._repo.record_post_published,
-                        topic, platform, res.get("platform_post_id") or res.get("post_id", ""),
+                        lambda: self._repo.record_post_published(
+                            topic,
+                            platform,
+                            res.get("platform_post_id") or res.get("post_id", ""),
+                            workspace_id=workspace_id,
+                        ),
                     )
                     # FIXED: EventBus publish is now async
                     await self._bus.publish(
@@ -880,8 +889,12 @@ class AnalyticsStep(Step):
                             "topic": topic,
                             "platform": platform,
                             "caption_preview": caption[:100],
+                            "workspace_id": workspace_id,
+                            "brand_id": brand_id,
                         },
                         source="pipeline",
+                        workspace_id=workspace_id,
+                        brand_id=brand_id,
                     )
                 except Exception as exc:
                     logger.warning("[Stage 10] Analytics record failed for %s: %s", platform, str(exc)[:150])

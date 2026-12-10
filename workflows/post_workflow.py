@@ -2111,8 +2111,9 @@ class RecordAnalyticsStep(Step):
     name = "record_analytics"
     continue_on_failure = True
 
-    def __init__(self, analytics_repo: "AnalyticsRepository") -> None:
+    def __init__(self, analytics_repo: "AnalyticsRepository", brand: "Brand") -> None:
         self._repo = analytics_repo
+        self._brand = brand
 
     async def async_run(self, context: dict[str, Any]) -> Any:
         topic = context.get("topic", "")
@@ -2125,11 +2126,16 @@ class RecordAnalyticsStep(Step):
             if not result.get("ok"):
                 continue
             post_id = result.get("post_id", "")
+            workspace_id = str(getattr(self._brand, "workspace_id", "") or "").strip()
+            if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                logger.warning("PostWorkflow: refusing analytics write without concrete workspace identity")
+                continue
             try:
                 await asyncio.wait_for(
                     asyncio.to_thread(
                         self._repo.record_post_published,
                         topic, platform, post_id,
+                        workspace_id=workspace_id,
                     ),
                     timeout=POST_PUBLISH_SIDE_EFFECT_TIMEOUT_SECONDS,
                 )
@@ -2157,10 +2163,14 @@ class RecordAnalyticsStep(Step):
         recorded = 0
         for platform, result in publish_results.items():
             if result.get("ok"):
+                workspace_id = str(getattr(self._brand, "workspace_id", "") or "").strip()
+                if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                    raise RuntimeError("PostWorkflow analytics requires a concrete workspace identity")
                 self._repo.record_post_published(
                     topic=topic,
                     platform=platform,
                     post_id=result.get("post_id", ""),
+                    workspace_id=workspace_id,
                 )
                 recorded += 1
         return {"recorded": recorded}
@@ -2317,7 +2327,7 @@ class PostPublishWorkflow(Workflow):
                 ),
                 RenderImageStep(content_engine),
                 PublishStep(registry, brand, container=container),
-                RecordAnalyticsStep(analytics_repo),
+                RecordAnalyticsStep(analytics_repo, brand),
                 EmitEventStep(
                     bus,
                     workspace_id=getattr(brand, "workspace_id", None),

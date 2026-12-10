@@ -122,12 +122,27 @@ class EventRecorder:
                 payload = event_data
                 source = "unified"
                 event_id = None
+            payload = payload if isinstance(payload, dict) else {}
+            nerve = payload.get("_nerve") if isinstance(payload.get("_nerve"), dict) else {}
+            workspace_id = (
+                (event_data.get("workspace_id") if isinstance(event_data, dict) else None)
+                or payload.get("workspace_id")
+                or nerve.get("workspace_id")
+            )
+            workspace_id = str(workspace_id or "").strip()
+            if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                logger.warning(
+                    "EventRecorder: refusing tenant analytics event without concrete workspace identity type=%s",
+                    event_type.value,
+                )
+                return
             event_kwargs = {}
             if event_id:
                 event_kwargs["event_id"] = event_id
+            event_kwargs["workspace_id"] = workspace_id
             event = DomainEvent(
                 event_type=event_type,
-                payload=payload if isinstance(payload, dict) else {},
+                payload=payload,
                 source=source or "unified",
                 **event_kwargs,
             )
@@ -160,6 +175,7 @@ class EventRecorder:
             topic=p.get("topic", ""),
             platform=p.get("platform", ""),
             post_id=p.get("post_id", ""),
+            workspace_id=event.workspace_id or p.get("workspace_id"),
         )
 
     def _handle_post_generated_from(self, event: DomainEvent) -> None:
@@ -169,12 +185,16 @@ class EventRecorder:
             "theme": event.payload.get("theme", ""),
             "provider": event.payload.get("provider", ""),
             "latency_ms": event.payload.get("latency_ms", 0),
+            "workspace_id": event.workspace_id or event.payload.get("workspace_id"),
+            "brand_id": event.payload.get("brand_id"),
         })
 
     def _handle_scan_completed_from(self, event: DomainEvent) -> None:
+        payload = dict(event.payload)
+        payload.setdefault("workspace_id", event.workspace_id)
         self._repo.save({
             "event": "scan_completed",
-            **event.payload,
+            **payload,
         })
 
     def _handle_message_from(self, event: DomainEvent) -> None:
@@ -182,4 +202,5 @@ class EventRecorder:
         self._repo.record_message(
             sender_id=event.payload.get("sender_id", ""),
             direction=direction,
+            workspace_id=event.workspace_id or event.payload.get("workspace_id"),
         )

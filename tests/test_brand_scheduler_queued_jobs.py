@@ -11,8 +11,19 @@ class FakeJobService:
         self.jobs = jobs
         self.calls = []
 
-    def find_by_brand(self, brand_id, status=None, limit=50, *, oldest_first=False):
-        self.calls.append((brand_id, status, limit, oldest_first))
+    def find_by_brand(
+        self, brand_id, status=None, limit=50, *, oldest_first=False,
+        workspace_id=None, workflow_type=None, source=None,
+    ):
+        self.calls.append({
+            "brand_id": brand_id,
+            "status": status,
+            "limit": limit,
+            "oldest_first": oldest_first,
+            "workspace_id": workspace_id,
+            "workflow_type": workflow_type,
+            "source": source,
+        })
         return self.jobs
 
 
@@ -61,7 +72,15 @@ def test_due_queued_scheduled_job_is_resumed_through_idempotent_slot():
     accepted = scheduler._process_queued_automation_jobs()
 
     assert accepted == 1
-    assert service.calls == [("brand-a", JobStatus.QUEUED, 50, True)]
+    assert service.calls == [{
+        "brand_id": "brand-a",
+        "status": JobStatus.QUEUED,
+        "limit": 50,
+        "oldest_first": True,
+        "workspace_id": "workspace-a",
+        "workflow_type": None,
+        "source": None,
+    }]
     scheduler._trigger_workflow.assert_called_once()
     kwargs = scheduler._trigger_workflow.call_args.kwargs
     assert kwargs["source"] == "queued_retry"
@@ -182,3 +201,18 @@ def test_global_publish_lock_released_before_optional_notifications():
     assert scheduler._trigger_workflow(source="manual", existing_job=job) is True
     job_service.mark_published.assert_called_once()
     assert_resources_released()
+
+
+
+def test_due_manual_job_query_is_workspace_scoped():
+    job = make_job(
+        job_id="manual-job",
+        workflow_type=WorkflowType.MANUAL_PUBLISH,
+        source="manual",
+    )
+    scheduler, service = make_scheduler([job])
+
+    assert scheduler._process_queued_manual_jobs() == 1
+    assert service.calls[0]["workspace_id"] == "workspace-a"
+    assert service.calls[0]["workflow_type"] == WorkflowType.MANUAL_PUBLISH
+    assert service.calls[0]["source"] == "manual"

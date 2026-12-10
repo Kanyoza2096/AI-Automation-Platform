@@ -1237,6 +1237,10 @@ class BrandScheduler:
         if not self._job_service:
             return
         try:
+            workspace_id = str(getattr(self.brand, "workspace_id", "") or "").strip()
+            if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                logger.error("[%s] Refusing startup slot recovery without concrete workspace identity", self.brand.name)
+                return
             now_local = datetime.now(self.timezone)
             today = now_local.date()
             hour = now_local.hour
@@ -1244,7 +1248,10 @@ class BrandScheduler:
                 idempotency_key = (
                     f"{self.brand.id}-{today.isoformat()}-{hour:02d}-content"
                 )
-                if not _job_call(self._job_service, "is_slot_claimed", idempotency_key):
+                if not _job_call(
+                    self._job_service, "is_slot_claimed", idempotency_key,
+                    workspace_id=workspace_id,
+                ):
                     if now_local.minute < 30:
                         logger.info(
                             "BrandScheduler '%s': recovering missed slot hour=%d",
@@ -1464,6 +1471,10 @@ class BrandScheduler:
         """
         if not self._job_service:
             return 0
+        workspace_id = str(getattr(self.brand, "workspace_id", "") or "").strip()
+        if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+            logger.error("[%s] Refusing queued-job read without concrete workspace identity", self.brand.name)
+            return 0
 
         try:
             queued_jobs = _job_call(
@@ -1473,6 +1484,7 @@ class BrandScheduler:
                 JobStatus.QUEUED,
                 limit=limit,
                 oldest_first=True,
+                workspace_id=workspace_id,
             )
         except Exception as exc:
             logger.error(
@@ -1482,7 +1494,6 @@ class BrandScheduler:
             return 0
 
         now_utc = datetime.now(timezone.utc)
-        workspace_id = str(getattr(self.brand, "workspace_id", "") or "")
 
         def _queue_order(job):
             value = (
@@ -1578,6 +1589,7 @@ class BrandScheduler:
                 self._job_service, "find_by_brand", self.brand.id,
                 JobStatus.QUEUED, limit=limit, oldest_first=True,
                 workflow_type=WorkflowType.MANUAL_PUBLISH, source="manual",
+                workspace_id=workspace_id,
             )
         except Exception as exc:
             logger.error("[%s] Could not load queued manual jobs: %s", self.brand.name, exc)
@@ -1640,6 +1652,16 @@ class BrandScheduler:
             )
             return
 
+        workspace_id = str(getattr(self.brand, "workspace_id", "") or "").strip()
+        brand_id = str(getattr(self.brand, "id", "") or "").strip()
+        if (
+            not workspace_id
+            or workspace_id.lower() in {"default", "unbound", "platform"}
+            or not brand_id
+        ):
+            logger.error("[%s] Refusing scheduled-post read without concrete brand/workspace identity", self.brand.name)
+            return
+
         try:
             from services.supabase import supabase_service
             if not supabase_service or not supabase_service.client:
@@ -1661,7 +1683,8 @@ class BrandScheduler:
                 lambda: supabase_service.client.table("scheduled_posts")
                 .select("id,caption,workspace_id,brand_id")
                 .order("scheduled_for")
-                .eq("brand_id", self.brand.id)
+                .eq("brand_id", brand_id)
+                .eq("workspace_id", workspace_id)
                 .lte("scheduled_for", now_utc.isoformat())
                 .eq("status", "queued")
                 .limit(1)
@@ -1674,6 +1697,15 @@ class BrandScheduler:
                 return
 
             post_row = post_result.data[0]
+            if (
+                str(post_row.get("workspace_id") or "") != workspace_id
+                or str(post_row.get("brand_id") or "") != brand_id
+            ):
+                logger.error(
+                    "[%s] Refusing scheduled post claim: returned row scope mismatch",
+                    self.brand.name,
+                )
+                return
             post_id = post_row["id"]
 
             worker_id = getattr(self, "_worker_id", None) or f"scheduler:{self.brand.id}:{id(self)}"
@@ -1688,6 +1720,18 @@ class BrandScheduler:
 
             claimed = result.data if hasattr(result, 'data') else []
             if claimed:
+                claimed_row = claimed[0] if isinstance(claimed, list) else None
+                if (
+                    not isinstance(claimed_row, dict)
+                    or str(claimed_row.get("workspace_id") or "") != workspace_id
+                    or str(claimed_row.get("brand_id") or "") != brand_id
+                    or str(claimed_row.get("id") or "") != str(post_id)
+                ):
+                    logger.error(
+                        "[%s] Refusing to execute scheduled post: claimed row scope mismatch",
+                        self.brand.name,
+                    )
+                    return
                 self._supabase_circuit.record_success()
                 logger.info(
                     "[%s] Scheduled post claimed: id=%s",

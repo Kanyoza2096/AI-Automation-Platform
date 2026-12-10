@@ -43,13 +43,14 @@ class FakeUnifiedBus:
 
         return unsubscribe
 
-    def emit(self, event_type, payload, source="test"):
+    def emit(self, event_type, payload, source="test", workspace_id=None):
         for handler in tuple(self.subscribers.get(event_type.value, [])):
             result = handler({
                 "event_name": event_type.value,
                 "payload": payload,
                 "source": source,
                 "event_id": "event-1",
+                "workspace_id": workspace_id,
             })
             if asyncio.iscoroutine(result):
                 asyncio.run(result)
@@ -68,15 +69,15 @@ def test_start_awaits_all_subscriptions_and_is_idempotent():
     assert recorder.is_started
     assert sum(map(len, bus.subscribers.values())) == 4
 
-    bus.emit(EventType.POST_GENERATED, {"topic": "KDO", "provider": "test"})
-    bus.emit(EventType.SCAN_COMPLETED, {"scan_id": "s1"})
-    bus.emit(EventType.MESSAGE_RECEIVED, {"sender_id": "u1"})
-    bus.emit(EventType.MESSAGE_SENT, {"sender_id": "u2"})
+    bus.emit(EventType.POST_GENERATED, {"topic": "KDO", "provider": "test"}, workspace_id="workspace-a")
+    bus.emit(EventType.SCAN_COMPLETED, {"scan_id": "s1"}, workspace_id="workspace-a")
+    bus.emit(EventType.MESSAGE_RECEIVED, {"sender_id": "u1"}, workspace_id="workspace-a")
+    bus.emit(EventType.MESSAGE_SENT, {"sender_id": "u2"}, workspace_id="workspace-a")
 
     assert [item["event"] for item in repo.events] == ["post_generated", "scan_completed"]
     assert repo.messages == [
-        {"sender_id": "u1", "direction": "inbound"},
-        {"sender_id": "u2", "direction": "outbound"},
+        {"sender_id": "u1", "direction": "inbound", "workspace_id": "workspace-a"},
+        {"sender_id": "u2", "direction": "outbound", "workspace_id": "workspace-a"},
     ]
 
 
@@ -149,3 +150,47 @@ def test_publish_events_are_not_recorded_twice_by_event_recorder():
     assert repo.posts == []
     assert "post.published" not in bus.subscribers
     assert "post_published" not in bus.subscribers
+
+
+
+def test_event_recorder_preserves_workspace_identity_from_unified_bus_envelope():
+    bus, repo = FakeUnifiedBus(), FakeRepository()
+    recorder = EventRecorder(repo, bus)
+
+    asyncio.run(recorder.start())
+    bus.emit(
+        EventType.MESSAGE_RECEIVED,
+        {"sender_id": "tenant-user"},
+        workspace_id="workspace-tenant-a",
+    )
+    bus.emit(
+        EventType.POST_GENERATED,
+        {"topic": "tenant topic", "brand_id": "brand-a"},
+        workspace_id="workspace-tenant-a",
+    )
+
+    assert repo.messages == [{
+        "sender_id": "tenant-user",
+        "direction": "inbound",
+        "workspace_id": "workspace-tenant-a",
+    }]
+    assert repo.events == [{
+        "event": "post_generated",
+        "topic": "tenant topic",
+        "theme": "",
+        "provider": "",
+        "latency_ms": 0,
+        "workspace_id": "workspace-tenant-a",
+        "brand_id": "brand-a",
+    }]
+
+
+
+def test_event_recorder_does_not_persist_tenant_analytics_without_workspace_identity():
+    bus, repo = FakeUnifiedBus(), FakeRepository()
+    recorder = EventRecorder(repo, bus)
+
+    asyncio.run(recorder.start())
+    bus.emit(EventType.MESSAGE_RECEIVED, {"sender_id": "unscoped-user"})
+
+    assert repo.messages == []

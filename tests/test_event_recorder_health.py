@@ -70,11 +70,27 @@ class FakeQuery:
         self.client.inserted_row = row
         return self
 
+    def eq(self, column, value):
+        self.client.filters.append((column, value))
+        return self
+
+    def order(self, column, desc=False):
+        self.client.ordering = (column, desc)
+        return self
+
     def execute(self):
-        return type("Response", (), {"data": []})()
+        return type("Response", (), {"data": self.client.rows})()
 
 
 class FakeSupabase:
+    def __init__(self):
+        self.filters = []
+        self.rows = []
+        self.ordering = None
+        self.inserted_row = None
+        self.selected_columns = None
+        self.limit_count = None
+
     def table(self, name):
         assert name == "analytics_events"
         return FakeQuery(self)
@@ -115,3 +131,72 @@ def test_analytics_repository_preserves_non_column_event_fields_in_metadata():
         "provider": "test-provider",
         "latency_ms": 42,
     }
+
+
+
+def test_analytics_repository_records_workspace_identity_for_published_posts_and_messages():
+    from repositories.analytics_repository import AnalyticsRepository
+
+    repository = AnalyticsRepository()
+    client = FakeSupabase()
+    repository._client = client
+
+    repository.record_post_published(
+        "workspace topic", "facebook", "post-1", workspace_id="workspace-a",
+    )
+    assert client.inserted_row["workspace_id"] == "workspace-a"
+
+    repository.record_message(
+        "sender-1", "inbound", workspace_id="workspace-b",
+    )
+    assert client.inserted_row["workspace_id"] == "workspace-b"
+
+
+def test_analytics_repository_filters_recent_reads_and_buffer_fallback_by_workspace():
+    from repositories.analytics_repository import AnalyticsRepository
+
+    repository = AnalyticsRepository()
+    client = FakeSupabase()
+    repository._client = client
+    client.rows = [
+        {"event": "post_published", "workspace_id": "workspace-a"},
+        {"event": "message", "workspace_id": "workspace-b"},
+        {"event": "message", "workspace_id": "workspace-a"},
+    ]
+
+    rows = repository.get_recent(workspace_id="workspace-a")
+
+    assert rows == [
+        {"event": "post_published", "workspace_id": "workspace-a"},
+        {"event": "message", "workspace_id": "workspace-a"},
+    ]
+    assert client.filters == [("workspace_id", "workspace-a")]
+    assert repository.get_counts(workspace_id="workspace-a") == {
+        "buffered_events": 2,
+        "posts_published": 1,
+        "messages_handled": 1,
+    }
+
+
+def test_analytics_repository_rejects_blank_workspace_filter():
+    import pytest
+    from repositories.analytics_repository import AnalyticsRepository
+
+    repository = AnalyticsRepository()
+    with pytest.raises(ValueError, match="workspace_id"):
+        repository.get_recent(workspace_id=" ")
+
+
+
+def test_analytics_repository_filters_workspace_buffer_fallback():
+    from repositories.analytics_repository import AnalyticsRepository
+
+    repository = AnalyticsRepository()
+    repository._buffer.extend([
+        {"event": "post_published", "workspace_id": "workspace-a"},
+        {"event": "message", "workspace_id": "workspace-b"},
+    ])
+
+    assert repository.get_recent(workspace_id="workspace-a") == [
+        {"event": "post_published", "workspace_id": "workspace-a"},
+    ]

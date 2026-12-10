@@ -39,13 +39,27 @@ class AnalyticsRepository(Repository[dict]):
             logger.warning("Analytics storage health probe failed")
             return False
 
-    def find_by_id(self, record_id: str) -> Optional[dict]:
+    def find_by_id(
+        self, record_id: str, *, workspace_id: str | None = None,
+    ) -> Optional[dict]:
+        if workspace_id is not None and not str(workspace_id).strip():
+            raise ValueError("workspace_id must be a concrete value when supplied")
         client = self._get_client()
         if client is None:
-            return None
+            return next((
+                row for row in self._buffer
+                if row.get("id") == record_id
+                and (workspace_id is None or row.get("workspace_id") == workspace_id)
+            ), None)
         try:
-            result = client.table(self.TABLE).select("*").eq("id", record_id).maybe_single().execute()
-            return result.data if result else None
+            query = client.table(self.TABLE).select("*").eq("id", record_id)
+            if workspace_id is not None:
+                query = query.eq("workspace_id", workspace_id)
+            result = query.maybe_single().execute()
+            row = result.data if result else None
+            if workspace_id is not None and row and row.get("workspace_id") != workspace_id:
+                return None
+            return row
         except Exception as e:
             logger.error("Failed to find analytics event %s: %s", record_id, e)
             return None
@@ -85,50 +99,86 @@ class AnalyticsRepository(Repository[dict]):
             logger.error("Failed to save analytics event: %s", e)
         return entity
 
-    def delete(self, record_id: str) -> bool:
+    def delete(self, record_id: str, *, workspace_id: str | None = None) -> bool:
+        if workspace_id is not None and not str(workspace_id).strip():
+            raise ValueError("workspace_id must be a concrete value when supplied")
         client = self._get_client()
         if client is None:
             return False
         try:
-            client.table(self.TABLE).delete().eq("id", record_id).execute()
+            query = client.table(self.TABLE).delete().eq("id", record_id)
+            if workspace_id is not None:
+                query = query.eq("workspace_id", workspace_id)
+            query.execute()
             return True
         except Exception as e:
             logger.error("Failed to delete analytics event %s: %s", record_id, e)
             return False
 
-    def record_post_published(self, topic: str, platform: str, post_id: str) -> None:
+    def record_post_published(
+        self, topic: str, platform: str, post_id: str, *, workspace_id: str,
+    ) -> None:
+        workspace_id = str(workspace_id or "").strip()
+        if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+            raise ValueError("concrete workspace_id is required for published-post analytics")
         self.save({
             "event": "post_published",
             "topic": topic,
             "platform": platform,
             "post_id": post_id,
+            "workspace_id": workspace_id,
         })
 
-    def record_message(self, sender_id: str, direction: str) -> None:
+    def record_message(
+        self, sender_id: str, direction: str, *, workspace_id: str,
+    ) -> None:
+        workspace_id = str(workspace_id or "").strip()
+        if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+            raise ValueError("concrete workspace_id is required for message analytics")
         self.save({
             "event": "message",
             "sender_id": sender_id,
             "direction": direction,
+            "workspace_id": workspace_id,
         })
 
-    def get_recent(self, limit: int = 50) -> list[dict]:
+    def get_recent(
+        self, limit: int = 50, *, workspace_id: str | None = None,
+    ) -> list[dict]:
+        """Read recent analytics; optionally enforce an exact workspace filter."""
+        if workspace_id is not None and not str(workspace_id).strip():
+            raise ValueError("workspace_id must be a concrete value when supplied")
+
+        def buffered_rows() -> list[dict]:
+            rows = self._buffer
+            if workspace_id is not None:
+                rows = [row for row in rows if row.get("workspace_id") == workspace_id]
+            return list(reversed(rows[-limit:]))
+
         client = self._get_client()
         if client is None:
-            return list(reversed(self._buffer[-limit:]))
+            return buffered_rows()
         try:
-            result = client.table(self.TABLE) \
-                .select("*") \
-                .order("recorded_at", desc=True) \
-                .limit(limit) \
-                .execute()
-            return result.data if result and result.data else list(reversed(self._buffer[-limit:]))
+            query = client.table(self.TABLE).select("*")
+            if workspace_id is not None:
+                query = query.eq("workspace_id", workspace_id)
+            result = query.order("recorded_at", desc=True).limit(limit).execute()
+            rows = result.data if result and result.data else buffered_rows()
+            if workspace_id is not None:
+                rows = [row for row in rows if row.get("workspace_id") == workspace_id]
+            return rows
         except Exception as e:
             logger.error("Failed to get recent analytics events: %s", e)
-            return list(reversed(self._buffer[-limit:]))
+            return buffered_rows()
 
-    def get_counts(self) -> dict:
+    def get_counts(self, *, workspace_id: str | None = None) -> dict:
+        rows = self._buffer
+        if workspace_id is not None:
+            if not str(workspace_id).strip():
+                raise ValueError("workspace_id must be a concrete value when supplied")
+            rows = [row for row in rows if row.get("workspace_id") == workspace_id]
         return {
-            "buffered_events": len(self._buffer),
-            "posts_published": sum(1 for e in self._buffer if e.get("event") == "post_published"),
-            "messages_handled": sum(1 for e in self._buffer if e.get("event") == "message"),
+            "buffered_events": len(rows),
+            "posts_published": sum(1 for e in rows if e.get("event") == "post_published"),
+            "messages_handled": sum(1 for e in rows if e.get("event") == "message"),
         }
