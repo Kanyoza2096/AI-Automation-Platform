@@ -134,7 +134,7 @@ def test_director_proposals_are_filtered_to_authenticated_workspace(monkeypatch)
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -169,7 +169,7 @@ def test_director_proposal_approval_uses_trusted_actor_and_hides_foreign_workspa
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -210,7 +210,7 @@ def test_workspace_task_approval_hydrates_after_restart(monkeypatch):
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -236,7 +236,7 @@ def test_director_task_list_hides_unscoped_and_foreign_workspace_tasks(monkeypat
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -286,7 +286,7 @@ def test_director_proposal_approval_defers_execution_without_governed_handoff(mo
     @app.middleware("http")
     async def tenant_context(request, call_next):
         request.state.request_context = SimpleNamespace(
-            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False
+            workspace_id="ws-a", principal_id="trusted-user-123", role="owner", species_privileges=False, principal_type="human", auth_method="supabase_jwt"
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
