@@ -97,3 +97,51 @@ def test_human_enrollment_rejects_missing_verified_auth_identity():
     with pytest.raises(HTTPException) as exc:
         _human_workspace_operator(request)
     assert exc.value.status_code == 403
+
+
+
+def test_upstash_replay_adapter_uses_only_distributed_atomic_commands():
+    from core.director_workload_identity import RedisDPoPReplayStore
+
+    class FakeUpstash:
+        mode = "upstash"
+        is_available = True
+
+        def __init__(self):
+            self.distributed_sets = []
+            self.commands = []
+
+        def set_distributed(self, key, value, ex=None, nx=False):
+            self.distributed_sets.append((key, value, ex, nx))
+            return True
+
+        def _cmd(self, *args):
+            self.commands.append(args)
+            return {"result": 1}
+
+        def set(self, *args, **kwargs):
+            raise AssertionError("local-fallback set() must never be used for DPoP")
+
+    redis = FakeUpstash()
+    store = RedisDPoPReplayStore(redis)
+    assert store.issue_nonce(
+        key_thumbprint="thumbprint", session_id="session-a",
+        purpose="issuance", nonce="one-time-nonce", ttl_seconds=60,
+    )
+    assert len(redis.distributed_sets) == 1
+    assert store.consume_nonce_and_claim_proof(
+        key_thumbprint="thumbprint", session_id="session-a",
+        purpose="issuance", nonce="one-time-nonce", proof_jti="proof-1",
+        ttl_seconds=120,
+    )
+    assert redis.commands and redis.commands[0][0] == "EVAL"
+    assert redis.commands[0][2] == "2"
+
+
+def test_workload_signing_key_provider_never_generates_missing_key(monkeypatch):
+    from core.director_workload_identity import WorkloadKeyUnavailable
+    from services.director.workload_identity_api import _EnvironmentWorkloadKeyProvider
+
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64", raising=False)
+    with pytest.raises(WorkloadKeyUnavailable):
+        _EnvironmentWorkloadKeyProvider("active-key")
