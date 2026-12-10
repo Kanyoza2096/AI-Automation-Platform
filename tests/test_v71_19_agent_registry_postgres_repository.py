@@ -495,6 +495,47 @@ def test_v71_19_migration_on_disposable_postgres():
         """).fetchone()
         assert privileges == (True, False, True, True, True, False, True, True, False, True, False, True, True, False, True, False, False)
 
+        conn.execute(
+            "INSERT INTO public.agent_identities (workspace_id, agent_id) VALUES ('workspace-a', 'agent-a')"
+        )
+        conn.execute(
+            """INSERT INTO public.agent_workload_key_bindings
+                   (workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
+                    expires_at, created_by, creation_reason)
+               VALUES ('workspace-a', 'agent-a', 'key-a', 'thumbprint-a',
+                       '{"kty":"OKP","crv":"Ed25519","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'::jsonb,
+                       now() + interval '1 day', 'human-1', 'test enrollment')"""
+        )
+        conn.execute(
+            """INSERT INTO public.agent_workload_sessions
+                   (workspace_id, agent_id, session_id, key_thumbprint, environment,
+                    expires_at, created_by, creation_reason)
+               VALUES ('workspace-a', 'agent-a', 'session-a', 'thumbprint-a', 'staging',
+                       now() + interval '1 hour', 'human-1', 'test enrollment')"""
+        )
+        with conn.transaction():
+            conn.execute("SELECT set_config('app.actor_id', 'human-2', true)")
+            conn.execute("SELECT set_config('app.revocation_reason', 'operator key rotation', true)")
+            conn.execute(
+                "UPDATE public.agent_workload_key_bindings SET revoked_at = now() WHERE workspace_id = 'workspace-a' AND key_thumbprint = 'thumbprint-a'"
+            )
+            conn.execute(
+                "UPDATE public.agent_workload_sessions SET revoked_at = now() WHERE workspace_id = 'workspace-a' AND session_id = 'session-a'"
+            )
+        key_state = conn.execute(
+            "SELECT status, revoked_by, revocation_reason FROM public.agent_workload_key_bindings WHERE workspace_id = 'workspace-a' AND key_thumbprint = 'thumbprint-a'"
+        ).fetchone()
+        session_state = conn.execute(
+            "SELECT status, revoked_by, revocation_reason FROM public.agent_workload_sessions WHERE workspace_id = 'workspace-a' AND session_id = 'session-a'"
+        ).fetchone()
+        assert key_state == ("revoked", "human-2", "operator key rotation")
+        assert session_state == ("revoked", "human-2", "operator key rotation")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE public.agent_workload_key_bindings SET key_id = 'reactivated' WHERE workspace_id = 'workspace-a' AND key_thumbprint = 'thumbprint-a'"
+                )
+
 
 
 @pytest.mark.parametrize(
