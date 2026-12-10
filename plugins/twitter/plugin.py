@@ -295,13 +295,13 @@ class TwitterPlugin(Plugin):
                 account = self._social_repo.find_by_brand_and_platform(
                     brand.id, "twitter", workspace_id=workspace_id,
                 )
+                if account is None:
+                    return {"ok": False, "platform": "twitter", "reason": "No Twitter account is bound to this brand workspace"}
+                from services.connectors.connector_factory import create_connector
+                connector = create_connector(account)
             except Exception as e:
                 logger.error("Failed to load Twitter connector for brand %s: %s", brand.name, e)
                 return {"ok": False, "platform": "twitter", "reason": "Workspace-scoped account lookup failed"}
-            if account is None:
-                return {"ok": False, "platform": "twitter", "reason": "No Twitter account is bound to this brand workspace"}
-            from services.connectors.connector_factory import create_connector
-            connector = create_connector(account)
         elif not self._ensure_fresh_token():
             return {"ok": False, "platform": "twitter", "reason": "Token expired — refresh failed"}
 
