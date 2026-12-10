@@ -295,7 +295,7 @@ class SocialAccountRepository(Repository[SocialAccount]):
             if (
                 account.workspace_id != workspace_id
                 or account.brand_id != brand_id
-                or str(account.platform).lower() != platform
+                or str(getattr(account.platform, "value", account.platform)).lower() != platform
             ):
                 return None
             return account
