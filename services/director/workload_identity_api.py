@@ -407,11 +407,13 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 workspace_id=workspace, key_thumbprint=key_thumbprint,
                 revoked_by=actor, reason=body.reason,
             )
+        except RegistryRecordConflict as exc:
+            # Never reveal whether a thumbprint belongs to another workspace.
+            raise HTTPException(404, "Active workload key not found in this workspace") from exc
         except RegistryPersistenceUnavailable as exc:
             raise HTTPException(503, "Workload key revocation is unavailable") from exc
         except Exception as exc:
-            # Never reveal whether a thumbprint belongs to another workspace.
-            raise HTTPException(404, "Active workload key not found in this workspace") from exc
+            raise HTTPException(503, "Workload key revocation failed closed") from exc
         return {"key_thumbprint": key_thumbprint, "status": "revoked", "revoked_by": actor}
 
     @router.post("/workload/sessions/{session_id}/revoke")
@@ -425,10 +427,12 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 workspace_id=workspace, session_id=session_id,
                 revoked_by=actor, reason=body.reason,
             )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(404, "Active workload session not found in this workspace") from exc
         except RegistryPersistenceUnavailable as exc:
             raise HTTPException(503, "Workload session revocation is unavailable") from exc
         except Exception as exc:
-            raise HTTPException(404, "Active workload session not found in this workspace") from exc
+            raise HTTPException(503, "Workload session revocation failed closed") from exc
         return {"session_id": session_id, "status": "revoked", "revoked_by": actor}
 
     app.include_router(router)
