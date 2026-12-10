@@ -184,9 +184,8 @@ async def test_scheduler_does_not_publish_blocked_when_persistence_is_unconfirme
 
 
 @pytest.mark.asyncio
-async def test_workspace_ownership_survives_task_persistence_and_restore():
+async def test_workspace_task_is_excluded_from_global_startup_restore_and_hydrated_on_demand():
     director = Director(supabase_client=None)
-    from dataclasses import asdict
 
     class MemoryTaskStore:
         def __init__(self):
@@ -205,6 +204,9 @@ async def test_workspace_ownership_survives_task_persistence_and_restore():
         async def list_tasks(self, limit=200, **kwargs):
             return list(self.rows)
 
+        async def get_task(self, task_id):
+            return next((row for row in self.rows if row["id"] == task_id), None)
+
     director.store = MemoryTaskStore()
     task = Task(
         id="workspace-task", sector=Sector.SELF, description="workspace-task",
@@ -217,9 +219,21 @@ async def test_workspace_ownership_survives_task_persistence_and_restore():
     restarted.store = director.store
     result = await restarted._restore_tasks()
 
-    assert result["restored"] == 1
-    restored = restarted.tasks["workspace-task"]
+    # Tenant-owned records must never be put into the global Director
+    # scheduler projection during process startup.
+    assert result["restored"] == 0
+    assert "workspace-task" not in restarted.tasks
+
+    # The same canonical row remains available through exact-scope,
+    # request-triggered hydration for its owning workspace.
+    restored = await restarted.hydrate_task(
+        "workspace-task",
+        workspace_id="workspace-alpha",
+        mission_id="mission-alpha",
+    )
+    assert restored is not None
     assert restored.workspace_id == "workspace-alpha"
+    assert restored.scope_type == "workspace"
     assert restored.mission_id == "mission-alpha"
 
 
