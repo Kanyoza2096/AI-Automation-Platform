@@ -101,7 +101,9 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     assert len(db.rows["brands"]) == 1
     assert len(db.rows["agent_identities"]) == 1
     assert "business_automation_rules" not in db.rows
-    legacy_brand_id = plan_row["provisioned"]["brand"]
+    legacy_brand_id = "onboard_legacy123456"
+    db.rows["brands"][0]["id"] = legacy_brand_id
+    db.rows["brands"][0]["slug"] = "coffee-shop-" + legacy_brand_id[-6:]
     # Simulate a legacy partial plan whose old checkpoint never recorded the
     # random brand ID even though the brand insert itself succeeded.
     plan_row["provisioned"]["brand"] = None
