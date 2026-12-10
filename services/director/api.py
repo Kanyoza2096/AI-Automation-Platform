@@ -492,7 +492,9 @@ def create_app(director: Director):
             and str(getattr(context, "auth_method", "") or "").lower() == "supabase_jwt"
             and not getattr(context, "species_privileges", False)
         )
-        if not is_verified_human or not workspace_id or role not in {"operator", "admin", "owner"}:
+        if not is_verified_human:
+            raise HTTPException(403, "Authenticated human operator identity is required")
+        if not workspace_id or role not in {"operator", "admin", "owner"}:
             raise HTTPException(403, "A verified human workspace operator is required for task decisions")
 
         if task_workspace_id:
