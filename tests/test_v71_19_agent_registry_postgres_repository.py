@@ -395,3 +395,80 @@ def test_repository_rejects_permission_with_invalid_fingerprint():
     with pytest.raises(ValueError, match="permission fingerprint is missing or invalid"):
         repository.save_permission(permission)
     assert connection.cursor_instance.calls == []
+
+
+
+def test_v71_19_migration_on_disposable_postgres():
+    import os
+    from pathlib import Path
+
+    dsn = os.getenv("KDO_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("disposable PostgreSQL DSN not configured")
+
+    import psycopg
+
+    migration = Path("migrations/212_v71_19_agent_registry_writer_rls.sql").read_text()
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("DROP TABLE IF EXISTS public.agent_identities CASCADE")
+        conn.execute("DROP TABLE IF EXISTS public.agent_capability_permissions CASCADE")
+        conn.execute("DROP ROLE IF EXISTS kdo_agent_registry_writer")
+        conn.execute("DROP ROLE IF EXISTS service_role")
+        conn.execute("CREATE ROLE service_role NOLOGIN BYPASSRLS")
+        conn.execute("""
+            CREATE TABLE public.agent_identities (
+                workspace_id text NOT NULL,
+                agent_id text NOT NULL,
+                PRIMARY KEY (workspace_id, agent_id)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE public.agent_capability_permissions (
+                permission_id text PRIMARY KEY,
+                workspace_id text NOT NULL
+            )
+        """)
+
+        # Execute the actual migration twice to verify syntax and idempotency.
+        with conn.cursor() as cursor:
+            cursor.execute(migration, prepare=False)
+            cursor.execute(migration, prepare=False)
+
+        role = conn.execute("""
+            SELECT rolcanlogin, rolsuper, rolbypassrls, rolinherit,
+                   rolcreatedb, rolcreaterole, rolreplication
+              FROM pg_roles WHERE rolname = 'kdo_agent_registry_writer'
+        """).fetchone()
+        assert role == (False, False, False, True, False, False, False)
+
+        rls = conn.execute("""
+            SELECT bool_and(c.relrowsecurity AND c.relforcerowsecurity)
+              FROM pg_class AS c
+              JOIN pg_namespace AS n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public'
+               AND c.relname IN ('agent_identities', 'agent_capability_permissions')
+        """).fetchone()[0]
+        assert rls is True
+
+        policies = conn.execute("""
+            SELECT count(*)
+              FROM pg_policies
+             WHERE schemaname = 'public'
+               AND policyname IN (
+                   'kdo_registry_writer_workspace_identity',
+                   'kdo_registry_writer_workspace_permissions'
+               )
+        """).fetchone()[0]
+        assert policies == 2
+
+        privileges = conn.execute("""
+            SELECT
+                has_schema_privilege('kdo_agent_registry_writer', 'public', 'USAGE'),
+                has_schema_privilege('kdo_agent_registry_writer', 'public', 'CREATE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'SELECT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'INSERT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'UPDATE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'DELETE'),
+                pg_has_role('service_role', 'kdo_agent_registry_writer', 'member')
+        """).fetchone()
+        assert privileges == (True, False, True, True, True, False, False)
