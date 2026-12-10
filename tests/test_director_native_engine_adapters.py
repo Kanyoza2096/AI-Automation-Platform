@@ -268,3 +268,57 @@ def test_condition_engine_adapter_is_advisory_and_never_invokes_plan_executor():
     assert result.authority == "none"
     assert result.side_effect_class == "internal_record"
     assert result.source_metadata["action_execution_performed"] is False
+
+
+def test_content_intelligence_adapter_rejects_platform_scope_before_research():
+    calls = []
+
+    class FakeEngine:
+        async def analyze(self, topic, **kwargs):
+            calls.append((topic, kwargs))
+            raise AssertionError("platform task must not trigger workspace research")
+
+    adapter = ContentIntelligenceMissionAdapter(engine=FakeEngine())
+    context = _context(workspace_id=None, scope_type="platform")
+
+    async def run():
+        with pytest.raises(ValueError, match="content_intelligence_requires_workspace_scope"):
+            await adapter.invoke(context)
+
+    asyncio.run(run())
+    assert calls == []
+
+
+def test_meta_engine_adapter_is_platform_only_and_never_relabels_snapshot_as_workspace():
+    from services.director.orchestration.meta_engine_adapter import MetaEngineMissionAdapter
+
+    calls = []
+
+    class FakeMetaEngine:
+        def get_status(self):
+            calls.append("get_status")
+            return {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "overall": "nominal",
+                "engines": {"director": {"status": "healthy", "health_score": 95}},
+            }
+
+    adapter = MetaEngineMissionAdapter(engine=FakeMetaEngine())
+    workspace_context = _context(capability="platform.health.snapshot")
+
+    async def reject_workspace():
+        with pytest.raises(ValueError, match="meta_engine_requires_platform_scope"):
+            await adapter.invoke(workspace_context)
+
+    asyncio.run(reject_workspace())
+    assert calls == []
+
+    platform_context = _context(
+        workspace_id=None,
+        scope_type="platform",
+        capability="platform.health.snapshot",
+    )
+    result = asyncio.run(adapter.invoke(platform_context))
+    assert calls == ["get_status"]
+    assert result.scope_type == "platform"
+    assert result.workspace_id is None
