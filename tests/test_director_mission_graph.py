@@ -487,6 +487,34 @@ async def test_hydrate_task_rejects_conflicting_row_or_payload_ownership(
 
 
 @pytest.mark.asyncio
+async def test_hydrate_task_rejects_payload_identity_that_differs_from_canonical_row():
+    task = _task("different-payload-id")
+    task.workspace_id = "ws-a"
+    task.mission_id = "mission-a"
+    payload = asdict(task)
+    payload["id"] = "different-payload-id"
+
+    class MismatchedIdentityStore:
+        async def get_task(self, task_id):
+            assert task_id == "canonical-task-id"
+            return {
+                "id": "canonical-task-id",
+                "scope_type": "workspace",
+                "workspace_id": "ws-a",
+                "payload": payload,
+            }
+
+    restarted = Director(supabase_client=None)
+    restarted.store = MismatchedIdentityStore()
+
+    assert await restarted.hydrate_task(
+        "canonical-task-id", workspace_id="ws-a", mission_id="mission-a",
+    ) is None
+    assert "canonical-task-id" not in restarted.tasks
+    assert "different-payload-id" not in restarted.tasks
+
+
+@pytest.mark.asyncio
 async def test_hydrate_task_uses_canonical_row_ownership_for_legacy_payload():
     task = _task("legacy-payload-task")
     task.mission_id = "mission-a"
