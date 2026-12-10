@@ -163,7 +163,7 @@ def test_permission_registry_does_not_mutate_memory_when_durable_write_fails():
         permissions.grant(permission_id="p1", agent_id="a1", capability="research")
     assert permissions.list_permissions() == ()
 
-def test_permission_repository_writes_scope_as_jsonb():
+def test_permission_repository_writes_scope_as_json_text():
     from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
 
     connection = FakeConnection()
@@ -183,7 +183,8 @@ def test_permission_repository_writes_scope_as_jsonb():
 
     query, params = connection.cursor_instance.calls[2]
     assert "scope_json" in query
-    assert "%s::jsonb" in query
+    assert "scope_json" in query
+    assert "::jsonb" not in query
     assert params[5] == '{"sources":["approved"]}'
     assert connection.committed is True
     assert connection.closed is True
