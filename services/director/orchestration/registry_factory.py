@@ -5,6 +5,7 @@ from typing import Any
 
 from .contracts import AdapterRegistry
 from .native_adapters import ContentIntelligenceMissionAdapter
+from .content_drafting_adapter import ContentDraftingMissionAdapter
 from .condition_engine_adapter import ConditionEngineMissionAdapter
 from .meta_engine_adapter import MetaEngineMissionAdapter
 
@@ -22,6 +23,7 @@ def build_default_adapter_registry(
 
     registry = AdapterRegistry()
     registry.register(ContentIntelligenceMissionAdapter())
+    registry.register(ContentDraftingMissionAdapter())
     registry.register(MetaEngineMissionAdapter(meta_engine))
     registry.register(
         ConditionEngineMissionAdapter(
