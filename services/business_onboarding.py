@@ -352,16 +352,12 @@ class BusinessOnboardingKernel:
             raise ValueError("workspace_id and plan_id are required")
 
         workers = plan.get("workers", [])
-        registry_store = None
         registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
-        if workers and registry_dsn:
-            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
-            registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
-            registry_store.verify(ws)
-
+        configured_backend = "postgres_v71" if workers and registry_dsn else ("supabase_legacy" if workers else "none")
         existing = self._read_one(
             "business_onboarding_plans", workspace_id=ws, plan_id=plan_id
         )
+        registry_store = None
         if existing:
             stored_plan = existing.get("plan")
             if stored_plan != plan:
@@ -371,7 +367,22 @@ class BusinessOnboardingKernel:
             if existing.get("status") not in {"provisioning", "failed"}:
                 raise ValueError("onboarding_plan_not_resumable")
             provisioned = dict(existing.get("provisioned") or {})
+            recorded_backend = provisioned.get("registry_backend", configured_backend)
+            if recorded_backend != configured_backend:
+                # Do not silently move an in-flight saga between persistence
+                # systems after a restart or environment change.
+                if recorded_backend == "postgres_v71" and not registry_dsn:
+                    raise RuntimeError("onboarding_registry_backend_unavailable")
+                if recorded_backend == "supabase_legacy" and registry_dsn:
+                    configured_backend = "supabase_legacy"
+                else:
+                    raise RuntimeError("onboarding_registry_backend_changed")
+            configured_backend = recorded_backend
         else:
+            if configured_backend == "postgres_v71":
+                from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+                registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
+                registry_store.verify(ws)
             self.db.table("business_onboarding_plans").insert({
                 "plan_id": plan_id,
                 "workspace_id": ws,
@@ -379,10 +390,16 @@ class BusinessOnboardingKernel:
                 "profile": profile,
                 "plan": plan,
                 "status": "provisioning",
-                "provisioned": {"workers": [], "rules": [], "brand": None},
+                "provisioned": {"workers": [], "rules": [], "brand": None,
+                                "registry_backend": configured_backend},
             }).execute()
-            provisioned = {"workers": [], "rules": [], "brand": None}
+            provisioned = {"workers": [], "rules": [], "brand": None,
+                           "registry_backend": configured_backend}
 
+        if configured_backend == "postgres_v71" and registry_store is None:
+            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+            registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
+            registry_store.verify(ws)
         stage = "brand"
         try:
             slug = re.sub(r"[^a-z0-9]+", "-", profile.get("business_type", "business").lower()).strip("-") or "business"
