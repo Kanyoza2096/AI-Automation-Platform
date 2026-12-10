@@ -54,13 +54,13 @@ class LinkedInPlugin(Plugin):
                 account = self._social_repo.find_by_brand_and_platform(
                     brand.id, "linkedin", workspace_id=workspace_id,
                 )
+                if account is None:
+                    return {"ok": False, "error": "No LinkedIn account is bound to this brand workspace", "platform": "linkedin"}
+                from services.connectors.connector_factory import create_connector
+                connector = create_connector(account)
             except Exception as e:
                 logger.error("Failed to load LinkedIn connector for brand %s: %s", brand.name, e)
                 return {"ok": False, "error": "Workspace-scoped LinkedIn account lookup failed", "platform": "linkedin"}
-            if account is None:
-                return {"ok": False, "error": "No LinkedIn account is bound to this brand workspace", "platform": "linkedin"}
-            from services.connectors.connector_factory import create_connector
-            connector = create_connector(account)
 
         if not connector:
             return {"ok": False, "error": "LinkedIn connector not configured", "platform": "linkedin"}
