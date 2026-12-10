@@ -52,6 +52,11 @@ class ConditionEngineMissionAdapter:
             return None
 
     async def invoke(self, context: MissionTaskContext) -> EngineContribution:
+        # Condition Engine brand observations are tenant-owned. A platform
+        # task must never fall through to the legacy unscoped health reader.
+        if context.scope_type != "workspace" or not str(context.workspace_id or "").strip():
+            raise ValueError("condition_engine_requires_workspace_scope")
+
         brand_id = str(context.inputs.get("brand_id") or "").strip()
         if not brand_id:
             raise ValueError("condition_engine_brand_id_required")
