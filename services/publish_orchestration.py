@@ -80,6 +80,44 @@ async def ensure_social_plugins(container=None) -> dict:
     return report
 
 
+def build_publish_action_parameters(
+    *,
+    brand_id: Optional[str] = None,
+    platform: Optional[str] = None,
+    topic: str = "",
+    caption: str = "",
+    decision_id: Optional[str] = None,
+    scheduled_post_id: Optional[str] = None,
+    automation_job_id: Optional[str] = None,
+    image_url: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    dry_run: bool = False,
+    container=None,
+) -> Dict[str, Any]:
+    """Build the exact JSON-visible publish payload used by the Action Kernel.
+
+    Decision issuance and execution must share this builder so a high-risk
+    authorization is cryptographically bound to the same canonical payload.
+    Runtime references and decision_id are excluded by DecisionGate's digest.
+    """
+    import base64
+    parameters: Dict[str, Any] = {
+        "brand_id": brand_id,
+        "platform": platform or "facebook",
+        "topic": topic,
+        "caption": caption,
+        "decision_id": decision_id,
+        "scheduled_post_id": scheduled_post_id,
+        "automation_job_id": automation_job_id,
+        "image_url": image_url,
+        "dry_run": bool(dry_run),
+        "container": container,
+    }
+    if image_bytes:
+        parameters["image_bytes_b64"] = base64.b64encode(image_bytes).decode("ascii")
+    return parameters
+
+
 async def execute_governed_publish(
     *,
     container=None,
@@ -124,21 +162,19 @@ async def execute_governed_publish(
     if db is None:
         raise RuntimeError("durable action kernel database required")
 
-    import base64
-    parameters: Dict[str, Any] = {
-        "brand_id": brand_id,
-        "platform": platform or "facebook",
-        "topic": topic,
-        "caption": caption,
-        "decision_id": str(getattr(decision, "decision_id", None) or decision_id),
-        "scheduled_post_id": scheduled_post_id,
-        "automation_job_id": automation_job_id,
-        "image_url": image_url,
-        "dry_run": bool(dry_run),
-        "container": container,  
-    }
-    if image_bytes:
-        parameters["image_bytes_b64"] = base64.b64encode(image_bytes).decode("ascii")
+    parameters = build_publish_action_parameters(
+        brand_id=brand_id,
+        platform=platform,
+        topic=topic,
+        caption=caption,
+        decision_id=str(getattr(decision, "decision_id", None) or decision_id),
+        scheduled_post_id=scheduled_post_id,
+        automation_job_id=automation_job_id,
+        image_url=image_url,
+        image_bytes=image_bytes,
+        dry_run=dry_run,
+        container=container,
+    )
 
     kernel = build_default_action_kernel(db=db, allow_in_memory=False)
     return await kernel.execute(
