@@ -2111,8 +2111,9 @@ class RecordAnalyticsStep(Step):
     name = "record_analytics"
     continue_on_failure = True
 
-    def __init__(self, analytics_repo: "AnalyticsRepository") -> None:
+    def __init__(self, analytics_repo: "AnalyticsRepository", brand: "Brand") -> None:
         self._repo = analytics_repo
+        self._brand = brand
 
     async def async_run(self, context: dict[str, Any]) -> Any:
         topic = context.get("topic", "")
@@ -2319,7 +2320,7 @@ class PostPublishWorkflow(Workflow):
                 ),
                 RenderImageStep(content_engine),
                 PublishStep(registry, brand, container=container),
-                RecordAnalyticsStep(analytics_repo),
+                RecordAnalyticsStep(analytics_repo, brand),
                 EmitEventStep(
                     bus,
                     workspace_id=getattr(brand, "workspace_id", None),
