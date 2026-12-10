@@ -479,6 +479,11 @@ class MissionOrchestrationRuntime:
 
         Agent spawning remains available for planning and capacity reservation.
         This gate applies when an adapter would actually be invoked.
+
+        A prerequisite that has failed or been cancelled can never satisfy the
+        gate on its own, so it is reported separately from one that is merely
+        still pending. Callers can then distinguish "wait" from "replan/close"
+        instead of treating every unmet prerequisite as transient.
         """
         if not workspace_id:
             # Platform missions have no canonical workspace-task dependency graph.
@@ -507,6 +512,8 @@ class MissionOrchestrationRuntime:
                 raise MissionTaskNotReady("mission_task_dependency_self_reference")
             if dependency_id not in dependency_ids:
                 dependency_ids.append(dependency_id)
+        pending_dependencies: list[str] = []
+        unsuccessful_dependencies: list[str] = []
         for dependency_id in dependency_ids:
             dependency_row = await self.store.get_workspace_task(
                 task_id=dependency_id,
@@ -515,8 +522,25 @@ class MissionOrchestrationRuntime:
             )
             if not dependency_row:
                 raise MissionTaskNotReady("mission_dependency_missing_or_out_of_scope")
-            if dependency_row.get("status") not in {"completed", "verified"}:
-                raise MissionTaskNotReady("mission_dependency_not_completed")
+            dependency_status = str(dependency_row.get("status") or "").strip().lower()
+            if dependency_status in {"completed", "verified"}:
+                continue
+            if dependency_status in {"failed", "cancelled", "ineffective", "skipped"}:
+                unsuccessful_dependencies.append(dependency_id)
+            else:
+                # ``blocked`` and any pre-terminal status stay pending: an
+                # operator can still unblock or complete them.
+                pending_dependencies.append(dependency_id)
+        if unsuccessful_dependencies:
+            raise MissionTaskNotReady(
+                "mission_dependency_unsuccessful:"
+                + ",".join(unsuccessful_dependencies[:10])
+            )
+        if pending_dependencies:
+            raise MissionTaskNotReady(
+                "mission_dependency_not_completed:"
+                + ",".join(pending_dependencies[:10])
+            )
 
     async def execute_agent(
         self,
