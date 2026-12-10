@@ -2127,11 +2127,28 @@ def create_app(director: Director, *, redis_client=None):
                     f"Required capability: {capability}\n"
                     f"Success criteria: {json.dumps(criteria, ensure_ascii=False, default=str)}\n"
                 )[:4000]
+                raw_preview = task_payload.get("inputs_preview") or {}
+                preview_limits = {
+                    "topic": 300,
+                    "brief": 3000,
+                    "brand_name": 200,
+                    "audience": 800,
+                    "voice": 500,
+                    "platform": 40,
+                    "source_material": 6000,
+                }
+                safe_preview = {}
+                if isinstance(raw_preview, Mapping):
+                    for key, limit in preview_limits.items():
+                        value = raw_preview.get(key)
+                        if isinstance(value, str) and len(value.strip()) <= limit:
+                            safe_preview[key] = value.strip()
                 derived_inputs[agent_id] = {
                     "task_id": str(task_row.get("id") or task_id),
                     "capability": capability,
                     "success_criteria": criteria,
                     "depends_on": depends_on,
+                    **safe_preview,
                 }
             from .orchestration.worker_loop import run_spawned_wave
             result = await run_spawned_wave(runtime, mission_id=mission_id, workspace_id=workspace_id,

@@ -192,6 +192,7 @@ def _validate_plan(
     if not allowed_pairs:
         raise ScheduledProposalValidationError("no_workspace_advisory_adapters_registered")
 
+    drafting_registered = ("content_drafting", "content.draft_text") in allowed_pairs
     step_ids: set[str] = set()
     normalized: list[dict[str, Any]] = []
     workspace_id = str(request["workspace_id"])
@@ -259,10 +260,24 @@ def _validate_plan(
             "inputs_preview": (
                 {"brand_id": brand_id}
                 if capability == "calculate_brand_health"
+                else ({
+                    "topic": objective[:300],
+                    "brief": objective[:3000],
+                    "brand_name": str(brand.get("name") or "")[:200],
+                    "audience": str(brand.get("audience_description") or "")[:800],
+                    "voice": str(
+                        brand.get("custom_style_guide")
+                        or brand.get("tone")
+                        or brand.get("style_category")
+                        or ""
+                    )[:500],
+                    "platform": str(request.get("platform") or "facebook")[:40],
+                    "source_material": "",
+                } if (engine_id, capability) == ("content_drafting", "content.draft_text")
                 else {"topic": objective, "context": (
                     f"Brand: {brand.get('name', '')}; audience: "
                     f"{brand.get('audience_description', '')}"
-                )[:1000]}
+                )[:1000]})
             ),
             "status": "proposed",
             "scope_type": "workspace",
@@ -297,6 +312,13 @@ def _validate_plan(
 
     for step_id in graph:
         visit(step_id)
+
+    if drafting_registered and not any(
+        task["engine_id"] == "content_drafting"
+        and task["capability"] == "content.draft_text"
+        for task in normalized
+    ):
+        raise ScheduledProposalValidationError("scheduled_plan_content_draft_task_required")
 
     public_plan = {
         "summary": summary,
@@ -453,7 +475,7 @@ class ScheduledMissionProposalProcessor:
                 "must_use_registered_engine_capability_pairs": True,
                 "task_dependencies_must_form_a_dag": True,
                 "independent_tasks_should_be_parallelisable": True,
-                "do_not_generate_or_publish_content": True,
+                "allow_one_text_only_content_draft_task_when_registered": True,
                 "no_images_or_external_actions": True,
                 "no_mission_admission_or_task_creation": True,
                 "advisory_only": True,
@@ -467,10 +489,13 @@ class ScheduledMissionProposalProcessor:
             "registered_workspace_advisory_adapters and their exact engine/capability "
             "pairs. Each task must map to one registered pair. Separate independent "
             "research/assessment tasks where justified; use depends_on only for true "
-            "prerequisites. Prefer the smallest useful task graph. Do not invent "
-            "capabilities for creative generation, image rendering, or publishing. "
-            "Do not create tasks, missions, worker identities, approvals, or actions. "
-            "Return exactly the requested schema.\n\nINPUT JSON:\n"
+            "prerequisites. Include exactly one text-drafting task using "
+            "content_drafting / content.draft_text when that exact pair is registered. "
+            "The draft task is text-only and advisory. Never plan image rendering, "
+            "scheduling, publishing, or external actions. Prefer the smallest useful "
+            "task graph. Do not invent capabilities. Do not create tasks, missions, "
+            "worker identities, approvals, or actions. Return exactly the requested "
+            "schema.\n\nINPUT JSON:\n"
             + json.dumps(prompt_data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         )
         try:

@@ -253,6 +253,26 @@ def build_workspace_mission_plan(
         if task_id in task_ids:
             raise MissionAdmissionPolicyError("scheduled_proposal_task_id_duplicate")
         task_ids.append(task_id)
+        raw_preview = task.get("inputs_preview") or {}
+        if not isinstance(raw_preview, Mapping):
+            raise MissionAdmissionPolicyError("scheduled_proposal_task_inputs_preview_invalid")
+        preview_limits = {
+            "topic": 300,
+            "brief": 3000,
+            "brand_name": 200,
+            "audience": 800,
+            "voice": 500,
+            "platform": 40,
+            "source_material": 6000,
+        }
+        normalized_preview = {}
+        for key, limit in preview_limits.items():
+            value = raw_preview.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str) or len(value.strip()) > limit:
+                raise MissionAdmissionPolicyError("scheduled_proposal_task_inputs_preview_invalid")
+            normalized_preview[key] = value.strip()
         normalized_tasks.append({
             "task_id": task_id,
             "title": _text(task.get("title"), "task_title", 160),
@@ -263,6 +283,7 @@ def build_workspace_mission_plan(
             "acceptance_criteria": list(task.get("acceptance_criteria") or []),
             "estimated_tokens": int(task["estimated_tokens"]),
             "allowed_specialists": list(task["allowed_specialists"]),
+            "inputs_preview": normalized_preview,
             "workspace_id": workspace,
             "brand_id": brand_id,
         })

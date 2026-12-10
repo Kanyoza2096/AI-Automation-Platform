@@ -97,6 +97,24 @@ class WorkerWaveTaskBindingContractTests(unittest.TestCase):
         self.assertIsInstance(kwargs["inputs_by_agent"], ast.Name)
         self.assertEqual(kwargs["inputs_by_agent"].id, "derived_inputs")
 
+    def test_worker_wave_hydrates_only_bounded_persisted_editorial_inputs(self):
+        route = next(
+            node for node in ast.walk(self.tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "run_mission_worker_wave"
+        )
+        constants = {
+            node.value for node in ast.walk(route)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        self.assertIn("inputs_preview", constants)
+        for field in ("topic", "brief", "brand_name", "audience", "voice", "platform", "source_material"):
+            self.assertIn(field, constants)
+        self.assertIn("safe_preview", {
+            node.id for node in ast.walk(route) if isinstance(node, ast.Name)
+        })
+
+
     def test_objective_is_derived_from_persisted_task_description_and_criteria(self):
         route = next(
             node for node in ast.walk(self.tree)
