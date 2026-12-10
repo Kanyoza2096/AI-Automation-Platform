@@ -650,6 +650,8 @@ class MissionOrchestrationRuntime:
             status = str(dependency_row.get("status") or "")
             if status in {"completed", "verified"}:
                 result = task_results.get(dependency_id) if isinstance(task_results, Mapping) else None
+                if not isinstance(result, Mapping) or not str(result.get("summary") or "").strip():
+                    raise MissionTaskNotReady("mission_dependency_result_missing")
                 if isinstance(result, Mapping) and str(result.get("summary") or "").strip():
                     raw_findings = result.get("findings")
                     raw_recommendations = result.get("recommendations")
