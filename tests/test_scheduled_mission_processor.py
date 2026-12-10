@@ -106,6 +106,71 @@ def test_plan_validator_creates_deterministic_workspace_scoped_proposal_tasks():
     assert summary["task_count"] == 2
 
 
+def test_plan_validator_projects_workspace_brand_context_into_text_draft_task():
+    request = _request()
+    brand = {**_brand(), "custom_style_guide": "Warm, practical, concise."}
+    adapters = [
+        *_adapters(),
+        {
+            "engine_id": "content_drafting",
+            "scope_type": "workspace",
+            "authority": "none",
+            "capabilities": ["content.draft_text"],
+        },
+    ]
+    plan = _plan()
+    plan["tasks"].append({
+        "step_id": "draft",
+        "title": "Draft the social caption",
+        "objective": "Write one Facebook caption about the approved topic.",
+        "engine_id": "content_drafting",
+        "capability": "content.draft_text",
+        "sector": "content",
+        "depends_on": ["research"],
+        "acceptance_criteria": ["One text-only caption is returned"],
+        "rationale": "Create an editorial draft for downstream review.",
+        "estimated_tokens": 900,
+    })
+
+    tasks, _ = _validate_plan(
+        plan, request=request, brand=brand, workspace_adapters=adapters
+    )
+    draft = next(task for task in tasks if task["capability"] == "content.draft_text")
+    assert draft["allowed_specialists"] == [{
+        "engine_id": "content_drafting",
+        "capability": "content.draft_text",
+    }]
+    assert draft["inputs_preview"] == {
+        "topic": "Write one Facebook caption about the approved topic.",
+        "brief": "Write one Facebook caption about the approved topic.",
+        "brand_name": "Brand A",
+        "audience": "Existing customers",
+        "voice": "Warm, practical, concise.",
+        "platform": "facebook",
+        "source_material": "",
+    }
+
+
+def test_plan_validator_requires_registered_text_draft_task():
+    adapters = [
+        *_adapters(),
+        {
+            "engine_id": "content_drafting",
+            "scope_type": "workspace",
+            "authority": "none",
+            "capabilities": ["content.draft_text"],
+        },
+    ]
+    with pytest.raises(
+        ScheduledProposalValidationError,
+        match="content_draft_task_required",
+    ):
+        _validate_plan(
+            _plan(), request=_request(), brand=_brand(),
+            workspace_adapters=adapters,
+        )
+
+
 def test_plan_validator_rejects_capabilities_outside_registered_workspace_adapters():
     invalid = _plan()
     invalid["tasks"][0]["engine_id"] = "meta_engine"
