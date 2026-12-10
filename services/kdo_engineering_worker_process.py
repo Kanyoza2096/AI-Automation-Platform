@@ -261,6 +261,23 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
                 probe_runtime(remote_provider)
             try:
                 persist_heartbeat()
+                with state_lock:
+                    snapshot = dict(state)
+                    runtime_ready = runtime_state.get("status") == "ready"
+                reported_status = (
+                    "ready"
+                    if runtime_ready and snapshot.get("status") == "running"
+                    else str(snapshot.get("status") or "unknown")
+                )
+                publish_engineering_health(
+                    {
+                        "worker_id": config.worker_id,
+                        "status": reported_status,
+                        "last_job_id": snapshot.get("last_job_id"),
+                        "last_error_code": snapshot.get("last_error_code"),
+                    },
+                    environ=env,
+                )
             except Exception:
                 # Without durable liveness the Console must not report readiness,
                 # and the worker must not continue claiming jobs.
