@@ -129,11 +129,17 @@ class EventRecorder:
                 or payload.get("workspace_id")
                 or nerve.get("workspace_id")
             )
+            workspace_id = str(workspace_id or "").strip()
+            if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                logger.warning(
+                    "EventRecorder: refusing tenant analytics event without concrete workspace identity type=%s",
+                    event_type.value,
+                )
+                return
             event_kwargs = {}
             if event_id:
                 event_kwargs["event_id"] = event_id
-            if workspace_id:
-                event_kwargs["workspace_id"] = str(workspace_id)
+            event_kwargs["workspace_id"] = workspace_id
             event = DomainEvent(
                 event_type=event_type,
                 payload=payload,
