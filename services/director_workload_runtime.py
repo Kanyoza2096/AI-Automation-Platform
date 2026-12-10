@@ -302,10 +302,8 @@ class DirectorWorkloadRequestAuthenticator:
         self.grant_resolver = grant_resolver
         self.dpop_verifier = dpop_verifier
 
-    def verify_request(
-        self, *, access_token: str, proof: str, method: str,
-        target_uri: str, workspace_id: str,
-    ):
+    def resolve_principal(self, *, access_token: str, workspace_id: str):
+        """Verify token and re-resolve its active workspace grant without consuming DPoP."""
         principal = self.token_verifier.verify(access_token)
         workspace = str(workspace_id or "").strip()
         if not workspace or principal.workspace_id != workspace:
@@ -332,7 +330,16 @@ class DirectorWorkloadRequestAuthenticator:
             or "director:swarm" not in grant.granted_scopes
         ):
             raise WorkloadIdentityError("workload_grant_binding_mismatch")
+        return principal
 
+    def verify_request(
+        self, *, access_token: str, proof: str, method: str,
+        target_uri: str, workspace_id: str,
+    ):
+        principal = self.resolve_principal(
+            access_token=access_token,
+            workspace_id=workspace_id,
+        )
         self.dpop_verifier.verify(
             access_token=access_token,
             principal=principal,
