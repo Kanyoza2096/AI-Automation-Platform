@@ -417,9 +417,10 @@ class BusinessOnboardingKernel:
                 registry_store.create_identity(identity)
             else:
                 # Legacy Supabase write remains only during staged rollout.
-                self.db.table("agent_identities").upsert(
-                    row, on_conflict="workspace_id,agent_id"
-                ).execute()
+                # Preserve the insert-only identity invariant during staged
+                # rollout. A repeated or conflicting agent_id must not silently
+                # overwrite an existing identity or its fingerprint.
+                self.db.table("agent_identities").insert(row).execute()
             provisioned["workers"].append(aid)
 
         # Rules
