@@ -1839,6 +1839,40 @@ class BrandScheduler:
                 )
                 return existing, idempotency_key
 
+            if existing.status == JobStatus.CREATED:
+                recover_created = getattr(
+                    self._job_service,
+                    "recover_unstarted_created_scheduled_job",
+                    None,
+                )
+                if source == "scheduled" and callable(recover_created):
+                    recovered_job = _job_call(
+                        self._job_service,
+                        "recover_unstarted_created_scheduled_job",
+                        job_id=str(getattr(existing, "job_id", "") or ""),
+                        brand_id=str(brand_id),
+                        workspace_id=str(workspace_id),
+                        idempotency_key=idempotency_key,
+                    )
+                    if (
+                        recovered_job
+                        and getattr(recovered_job, "status", None) == JobStatus.QUEUED
+                        and str(getattr(recovered_job, "job_id", "")) == str(getattr(existing, "job_id", ""))
+                        and str(getattr(recovered_job, "brand_id", "")) == str(brand_id)
+                        and str(getattr(recovered_job, "workspace_id", "")) == str(workspace_id)
+                        and str(getattr(recovered_job, "idempotency_key", "")) == idempotency_key
+                    ):
+                        logger.warning(
+                            "[%s] job=%s — evidence-gated abandoned CREATED job requeued as the same slot",
+                            self.brand.name, job_id,
+                        )
+                        return recovered_job, idempotency_key
+                logger.warning(
+                    "[%s] job=%s — CREATED slot held; no safe recovery proof or recovery race lost",
+                    self.brand.name, job_id,
+                )
+                return None, "CREATED_HELD"
+
             if existing.status == JobStatus.PUBLISHED:
                 logger.info(
                     "[%s] job=%s — slot already completed by %s",
@@ -2140,7 +2174,7 @@ class BrandScheduler:
                     )
                     if automation_job is None and idempotency_key is None:
                         return False
-                    if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD"}:
+                    if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD", "CREATED_HELD"}:
                         return False
                     if automation_job:
                         try:
