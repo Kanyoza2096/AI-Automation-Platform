@@ -4276,6 +4276,8 @@ async def test_text_draft_can_consume_completed_advisory_dependency_without_comp
     assert "not raw source documents or independent verification" in source_material
     assert store.task["status"] == "planned"
     assert store.extra_tasks["task-research-dependency"]["status"] == "planned"
+    assert store.row["state_snapshot"]["task_status"][store.task_id] == "approval_required"
+    assert store.row["state_snapshot"]["task_status"]["task-research-dependency"] == "approval_required"
 
     event = next(
         item for item in store.events
