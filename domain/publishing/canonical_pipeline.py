@@ -529,7 +529,12 @@ async def run_canonical_publish(
 
     # ── Director / DecisionGate ─────────────────────────────────────────
     try:
-        consume = (not dry_run) and (not durable or _from_outbox)
+        # When the Action Kernel owns execution, it has already consumed the
+        # one-time decision immediately before invoking this handler. The
+        # canonical pipeline must validate that decision, not consume it again.
+        # Standalone and outbox-owned publishing retain their existing consume
+        # behavior; dry runs never consume authorization.
+        consume = (not dry_run) and (not execution_managed) and (not durable or _from_outbox)
         decision = assert_publish_allowed(decision_id, ws, consume=consume)
         dec_id = (
             getattr(decision, "decision_id", None) or decision_id or uuid.uuid4().hex
