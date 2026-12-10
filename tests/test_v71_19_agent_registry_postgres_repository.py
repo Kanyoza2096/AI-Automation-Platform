@@ -484,14 +484,16 @@ def test_v71_19_migration_on_disposable_postgres():
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'SELECT'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'INSERT'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'UPDATE'),
+                has_column_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'revoked_at', 'UPDATE'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'DELETE'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'SELECT'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'INSERT'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'UPDATE'),
+                has_column_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'revoked_at', 'UPDATE'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'DELETE'),
                 pg_has_role('service_role', 'kdo_agent_registry_writer', 'member')
         """).fetchone()
-        assert privileges == (True, False, True, True, True, False, True, True, True, False, True, True, True, False, False)
+        assert privileges == (True, False, True, True, True, False, True, True, False, True, False, True, True, False, True, False, False)
 
 
 
@@ -566,7 +568,7 @@ def test_repository_key_and_session_revocation_are_conditional():
         workspace_id="workspace-a", agent_id="agent-a", key_thumbprint="thumbprint"
     )
     query, params = connection.cursor_instance.calls[2]
-    assert "SET status = 'revoked', revoked_at = now()" in query
+    assert "SET revoked_at = now()" in query
     assert "AND status = 'active'" in query
     assert params == ("workspace-a", "agent-a", "thumbprint")
 
