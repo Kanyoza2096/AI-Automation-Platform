@@ -565,19 +565,53 @@ def test_repository_key_and_session_revocation_are_conditional():
     connection = FakeConnection()
     repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
     repository.revoke_workload_key(
-        workspace_id="workspace-a", agent_id="agent-a", key_thumbprint="thumbprint"
+        workspace_id="workspace-a", key_thumbprint="thumbprint",
+        revoked_by="human-1", reason="Key owner requested rotation",
     )
-    query, params = connection.cursor_instance.calls[2]
-    assert "SET revoked_at = now()" in query
-    assert "AND status = 'active'" in query
-    assert params == ("workspace-a", "agent-a", "thumbprint")
+    key_query, key_params = connection.cursor_instance.calls[3]
+    assert "SET revoked_at = now()" in key_query
+    assert "AND status = 'active'" in key_query
+    assert key_params == ("workspace-a", "thumbprint")
+    cascade_query, cascade_params = connection.cursor_instance.calls[4]
+    assert "UPDATE public.agent_workload_sessions AS s" in cascade_query
+    assert "k.status = 'revoked'" in cascade_query
+    assert cascade_params == ("workspace-a", "workspace-a", "thumbprint")
 
     second = FakeConnection()
-    repository = PostgresAgentRegistryRepository(connection_factory=lambda: second)
-    repository.revoke_workload_session(
-        workspace_id="workspace-a", agent_id="agent-a", session_id="session-a"
+    session_repository = PostgresAgentRegistryRepository(connection_factory=lambda: second)
+    session_repository.revoke_workload_session(
+        workspace_id="workspace-a", agent_id="agent-a", session_id="session-a",
+        revoked_by="human-1", reason="Session access no longer required",
     )
-    query, params = second.cursor_instance.calls[2]
-    assert "SET status = 'revoked', revoked_at = now()" in query
+    query, params = second.cursor_instance.calls[3]
+    assert "SET revoked_at = now()" in query
     assert "AND status = 'active'" in query
     assert params == ("workspace-a", "agent-a", "session-a")
+
+
+def test_register_workload_binding_inserts_key_and_session_atomically():
+    from core.director_workload_identity import public_jwk_thumbprint
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import base64
+
+    public = Ed25519PrivateKey.generate().public_key().public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    )
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": base64.urlsafe_b64encode(public).rstrip(b"=").decode()}
+    thumbprint = public_jwk_thumbprint(jwk)
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    repository.register_workload_binding(
+        workspace_id="workspace-a", agent_id="agent-a", key_id="key-a",
+        key_thumbprint=thumbprint, public_jwk=jwk,
+        key_expires_at="2030-01-01T00:00:00Z", session_id="session-a",
+        environment="staging", session_expires_at="2030-01-01T00:05:00Z",
+        created_by="human-1", creation_reason="Approved Director workload enrollment",
+    )
+    calls = connection.cursor_instance.calls
+    assert "INSERT INTO public.agent_workload_key_bindings" in calls[3][0]
+    assert "INSERT INTO public.agent_workload_sessions" in calls[4][0]
+    assert calls[3][1][0:4] == ("workspace-a", "agent-a", "key-a", thumbprint)
+    assert calls[4][1][0:5] == ("workspace-a", "agent-a", "session-a", thumbprint, "staging")
+    assert connection.committed and connection.closed
