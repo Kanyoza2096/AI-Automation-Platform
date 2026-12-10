@@ -213,8 +213,9 @@ def test_publish_step_requires_content_review_approvals():
     source = Path("workflows/post_workflow.py").read_text(encoding="utf-8")
     publish = source[source.index("class PublishStep"):source.index("class ", source.index("class PublishStep") + 10)]
     assert "publish_validation_not_approved" in publish
-    assert "publish_evidence_not_approved" in publish
+    assert "publish_evidence_gate_state_invalid" in publish
     assert "publish_semantic_review_not_approved" in publish
+    assert 'evidence.get("status") != "disabled"' in publish
 
 def _approved_policy_validator():
     return SimpleNamespace(
@@ -245,13 +246,18 @@ def test_validate_content_step_invokes_semantic_reviewer():
             }
 
     context = {
-        "caption": "A concise caption about the selected topic.",
+        "caption": "The service reached 99% uptime during the test.",
         "topic": "Testing", "content_result": {}, "brand": _brand(),
+        "knowledge_evidence": [],
     }
     asyncio.run(ValidateContentStep(
         validator=Validator(), semantic_reviewer=Reviewer(),
     ).async_run(context))
     assert calls == ["Testing"]
+    assert context["evidence_validation"] == {
+        "ok": True, "status": "disabled",
+        "reason": "disabled_by_operator", "supporting_source_ids": [],
+    }
 
 def test_validate_content_step_fails_closed_without_policy_validator():
     step = ValidateContentStep(validator=None, semantic_reviewer=object())
