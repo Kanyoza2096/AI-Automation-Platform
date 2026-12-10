@@ -7,7 +7,7 @@ import pytest
 from services.business_onboarding import BusinessOnboardingKernel
 
 
-def test_business_onboarding_resumes_after_partial_provisioning_without_duplicates():
+def test_business_onboarding_resumes_after_partial_provisioning_without_duplicates(monkeypatch):
     class Query:
         def __init__(self, db, table):
             self.db, self.table = db, table
@@ -86,6 +86,9 @@ def test_business_onboarding_resumes_after_partial_provisioning_without_duplicat
     assert len(db.rows["agent_identities"]) == 1
     assert "business_automation_rules" not in db.rows
 
+    # A restart with a newly configured registry DSN must not migrate this
+    # in-flight legacy saga to a different persistence system.
+    monkeypatch.setenv("KDO_AGENT_REGISTRY_DATABASE_URL", "postgresql://unused")
     result = kernel.provision("ws-resume", plan)
     assert result["status"] == "ready"
     assert len(db.rows["brands"]) == 1
