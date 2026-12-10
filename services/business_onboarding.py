@@ -325,6 +325,19 @@ class BusinessOnboardingKernel:
     def _same_fields(existing: dict[str, Any], expected: dict[str, Any], fields: tuple[str, ...]) -> bool:
         return all(existing.get(field) == expected.get(field) for field in fields)
 
+    def _find_onboarding_brand(self, workspace_id: str, plan_id: str) -> dict[str, Any] | None:
+        query = (
+            self.db.table("brands").select("*")
+            .eq("workspace_id", workspace_id)
+            .contains("metadata", {"onboarding_plan_id": plan_id})
+            .limit(2)
+        )
+        result = query.execute()
+        rows = list(getattr(result, "data", None) or [])
+        if len(rows) > 1:
+            raise ValueError("onboarding_brand_reconciliation_ambiguous")
+        return dict(rows[0]) if rows else None
+
     def _save_checkpoint(self, workspace_id: str, plan_id: str, provisioned: dict[str, Any],
                          *, status: str = "provisioning") -> None:
         self.db.table("business_onboarding_plans").update({
@@ -407,7 +420,21 @@ class BusinessOnboardingKernel:
         stage = "brand"
         try:
             slug = re.sub(r"[^a-z0-9]+", "-", profile.get("business_type", "business").lower()).strip("-") or "business"
-            brand_id = "onboard_" + uuid.uuid5(uuid.NAMESPACE_URL, f"kdo:onboarding:{ws}:{plan_id}").hex[:16]
+            recorded_brand_id = str(provisioned.get("brand") or "").strip()
+            current_brand = (
+                self._read_one("brands", id=recorded_brand_id)
+                if recorded_brand_id else self._find_onboarding_brand(ws, plan_id)
+            )
+            # Older onboarding attempts used random brand IDs. Reuse a
+            # recorded or metadata-discovered brand rather than orphaning it
+            # and creating a second brand during recovery.
+            brand_id = (
+                str(current_brand.get("id"))
+                if current_brand else (
+                    recorded_brand_id or
+                    "onboard_" + uuid.uuid5(uuid.NAMESPACE_URL, f"kdo:onboarding:{ws}:{plan_id}").hex[:16]
+                )
+            )
             brand = {
                 "id": brand_id,
                 "workspace_id": ws,
@@ -422,7 +449,6 @@ class BusinessOnboardingKernel:
                 "status": "active",
                 "metadata": {"onboarding_plan_id": plan_id},
             }
-            current_brand = self._read_one("brands", id=brand_id)
             if current_brand:
                 if not self._same_fields(current_brand, brand, (
                     "id", "workspace_id", "name", "slug", "metadata"
