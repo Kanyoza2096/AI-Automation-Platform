@@ -247,47 +247,78 @@ class SocialAccountRepository(Repository[SocialAccount]):
                 )
             return [a for a in self._in_memory.values() if a.brand_id == brand_id]
 
-    def find_by_brand_and_platform(self, brand_id: str, platform: str) -> Optional[SocialAccount]:
-        """Find a social account by brand and platform.
-        
-        This is the CRITICAL method for multi-tenant publishing.
-        Architecture §11 — Multi-Tenant Account Resolution:
-          brand_id + platform → deterministic account selection.
-          Never: accounts[0].
-        
-        Returns None if no account exists.
-        Raises DatabaseUnavailableError if database is unreachable in production.
+    def find_by_brand_and_platform(
+        self, brand_id: str, platform: str, *, workspace_id: str,
+    ) -> Optional[SocialAccount]:
+        """Resolve exactly one brand/platform account inside one workspace.
+
+        Brand IDs are not a substitute for tenant identity. Every publishing
+        credential lookup must carry the authenticated/hydrated workspace key.
         """
+        brand_id = str(brand_id or "").strip()
+        platform = str(platform or "").strip().lower()
+        workspace_id = str(workspace_id or "").strip()
+        if not brand_id or not platform or not workspace_id:
+            raise ValueError("brand_id, platform and workspace_id are required")
+        if workspace_id.lower() in {"default", "unbound", "platform"}:
+            raise ValueError("concrete workspace_id is required for social account resolution")
+
         client = self._require_client()
         if not client:
-            for a in self._in_memory.values():
-                if a.brand_id == brand_id and a.platform == platform:
-                    return a
+            for account in self._in_memory.values():
+                if (
+                    account.brand_id == brand_id
+                    and account.platform == platform
+                    and account.workspace_id == workspace_id
+                ):
+                    return account
             return None
         try:
-            res = client.table('social_accounts') \
-                .select('*') \
-                .eq('brand_id', brand_id) \
-                .eq('platform', platform) \
-                .limit(1) \
+            response = (
+                client.table("social_accounts")
+                .select("*")
+                .eq("workspace_id", workspace_id)
+                .eq("brand_id", brand_id)
+                .eq("platform", platform)
+                .limit(2)
                 .execute()
-            if res.data:
-                return self._decrypt_entity(res.data[0])
-            return None
-        except Exception as e:
+            )
+            rows = response.data or []
+            if len(rows) > 1:
+                raise DatabaseQueryError(
+                    message="Ambiguous social account for workspace/brand/platform",
+                    context={"workspace_id": workspace_id, "brand_id": brand_id, "platform": platform},
+                )
+            if not rows:
+                return None
+            account = self._decrypt_entity(rows[0])
+            if (
+                account.workspace_id != workspace_id
+                or account.brand_id != brand_id
+                or str(account.platform).lower() != platform
+            ):
+                return None
+            return account
+        except Exception as exc:
             logger.error(
-                "Failed to find social account by brand %s and platform %s: %s",
-                brand_id, platform, e,
+                "Failed to find social account for workspace %s, brand %s and platform %s: %s",
+                workspace_id, brand_id, platform, exc,
             )
             if self._production:
+                if isinstance(exc, DatabaseQueryError):
+                    raise
                 raise DatabaseQueryError(
-                    message=f"Failed to query social account: brand={brand_id}, platform={platform}",
-                    cause=e,
-                    context={"brand_id": brand_id, "platform": platform},
+                    message="Failed to query workspace-scoped social account",
+                    cause=exc,
+                    context={"workspace_id": workspace_id, "brand_id": brand_id, "platform": platform},
                 )
-            for a in self._in_memory.values():
-                if a.brand_id == brand_id and a.platform == platform:
-                    return a
+            for account in self._in_memory.values():
+                if (
+                    account.brand_id == brand_id
+                    and account.platform == platform
+                    and account.workspace_id == workspace_id
+                ):
+                    return account
             return None
 
     def find_by_platform(self, platform: str) -> List[SocialAccount]:
