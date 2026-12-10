@@ -415,6 +415,45 @@ def _require_human_workspace_operator_context(context, workspace_id: str) -> str
     return principal_id[:128]
 
 
+def _require_human_or_advisory_swarm_director_context(
+    context: Any,
+    identity: Any,
+    workload_principal: Any,
+    workspace_id: str,
+) -> str:
+    """Allow a verified human operator or a narrowly scoped workload principal.
+
+    The workload path is valid only for routes separately allowlisted as
+    director:swarm by the DPoP middleware. It cannot be used for task approval,
+    assignment, verification, governed execution, or external actions.
+    """
+    from fastapi import HTTPException
+
+    if workload_principal is None:
+        return _require_human_workspace_operator_context(context, workspace_id)
+
+    expected_workspace = str(workspace_id or "").strip()
+    principal_id = str(getattr(workload_principal, "agent_id", "") or "").strip()
+    scopes = frozenset(getattr(workload_principal, "scopes", ()) or ())
+    if (
+        identity is None
+        or not bool(getattr(identity, "valid", False))
+        or context is None
+        or str(getattr(context, "principal_type", "") or "").lower() != "agent"
+        or str(getattr(context, "auth_method", "") or "").lower() != "workload_token"
+        or bool(getattr(context, "species_privileges", False))
+        or str(getattr(context, "workspace_id", "") or "").strip() != expected_workspace
+        or str(getattr(context, "principal_id", "") or "").strip() != principal_id
+        or str(getattr(workload_principal, "workspace_id", "") or "").strip() != expected_workspace
+        or str(getattr(workload_principal, "actor_type", "") or "").lower() != "agent"
+        or "director:swarm" not in scopes
+        or not principal_id
+        or not expected_workspace
+    ):
+        raise HTTPException(403, "A verified advisory swarm workload grant is required")
+    return principal_id[:128]
+
+
 def create_app(director: Director, *, redis_client=None):
     """Create FastAPI app with full authentication."""
     from fastapi import FastAPI, HTTPException
@@ -855,6 +894,15 @@ def create_app(director: Director, *, redis_client=None):
     def _require_human_workspace_operator(request, workspace_id: str) -> str:
         context = getattr(request.state, "request_context", None)
         return _require_human_workspace_operator_context(context, workspace_id)
+
+    def _require_human_or_advisory_swarm_director(request, workspace_id: str) -> str:
+        return _require_human_or_advisory_swarm_director_context(
+            getattr(request.state, "request_context", None),
+            getattr(request.state, "auth_identity", None),
+            getattr(request.state, "workload_principal", None),
+            workspace_id,
+        )
+
 
     async def _load_canonical_workspace_task(runtime, *, task_id: str, workspace_id: str, mission_id: str) -> dict:
         """Read only the task owned by this workspace and mission."""
@@ -1932,7 +1980,7 @@ def create_app(director: Director, *, redis_client=None):
         """Let Director assess complexity and select a bounded advisory specialist roster."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        _require_human_workspace_operator(request, workspace_id)
+        _require_human_or_advisory_swarm_director(request, workspace_id)
         if len(set(body.task_ids)) != len(body.task_ids):
             raise HTTPException(422, "Duplicate mission task IDs are not allowed")
         runtime = _get_mission_runtime()
@@ -2029,7 +2077,7 @@ def create_app(director: Director, *, redis_client=None):
         """Run a bounded batch of already spawned advisory specialists."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        _require_human_workspace_operator(request, workspace_id)
+        _require_human_or_advisory_swarm_director(request, workspace_id)
         if len(set(body.agent_ids)) != len(body.agent_ids):
             raise HTTPException(422, "Duplicate agent IDs are not allowed")
         runtime = _get_mission_runtime()
