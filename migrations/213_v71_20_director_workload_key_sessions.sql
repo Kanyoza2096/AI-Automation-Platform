@@ -86,7 +86,7 @@ GRANT UPDATE (revoked_at) ON TABLE public.agent_workload_sessions TO kdo_agent_r
 CREATE OR REPLACE FUNCTION public.kdo_v71_20_revoke_workload_binding()
 RETURNS trigger
 LANGUAGE plpgsql
-AS $
+AS $function$
 BEGIN
     IF OLD.status <> 'active'
        OR NEW.revoked_at IS NULL
@@ -98,7 +98,7 @@ BEGIN
     NEW.status := 'revoked';
     RETURN NEW;
 END;
-$;
+$function$;
 
 DROP TRIGGER IF EXISTS kdo_v71_20_key_binding_revoke
     ON public.agent_workload_key_bindings;
