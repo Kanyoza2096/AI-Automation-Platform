@@ -4190,6 +4190,9 @@ def _seed_advisory_draft_dependency(
             "capability": "research.analyze",
             "status": agent_status,
             "estimated_tokens": 1000,
+            "created_by": "director",
+            "created_at": "2026-12-10T10:00:00+00:00",
+            "finished_at": "2026-12-10T10:01:00+00:00",
             "contribution": {
                 "status": contribution_status,
                 "summary": summary,
@@ -4201,6 +4204,10 @@ def _seed_advisory_draft_dependency(
                     "title": "Durable workflow state",
                     "url": "https://example.invalid/research-17",
                 }],
+                "confidence": 0.8,
+                "usage_tokens": 100,
+                "provider_calls": 1,
+                "recorded_at": "2026-12-10T10:01:00+00:00",
                 "authority": "none",
                 "side_effect_class": "advisory_only",
             },
@@ -4226,6 +4233,8 @@ def _seed_advisory_draft_dependency(
         "status": "spawned",
         "estimated_tokens": 1000,
         "created_by": "director",
+        "created_at": "2026-12-10T10:02:00+00:00",
+        "finished_at": "",
     }
     return dependency_id
 
