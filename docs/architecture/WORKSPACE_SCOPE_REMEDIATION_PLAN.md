@@ -81,6 +81,13 @@ Database counts are point-in-time observations, not evidence that a capability i
 
 **Acceptance:** restart and concurrency tests prove workspace task recovery, scope isolation, idempotency and governed execution.
 
+**Current implementation slice (PR #625; pending validation, not merged or deployed):** canonical task restoration is platform-only, while request hydration requires an exact canonical row ID, `scope_type=workspace`, the authenticated workspace ID and compatible payload identity/ownership. Hydrated workspace tasks are returned to the request and are not inserted into the shared Director task map. Workspace task and approval lists now read the canonical workspace rows; recovery assessment, approval/rejection, outcome verification and dependency operations accept the request-scoped task object. Workspace dependency changes require the existing atomic database operation and fail closed when it is unavailable. Platform Director health, status and strategic projections exclude workspace task counts.
+
+**Execution boundary:** the legacy Director executor can accept an explicitly supplied recovered task object, but it still passes through the existing `MissionExecutionAuthority`, proposal governance, DecisionGate and Action Kernel checks. Do not replace this with a blanket platform-only executor rule: admitted legacy workspace missions must retain their established governed path. V2-owned missions remain with Mission Runtime. Interrupted or uncertain work remains held for reconciliation; it is not automatically retried.
+
+**Evidence currently available:** CI includes a disposable-PostgreSQL Director task hydration test proving startup exclusion, exact workspace recovery, cross-workspace denial and row/payload ID mismatch rejection. A separate disposable-PostgreSQL Mission Runtime suite verifies canonical mission persistence and restart replay. The end-to-end Director → Action Kernel proof currently uses deterministic in-memory Outbox/ledger fakes. A combined PostgreSQL-backed Action Kernel decision, Outbox and receipt test followed by fresh-process replay remains an explicit WS-4 acceptance gap. CI and concurrency validation must pass before merge; no production migration, worker activation, Render flag change or deployment is included.
+
+
 ### WS-5 — Specialist engine adapters
 
 - Register workspace-safe adapters only after defining trusted brand-to-workspace resolution, idempotency and evidence contracts.
@@ -122,7 +129,7 @@ Database counts are point-in-time observations, not evidence that a capability i
 | WS-1 Content Engine workspace identity | **Code complete**; all three AI Gateway paths use the Brand workspace ID; missing ownership fails closed |
 | WS-2 Platform/workspace ownership contract | **Code complete for Director cognition persistence**; task, observation, decision, trace and memory paths enforce exact scope; verified learning remains explicitly platform-owned; ambiguous legacy cognition records remain unclassified |
 | WS-3 Workspace intelligence lifecycle | **Code complete within declared source coverage**; isolated cognition, authenticated assessment, bounded default-off supervision and cognition cadence, signed Facebook health evidence, scoped durable hydration and safe registry lifecycle are implemented and covered by focused tests. Runtime activation is intentionally separate and remains off |
-| WS-4 Director task/mission lifecycle | Separate follow-on work; not part of this WS-1–WS-3 closure |
+| WS-4 Director task/mission lifecycle | **In progress — PR #625 open**; strict row/payload identity, request-scoped hydration, durable workspace task views and governed legacy task recovery added. Full database-backed Action Kernel receipt/restart proof and final CI/concurrency acceptance remain open |
 | WS-5 Specialist engine adapters | Planned |
 | WS-6 Workspace operational context | Planned |
 | WS-7 Operational acceptance | Planned |
