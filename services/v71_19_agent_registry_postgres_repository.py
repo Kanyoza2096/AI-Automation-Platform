@@ -7,6 +7,13 @@ also includes an explicit workspace predicate.
 
 The connection URL is KDO_AGENT_REGISTRY_DATABASE_URL. Never fall back to the
 general Supabase service-role client or the Engineering Worker database URL.
+
+IMPORTANT: app.workspace_id is set by this application process. This RLS guard
+is defense-in-depth against missing workspace predicates; it is NOT an
+independent tenant-authentication boundary against a compromised process holding
+this shared DSN. Strong isolation requires a per-workspace credential or a
+separately trusted workspace-binding broker before this DSN is used as a
+cross-tenant security boundary.
 """
 from __future__ import annotations
 
@@ -138,7 +145,7 @@ class PostgresAgentRegistryRepository:
                 """INSERT INTO public.agent_capability_permissions
                        (permission_id, workspace_id, agent_id, capability, effect,
                         scope_json, version, permission_fingerprint)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s)
                    ON CONFLICT (permission_id) DO UPDATE SET
                        agent_id = EXCLUDED.agent_id, capability = EXCLUDED.capability,
                        effect = EXCLUDED.effect, scope_json = EXCLUDED.scope_json,
