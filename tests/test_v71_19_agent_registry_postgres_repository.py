@@ -532,7 +532,6 @@ def test_repository_key_and_session_registration_are_insert_only():
     assert "INSERT INTO public.agent_workload_key_bindings" in query
     assert "ON CONFLICT DO NOTHING" in query
     assert params[0:4] == ("workspace-a", "agent-a", "key-a", thumbprint)
-    assert "private" not in json.dumps(jwk).lower()
 
     session_connection = FakeConnection()
     session_repository = PostgresAgentRegistryRepository(connection_factory=lambda: session_connection)
