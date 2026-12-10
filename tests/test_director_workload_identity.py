@@ -58,20 +58,20 @@ class MemoryReplayStore:
         self.proofs = set()
         self.lock = Lock()
 
-    def issue_nonce(self, *, key_thumbprint, session_id, nonce, ttl_seconds):
+    def issue_nonce(self, *, key_thumbprint, session_id, purpose, nonce, ttl_seconds):
         with self.lock:
-            binding = (key_thumbprint, session_id, nonce)
+            binding = (key_thumbprint, session_id, purpose, nonce)
             if binding in self.nonces:
                 return False
             self.nonces.add(binding)
             return True
 
     def consume_nonce_and_claim_proof(
-        self, *, key_thumbprint, session_id, nonce, proof_jti, ttl_seconds
+        self, *, key_thumbprint, session_id, purpose, nonce, proof_jti, ttl_seconds
     ):
         with self.lock:
-            binding = (key_thumbprint, session_id, nonce)
-            proof = (key_thumbprint, session_id, proof_jti)
+            binding = (key_thumbprint, session_id, purpose, nonce)
+            proof = (key_thumbprint, session_id, purpose, proof_jti)
             if binding not in self.nonces or proof in self.proofs:
                 return False
             self.nonces.remove(binding)
@@ -164,6 +164,7 @@ def issue_token(issuer, private_key, jwk, scopes=None):
         replay_store,
         key_thumbprint=grant.key_thumbprint,
         session_id=grant.session_id,
+        purpose="issuance",
     )
     proof = make_issuance_proof(
         private_key, jwk, nonce=nonce, iat=int(issuer.clock())
@@ -503,6 +504,68 @@ def test_dpop_rejects_principal_not_derived_from_the_supplied_access_token(
         ).verify(
             access_token=token,
             principal=mismatched_principal,
+            proof=proof,
+            method="GET",
+            target_uri="https://api.kdo.internal/director/state",
+        )
+
+
+def test_issuer_rejects_missing_key_possession_proof(issuer, dpop_key):
+    private, jwk = dpop_key
+    with pytest.raises(WorkloadIdentityError, match="proof_required"):
+        issuer.issue(
+            workspace_id="ws-alpha",
+            agent_id="agent-director",
+            public_jwk=jwk,
+            requested_scopes={"director:read"},
+            possession_proof="",
+        )
+
+
+def test_issuer_rejects_replayed_key_possession_proof(issuer, dpop_key, clock):
+    private, jwk = dpop_key
+    grant = issuer.grant_resolver.grant
+    nonce = issue_dpop_nonce(
+        issuer.possession_verifier.replay_store,
+        key_thumbprint=grant.key_thumbprint,
+        session_id=grant.session_id,
+        purpose="issuance",
+    )
+    proof = make_issuance_proof(private, jwk, nonce=nonce, iat=clock[0])
+    args = {
+        "workspace_id": "ws-alpha",
+        "agent_id": "agent-director",
+        "public_jwk": jwk,
+        "requested_scopes": {"director:read"},
+        "possession_proof": proof,
+    }
+    issuer.issue(**args)
+    with pytest.raises(WorkloadIdentityError, match="nonce_invalid_or_proof_replayed"):
+        issuer.issue(**args)
+
+
+def test_issuance_and_resource_dpop_nonces_are_domain_separated(
+    issuer, verifier, dpop_key, clock
+):
+    private, jwk = dpop_key
+    token = issue_token(issuer, private, jwk)
+    principal = verifier.verify(token)
+    store = MemoryReplayStore()
+    nonce = issue_dpop_nonce(
+        store,
+        key_thumbprint=principal.confirmation_thumbprint,
+        session_id=principal.session_id,
+        purpose="issuance",
+    )
+    proof = make_dpop_proof(
+        private, jwk, token=token, nonce=nonce, iat=clock[0]
+    )
+    with pytest.raises(WorkloadIdentityError, match="nonce_invalid_or_proof_replayed"):
+        DPoPVerifier(
+            store, token_verifier=verifier, clock=lambda: clock[0]
+        ).verify(
+            access_token=token,
+            principal=principal,
             proof=proof,
             method="GET",
             target_uri="https://api.kdo.internal/director/state",
