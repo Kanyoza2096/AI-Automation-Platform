@@ -351,6 +351,14 @@ class BusinessOnboardingKernel:
         if not ws or not plan_id:
             raise ValueError("workspace_id and plan_id are required")
 
+        workers = plan.get("workers", [])
+        registry_store = None
+        registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
+        if workers and registry_dsn:
+            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+            registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
+            registry_store.verify(ws)
+
         existing = self._read_one(
             "business_onboarding_plans", workspace_id=ws, plan_id=plan_id
         )
@@ -364,13 +372,6 @@ class BusinessOnboardingKernel:
                 raise ValueError("onboarding_plan_not_resumable")
             provisioned = dict(existing.get("provisioned") or {})
         else:
-            workers = plan.get("workers", [])
-            registry_store = None
-            registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
-            if workers and registry_dsn:
-                from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
-                registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
-                registry_store.verify(ws)
             self.db.table("business_onboarding_plans").insert({
                 "plan_id": plan_id,
                 "workspace_id": ws,
@@ -381,16 +382,6 @@ class BusinessOnboardingKernel:
                 "provisioned": {"workers": [], "rules": [], "brand": None},
             }).execute()
             provisioned = {"workers": [], "rules": [], "brand": None}
-
-        # Resolve the registry on every attempt. This prevents a retry from
-        # silently changing persistence paths after an environment change.
-        workers = plan.get("workers", [])
-        registry_store = None
-        registry_dsn = os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
-        if workers and registry_dsn:
-            from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
-            registry_store = PostgresAgentRegistryRepository(database_url=registry_dsn)
-            registry_store.verify(ws)
 
         stage = "brand"
         try:
@@ -496,103 +487,3 @@ class BusinessOnboardingKernel:
                 logger.exception("business onboarding could not persist failure checkpoint plan_id=%s", plan_id)
             raise
 
-        provisioned = {"workers": [], "rules": [], "brand": None}
-
-        # Brand
-        slug = re.sub(
-            r"[^a-z0-9]+", "-",
-            profile.get("business_type", "business").lower(),
-        ).strip("-") or "business"
-        brand_id = "onboard_" + uuid.uuid4().hex[:16]
-        self.db.table("brands").insert({
-            "id": brand_id,
-            "workspace_id": ws,
-            "name": profile.get("business_type", "Business").replace("_", " ").title(),
-            "slug": f"{slug}-{brand_id[-6:]}",
-            "tone": "professional, warm",
-            "language": "en",
-            "audience_description": profile.get("audience") or "",
-            "topic_categories": plan.get("content_pillars", []),
-            "custom_topics": {},
-            "posting_schedule": {"timezone": "UTC", "max_posts_per_day": 3},
-            "status": "active",
-            "metadata": {"onboarding_plan_id": plan_id},
-        }).execute()
-        provisioned["brand"] = brand_id
-
-        # Workers
-        from services.v71_1_agent_identity import AgentIdentity, AgentStatus
-        for worker in workers:
-            aid = f"{worker['role']}:{ws}"
-            identity = AgentIdentity(
-                agent_id=aid,
-                workspace_id=ws,
-                name=worker["role"].replace("_", " ").title(),
-                purpose=str(worker["purpose"]),
-                agent_class="business_worker",
-                version="1",
-                status=AgentStatus.PROPOSED,
-                declared_capabilities=tuple(sorted({
-                    str(cap) for cap in worker.get("capabilities", []) if str(cap).strip()
-                })),
-                metadata={"onboarding_plan_id": plan_id, "role": worker["role"]},
-            )
-            identity = AgentIdentity(**{
-                **identity.__dict__,
-                "identity_fingerprint": identity.fingerprint(),
-            })
-            row = {
-                "workspace_id": ws,
-                "agent_id": aid,
-                "name": identity.name,
-                "purpose": identity.purpose,
-                "agent_class": identity.agent_class,
-                "version": identity.version,
-                "status": identity.status.value,
-                "declared_capabilities": list(identity.declared_capabilities),
-                "metadata": dict(identity.metadata),
-                "identity_fingerprint": identity.fingerprint(),
-            }
-            # Declared capabilities are metadata and do not create permission grants.
-            if registry_store is not None:
-                registry_store.create_identity(identity)
-            else:
-                # Legacy Supabase write remains only during staged rollout.
-                # Preserve the insert-only identity invariant during staged
-                # rollout. A repeated or conflicting agent_id must not silently
-                # overwrite an existing identity or its fingerprint.
-                self.db.table("agent_identities").insert(row).execute()
-            provisioned["workers"].append(aid)
-
-        # Rules
-        for rule in plan.get("rules", []):
-            rid = f"{plan_id}:{rule['id']}"
-            self.db.table("business_automation_rules").upsert({
-                "rule_id": rid,
-                "workspace_id": ws,
-                "name": rule["name"],
-                "enabled": False,
-                "condition": {},
-                "action": rule["action"],
-                "parameters": {
-                    "trigger": rule["trigger"],
-                    "onboarding_plan_id": plan_id,
-                },
-                "risk": rule.get("risk", "medium"),
-                "version": 1,
-            }).execute()
-            provisioned["rules"].append(rid)
-
-        status = "needs_connectors" if plan.get("connectors") else "ready"
-        self.db.table("business_onboarding_plans").update({
-            "status": status,
-            "provisioned": provisioned,
-        }).eq("workspace_id", ws).eq("plan_id", plan_id).execute()
-
-        return {
-            "plan_id": plan_id,
-            "status": status,
-            "provisioned": provisioned,
-            "required_connectors": plan.get("connectors", []),
-            "activation_allowed": bool(activate and status == "ready"),
-        }
