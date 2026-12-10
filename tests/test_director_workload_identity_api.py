@@ -15,6 +15,8 @@ from services.director.workload_identity_api import (
         ("GET", "/missions", "director:read"),
         ("POST", "/workload/resource-nonce", "director:read"),
         ("POST", "/strategic-plans/plan-123/stage", "director:dispatch"),
+        ("POST", "/missions/mission-123/orchestration/swarm/assess", "director:swarm:execute"),
+        ("POST", "/missions/mission-123/orchestration/worker-wave", "director:swarm:execute"),
     ],
 )
 def test_workload_route_allowlist(method, path, expected):
@@ -29,6 +31,8 @@ def test_workload_route_allowlist(method, path, expected):
         ("POST", "/missions/mission-1/execute"),
         ("POST", "/missions/mission-1/complete"),
         ("POST", "/agents/agent-1/execute"),
+        ("POST", "/missions/mission-1/orchestration/swarm/spawn"),
+        ("POST", "/missions/mission-1/orchestration/agents/agent-1/execute"),
         ("POST", "/platform/cognition/authority/mode"),
         ("POST", "/strategic-plans/plan-1/approve"),
         ("POST", "/connectors/facebook/publish"),
