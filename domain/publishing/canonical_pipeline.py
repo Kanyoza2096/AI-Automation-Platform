@@ -1206,11 +1206,12 @@ async def _connector_execute(
 
                     _diag(
                         "account_lookup",
+                        workspace_id=workspace_id,
                         brand_id=brand_id,
                         platform=platform,
                     )
                     account = repo.find_by_brand_and_platform(
-                        str(brand_id), str(platform)
+                        str(brand_id), str(platform), workspace_id=str(workspace_id)
                     )
 
                     if account is not None:

@@ -15,8 +15,8 @@ Architecture §13-14 — Retry Policy & Duplicate Side Effect Protection:
   "side effect may have succeeded" for idempotent retries.
 
 Architecture §31 — Tenant Isolation:
-  Credentials resolved by brand_id + platform, never global env vars
-  (except in development mode with explicit config).
+  Credentials resolved by workspace_id + brand_id + platform, never global
+  env vars except in development mode with explicit config.
 
 v2.1 FIX:
   - Added health_check(), get_status(), get_stats() for MetaEngine/Lifecycle.
@@ -102,6 +102,12 @@ class FacebookPlugin(Plugin):
 
         # ── Primary: resolve from database via repository ────────────
         if brand and self._social_repo:
+            workspace_id = str(getattr(brand, "workspace_id", "") or "").strip()
+            if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                raise TokenMissingError(
+                    message="Facebook credential lookup requires the brand's concrete workspace",
+                    context={"brand_id": getattr(brand, "id", None)},
+                )
             try:
                 logger.info(
                     "FacebookPlugin: looking up credentials for brand_id='%s', brand.name='%s'",
@@ -109,7 +115,7 @@ class FacebookPlugin(Plugin):
                 )
 
                 account = self._social_repo.find_by_brand_and_platform(
-                    brand.id, "facebook"
+                    brand.id, "facebook", workspace_id=workspace_id
                 )
 
                 if account:

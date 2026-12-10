@@ -284,19 +284,26 @@ class TwitterPlugin(Plugin):
         if not self._started:
             return {"ok": False, "platform": "twitter", "reason": "Not started"}
 
-        # Ensure token is fresh before publishing
-        if not self._ensure_fresh_token():
-            return {"ok": False, "platform": "twitter", "reason": "Token expired — refresh failed"}
-
         connector = self._connector
-        if brand and self._social_repo:
+        if brand is not None:
+            workspace_id = str(getattr(brand, "workspace_id", "") or "").strip()
+            if not workspace_id or workspace_id.lower() in {"default", "unbound", "platform"}:
+                return {"ok": False, "platform": "twitter", "reason": "Brand workspace identity required"}
+            if self._social_repo is None:
+                return {"ok": False, "platform": "twitter", "reason": "Workspace-scoped social account repository unavailable"}
             try:
-                account = self._social_repo.find_by_brand_and_platform(brand.id, "twitter")
-                if account:
-                    from services.connectors.connector_factory import create_connector
-                    connector = create_connector(account)
+                account = self._social_repo.find_by_brand_and_platform(
+                    brand.id, "twitter", workspace_id=workspace_id,
+                )
+                if account is None:
+                    return {"ok": False, "platform": "twitter", "reason": "No Twitter account is bound to this brand workspace"}
+                from services.connectors.connector_factory import create_connector
+                connector = create_connector(account)
             except Exception as e:
                 logger.error("Failed to load Twitter connector for brand %s: %s", brand.name, e)
+                return {"ok": False, "platform": "twitter", "reason": "Workspace-scoped account lookup failed"}
+        elif not self._ensure_fresh_token():
+            return {"ok": False, "platform": "twitter", "reason": "Token expired — refresh failed"}
 
         if not connector:
             return {"ok": False, "platform": "twitter", "reason": "Not configured"}
