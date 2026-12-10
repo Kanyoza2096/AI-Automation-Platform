@@ -571,11 +571,16 @@ class RedisDPoPReplayStore:
             binding, nonce_key, proof_key = self._keys(
                 key_thumbprint, session_id, purpose, nonce, proof_jti
             )
-            if hasattr(self.redis, "eval"):
+            traditional = getattr(self.redis, "_redis_client", None)
+            if traditional is not None and getattr(self.redis, "mode", "") == "traditional":
+                result = traditional.eval(
+                    self._CONSUME_SCRIPT, 2, nonce_key, proof_key, binding, int(ttl_seconds)
+                )
+            elif hasattr(self.redis, "eval"):
                 result = self.redis.eval(
                     self._CONSUME_SCRIPT, 2, nonce_key, proof_key, binding, int(ttl_seconds)
                 )
-            elif hasattr(self.redis, "_cmd"):
+            elif getattr(self.redis, "mode", "") == "upstash" and hasattr(self.redis, "_cmd"):
                 # UpstashRedisClient exposes strict REST command dispatch via
                 # _cmd; unlike its ordinary set/get methods this path never
                 # falls back to process-local memory.
