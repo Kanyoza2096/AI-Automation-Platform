@@ -198,7 +198,9 @@ def _live_grant(runtime: Mapping[str, Any], workspace: str, agent: str, thumbpri
 
 def _route_policy(method: str, path: str) -> str | None:
     """Explicit workload route allowlist. Unlisted Director routes are denied."""
-    if method == "GET" and path in {"/status", "/missions"}:
+    # /status exposes platform-wide diagnostics, counters and learning state.
+    # Workspace agents receive only the workspace-filtered mission index.
+    if method == "GET" and path == "/missions":
         return "director:read"
     if method == "POST" and path == "/workload/resource-nonce":
         return "director:read"
