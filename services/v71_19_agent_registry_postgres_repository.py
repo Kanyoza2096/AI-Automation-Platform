@@ -127,6 +127,8 @@ class PostgresAgentRegistryRepository:
 
     def create_identity(self, identity: Any) -> None:
         """Insert a new identity only; never overwrite a previously registered agent."""
+        if not identity.identity_fingerprint or identity.identity_fingerprint != identity.fingerprint():
+            raise ValueError("identity fingerprint is missing or invalid")
         workspace = str(identity.workspace_id)
         with self._transaction(workspace) as cursor:
             cursor.execute(
@@ -147,6 +149,8 @@ class PostgresAgentRegistryRepository:
 
     def update_identity(self, identity: Any, *, expected_fingerprint: str) -> None:
         """Update only the exact identity revision that was read by the caller."""
+        if not identity.identity_fingerprint or identity.identity_fingerprint != identity.fingerprint():
+            raise ValueError("identity fingerprint is missing or invalid")
         workspace = str(identity.workspace_id)
         expected = str(expected_fingerprint or "").strip()
         if not expected:
@@ -170,6 +174,8 @@ class PostgresAgentRegistryRepository:
                 )
 
     def save_permission(self, permission: Any) -> None:
+        if not permission.permission_fingerprint or permission.permission_fingerprint != permission.fingerprint():
+            raise ValueError("permission fingerprint is missing or invalid")
         workspace = str(permission.workspace_id)
         with self._transaction(workspace) as cursor:
             cursor.execute(
