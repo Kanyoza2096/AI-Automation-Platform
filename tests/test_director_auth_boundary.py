@@ -1268,6 +1268,8 @@ def test_already_approved_retry_rechecks_canonical_persistence_before_journaling
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-user-123",
             role="owner", species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1330,6 +1332,8 @@ def test_already_approved_retry_does_not_journal_when_canonical_save_is_unacknow
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-user-123",
             role="owner", species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1403,6 +1407,8 @@ def test_concurrent_same_actor_approval_retries_each_acknowledge_canonical_store
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", principal_id="trusted-user-123",
             role="owner", species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
@@ -1894,6 +1900,8 @@ def test_native_mission_handoff_requires_trusted_human_principal(
     async def workspace_without_principal(request, call_next):
         request.state.request_context = SimpleNamespace(
             workspace_id="ws-a", role="owner", species_privileges=False,
+            principal_type="human",
+            auth_method="supabase_jwt",
         )
         request.state.auth_identity = SimpleNamespace(valid=True)
         return await call_next(request)
