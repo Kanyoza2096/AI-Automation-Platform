@@ -461,6 +461,14 @@ This entry supersedes earlier WS-4 notes above where source status or acceptance
 **WS-4 is not complete.** Close WS-4E only after a real authenticated workspace task is available and successfully read after restart, plus the remaining authorized concurrency/reconciliation acceptance. Do not synthesize production mission/task/wave records or activate dormant execution infrastructure merely to make the checklist pass. Preserve `outcome_unknown` holds.
 
 
+## WS-5 follow-up — Condition Engine platform-scope rejection
+
+- **Branch:** `fix/ws5-condition-engine-platform-scope-guard`.
+- **Finding:** `MissionTaskContext` supports both workspace and platform scope. The Condition Engine adapter previously relied on its default workspace context but did not explicitly reject platform scope. A platform context with no workspace ID could therefore reach the legacy unscoped brand-health reader before contribution validation failed.
+- **Fix:** reject non-workspace contexts and blank workspace IDs before brand ownership lookup or Condition Engine access.
+- **Regression test:** platform-scoped context must raise `condition_engine_requires_workspace_scope` with zero ownership-verifier calls and zero health-reader calls.
+- **Safety:** no platform-wide Condition Engine access, action execution, worker activation, production data mutation, or feature-flag change.
+
 ## WS-5 implementation checkpoint — Condition Engine workspace evidence
 
 - **Owner:** ChatGPT (sole active engineering owner).
