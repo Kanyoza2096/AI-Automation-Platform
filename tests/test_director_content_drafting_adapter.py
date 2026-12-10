@@ -1,5 +1,4 @@
 import pytest
-from types import SimpleNamespace
 
 from services.director.orchestration.content_drafting_adapter import (
     ContentDraftingMissionAdapter,
@@ -101,3 +100,39 @@ async def test_content_drafting_reports_gateway_unavailable():
     result = await ContentDraftingMissionAdapter(engine).invoke(context())
     assert result.status == "unavailable"
     assert "content_generation_unavailable" in result.limitations
+
+
+def test_scheduled_drafting_task_receives_only_the_safe_brand_profile():
+    from services.director.scheduled_mission_processor import _validate_plan
+
+    brand = {
+        "name": "Ships & Shrugs",
+        "tone": "direct and practical",
+        "audience_description": "Technical practitioners",
+        "custom_style_guide": "Use precise examples.",
+    }
+    task = {
+        "step_id": "draft",
+        "title": "Draft caption",
+        "objective": "Draft a caption about durable orchestration.",
+        "engine_id": "content_drafting",
+        "capability": "content.draft",
+        "sector": "content",
+        "depends_on": [],
+        "acceptance_criteria": ["One text-only caption is returned."],
+        "rationale": "The mission needs a draft contribution.",
+        "estimated_tokens": 650,
+    }
+    data = {
+        "summary": "Create a caption draft.",
+        "rationale": "The draft is advisory only.",
+        "success_criteria": ["The draft is returned without publishing."],
+        "tasks": [task, {**task, "step_id": "draft-review", "title": "Review draft"}],
+    }
+    normalized, _ = _validate_plan(
+        data,
+        request={"workspace_id": "workspace-a", "brand_id": "brand-a", "request_id": "request-a"},
+        brand=brand,
+        workspace_adapters=[{"engine_id": "content_drafting", "capabilities": ["content.draft"]}],
+    )
+    assert normalized[0]["inputs_preview"]["brand_profile"] == brand
