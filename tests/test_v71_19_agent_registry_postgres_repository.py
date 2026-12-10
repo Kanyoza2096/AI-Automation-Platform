@@ -412,12 +412,17 @@ def test_v71_19_migration_on_disposable_postgres():
     import psycopg
 
     migration = Path("migrations/212_v71_19_agent_registry_writer_rls.sql").read_text()
+    workload_migration = Path("migrations/213_v71_20_director_workload_key_sessions.sql").read_text()
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("DROP TABLE IF EXISTS public.agent_identities CASCADE")
         conn.execute("DROP TABLE IF EXISTS public.agent_capability_permissions CASCADE")
         conn.execute("DROP ROLE IF EXISTS kdo_agent_registry_writer")
         conn.execute("DROP ROLE IF EXISTS service_role")
+        conn.execute("DROP ROLE IF EXISTS anon")
+        conn.execute("DROP ROLE IF EXISTS authenticated")
         conn.execute("CREATE ROLE service_role NOLOGIN BYPASSRLS")
+        conn.execute("CREATE ROLE anon NOLOGIN")
+        conn.execute("CREATE ROLE authenticated NOLOGIN")
         conn.execute("""
             CREATE TABLE public.agent_identities (
                 workspace_id text NOT NULL,
@@ -436,6 +441,8 @@ def test_v71_19_migration_on_disposable_postgres():
         with conn.cursor() as cursor:
             cursor.execute(migration, prepare=False)
             cursor.execute(migration, prepare=False)
+            cursor.execute(workload_migration, prepare=False)
+            cursor.execute(workload_migration, prepare=False)
 
         role = conn.execute("""
             SELECT rolcanlogin, rolsuper, rolbypassrls, rolinherit,
@@ -449,7 +456,7 @@ def test_v71_19_migration_on_disposable_postgres():
               FROM pg_class AS c
               JOIN pg_namespace AS n ON n.oid = c.relnamespace
              WHERE n.nspname = 'public'
-               AND c.relname IN ('agent_identities', 'agent_capability_permissions')
+               AND c.relname IN ('agent_identities', 'agent_capability_permissions', 'agent_workload_key_bindings', 'agent_workload_sessions')
         """).fetchone()[0]
         assert rls is True
 
@@ -459,10 +466,12 @@ def test_v71_19_migration_on_disposable_postgres():
              WHERE schemaname = 'public'
                AND policyname IN (
                    'kdo_registry_writer_workspace_identity',
-                   'kdo_registry_writer_workspace_permissions'
+                   'kdo_registry_writer_workspace_permissions',
+                   'kdo_registry_writer_workspace_workload_keys',
+                   'kdo_registry_writer_workspace_workload_sessions'
                )
         """).fetchone()[0]
-        assert policies == 2
+        assert policies == 4
 
         privileges = conn.execute("""
             SELECT
@@ -472,9 +481,60 @@ def test_v71_19_migration_on_disposable_postgres():
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'INSERT'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'UPDATE'),
                 has_table_privilege('kdo_agent_registry_writer', 'public.agent_identities', 'DELETE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'SELECT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'INSERT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'UPDATE'),
+                has_column_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'revoked_at', 'UPDATE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_key_bindings', 'DELETE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'SELECT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'INSERT'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'UPDATE'),
+                has_column_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'revoked_at', 'UPDATE'),
+                has_table_privilege('kdo_agent_registry_writer', 'public.agent_workload_sessions', 'DELETE'),
                 pg_has_role('service_role', 'kdo_agent_registry_writer', 'member')
         """).fetchone()
-        assert privileges == (True, False, True, True, True, False, False)
+        assert privileges == (True, False, True, True, True, False, True, True, False, True, False, True, True, False, True, False, False)
+
+        conn.execute(
+            "INSERT INTO public.agent_identities (workspace_id, agent_id) VALUES ('workspace-a', 'agent-a')"
+        )
+        conn.execute(
+            """INSERT INTO public.agent_workload_key_bindings
+                   (workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
+                    expires_at, created_by, creation_reason)
+               VALUES ('workspace-a', 'agent-a', 'key-a', 'thumbprint-a',
+                       '{"kty":"OKP","crv":"Ed25519","x":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'::jsonb,
+                       now() + interval '1 day', 'human-1', 'test enrollment')"""
+        )
+        conn.execute(
+            """INSERT INTO public.agent_workload_sessions
+                   (workspace_id, agent_id, session_id, key_thumbprint, environment,
+                    expires_at, created_by, creation_reason)
+               VALUES ('workspace-a', 'agent-a', 'session-a', 'thumbprint-a', 'staging',
+                       now() + interval '1 hour', 'human-1', 'test enrollment')"""
+        )
+        with conn.transaction():
+            conn.execute("SELECT set_config('app.actor_id', 'human-2', true)")
+            conn.execute("SELECT set_config('app.revocation_reason', 'operator key rotation', true)")
+            conn.execute(
+                "UPDATE public.agent_workload_key_bindings SET revoked_at = now() WHERE workspace_id = 'workspace-a' AND key_thumbprint = 'thumbprint-a'"
+            )
+            conn.execute(
+                "UPDATE public.agent_workload_sessions SET revoked_at = now() WHERE workspace_id = 'workspace-a' AND session_id = 'session-a'"
+            )
+        key_state = conn.execute(
+            "SELECT status, revoked_by, revocation_reason FROM public.agent_workload_key_bindings WHERE workspace_id = 'workspace-a' AND key_thumbprint = 'thumbprint-a'"
+        ).fetchone()
+        session_state = conn.execute(
+            "SELECT status, revoked_by, revocation_reason FROM public.agent_workload_sessions WHERE workspace_id = 'workspace-a' AND session_id = 'session-a'"
+        ).fetchone()
+        assert key_state == ("revoked", "human-2", "operator key rotation")
+        assert session_state == ("revoked", "human-2", "operator key rotation")
+        with pytest.raises(psycopg.Error):
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE public.agent_workload_key_bindings SET key_id = 'reactivated' WHERE workspace_id = 'workspace-a' AND key_thumbprint = 'thumbprint-a'"
+                )
 
 
 
@@ -500,3 +560,99 @@ def test_registry_repository_rejects_unsafe_database_login(role_state):
     assert len(connection.cursor_instance.calls) == 1
     assert connection.closed is True
     assert connection.committed is False
+
+
+
+def test_repository_key_and_session_registration_are_insert_only():
+    from core.director_workload_identity import public_jwk_thumbprint
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import base64
+
+    public = Ed25519PrivateKey.generate().public_key().public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    )
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": base64.urlsafe_b64encode(public).rstrip(b"=").decode()}
+    thumbprint = public_jwk_thumbprint(jwk)
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+
+    repository.register_workload_key(
+        workspace_id="workspace-a", agent_id="agent-a", key_id="key-a",
+        key_thumbprint=thumbprint, public_jwk=jwk,
+        expires_at="2030-01-01T00:00:00Z", created_by="human-1",
+        creation_reason="Approved Director workload registration",
+    )
+    query, params = connection.cursor_instance.calls[2]
+    assert "INSERT INTO public.agent_workload_key_bindings" in query
+    assert "ON CONFLICT DO NOTHING" in query
+    assert params[0:4] == ("workspace-a", "agent-a", "key-a", thumbprint)
+
+    session_connection = FakeConnection()
+    session_repository = PostgresAgentRegistryRepository(connection_factory=lambda: session_connection)
+    session_repository.create_workload_session(
+        workspace_id="workspace-a", agent_id="agent-a", session_id="session-a",
+        key_thumbprint=thumbprint, environment="staging",
+        expires_at="2030-01-01T00:05:00Z", created_by="human-1",
+        creation_reason="Approved bounded Director session",
+    )
+    session_query, session_params = session_connection.cursor_instance.calls[2]
+    assert "INSERT INTO public.agent_workload_sessions" in session_query
+    assert "ON CONFLICT DO NOTHING" in session_query
+    assert session_params[0:5] == ("workspace-a", "agent-a", "session-a", thumbprint, "staging")
+
+
+def test_repository_key_and_session_revocation_are_conditional():
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    repository.revoke_workload_key(
+        workspace_id="workspace-a", key_thumbprint="thumbprint",
+        revoked_by="human-1", reason="Key owner requested rotation",
+    )
+    key_query, key_params = connection.cursor_instance.calls[3]
+    assert "SET revoked_at = now()" in key_query
+    assert "AND status = 'active'" in key_query
+    assert key_params == ("workspace-a", "thumbprint")
+    cascade_query, cascade_params = connection.cursor_instance.calls[4]
+    assert "UPDATE public.agent_workload_sessions AS s" in cascade_query
+    assert "k.status = 'revoked'" in cascade_query
+    assert cascade_params == ("workspace-a", "workspace-a", "thumbprint")
+
+    second = FakeConnection()
+    session_repository = PostgresAgentRegistryRepository(connection_factory=lambda: second)
+    session_repository.revoke_workload_session(
+        workspace_id="workspace-a", agent_id="agent-a", session_id="session-a",
+        revoked_by="human-1", reason="Session access no longer required",
+    )
+    query, params = second.cursor_instance.calls[3]
+    assert "SET revoked_at = now()" in query
+    assert "AND status = 'active'" in query
+    assert params == ("workspace-a", "agent-a", "session-a")
+
+
+def test_register_workload_binding_inserts_key_and_session_atomically():
+    from core.director_workload_identity import public_jwk_thumbprint
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    import base64
+
+    public = Ed25519PrivateKey.generate().public_key().public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+    )
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": base64.urlsafe_b64encode(public).rstrip(b"=").decode()}
+    thumbprint = public_jwk_thumbprint(jwk)
+    connection = FakeConnection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    repository.register_workload_binding(
+        workspace_id="workspace-a", agent_id="agent-a", key_id="key-a",
+        key_thumbprint=thumbprint, public_jwk=jwk,
+        key_expires_at="2030-01-01T00:00:00Z", session_id="session-a",
+        environment="staging", session_expires_at="2030-01-01T00:05:00Z",
+        created_by="human-1", creation_reason="Approved Director workload enrollment",
+    )
+    calls = connection.cursor_instance.calls
+    assert "INSERT INTO public.agent_workload_key_bindings" in calls[2][0]
+    assert "INSERT INTO public.agent_workload_sessions" in calls[3][0]
+    assert calls[2][1][0:4] == ("workspace-a", "agent-a", "key-a", thumbprint)
+    assert calls[3][1][0:5] == ("workspace-a", "agent-a", "session-a", thumbprint, "staging")
+    assert connection.committed and connection.closed
