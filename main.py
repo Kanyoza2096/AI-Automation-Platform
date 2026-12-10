@@ -685,7 +685,7 @@ def _mount_director_routes_directly(app: FastAPI) -> None:
                 return
             if getattr(app.state, "director_routes_mounted", False):
                 return
-app.mount("/director", create_director_app(director, redis_client=getattr(app.state, "redis_client", None)))
+            app.mount("/director", create_director_app(director, redis_client=getattr(app.state, "redis_client", None)))
             app.state.director_routes_mounted = True
             logger.info("✅ Director routes mounted directly at /director/*")
         except Exception as exc:
