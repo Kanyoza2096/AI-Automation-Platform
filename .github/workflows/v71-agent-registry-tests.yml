@@ -8,11 +8,10 @@ on:
     paths:
       - "services/v71_1_agent_identity.py"
       - "services/v71_2_agent_capability_permissions.py"
-      - "services/v71_19_agent_registry_postgres_repository.py" \
-      - "core/director_workload_identity.py" \
+      - "services/v71_19_agent_registry_postgres_repository.py"
+      - "core/director_workload_identity.py"
       - "core/director_workload_grant_resolver.py"
       - "services/v71_13_production_runtime_convergence.py"
-      - "services/v71_18_workforce_control_plane_persistence.py"
       - "services/v71_18_workforce_control_plane_persistence.py"
       - "services/business_onboarding.py"
       - "migrations/212_v71_19_agent_registry_writer_rls.sql"
@@ -24,20 +23,18 @@ on:
   pull_request:
     branches:
       - staging
+      - "feat/**"
     paths:
       - "services/v71_1_agent_identity.py"
       - "services/v71_2_agent_capability_permissions.py"
-      - "services/v71_19_agent_registry_postgres_repository.py" \
-      - "core/director_workload_identity.py" \
+      - "services/v71_19_agent_registry_postgres_repository.py"
+      - "core/director_workload_identity.py"
       - "core/director_workload_grant_resolver.py"
-      - "tests/test_director_workload_grant_resolver.py"
-      - "tests/test_director_workload_identity.py"
-      - "services/v71_13_production_runtime_convergence.py"
-      - "services/business_onboarding.py"
       - "migrations/212_v71_19_agent_registry_writer_rls.sql"
       - "migrations/213_v71_20_director_workload_key_sessions.sql"
       - "tests/test_v71_19_agent_registry_postgres_repository.py"
       - "tests/test_director_workload_grant_resolver.py"
+      - "tests/test_director_workload_identity.py"
       - ".github/workflows/v71-agent-registry-tests.yml"
 
 permissions:
@@ -45,7 +42,7 @@ permissions:
 
 jobs:
   focused-tests:
-    name: Registry persistence unit tests
+    name: Registry persistence and workload identity tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     services:
@@ -72,17 +69,14 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test runner
-        run: python -m pip install --upgrade pip pytest pytest-asyncio 'psycopg[binary]>=3.1'
+        run: python -m pip install --upgrade pip pytest pytest-asyncio 'psycopg[binary]>=3.1' cryptography
       - name: Compile touched Python modules
         run: |
           python -m compileall -q \
             services/v71_1_agent_identity.py \
             services/v71_2_agent_capability_permissions.py \
-            services/v71_19_agent_registry_postgres_repository.py  \
-            core/director_workload_identity.py  \
-            core/director_workload_grant_resolver.py \
-            services/v71_13_production_runtime_convergence.py \
-            services/v71_18_workforce_control_plane_persistence.py \
-            services/business_onboarding.py
-      - name: Run focused registry and workload grant tests
+            services/v71_19_agent_registry_postgres_repository.py \
+            core/director_workload_identity.py \
+            core/director_workload_grant_resolver.py
+      - name: Run focused registry and workload identity tests
         run: python -m pytest -q tests/test_v71_19_agent_registry_postgres_repository.py tests/test_director_workload_grant_resolver.py tests/test_director_workload_identity.py
