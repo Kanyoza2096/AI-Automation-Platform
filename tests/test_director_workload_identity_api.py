@@ -390,3 +390,45 @@ def test_advisory_swarm_workload_guard_preserves_human_operator_path():
     assert _require_human_or_advisory_swarm_director_context(
         context, SimpleNamespace(valid=True), None, "workspace-a"
     ) == "human-1"
+
+
+
+def test_director_identity_provisioning_is_owner_admin_only_and_least_privilege(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+    captured = {}
+    class Repository:
+        def create_director_workload_identity(self, **kwargs):
+            captured.update(kwargs)
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "production")
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: Repository())
+    monkeypatch.setattr(module, "_human_workspace_operator", lambda _request: ("workspace-a", "human-owner"))
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post(
+        "/workload/identities/director",
+        json={"reason": "Provision bounded Director workload identity"},
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["granted_scopes"] == ["director:read", "director:dispatch"]
+    assert payload["key_enrolled"] is False and payload["session_created"] is False
+    assert payload["swarm_scope_granted"] is False
+    assert payload["execution_authority"] is False and payload["publishing_authority"] is False
+    identity = captured["identity"]
+    assert identity.workspace_id == "workspace-a" and identity.status.value == "active"
+    assert set(identity.declared_capabilities) == {"director:read", "director:dispatch"}
+    assert captured["actor_id"] == "human-owner" and captured["environment"] == "production"
+    assert {p.capability for p in captured["permissions"]} == {"director:read", "director:dispatch"}
+    assert all(p.scope == {"environment": "production"} for p in captured["permissions"])
+
+
+def test_director_identity_provisioning_rejects_missing_reason():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post("/workload/identities/director", json={"reason": "short"})
+    assert response.status_code == 422
