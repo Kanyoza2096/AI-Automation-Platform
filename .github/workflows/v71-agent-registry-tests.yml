@@ -1,0 +1,56 @@
+name: V71 Agent Registry Focused Tests
+
+on:
+  push:
+    branches:
+      - staging
+      - "feat/**"
+    paths:
+      - "services/v71_1_agent_identity.py"
+      - "services/v71_2_agent_capability_permissions.py"
+      - "services/v71_19_agent_registry_postgres_repository.py"
+      - "services/v71_13_production_runtime_convergence.py"
+      - "services/business_onboarding.py"
+      - "migrations/212_v71_19_agent_registry_writer_rls.sql"
+      - "tests/test_v71_19_agent_registry_postgres_repository.py"
+      - ".github/workflows/v71-agent-registry-tests.yml"
+  pull_request:
+    branches:
+      - staging
+    paths:
+      - "services/v71_1_agent_identity.py"
+      - "services/v71_2_agent_capability_permissions.py"
+      - "services/v71_19_agent_registry_postgres_repository.py"
+      - "services/v71_13_production_runtime_convergence.py"
+      - "services/business_onboarding.py"
+      - "migrations/212_v71_19_agent_registry_writer_rls.sql"
+      - "tests/test_v71_19_agent_registry_postgres_repository.py"
+      - ".github/workflows/v71-agent-registry-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  focused-tests:
+    name: Registry persistence unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test runner
+        run: python -m pip install --upgrade pip pytest
+      - name: Compile touched Python modules
+        run: |
+          python -m compileall -q \
+            services/v71_1_agent_identity.py \
+            services/v71_2_agent_capability_permissions.py \
+            services/v71_19_agent_registry_postgres_repository.py \
+            services/v71_13_production_runtime_convergence.py \
+            services/business_onboarding.py
+      - name: Run focused registry tests
+        run: python -m pytest -q tests/test_v71_19_agent_registry_postgres_repository.py
