@@ -60,13 +60,21 @@ class PostgresAgentRegistryRepository:
                     # Reject accidental use of postgres/service_role or any
                     # other BYPASSRLS connection before touching registry data.
                     cursor.execute(
-                        """SELECT r.rolsuper, r.rolbypassrls,
-                                  pg_has_role(current_user, 'kdo_agent_registry_writer', 'member')
+                        """SELECT r.rolsuper, r.rolbypassrls, r.rolinherit,
+                                  pg_has_role(current_user, 'kdo_agent_registry_writer', 'member'),
+                                  pg_has_role(current_user, 'service_role', 'member')
                              FROM pg_roles AS r
                             WHERE r.rolname = current_user"""
                     )
                     role_state = cursor.fetchone()
-                    if not role_state or role_state[0] or role_state[1] or not role_state[2]:
+                    if (
+                        not role_state
+                        or role_state[0]
+                        or role_state[1]
+                        or not role_state[2]
+                        or not role_state[3]
+                        or role_state[4]
+                    ):
                         raise RegistryPersistenceUnavailable(
                             "database login must be NOBYPASSRLS and a member of kdo_agent_registry_writer"
                         )
