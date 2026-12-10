@@ -184,9 +184,8 @@ async def test_scheduler_does_not_publish_blocked_when_persistence_is_unconfirme
 
 
 @pytest.mark.asyncio
-async def test_workspace_ownership_survives_task_persistence_and_restore():
+async def test_workspace_task_is_excluded_from_global_startup_restore_and_hydrated_on_demand():
     director = Director(supabase_client=None)
-    from dataclasses import asdict
 
     class MemoryTaskStore:
         def __init__(self):
@@ -205,6 +204,9 @@ async def test_workspace_ownership_survives_task_persistence_and_restore():
         async def list_tasks(self, limit=200, **kwargs):
             return list(self.rows)
 
+        async def get_task(self, task_id):
+            return next((row for row in self.rows if row["id"] == task_id), None)
+
     director.store = MemoryTaskStore()
     task = Task(
         id="workspace-task", sector=Sector.SELF, description="workspace-task",
@@ -217,10 +219,61 @@ async def test_workspace_ownership_survives_task_persistence_and_restore():
     restarted.store = director.store
     result = await restarted._restore_tasks()
 
-    assert result["restored"] == 1
-    restored = restarted.tasks["workspace-task"]
+    # Tenant-owned records must never be put into the global Director
+    # scheduler projection during process startup.
+    assert result["restored"] == 0
+    assert "workspace-task" not in restarted.tasks
+
+    # The same canonical row remains available through exact-scope,
+    # request-triggered hydration for its owning workspace.
+    restored = await restarted.hydrate_task(
+        "workspace-task",
+        workspace_id="workspace-alpha",
+        mission_id="mission-alpha",
+    )
+    assert restored is not None
     assert restored.workspace_id == "workspace-alpha"
+    assert restored.scope_type == "workspace"
     assert restored.mission_id == "mission-alpha"
+    # Request hydration must not pollute the shared Director scheduler map.
+    assert "workspace-task" not in restarted.tasks
+
+
+def test_workspace_task_can_be_approved_and_rejected_without_global_scheduler_registration():
+    director = Director(supabase_client=None)
+    approved = _task("workspace-approval", Status.APPROVAL)
+    approved.workspace_id = "ws-alpha"
+    approved.scope_type = "workspace"
+
+    result = director.approve(approved.id, "workspace-operator", task=approved)
+    assert result.status == Status.APPROVED
+    assert result.approved_by == "workspace-operator"
+    assert approved.id not in director.tasks
+
+    rejected = _task("workspace-rejection", Status.APPROVAL)
+    rejected.workspace_id = "ws-alpha"
+    rejected.scope_type = "workspace"
+    result = director.reject(rejected.id, "workspace-operator", "not appropriate", task=rejected)
+    assert result.status == Status.CANCELLED
+    assert "not appropriate" in result.error
+    assert rejected.id not in director.tasks
+
+
+@pytest.mark.asyncio
+async def test_workspace_dependency_fails_closed_without_atomic_store():
+    director = Director(supabase_client=None)
+    dependent = _task("workspace-dependent")
+    prerequisite = _task("workspace-prerequisite")
+    for task in (dependent, prerequisite):
+        task.workspace_id = "ws-alpha"
+        task.scope_type = "workspace"
+        task.mission_id = "mission-alpha"
+
+    with pytest.raises(RuntimeError, match="requires_atomic_store"):
+        await director.add_task_dependency(
+            dependent.id, prerequisite.id,
+            task=dependent, dependency=prerequisite,
+        )
 
 
 @pytest.mark.asyncio
@@ -429,7 +482,121 @@ async def test_hydrate_task_enforces_workspace_and_mission_scope():
         "scoped-task", workspace_id="ws-a", mission_id="mission-a"
     )
     assert hydrated is not None
-    assert restarted.tasks["scoped-task"].workspace_id == "ws-a"
+    assert hydrated.workspace_id == "ws-a"
+    assert hydrated.scope_type == "workspace"
+    assert hydrated.mission_id == "mission-a"
+    assert "scoped-task" not in restarted.tasks
+
+
+@pytest.mark.parametrize(
+    "row_scope,row_workspace,payload_scope,payload_workspace",
+    [
+        ("platform", "ws-a", "workspace", "ws-a"),
+        ("legacy_unclassified", "ws-a", "workspace", "ws-a"),
+        ("workspace", "ws-b", "workspace", "ws-a"),
+        ("workspace", "ws-a", "platform", "ws-a"),
+        ("workspace", "ws-a", "workspace", "ws-b"),
+        ("workspace", None, "workspace", "ws-a"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_hydrate_task_rejects_conflicting_row_or_payload_ownership(
+    row_scope, row_workspace, payload_scope, payload_workspace,
+):
+    task = _task("conflicting-scope")
+    task.workspace_id = "ws-a"
+    task.mission_id = "mission-a"
+    payload = asdict(task)
+    payload["scope_type"] = payload_scope
+    payload["workspace_id"] = payload_workspace
+
+    class ConflictingTaskStore:
+        async def get_task(self, task_id):
+            return {
+                "id": task_id,
+                "scope_type": row_scope,
+                "workspace_id": row_workspace,
+                "payload": payload,
+            }
+
+    restarted = Director(supabase_client=None)
+    restarted.store = ConflictingTaskStore()
+
+    assert await restarted.hydrate_task(
+        "conflicting-scope", workspace_id="ws-a", mission_id="mission-a",
+    ) is None
+    assert "conflicting-scope" not in restarted.tasks
+
+
+@pytest.mark.asyncio
+async def test_hydrate_task_rejects_payload_identity_that_differs_from_canonical_row():
+    task = _task("different-payload-id")
+    task.workspace_id = "ws-a"
+    task.mission_id = "mission-a"
+    payload = asdict(task)
+    payload["id"] = "different-payload-id"
+
+    class MismatchedIdentityStore:
+        async def get_task(self, task_id):
+            assert task_id == "canonical-task-id"
+            return {
+                "id": "canonical-task-id",
+                "scope_type": "workspace",
+                "workspace_id": "ws-a",
+                "payload": payload,
+            }
+
+    restarted = Director(supabase_client=None)
+    restarted.store = MismatchedIdentityStore()
+
+    assert await restarted.hydrate_task(
+        "canonical-task-id", workspace_id="ws-a", mission_id="mission-a",
+    ) is None
+    assert "canonical-task-id" not in restarted.tasks
+    assert "different-payload-id" not in restarted.tasks
+
+
+@pytest.mark.asyncio
+async def test_hydrate_task_uses_canonical_row_ownership_for_legacy_payload():
+    task = _task("legacy-payload-task")
+    task.mission_id = "mission-a"
+    payload = asdict(task)
+    payload.pop("workspace_id", None)
+    payload.pop("scope_type", None)
+
+    class LegacyPayloadStore:
+        async def get_task(self, task_id):
+            return {
+                "id": task_id,
+                "scope_type": "workspace",
+                "workspace_id": "ws-a",
+                "payload": payload,
+            }
+
+    restarted = Director(supabase_client=None)
+    restarted.store = LegacyPayloadStore()
+
+    hydrated = await restarted.hydrate_task(
+        "legacy-payload-task", workspace_id="ws-a", mission_id="mission-a",
+    )
+
+    assert hydrated is not None
+    assert hydrated.workspace_id == "ws-a"
+    assert hydrated.scope_type == "workspace"
+
+
+@pytest.mark.asyncio
+async def test_hydrate_task_surfaces_store_unavailability_instead_of_missing_task():
+    class UnavailableTaskStore:
+        async def get_task(self, task_id):
+            raise RuntimeError("database unavailable")
+
+    restarted = Director(supabase_client=None)
+    restarted.store = UnavailableTaskStore()
+
+    with pytest.raises(RuntimeError, match="director_task_hydration_unavailable"):
+        await restarted.hydrate_task("task-a", workspace_id="ws-a")
+    assert "task-a" not in restarted.tasks
 
 
 @pytest.mark.asyncio
@@ -450,6 +617,55 @@ async def test_startup_restore_rebuilds_persisted_mission_graph():
     graph = restarted.mission_graph("mission-persisted")
     assert {node["task_id"] for node in graph["nodes"]} == {"persisted-a", "persisted-b"}
     assert graph["edges"] == [{"prerequisite": "persisted-a", "dependent": "persisted-b", "resolved": True}]
+
+
+@pytest.mark.asyncio
+async def test_startup_restore_rejects_workspace_and_legacy_rows_from_platform_projection():
+    platform_task = _task("platform-task")
+    workspace_task = _task("workspace-task")
+    workspace_task.workspace_id = "ws-a"
+    legacy_task = _task("legacy-task")
+    legacy_task.scope_type = "legacy_unclassified"
+    conflicting_payload = _task("conflicting-payload")
+    conflicting_payload.workspace_id = "ws-a"
+
+    class MixedScopeStore:
+        async def list_tasks(self, limit=200, **kwargs):
+            return [
+                {
+                    "id": platform_task.id,
+                    "scope_type": "platform",
+                    "workspace_id": None,
+                    "payload": asdict(platform_task),
+                },
+                {
+                    "id": workspace_task.id,
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
+                    "payload": asdict(workspace_task),
+                },
+                {
+                    "id": legacy_task.id,
+                    "scope_type": "legacy_unclassified",
+                    "workspace_id": None,
+                    "payload": asdict(legacy_task),
+                },
+                {
+                    "id": conflicting_payload.id,
+                    "scope_type": "platform",
+                    "workspace_id": None,
+                    "payload": asdict(conflicting_payload),
+                },
+            ]
+
+    restarted = Director(supabase_client=None)
+    restarted.store = MixedScopeStore()
+
+    result = await restarted._restore_tasks()
+
+    assert result == {"restored": 1, "flagged_for_reconciliation": 0, "errors": 3}
+    assert set(restarted.tasks) == {"platform-task"}
+    assert restarted.tasks["platform-task"].scope_type == "platform"
 
 
 @pytest.mark.asyncio
@@ -482,6 +698,40 @@ async def test_restore_holds_legacy_task_without_capability_without_rewriting_re
     # schema repair or a production-record rewrite.
     assert "capability" not in stored
     assert stored["status"] == Status.PLANNED.value
+
+
+@pytest.mark.asyncio
+async def test_restore_keeps_in_flight_task_held_when_durable_hold_is_not_acknowledged(monkeypatch):
+    task = _task("ambiguous-unacked", Status.EXECUTING)
+
+    class UnacknowledgedRestoreStore:
+        async def list_tasks(self, limit=200, **kwargs):
+            return [{
+                **asdict(task),
+                "scope_type": "platform",
+                "workspace_id": None,
+            }]
+
+        async def save_task(self, updated):
+            return False
+
+    restarted = Director(supabase_client=None)
+    restarted.store = UnacknowledgedRestoreStore()
+    result = await restarted._restore_tasks()
+
+    restored = restarted.tasks["ambiguous-unacked"]
+    assert result == {"restored": 1, "flagged_for_reconciliation": 1, "errors": 1}
+    assert restored.status == Status.FLAGGED
+    assert restored.result["status"] == "reconciliation_required"
+
+    executed = []
+
+    async def record(task_id):
+        executed.append(task_id)
+
+    monkeypatch.setattr(restarted, "_execute_with_semaphore", record)
+    await restarted._execute_due_async()
+    assert executed == []
 
 
 @pytest.mark.asyncio
@@ -959,6 +1209,33 @@ async def test_canonical_mission_graph_rejects_payload_that_contradicts_row_owne
 
 
 @pytest.mark.asyncio
+async def test_canonical_mission_graph_rejects_row_payload_task_id_mismatch():
+    class MismatchedIdentityStore:
+        async def list_workspace_tasks(self, *, workspace_id, limit=2000):
+            return [{
+                "id": "canonical-task-id",
+                "scope_type": "workspace",
+                "workspace_id": "ws-a",
+                "payload": {
+                    "id": "different-payload-id",
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
+                    "mission_id": "mission-a",
+                    "capability": "self_diagnostic",
+                },
+            }]
+
+    director = Director(supabase_client=None)
+    director.store = MismatchedIdentityStore()
+    graph = await director.canonical_mission_graph(
+        workspace_id="ws-a", mission_id="mission-a",
+    )
+    assert graph["task_count"] == 0
+    assert graph["nodes"] == []
+    assert graph["edges"] == []
+
+
+@pytest.mark.asyncio
 async def test_canonical_mission_graph_fails_closed_when_store_is_unavailable():
     class UnavailableStore:
         async def list_workspace_tasks(self, *, workspace_id, limit=2000):
@@ -995,13 +1272,16 @@ async def test_canonical_workspace_graph_marks_limit_truncation_explicitly():
             assert limit == 2001
             return [
                 {
+                    "id": f"task-{index:04d}",
+                    "scope_type": "workspace",
+                    "workspace_id": "ws-a",
                     "payload": {
                         "id": f"task-{index:04d}",
                         "scope_type": "workspace",
                         "workspace_id": "ws-a",
                         "mission_id": "mission-a",
                         "depends_on": [],
-                    }
+                    },
                 }
                 for index in range(2001)
             ]

@@ -574,3 +574,101 @@ async def test_wp5_mission_runtime_persists_and_replays_after_runtime_reconstruc
     assert recovery.classification == "outcome_unknown"
     assert recovery.reason == "stale_execution_has_no_authoritative_terminal_outcome_hold_and_reconcile"
     assert recovery.attempt_key == attempt_prefix
+
+@pytest.mark.asyncio
+async def test_director_workspace_task_hydrates_from_postgres_after_process_reconstruction():
+    """Workspace tasks survive restart but never enter the global task scheduler."""
+    _prepare_disposable_schema()
+    from services.director import Director
+    from services.director.stores import AsyncSupabaseStore
+
+    suffix = uuid.uuid4().hex
+    workspace_id = f"ws-hydrate-{suffix}"
+    mission_id = f"mission-hydrate-{suffix}"
+    task_id = f"task-hydrate-{suffix}"
+    payload = {
+        "id": task_id,
+        "sector": "self_improvement",
+        "description": "PostgreSQL-backed workspace task",
+        "capability": "self_diagnostic",
+        "authority": "suggest",
+        "risk": "low",
+        "status": "completed",
+        "workspace_id": workspace_id,
+        "scope_type": "workspace",
+        "mission_id": mission_id,
+    }
+
+    # Seed the canonical row directly. Each subsequent store read opens its
+    # own PostgreSQL session, so no Python task object can satisfy hydration.
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO public.director_tasks
+                (id, workspace_id, scope_type, status, payload)
+            VALUES (%s, %s, 'workspace', 'completed', %s)
+            """,
+            (task_id, workspace_id, Jsonb(payload)),
+        )
+
+    restarted = Director(supabase_client=None)
+    restarted.store = AsyncSupabaseStore(_PostgresSupabase())
+
+    # The platform startup projection must not load tenant-owned rows.
+    restore = await restarted._restore_tasks()
+    assert restore["restored"] == 0
+    assert task_id not in restarted.tasks
+
+    # The owning workspace can hydrate the same durable row on demand.
+    recovered = await restarted.hydrate_task(
+        task_id,
+        workspace_id=workspace_id,
+        mission_id=mission_id,
+    )
+    assert recovered is not None
+    assert recovered.id == task_id
+    assert recovered.workspace_id == workspace_id
+    assert recovered.scope_type == "workspace"
+    assert recovered.mission_id == mission_id
+    assert recovered.status.value == "completed"
+
+    # A different workspace cannot hydrate it from the same canonical row.
+    other_workspace = Director(supabase_client=None)
+    other_workspace.store = AsyncSupabaseStore(_PostgresSupabase())
+    assert await other_workspace.hydrate_task(
+        task_id,
+        workspace_id=f"ws-other-{suffix}",
+        mission_id=mission_id,
+    ) is None
+    assert task_id not in other_workspace.tasks
+    # A canonical row whose JSON payload claims a different task ID must
+    # not redirect hydration to that foreign payload identity.
+    mismatched_row_id = f"task-canonical-{suffix}"
+    mismatched_payload_id = f"task-payload-{suffix}"
+    mismatched_payload = {
+        **payload,
+        "id": mismatched_payload_id,
+        "workspace_id": workspace_id,
+        "scope_type": "workspace",
+        "mission_id": mission_id,
+    }
+    with psycopg.connect(DSN, autocommit=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO public.director_tasks
+                (id, workspace_id, scope_type, status, payload)
+            VALUES (%s, %s, 'workspace', 'completed', %s)
+            """,
+            (mismatched_row_id, workspace_id, Jsonb(mismatched_payload)),
+        )
+
+    identity_guard = Director(supabase_client=None)
+    identity_guard.store = AsyncSupabaseStore(_PostgresSupabase())
+    assert await identity_guard.hydrate_task(
+        mismatched_row_id,
+        workspace_id=workspace_id,
+        mission_id=mission_id,
+    ) is None
+    assert mismatched_row_id not in identity_guard.tasks
+    assert mismatched_payload_id not in identity_guard.tasks
+

@@ -1331,7 +1331,10 @@ class Director:
             "version": self.VERSION,
             "observers": len(self.observers),
             "capabilities": len(self.capabilities),
-            "pending_approvals": sum(1 for t in self.tasks.values() if t.status == Status.APPROVAL),
+            "pending_approvals": sum(
+                1 for t in self.tasks.values()
+                if self._is_platform_task(t) and t.status == Status.APPROVAL
+            ),
             "pending_proposals": sum(1 for p in self.proposals.values() if p.status == ProposalStatus.PENDING),
             "event_queue_depth": len(self._event_queue),
             "executing_tasks": len(self._executing),
@@ -2230,27 +2233,51 @@ class Director:
         workspace_id: str,
         mission_id: Optional[str] = None,
     ) -> Optional[Task]:
-        """Load one workspace task from durable storage into the request projection.
+        """Load one workspace task only when row and payload ownership agree.
 
         Startup restore intentionally loads only platform tasks. Workspace tasks
-        are hydrated on demand and only after exact workspace/mission validation.
+        are hydrated on demand from the canonical row after exact row-level and
+        payload-level workspace/mission validation. A workspace_id alone is not
+        sufficient proof when the persisted scope metadata conflicts.
         """
+        scoped_workspace_id = str(workspace_id or "").strip()
+        if not scoped_workspace_id or scoped_workspace_id.lower() in {
+            "platform", "unbound", "legacy_unclassified",
+        }:
+            return None
+
         existing = self.tasks.get(task_id)
         if existing is not None:
-            if str(getattr(existing, "workspace_id", "") or "") != str(workspace_id):
+            if (
+                str(getattr(existing, "workspace_id", "") or "") != scoped_workspace_id
+                or str(getattr(existing, "scope_type", "") or "") != "workspace"
+            ):
                 return None
             if mission_id is not None and str(getattr(existing, "mission_id", "") or "") != str(mission_id):
                 return None
             return existing
-        if not workspace_id:
-            return None
+
         try:
             record = await self.store.get_task(task_id)
         except Exception as exc:
             log.warning("Director task hydration failed for %s: %s", task_id, sanitize_error_message(exc))
-            return None
+            raise RuntimeError("director_task_hydration_unavailable") from exc
         if not isinstance(record, dict):
             return None
+
+        # The canonical database row owns both identity and scope. A response
+        # for the requested key must not hydrate a different payload identity.
+        row_id = str(record.get("id") or "").strip()
+        if row_id != str(task_id):
+            return None
+
+        # Do not infer workspace ownership from payload fields when row metadata
+        # is absent, platform-scoped, legacy-unclassified, or contradictory.
+        row_scope = str(record.get("scope_type") or "").strip().lower()
+        row_workspace_id = str(record.get("workspace_id") or "").strip()
+        if row_scope != "workspace" or row_workspace_id != scoped_workspace_id:
+            return None
+
         raw = record.get("payload", record)
         if isinstance(raw, str):
             try:
@@ -2259,18 +2286,25 @@ class Director:
                 return None
         if not isinstance(raw, dict):
             return None
-        record_workspace = str(record.get("workspace_id") or raw.get("workspace_id") or "")
-        if record_workspace != str(workspace_id):
+        if str(raw.get("id") or "").strip() != str(task_id):
+            return None
+
+        payload_workspace_id = str(raw.get("workspace_id") or "").strip()
+        payload_scope = str(raw.get("scope_type") or "").strip().lower()
+        if payload_workspace_id and payload_workspace_id != scoped_workspace_id:
+            return None
+        if payload_scope and payload_scope != "workspace":
             return None
         record_mission = str(raw.get("mission_id") or "")
         if mission_id is not None and record_mission != str(mission_id):
             return None
-        if isinstance(record.get("scope_type"), str):
-            raw["scope_type"] = record["scope_type"]
         if not raw.get("capability"):
             return None
+
         try:
             fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
+            fields["workspace_id"] = scoped_workspace_id
+            fields["scope_type"] = "workspace"
             fields["sector"] = Sector(fields.get("sector", Sector.SELF.value))
             fields["authority"] = Authority(fields.get("authority", Authority.SUGGEST.value))
             fields["risk"] = Risk(fields.get("risk", Risk.MEDIUM.value))
@@ -2283,11 +2317,16 @@ class Director:
         except Exception as exc:
             log.warning("Director task hydration rejected invalid record %s: %s", task_id, sanitize_error_message(exc))
             return None
-        if str(task.workspace_id or "") != str(workspace_id):
+
+        if (
+            str(task.workspace_id or "") != scoped_workspace_id
+            or str(task.scope_type or "") != "workspace"
+        ):
             return None
         if mission_id is not None and str(task.mission_id or "") != str(mission_id):
             return None
-        self.tasks[task.id] = task
+        # Request-hydrated workspace tasks are returned to their caller only.
+        # Never insert them into the shared platform scheduling/cognition map.
         return task
 
     async def _restore_tasks(self) -> dict:
@@ -2307,11 +2346,27 @@ class Director:
                 if not isinstance(raw, dict) or not raw.get("id"):
                     errors += 1
                     continue
-                # Ownership lives in the row metadata as well as the task payload.
-                # Carry it into the model so reconciliation writes cannot silently
-                # promote legacy_unclassified records into platform state.
-                if isinstance(record, dict) and record.get("scope_type"):
-                    raw["scope_type"] = record["scope_type"]
+                row_id = str(record.get("id") or "").strip() if isinstance(record, dict) else ""
+                if row_id != str(raw.get("id") or "").strip():
+                    errors += 1
+                    continue
+                # Startup restore is intentionally platform-only. Enforce the
+                # canonical row boundary again here so a store/mock that returns
+                # mixed rows cannot place tenant or legacy tasks in the global
+                # Director scheduling projection.
+                row_scope = str(record.get("scope_type") or "").strip().lower() if isinstance(record, dict) else ""
+                row_workspace_id = str(record.get("workspace_id") or "").strip() if isinstance(record, dict) else ""
+                payload_scope = str(raw.get("scope_type") or "").strip().lower()
+                payload_workspace_id = str(raw.get("workspace_id") or "").strip()
+                if (
+                    row_scope != "platform"
+                    or row_workspace_id
+                    or (payload_scope and payload_scope != "platform")
+                    or payload_workspace_id
+                ):
+                    errors += 1
+                    continue
+                raw["scope_type"] = "platform"
                 fields = {key: raw[key] for key in Task.__dataclass_fields__ if key in raw}
                 missing_capability = (
                     not isinstance(fields.get("capability"), str)
@@ -2349,7 +2404,26 @@ class Director:
                         "reason": "Director restarted while task was executing; automatic retry suppressed",
                     }
                     flagged += 1
-                    await self.store.save_task(task)
+                    try:
+                        persisted = await self.store.save_task(task)
+                    except Exception as exc:
+                        persisted = False
+                        log.warning(
+                            "Director restart hold persistence failed for task=%s error=%s",
+                            task.id,
+                            sanitize_error_message(exc),
+                        )
+                    if not persisted:
+                        # Keep the in-memory task held even when the durable
+                        # acknowledgement is absent. Never resume execution on
+                        # an uncertain restart outcome; report the persistence
+                        # gap so operators do not mistake this for a completed
+                        # durable reconciliation.
+                        errors += 1
+                        log.error(
+                            "Director task %s remains held in memory; durable restart hold was not acknowledged",
+                            task.id,
+                        )
                 self.tasks[task.id] = task
                 restored += 1
             except Exception as exc:
@@ -3361,13 +3435,16 @@ class Director:
             "cognition": self.cognition.summary(),
         }
 
-    async def add_task_dependency(self, task_id: str, dependency_id: str) -> dict:
+    async def add_task_dependency(
+        self, task_id: str, dependency_id: str, *,
+        task: Optional[Task] = None, dependency: Optional[Task] = None,
+    ) -> dict:
         if task_id == dependency_id:
             raise ValueError("a task cannot depend on itself")
         async with self._dependency_lock:
-            task = self.tasks.get(task_id)
-            dependency = self.tasks.get(dependency_id)
-            if task is None or dependency is None:
+            task = task or self.tasks.get(task_id)
+            dependency = dependency or self.tasks.get(dependency_id)
+            if task is None or dependency is None or task.id != task_id or dependency.id != dependency_id:
                 raise KeyError("task and dependency must both exist")
             if task.status not in (Status.PLANNED, Status.APPROVAL, Status.APPROVED):
                 raise ValueError("dependencies can only be changed before execution")
@@ -3436,6 +3513,11 @@ class Director:
                     "changed": bool(persisted.get("changed")),
                 }
 
+            # Workspace graph mutation requires the canonical transactional
+            # store so cycle detection never depends on a partial process cache.
+            if task_scope == "workspace":
+                raise RuntimeError("workspace_task_dependency_requires_atomic_store")
+
             # In-memory/test stores do not expose a transactional RPC. Keep their
             # behavior isolated from the production durable path.
             if dependency_id in (getattr(task, "depends_on", []) or []):
@@ -3454,7 +3536,11 @@ class Director:
                 if current in visited:
                     continue
                 visited.add(current)
-                current_task = self.tasks.get(current)
+                current_task = (
+                    task if current == task_id else
+                    dependency if current == dependency_id else
+                    self.tasks.get(current)
+                )
                 if current_task is not None:
                     stack.extend(getattr(current_task, "depends_on", []) or [])
 
@@ -3510,11 +3596,14 @@ class Director:
                 "changed": True,
             }
 
-    async def evaluate_task_success_criteria(self, task_id: str, max_age_seconds: int = 300) -> dict:
+    async def evaluate_task_success_criteria(
+        self, task_id: str, max_age_seconds: int = 300, *,
+        task: Optional[Task] = None,
+    ) -> dict:
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or not 1 <= max_age_seconds <= 86400:
             raise ValueError("max_age_seconds must be an integer between 1 and 86400")
-        task = self.tasks.get(task_id)
-        if task is None:
+        task = task or self.tasks.get(task_id)
+        if task is None or task.id != task_id:
             raise KeyError("task not found")
         criteria = list(getattr(task, "success_criteria", []) or [])
         if not criteria:
@@ -3681,7 +3770,12 @@ class Director:
                     payload = json.loads(payload)
                 except ValueError:
                     continue
-            if not isinstance(payload, dict) or not payload.get("id"):
+            row_id = str(row.get("id") or "").strip()
+            if (
+                not isinstance(payload, dict)
+                or not payload.get("id")
+                or str(payload.get("id") or "").strip() != row_id
+            ):
                 continue
             # Ownership is authoritative in the canonical row metadata. Older
             # payloads may predate the explicit scope fields, so carry the row
@@ -3739,9 +3833,12 @@ class Director:
             "edges": edges,
         }
 
-    def assess_task_recovery(self, task_id: str) -> dict:
-        task = self.tasks.get(task_id)
-        if task is None:
+    def assess_task_recovery(
+        self, task_id: str, *, task: Optional[Task] = None,
+        dependency_tasks: Optional[Mapping[str, Task]] = None,
+    ) -> dict:
+        task = task or self.tasks.get(task_id)
+        if task is None or task.id != task_id:
             raise KeyError("task not found")
 
         status = task.status.value if hasattr(task.status, "value") else str(task.status)
@@ -3750,7 +3847,11 @@ class Director:
         unsuccessful_dependencies = []
         pending_dependencies = []
         for dependency_id in list(getattr(task, "depends_on", []) or []):
-            dependency = self.tasks.get(dependency_id)
+            dependency = (
+                dependency_tasks.get(dependency_id)
+                if dependency_tasks is not None
+                else self.tasks.get(dependency_id)
+            )
             if dependency is None:
                 missing_dependencies.append(dependency_id)
                 dependencies.append({"task_id": dependency_id, "status": "missing"})
@@ -4071,11 +4172,15 @@ class Director:
             return None
         return str(value)
 
-    async def _execute_async(self, task_id: str) -> Task:
-        task = self.tasks.get(task_id)
-        if not task:
+    async def _execute_async(
+        self, task_id: str, *, task: Optional[Task] = None,
+    ) -> Task:
+        # A workspace task recovered for a request may execute only through
+        # this explicit object after the same MissionExecutionAuthority checks.
+        # It is deliberately not inserted into the global Director task map.
+        task = task or self.tasks.get(task_id)
+        if task is None or task.id != task_id:
             raise KeyError(f"Task {task_id} not found")
-
         runnable_states = {Status.PLANNED, Status.APPROVED, Status.APPROVED_PENDING_EXECUTION}
         if task.status not in runnable_states:
             return task
@@ -4884,9 +4989,11 @@ class Director:
             + mission_priority * 0.25
         )
 
-    def approve(self, task_id: str, actor: str = "admin") -> Task:
-        task = self.tasks.get(task_id)
-        if task is None:
+    def approve(
+        self, task_id: str, actor: str = "admin", *, task: Optional[Task] = None,
+    ) -> Task:
+        task = task or self.tasks.get(task_id)
+        if task is None or task.id != task_id:
             raise KeyError(f"Task {task_id} not found")
         if task.status == Status.APPROVED and task.approved_by == actor:
             return task
@@ -4897,9 +5004,12 @@ class Director:
         task.approved_by = actor
         return task
 
-    def reject(self, task_id: str, actor: str = "admin", reason: str = "") -> Task:
-        task = self.tasks.get(task_id)
-        if task is None:
+    def reject(
+        self, task_id: str, actor: str = "admin", reason: str = "", *,
+        task: Optional[Task] = None,
+    ) -> Task:
+        task = task or self.tasks.get(task_id)
+        if task is None or task.id != task_id:
             raise KeyError(f"Task {task_id} not found")
         task.status = Status.CANCELLED
         task.error = f"Rejected by {actor}: {reason}"
@@ -5372,23 +5482,26 @@ class Director:
         ]
 
         tasks = sorted(
-            self.tasks.values(),
+            (item for item in self.tasks.values() if self._is_platform_task(item)),
             key=lambda item: item.created_at or datetime.min.replace(tzinfo=timezone.utc),
             reverse=True,
         )
+        platform_tasks = [
+            item for item in self.tasks.values() if self._is_platform_task(item)
+        ]
         status_counts = Counter(
-            getattr(item.status, "value", str(item.status)) for item in self.tasks.values()
+            getattr(item.status, "value", str(item.status)) for item in platform_tasks
         )
         sector_counts = Counter(
-            getattr(item.sector, "value", str(item.sector)) for item in self.tasks.values()
+            getattr(item.sector, "value", str(item.sector)) for item in platform_tasks
         )
-        mission_ids = {item.mission_id for item in self.tasks.values() if item.mission_id}
-        dependency_edges = sum(len(getattr(item, "depends_on", []) or []) for item in self.tasks.values())
+        mission_ids = {item.mission_id for item in platform_tasks if item.mission_id}
+        dependency_edges = sum(len(getattr(item, "depends_on", []) or []) for item in platform_tasks)
         unresolved_dependencies = sum(
             1
-            for item in self.tasks.values()
+            for item in platform_tasks
             for dependency_id in (getattr(item, "depends_on", []) or [])
-            if dependency_id not in self.tasks
+            if dependency_id not in {platform_task.id for platform_task in platform_tasks}
         )
         terminal = {Status.COMPLETED, Status.VERIFIED, Status.FAILED, Status.SKIPPED, Status.CANCELLED, Status.INEFFECTIVE, Status.BLOCKED}
         recent_tasks = [
@@ -5628,7 +5741,9 @@ class Director:
 
     def status(self) -> dict:
         health = self.health()
-        counts = Counter(t.status.value for t in self.tasks.values())
+        counts = Counter(
+            t.status.value for t in self.tasks.values() if self._is_platform_task(t)
+        )
         mode = "running" if self.running else "stopped"
         status_label = str(health.get("status") or mode)
         subsystems = []
@@ -5671,7 +5786,10 @@ class Director:
             "capabilities": len(self.capabilities),
             "sectors": len(Sector),
             "tasks": dict(counts),
-            "pending_approvals": sum(1 for t in self.tasks.values() if t.status == Status.APPROVAL),
+            "pending_approvals": sum(
+                1 for t in self.tasks.values()
+                if self._is_platform_task(t) and t.status == Status.APPROVAL
+            ),
             "pending_proposals": sum(1 for p in self.proposals.values() if p.status == ProposalStatus.PENDING),
             "total_proposals": len(self.proposals),
             "total_signals": len(self.signals),

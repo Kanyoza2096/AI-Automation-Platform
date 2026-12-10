@@ -497,14 +497,67 @@ def create_app(director: Director):
             workspace_id = _workspace_id(request)
             context = getattr(request.state, "request_context", None)
             if workspace_id and not getattr(context, "species_privileges", False):
-                task = await director.hydrate_task(
-                    task_id, workspace_id=workspace_id, mission_id=mission_id,
-                )
+                try:
+                    task = await director.hydrate_task(
+                        task_id, workspace_id=workspace_id, mission_id=mission_id,
+                    )
+                except RuntimeError as exc:
+                    log.warning("Director request-scoped task hydration unavailable: %s", type(exc).__name__)
+                    raise HTTPException(503, "Task state is temporarily unavailable") from exc
         if task is None or not _task_in_workspace(task, request):
             raise HTTPException(404, "Task not found")
         if mission_id is not None and str(getattr(task, "mission_id", "") or "") != str(mission_id):
             raise HTTPException(404, "Mission task not found")
         return task
+
+    async def _list_workspace_task_payloads(request):
+        """Read workspace task views from canonical scoped storage, never scheduler memory."""
+        workspace_id = _workspace_id(request)
+        context = getattr(request.state, "request_context", None)
+        if not workspace_id or getattr(context, "species_privileges", False):
+            return None
+        try:
+            rows = await director.store.list_workspace_tasks(
+                workspace_id=workspace_id, limit=2000
+            )
+        except Exception as exc:
+            log.warning("Director workspace task listing unavailable: %s", type(exc).__name__)
+            raise HTTPException(503, "Workspace task state is temporarily unavailable") from exc
+
+        payloads = []
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            row_id = str(row.get("id") or "").strip()
+            if not row_id:
+                continue
+            if (
+                str(row.get("scope_type") or "").strip().lower() != "workspace"
+                or str(row.get("workspace_id") or "").strip() != workspace_id
+            ):
+                continue
+            raw = row.get("payload", row)
+            if isinstance(raw, str):
+                try:
+                    raw = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+            if not isinstance(raw, dict) or str(raw.get("id") or "").strip() != row_id:
+                continue
+            payload_workspace = str(raw.get("workspace_id") or "").strip()
+            payload_scope = str(raw.get("scope_type") or "").strip().lower()
+            if payload_workspace and payload_workspace != workspace_id:
+                continue
+            if payload_scope and payload_scope != "workspace":
+                continue
+            payload = dict(raw)
+            payload["workspace_id"] = workspace_id
+            payload["scope_type"] = "workspace"
+            # The canonical row status is the durable list projection.
+            if row.get("status"):
+                payload["status"] = row["status"]
+            payloads.append(safe(payload))
+        return payloads
 
     def _require_platform_scope(request) -> None:
         """Require a trusted platform identity for shared Director state.
@@ -3713,10 +3766,12 @@ def create_app(director: Director):
     ):
         """Add a prerequisite edge; both tasks must be visible in this workspace."""
         await _require_auth(request, credentials, write=True)
-        await _load_visible_task(task_id, request)
-        await _load_visible_task(dependency_id, request)
+        task = await _load_visible_task(task_id, request)
+        dependency = await _load_visible_task(dependency_id, request)
         try:
-            return await director.add_task_dependency(task_id, dependency_id)
+            return await director.add_task_dependency(
+                task_id, dependency_id, task=task, dependency=dependency,
+            )
         except KeyError:
             raise HTTPException(404, "task or dependency not found")
         except ValueError as exc:
@@ -3738,16 +3793,21 @@ def create_app(director: Director):
     ):
         """Return scoped recovery guidance; this endpoint never retries tasks."""
         await _require_auth(request, credentials)
-        await _load_visible_task(task_id, request)
-        assessment = director.assess_task_recovery(task_id)
-        visible_dependencies = []
-        for dependency in assessment["dependencies"]:
-            dependency_task = director.tasks.get(dependency["task_id"])
-            if dependency_task is not None and not _task_in_workspace(dependency_task, request):
-                raise HTTPException(404, "task not found")
-            visible_dependencies.append(dependency)
-        assessment["dependencies"] = visible_dependencies
-        return assessment
+        task = await _load_visible_task(task_id, request)
+        dependency_tasks = None
+        if getattr(task, "workspace_id", None):
+            dependency_tasks = {}
+            for dependency_id in list(getattr(task, "depends_on", []) or []):
+                dependency_task = await director.hydrate_task(
+                    dependency_id,
+                    workspace_id=task.workspace_id,
+                    mission_id=task.mission_id,
+                )
+                if dependency_task is not None:
+                    dependency_tasks[dependency_id] = dependency_task
+        return director.assess_task_recovery(
+            task_id, task=task, dependency_tasks=dependency_tasks,
+        )
 
     @app.post("/tasks/{task_id}/verify-outcome")
     async def verify_task_outcome(
@@ -3760,9 +3820,11 @@ def create_app(director: Director):
         await _require_auth(request, credentials, write=True)
         if max_age_seconds < 1 or max_age_seconds > 86400:
             raise HTTPException(400, "max_age_seconds must be between 1 and 86400")
-        await _load_visible_task(task_id, request)
+        task = await _load_visible_task(task_id, request)
         try:
-            return await director.evaluate_task_success_criteria(task_id, max_age_seconds=max_age_seconds)
+            return await director.evaluate_task_success_criteria(
+                task_id, max_age_seconds=max_age_seconds, task=task,
+            )
         except KeyError:
             raise HTTPException(404, "task not found")
         except ValueError as exc:
@@ -3797,11 +3859,23 @@ def create_app(director: Director):
     @app.get("/tasks")
     async def get_tasks(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
         await _require_auth(request, credentials)
-        return [safe(asdict(t)) for t in director.tasks.values() if _task_in_workspace(t, request)]
+        workspace_payloads = await _list_workspace_task_payloads(request)
+        if workspace_payloads is not None:
+            return workspace_payloads
+        return [
+            safe(asdict(t)) for t in director.tasks.values()
+            if _task_in_workspace(t, request)
+        ]
 
     @app.get("/approvals")
     async def get_approvals(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
         await _require_auth(request, credentials)
+        workspace_payloads = await _list_workspace_task_payloads(request)
+        if workspace_payloads is not None:
+            return [
+                item for item in workspace_payloads
+                if str(item.get("status") or "") == Status.APPROVAL.value
+            ]
         return [
             safe(asdict(t)) for t in director.tasks.values()
             if t.status == Status.APPROVAL and _task_in_workspace(t, request)
@@ -3874,12 +3948,14 @@ def create_app(director: Director):
                 return safe(asdict(task))
 
             # Legacy non-mission tasks retain their established persistence path.
+            # Use the request-scoped record; a workspace task hydrated after
+            # restart is intentionally absent from director.tasks.
             previous = (
                 task.status if task is not None else None,
                 task.approved_at if task is not None else None,
                 task.approved_by if task is not None else None,
             )
-            approved = director.approve(task_id, trusted_actor)
+            approved = director.approve(task_id, trusted_actor, task=task)
             try:
                 persisted = await director.store.save_task(approved)
             except Exception as exc:
@@ -3947,9 +4023,7 @@ def create_app(director: Director):
                 except Exception as exc:
                     log.warning("Director mission task cancellation failed: %s", type(exc).__name__)
                     raise HTTPException(503, "Mission task cancellation could not be confirmed") from exc
-                rejected = director.tasks.get(task_id)
-                if rejected is None:
-                    raise HTTPException(404, "Task not found")
+                rejected = task
                 canonical = await runtime.store.get_workspace_task(
                     task_id=task.id,
                     workspace_id=task.workspace_id,
@@ -3964,7 +4038,9 @@ def create_app(director: Director):
                 rejected.error = str(canonical_payload.get("error") or "")[:2000]
                 return safe(asdict(rejected))
 
-            rejected = director.reject(task_id, trusted_actor, body.reason)
+            rejected = director.reject(
+                task_id, trusted_actor, body.reason, task=task,
+            )
             if not await director.store.save_task(rejected):
                 rejected.status, rejected.error = previous
                 raise HTTPException(503, "Task rejection could not be durably persisted")

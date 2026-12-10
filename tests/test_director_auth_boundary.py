@@ -216,8 +216,11 @@ def test_workspace_task_approval_hydrates_after_restart(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert restarted.tasks["hydrated-task"].status == Status.APPROVED
-    assert restarted.tasks["hydrated-task"].approved_by == "trusted-user-123"
+    assert response.json()["status"] == Status.APPROVED.value
+    assert restarted.tasks == {}
+    persisted = asyncio.run(restarted.store.get_task("hydrated-task"))
+    assert persisted["status"] == Status.APPROVED.value
+    assert persisted["approved_by"] == "trusted-user-123"
 
 
 def test_director_task_list_hides_unscoped_and_foreign_workspace_tasks(monkeypatch):
@@ -252,12 +255,24 @@ def test_director_task_list_hides_unscoped_and_foreign_workspace_tasks(monkeypat
             proposal_id=proposal_id,
         )
 
-    d.tasks["own"] = task("own", "pa")
-    d.tasks["foreign"] = task("foreign", "pb")
-    d.tasks["unscoped"] = task("unscoped")
+    own = task("own", "pa")
+    own.workspace_id = "ws-a"
+    own.scope_type = "workspace"
+    foreign = task("foreign", "pb")
+    foreign.workspace_id = "ws-b"
+    foreign.scope_type = "workspace"
+    unscoped = task("unscoped")
+    unscoped.workspace_id = None
+    unscoped.scope_type = "legacy_unclassified"
+    import asyncio
+    for item in (own, foreign, unscoped):
+        assert asyncio.run(d.store.save_task(item)) is True
+
     response = TestClient(app).get("/tasks", headers={"Authorization": "Bearer valid-user-session"})
     assert response.status_code == 200
     assert [item["id"] for item in response.json()] == ["own"]
+    assert "own" not in d.tasks
+    assert "foreign" not in d.tasks
 
 
 def test_workspace_owner_cannot_mutate_platform_wide_director_state(monkeypatch):
