@@ -106,6 +106,7 @@ def grant(dpop_key):
         workspace_id="ws-alpha",
         agent_id="agent-director",
         session_id="session-123",
+        environment="production",
         key_thumbprint=public_jwk_thumbprint(jwk),
         agent_status="active",
         session_status="active",
@@ -185,6 +186,7 @@ def test_issuer_intersects_requested_scopes_with_registry_grants(
         workspace_id="ws-alpha",
         agent_id="agent-director",
         session_id="session-123",
+        environment="production",
         key_thumbprint=public_jwk_thumbprint(jwk),
         agent_status="active",
         session_status="active",
@@ -230,7 +232,7 @@ def test_issuer_rejects_unregistered_public_key(issuer, keys, clock):
         format=serialization.PublicFormat.Raw,
     )
     jwk = {"kty": "OKP", "crv": "Ed25519", "x": _b64u_encode(raw)}
-    with pytest.raises(WorkloadIdentityError, match="active_workload_grant_not_found"):
+    with pytest.raises(WorkloadIdentityError, match="workload_binding_inactive_or_mismatched"):
         issue_token(issuer, jwk)
 
 
@@ -251,6 +253,7 @@ def test_issuer_rejects_inactive_or_mismatched_registry_binding(
         "workspace_id": "ws-alpha",
         "agent_id": "agent-director",
         "session_id": "session-123",
+        "environment": "production",
         "key_thumbprint": public_jwk_thumbprint(jwk),
         "agent_status": "active",
         "session_status": "active",
