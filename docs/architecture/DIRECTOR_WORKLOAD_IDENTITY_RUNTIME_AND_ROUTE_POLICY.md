@@ -45,15 +45,17 @@ Only these Director routes accept workload principals. Platform-wide `/director/
 |---|---|---|---|
 | GET | `/director/missions` | `director:read` | Read missions through the existing workspace-scoped query |
 | POST | `/director/strategic-plans/{plan_id}/stage` | `director:dispatch` | Submit typed parameters to existing governed mission admission; stages approval tasks and does not execute them |
+| POST | `/director/missions/{mission_id}/orchestration/swarm/assess` | `director:swarm:execute` | Assess and register a bounded roster of registered advisory specialists for an admitted workspace mission |
+| POST | `/director/missions/{mission_id}/orchestration/worker-wave` | `director:swarm:execute` | Run a bounded worker wave using canonical persisted workspace task inputs and registered advisory adapters only |
 | POST | `/director/workload/resource-nonce` | `director:read` | Obtain a one-time resource proof nonce after live grant verification |
 
-Every other Director route is denied to workload principals, including approvals/rejections, platform authority changes, worker/agent execution, task completion, publishing, deployment, remediation, connector calls and arbitrary tools. The route policy is an explicit allowlist, not a method-based GET/POST heuristic.
+Every other Director route is denied to workload principals, including approvals/rejections, direct agent execution, manual roster injection (`swarm/spawn`), task lifecycle mutations, publishing, deployment, remediation, connector calls and arbitrary tools. `director:swarm:execute` is distinct from `director:dispatch`: it permits only the two bounded advisory Swarm routes above, not task approval, arbitrary capability execution, or external actions. The route policy is an explicit allowlist, not a method-based GET/POST heuristic.
 
 The existing admission engine continues to decide whether a staged mission requires approval based on its configured governance policy. Workload identity does not itself approve or execute a mission. There is no universal human approval rule added by this integration.
 
 ## Scope grants
 
-Only `director:read` and `director:dispatch` are recognized. An agent must declare the exact capability in its V71.1 identity and hold an explicit V71.2 ALLOW permission whose scope explicitly names the environment, for example:
+Only `director:read`, `director:dispatch`, and `director:swarm:execute` are recognized. The Swarm scope must be declared in the Director workload's V71.1 identity and hold a separate explicit V71.2 ALLOW permission whose scope explicitly names the environment, for example:
 
 ```json
 {"environment": "staging"}
@@ -83,7 +85,7 @@ The workload token surface remains unavailable until the following are explicitl
 - `KDO_DIRECTOR_WORKLOAD_ENVIRONMENT`: exact environment binding used for key/session enrollment and every grant check; configured on both processes.
 - Existing canonical Redis client with shared, atomic EVAL support and no in-memory fallback; configured on both processes.
 
-No values above are created or configured by this code change. Signing-key custody, secret-store ownership, service credential generation, rotation, backup/recovery and compromise response must be approved before enabling either service.
+No values above are created or configured by this code change. The new Swarm scope is code-level only: it is not granted to any agent, no workload key is enrolled, and no worker wave is activated. Signing-key custody, secret-store ownership, service credential generation, rotation, backup/recovery and compromise response must be approved before enabling either service.
 
 ## Tenant-boundary limitation
 
