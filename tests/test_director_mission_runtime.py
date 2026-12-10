@@ -4286,6 +4286,10 @@ async def test_text_draft_can_consume_completed_advisory_dependency_without_comp
     )
     assert event["payload"]["advisory_dependency_context"][0]["task_id"] == "task-research-dependency"
 
+    # Replays use the dependency context persisted with the original contribution,
+    # not a newly changed upstream summary.
+    store.row["state_snapshot"]["agents"]["research-agent"]["contribution"]["summary"] = "Changed after the draft completed."
+    store.row["state_snapshot"]["task_results"]["task-research-dependency"]["agent_contributions"][0]["summary"] = "Changed after the draft completed."
     replay = await runtime.execute_agent(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
