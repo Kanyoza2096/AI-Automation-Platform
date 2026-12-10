@@ -711,6 +711,10 @@ class JobService:
                 "parameters->>automation_job_id": job_id,
             }):
                 return None
+            if await exists("action_outbox", {
+                "workspace_id": workspace_id, "idempotency_key": idempotency_key,
+            }):
+                return None
 
             now = datetime.now(timezone.utc).isoformat()
             def _cas():
