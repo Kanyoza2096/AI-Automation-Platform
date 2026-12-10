@@ -1133,6 +1133,11 @@ class AutonomousConditionEngine:
                     "observation_count": 0,
                     "latest_observed_at": None,
                     "observation_refs": [],
+                    **({
+                        "workspace_id": str(workspace_id),
+                        "provenance_status": "workspace_metadata_matched",
+                        "non_matching_workspace_observations_excluded": len(brand_history),
+                    } if scoped else {}),
                 }
             elif scoped:
                 # Compute exclusively from the already-filtered snapshot. The
@@ -1182,7 +1187,7 @@ class AutonomousConditionEngine:
                     "observation_refs": observation_refs,
                     "workspace_id": str(workspace_id),
                     "provenance_status": "workspace_metadata_matched",
-                    "unattributed_observations_excluded": len(brand_history) - len(observations),
+                    "non_matching_workspace_observations_excluded": len(brand_history) - len(observations),
                 }
             else:
                 metrics = ["engagement", "engagement_rate", "click_through_rate"]
