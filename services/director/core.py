@@ -2262,9 +2262,14 @@ class Director:
         if not isinstance(record, dict):
             return None
 
-        # The canonical database row owns the scope decision. Do not infer
-        # workspace ownership from payload fields when row metadata is absent,
-        # platform-scoped, legacy-unclassified, or contradictory.
+        # The canonical database row owns both identity and scope. A response
+        # for the requested key must not hydrate a different payload identity.
+        row_id = str(record.get("id") or "").strip()
+        if row_id != str(task_id):
+            return None
+
+        # Do not infer workspace ownership from payload fields when row metadata
+        # is absent, platform-scoped, legacy-unclassified, or contradictory.
         row_scope = str(record.get("scope_type") or "").strip().lower()
         row_workspace_id = str(record.get("workspace_id") or "").strip()
         if row_scope != "workspace" or row_workspace_id != scoped_workspace_id:
@@ -2333,6 +2338,10 @@ class Director:
                     import json
                     raw = json.loads(raw)
                 if not isinstance(raw, dict) or not raw.get("id"):
+                    errors += 1
+                    continue
+                row_id = str(record.get("id") or "").strip() if isinstance(record, dict) else ""
+                if row_id != str(raw.get("id") or "").strip():
                     errors += 1
                     continue
                 # Startup restore is intentionally platform-only. Enforce the
