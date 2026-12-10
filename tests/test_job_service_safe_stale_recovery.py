@@ -373,3 +373,15 @@ def test_created_job_recovery_requires_exact_workspace_and_brand():
     assert _recover_created(client, workspace_id="workspace-b") is None
     assert _recover_created(client, brand_id="brand-b") is None
     assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+
+
+def test_created_job_with_action_kernel_idempotency_record_is_held():
+    client = FakeSupabase(job=BASE_CREATED_JOB)
+    client.tables["action_outbox"].append({
+        "id": "action-2",
+        "workspace_id": BASE_CREATED_JOB["workspace_id"],
+        "idempotency_key": BASE_CREATED_JOB["idempotency_key"],
+    })
+
+    assert _recover_created(client) is None
+    assert client.tables["automation_jobs"][0]["status"] == "CREATED"
