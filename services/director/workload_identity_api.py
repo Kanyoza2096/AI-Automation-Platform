@@ -74,6 +74,13 @@ class DirectorIdentityProvisionBody(BaseModel):
         extra = "forbid"
 
 
+class DirectorSwarmAuthorityUpgradeBody(BaseModel):
+    reason: str = Field(..., min_length=8, max_length=500)
+
+    class Config:
+        extra = "forbid"
+
+
 class EngineeringWorkerIdentityProvisionBody(BaseModel):
     worker_id: str = Field(..., min_length=1, max_length=96, pattern="^kdo-engineering-worker-[a-z0-9-]{1,64}$")
     reason: str = Field(..., min_length=8, max_length=500)
