@@ -612,6 +612,7 @@ def test_director_session_renewal_route_is_verified_owner_only_and_preserves_sco
     assert payload["workspace_id"] == "workspace-a"
     assert payload["agent_id"] == "director-a"
     assert payload["key_id"] == "wk-existing"
+    assert payload["key_expires_at"] is None
     assert payload["authority_added"] is False
     assert captured["created_by"] == "human-owner"
     assert captured["session_ttl_seconds"] == 28800
