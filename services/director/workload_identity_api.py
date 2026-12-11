@@ -86,7 +86,7 @@ class WorkloadKeyEnrollmentBody(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=128)
     public_jwk: Ed25519PublicJWK
     environment: str | None = Field(default=None, min_length=1, max_length=32)
-    key_ttl_seconds: int = Field(default=2592000, ge=300, le=7776000)
+    key_ttl_seconds: int | None = Field(default=None, ge=300, le=7776000)
     session_ttl_seconds: int = Field(default=28800, ge=60, le=43200)
     reason: str = Field(..., min_length=8, max_length=500)
 
@@ -548,7 +548,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
         if not environment or (body.environment is not None and body.environment != environment):
             raise HTTPException(409, "Requested workload environment does not match server policy")
-        if body.session_ttl_seconds > body.key_ttl_seconds:
+        if body.key_ttl_seconds is not None and body.session_ttl_seconds > body.key_ttl_seconds:
             raise HTTPException(422, "Session expiry cannot exceed key expiry")
         repository = _registry_for_request(request)
         try:
@@ -597,7 +597,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 key_id=key_id,
                 key_thumbprint=thumbprint,
                 public_jwk=jwk,
-                key_expires_at=now + timedelta(seconds=body.key_ttl_seconds),
+                key_expires_at=(now + timedelta(seconds=body.key_ttl_seconds) if body.key_ttl_seconds is not None else None),
                 session_id=session_id,
                 environment=environment,
                 session_expires_at=now + timedelta(seconds=body.session_ttl_seconds),
@@ -616,7 +616,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "key_thumbprint": thumbprint,
             "session_id": session_id,
             "environment": environment,
-            "key_expires_at": (now + timedelta(seconds=body.key_ttl_seconds)).isoformat(),
+            "key_expires_at": (now + timedelta(seconds=body.key_ttl_seconds)).isoformat() if body.key_ttl_seconds is not None else None,
             "session_expires_at": (now + timedelta(seconds=body.session_ttl_seconds)).isoformat(),
             "created_by": actor,
             "status": "active",
