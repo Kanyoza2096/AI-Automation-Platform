@@ -541,6 +541,244 @@ class PostgresAgentRegistryRepository:
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("workload session conflicts; entire enrollment rolled back")
 
+    def renew_workload_session(
+        self, *, workspace_id: str, agent_id: str, key_thumbprint: str,
+        public_jwk: Mapping[str, Any], environment: str, session_id: str,
+        session_ttl_seconds: int, created_by: str, creation_reason: str,
+    ) -> dict[str, Any]:
+        """Renew a session only for an existing, active, unexpired public key."""
+        from datetime import datetime, timedelta, timezone
+        from core.director_workload_identity import public_jwk_thumbprint
+
+        workspace, agent = str(workspace_id or "").strip(), str(agent_id or "").strip()
+        thumbprint, env = str(key_thumbprint or "").strip(), str(environment or "").strip()
+        sid = str(session_id or "").strip()
+        actor, reason = str(created_by or "").strip(), str(creation_reason or "").strip()
+        ttl = int(session_ttl_seconds)
+        if not all((workspace, agent, thumbprint, env, sid, actor, reason)):
+            raise ValueError("workspace, agent, key, environment, session, actor and reason are required")
+        if ttl < 60 or ttl > 43200:
+            raise ValueError("session TTL must be between 60 and 43200 seconds")
+        if public_jwk_thumbprint(public_jwk) != thumbprint:
+            raise ValueError("public JWK thumbprint mismatch")
+
+        with self._transaction(workspace) as cursor:
+            # Serialize against identity status/fingerprint changes as well as
+            # key revocation. Both rows remain locked through session creation.
+            cursor.execute(
+                """SELECT workspace_id, agent_id, name, purpose, agent_class, version,
+                          status, declared_capabilities, metadata, identity_fingerprint
+                     FROM public.agent_identities
+                    WHERE workspace_id = %s AND agent_id = %s
+                    FOR UPDATE""",
+                (workspace, agent),
+            )
+            identity_row = cursor.fetchone()
+            if identity_row is None:
+                raise RegistryRecordConflict("active Director identity is missing")
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            (identity_workspace, identity_agent, identity_name, identity_purpose,
+             identity_class, identity_version, identity_status, declared, metadata,
+             identity_fingerprint) = identity_row
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            identity = AgentIdentity(
+                agent_id=str(identity_agent),
+                workspace_id=str(identity_workspace),
+                name=str(identity_name),
+                purpose=str(identity_purpose),
+                agent_class=str(identity_class),
+                version=str(identity_version),
+                status=AgentStatus(str(identity_status)),
+                declared_capabilities=tuple(declared or ()),
+                metadata=metadata or {},
+                identity_fingerprint=str(identity_fingerprint),
+            )
+            if (
+                identity.workspace_id != workspace
+                or identity.agent_id != agent
+                or identity.status != AgentStatus.ACTIVE
+                or identity.identity_fingerprint != identity.fingerprint()
+                or set(identity.declared_capabilities) != {"director:read", "director:dispatch"}
+                or len(identity.declared_capabilities) != 2
+            ):
+                raise RegistryRecordConflict("Director identity is inactive or outside the least-privilege contract")
+
+            # Lock the key row so concurrent renewal requests serialize on the
+            # same registered key, including the active-session check below.
+            cursor.execute(
+                """SELECT key_id, key_thumbprint, public_jwk, status, expires_at, revoked_at
+                     FROM public.agent_workload_key_bindings
+                    WHERE workspace_id = %s AND agent_id = %s AND key_thumbprint = %s
+                    FOR UPDATE""",
+                (workspace, agent, thumbprint),
+            )
+            keys = cursor.fetchall()
+            if len(keys) != 1:
+                raise RegistryRecordConflict("registered workload key is missing or ambiguous")
+            key_id, stored_thumbprint, stored_jwk, key_status, key_expiry, key_revoked_at = keys[0]
+            if isinstance(stored_jwk, str):
+                stored_jwk = json.loads(stored_jwk)
+            now = datetime.now(timezone.utc)
+            if (
+                key_status != "active" or key_revoked_at is not None
+                or (key_expiry is not None and key_expiry <= now)
+                or stored_thumbprint != thumbprint
+                or public_jwk_thumbprint(stored_jwk) != thumbprint
+                or dict(stored_jwk) != dict(public_jwk)
+            ):
+                raise RegistryRecordConflict("registered workload key is revoked, expired or mismatched")
+
+            # Promote this exact existing browser key to non-expiring. The
+            # database trigger permits only finite -> NULL with transaction-
+            # local actor/reason; audit and session creation share this tx.
+            if key_expiry is not None:
+                promotion_reason = "Promote existing Director browser key to non-expiring until explicit revocation"
+                cursor.execute(
+                    "SELECT set_config('app.actor_id', %s, true), set_config('app.key_lifetime_extension_reason', %s, true)",
+                    (actor, promotion_reason),
+                )
+                cursor.execute(
+                    """UPDATE public.agent_workload_key_bindings
+                          SET expires_at = NULL
+                        WHERE workspace_id = %s AND agent_id = %s
+                          AND key_thumbprint = %s AND status = 'active'
+                          AND revoked_at IS NULL AND expires_at = %s""",
+                    (workspace, agent, thumbprint, key_expiry),
+                )
+                if cursor.rowcount != 1:
+                    raise RegistryRecordConflict("existing workload key could not be safely promoted")
+                cursor.execute(
+                    """INSERT INTO public.agent_workload_identity_audit
+                           (workspace_id, agent_id, actor_id, event_type, reason, details)
+                       VALUES (%s, %s, %s, 'director_workload_key_made_non_expiring', %s, %s::jsonb)""",
+                    (workspace, agent, actor, promotion_reason, self._json({
+                        "key_id": key_id, "key_thumbprint": thumbprint,
+                        "previous_expires_at": key_expiry.isoformat(),
+                        "expires_at": None, "authority_added": False,
+                    })),
+                )
+                key_expiry = None
+
+            # The identity's grants are deliberately checked again here rather
+            # than creating a session that cannot be used by the token resolver.
+            cursor.execute(
+                """SELECT capability, effect, scope_json
+                     FROM public.agent_capability_permissions
+                    WHERE workspace_id = %s AND agent_id = %s
+                    ORDER BY capability""",
+                (workspace, agent),
+            )
+            grants = cursor.fetchall()
+            normalized = []
+            for capability, effect, scope in grants:
+                if isinstance(scope, str):
+                    scope = json.loads(scope)
+                normalized.append((capability, effect, scope))
+            expected = {
+                ("director:read", "allow", json.dumps({"environment": env}, sort_keys=True)),
+                ("director:dispatch", "allow", json.dumps({"environment": env}, sort_keys=True)),
+            }
+            actual = {
+                (capability, effect, json.dumps(scope, sort_keys=True))
+                for capability, effect, scope in normalized
+            }
+            if len(normalized) != 2 or actual != expected:
+                raise RegistryRecordConflict("Director workload permissions do not match the least-privilege contract")
+
+            # Retire expired rows before inserting: the partial unique index
+            # is status-based, so an expired row still marked active blocks the
+            # replacement until its one-way audited revocation is committed.
+            cursor.execute(
+                """SELECT session_id
+                     FROM public.agent_workload_sessions
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND key_thumbprint = %s AND status = 'active'
+                      AND revoked_at IS NULL AND expires_at <= now()
+                    FOR UPDATE""",
+                (workspace, agent, thumbprint),
+            )
+            expired_sessions = cursor.fetchall()
+            for (expired_session_id,) in expired_sessions:
+                expiry_reason = "Expired workload session retired during owner-authorized renewal"
+                cursor.execute(
+                    "SELECT set_config('app.actor_id', %s, true), set_config('app.revocation_reason', %s, true)",
+                    (actor, expiry_reason),
+                )
+                cursor.execute(
+                    """UPDATE public.agent_workload_sessions
+                          SET revoked_at = now()
+                        WHERE workspace_id = %s AND agent_id = %s
+                          AND session_id = %s AND status = 'active'
+                          AND revoked_at IS NULL AND expires_at <= now()""",
+                    (workspace, agent, expired_session_id),
+                )
+                if cursor.rowcount != 1:
+                    raise RegistryRecordConflict("expired workload session could not be safely retired")
+                cursor.execute(
+                    """INSERT INTO public.agent_workload_identity_audit
+                           (workspace_id, agent_id, actor_id, event_type, reason, details)
+                       VALUES (%s, %s, %s, 'director_workload_session_expired_on_renewal', %s, %s::jsonb)""",
+                    (workspace, agent, actor, expiry_reason, self._json({
+                        "key_id": key_id, "key_thumbprint": thumbprint,
+                        "session_id": expired_session_id,
+                        "replacement_session_id": sid, "authority_added": False,
+                    })),
+                )
+
+            cursor.execute(
+                """SELECT session_id, expires_at, environment
+                     FROM public.agent_workload_sessions
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND key_thumbprint = %s AND status = 'active'
+                      AND revoked_at IS NULL AND expires_at > now()
+                    FOR UPDATE""",
+                (workspace, agent, thumbprint),
+            )
+            live_session = cursor.fetchone()
+            if live_session is not None:
+                # Preserve a live session, but commit any key promotion made
+                # above. Never create a duplicate active session.
+                live_session_id, live_expires_at, live_environment = live_session
+                return {
+                    "session_id": live_session_id,
+                    "key_id": key_id,
+                    "expires_at": live_expires_at,
+                    "environment": live_environment,
+                }
+
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+            cursor.execute(
+                """INSERT INTO public.agent_workload_sessions
+                       (workspace_id, agent_id, session_id, key_thumbprint, environment,
+                        expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (workspace, agent, sid, thumbprint, env, expires_at, actor, reason),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("workload session creation conflicted")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_identity_audit
+                       (workspace_id, agent_id, actor_id, event_type, reason, details)
+                   VALUES (%s, %s, %s, 'director_workload_session_renewed', %s, %s::jsonb)""",
+                (workspace, agent, actor, reason, self._json({
+                    "key_id": key_id, "key_thumbprint": thumbprint,
+                    "session_id": sid, "environment": env,
+                    "expires_at": expires_at.isoformat(),
+                    "session_ttl_seconds_requested": ttl,
+                    "authority_added": False,
+                })),
+            )
+            return {
+                "session_id": sid,
+                "key_id": key_id,
+                "expires_at": expires_at,
+                "environment": env,
+            }
+
     def create_workload_session(
         self, *, workspace_id: str, agent_id: str, session_id: str,
         key_thumbprint: str, environment: str, expires_at: Any,

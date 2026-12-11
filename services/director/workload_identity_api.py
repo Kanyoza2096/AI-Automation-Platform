@@ -86,9 +86,19 @@ class WorkloadKeyEnrollmentBody(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=128)
     public_jwk: Ed25519PublicJWK
     environment: str | None = Field(default=None, min_length=1, max_length=32)
-    key_ttl_seconds: int = Field(default=2592000, ge=300, le=7776000)
+    key_ttl_seconds: int | None = Field(default=None, ge=300, le=7776000)
     session_ttl_seconds: int = Field(default=28800, ge=60, le=43200)
     reason: str = Field(..., min_length=8, max_length=500)
+
+
+class WorkloadSessionRenewalBody(BaseModel):
+    agent_id: str = Field(..., min_length=1, max_length=128)
+    public_jwk: Ed25519PublicJWK
+    session_ttl_seconds: int = Field(default=28800, ge=60, le=43200)
+    reason: str = Field(..., min_length=8, max_length=500)
+
+    class Config:
+        extra = "forbid"
 
 
 class WorkloadRevocationBody(BaseModel):
@@ -232,6 +242,90 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
     app.state.kdo_director_workload_redis = redis_client
     app.state.kdo_director_workload_runtime = None
     app.state.kdo_director_workload_repository = None
+
+    @router.post("/workload/sessions/renew", status_code=201)
+    async def renew_workload_session(body: WorkloadSessionRenewalBody, request: Request):
+        """Renew an expired session for an existing browser-held public key."""
+        await require_auth_context(request)
+        workspace, actor = _human_workspace_operator(request)
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        if not environment:
+            raise HTTPException(503, "Director workload environment is not configured")
+
+        repository = _registry_for_request(request)
+        try:
+            identity_row = repository.get_agent_identity(
+                workspace_id=workspace, agent_id=body.agent_id
+            )
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Agent identity registry is unavailable") from exc
+        if not isinstance(identity_row, dict):
+            raise HTTPException(404, "Agent identity not found in this workspace")
+        try:
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            declared = identity_row["declared_capabilities"]
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            if not isinstance(declared, (list, tuple)) or any(not isinstance(x, str) for x in declared):
+                raise ValueError("invalid declared capabilities")
+            identity = AgentIdentity(
+                agent_id=str(identity_row["agent_id"]),
+                workspace_id=str(identity_row["workspace_id"]),
+                name=str(identity_row["name"]),
+                purpose=str(identity_row["purpose"]),
+                agent_class=str(identity_row["agent_class"]),
+                version=str(identity_row["version"]),
+                status=AgentStatus(str(identity_row["status"])),
+                declared_capabilities=tuple(declared),
+                metadata=(
+                    identity_row["metadata"] if isinstance(identity_row["metadata"], dict)
+                    else json.loads(identity_row["metadata"]) if identity_row["metadata"] else {}
+                ),
+                identity_fingerprint=str(identity_row["identity_fingerprint"]),
+            )
+            if (
+                identity.workspace_id != workspace
+                or identity.status != AgentStatus.ACTIVE
+                or identity.identity_fingerprint != identity.fingerprint()
+                or set(identity.declared_capabilities) != {"director:read", "director:dispatch"}
+                or len(identity.declared_capabilities) != 2
+            ):
+                raise ValueError("identity is outside the Director workload contract")
+            jwk = body.public_jwk.model_dump()
+            thumbprint = public_jwk_thumbprint(jwk)
+        except Exception as exc:
+            raise HTTPException(409, "Director identity or registered public key is invalid") from exc
+
+        try:
+            result = repository.renew_workload_session(
+                workspace_id=workspace,
+                agent_id=body.agent_id,
+                key_thumbprint=thumbprint,
+                public_jwk=jwk,
+                environment=environment,
+                session_id="ws_" + secrets.token_urlsafe(18),
+                session_ttl_seconds=body.session_ttl_seconds,
+                created_by=actor,
+                creation_reason=body.reason,
+            )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Workload session renewal registry is unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(503, "Workload session renewal failed closed") from exc
+        return {
+            "status": "active",
+            "workspace_id": workspace,
+            "agent_id": body.agent_id,
+            "key_id": result["key_id"],
+            "key_expires_at": None,
+            "session_id": result["session_id"],
+            "environment": result["environment"],
+            "expires_at": result["expires_at"].isoformat(),
+            "renewed_by": actor,
+            "authority_added": False,
+        }
 
     @router.post("/workload/nonce")
     async def workload_issuance_nonce(body: WorkloadNonceBody, request: Request):
@@ -455,7 +549,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
         if not environment or (body.environment is not None and body.environment != environment):
             raise HTTPException(409, "Requested workload environment does not match server policy")
-        if body.session_ttl_seconds > body.key_ttl_seconds:
+        if body.key_ttl_seconds is not None and body.session_ttl_seconds > body.key_ttl_seconds:
             raise HTTPException(422, "Session expiry cannot exceed key expiry")
         repository = _registry_for_request(request)
         try:
@@ -504,7 +598,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 key_id=key_id,
                 key_thumbprint=thumbprint,
                 public_jwk=jwk,
-                key_expires_at=now + timedelta(seconds=body.key_ttl_seconds),
+                key_expires_at=(now + timedelta(seconds=body.key_ttl_seconds) if body.key_ttl_seconds is not None else None),
                 session_id=session_id,
                 environment=environment,
                 session_expires_at=now + timedelta(seconds=body.session_ttl_seconds),
@@ -523,7 +617,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "key_thumbprint": thumbprint,
             "session_id": session_id,
             "environment": environment,
-            "key_expires_at": (now + timedelta(seconds=body.key_ttl_seconds)).isoformat(),
+            "key_expires_at": (now + timedelta(seconds=body.key_ttl_seconds)).isoformat() if body.key_ttl_seconds is not None else None,
             "session_expires_at": (now + timedelta(seconds=body.session_ttl_seconds)).isoformat(),
             "created_by": actor,
             "status": "active",

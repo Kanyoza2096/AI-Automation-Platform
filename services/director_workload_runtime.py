@@ -213,9 +213,9 @@ class PostgresDirectorWorkloadGrantResolver:
                 return None
 
             now = datetime.now(timezone.utc)
-            if not (
-                self._timestamp(key["valid_from"]) <= now < self._timestamp(key["expires_at"])
-            ):
+            if self._timestamp(key["valid_from"]) > now:
+                return None
+            if key.get("expires_at") is not None and self._timestamp(key["expires_at"]) <= now:
                 return None
 
             session = sessions[0]

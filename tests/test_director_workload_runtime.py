@@ -239,6 +239,21 @@ def test_grant_resolver_intersects_identity_key_session_and_allow_permission():
     assert grant.session_id == "session-test"
 
 
+def test_grant_resolver_accepts_non_expiring_registered_public_key():
+    records, thumbprint = _valid_records()
+    records["key"]["expires_at"] = None
+    resolver = PostgresDirectorWorkloadGrantResolver(_Repository(records))
+
+    grant = resolver.resolve_active_grant(
+        workspace_id="workspace-test",
+        agent_id="director-test",
+        key_thumbprint=thumbprint,
+    )
+
+    assert grant is not None
+    assert grant.granted_scopes == frozenset({"director:read"})
+
+
 def test_grant_resolver_explicit_deny_overrides_allow():
     records, thumbprint = _valid_records(deny=True)
     resolver = PostgresDirectorWorkloadGrantResolver(_Repository(records))

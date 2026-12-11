@@ -1,5 +1,6 @@
 import pytest
 from types import SimpleNamespace
+from datetime import datetime, timezone
 
 from fastapi import HTTPException
 
@@ -534,3 +535,331 @@ def test_initial_workload_nonce_returns_canonical_token_endpoint(monkeypatch):
         "purpose": "issuance",
         "token_endpoint_uri": "https://api.example/workload/token",
     }
+
+
+
+def test_director_session_renewal_route_is_verified_owner_only_and_preserves_scopes(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    identity = AgentIdentity(
+        agent_id="director-a",
+        workspace_id="workspace-a",
+        name="Director",
+        purpose="Workspace Director",
+        agent_class="director",
+        version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch"),
+        metadata={},
+    )
+    identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
+    captured = {}
+
+    class Repository:
+        def get_agent_identity(self, *, workspace_id, agent_id):
+            assert workspace_id == "workspace-a" and agent_id == "director-a"
+            return {
+                "workspace_id": identity.workspace_id,
+                "agent_id": identity.agent_id,
+                "name": identity.name,
+                "purpose": identity.purpose,
+                "agent_class": identity.agent_class,
+                "version": identity.version,
+                "status": identity.status.value,
+                "declared_capabilities": list(identity.declared_capabilities),
+                "metadata": {},
+                "identity_fingerprint": identity.identity_fingerprint,
+            }
+
+        def renew_workload_session(self, **kwargs):
+            captured.update(kwargs)
+            return {
+                "key_id": "wk-existing",
+                "session_id": kwargs["session_id"],
+                "environment": "production",
+                "expires_at": datetime.now(timezone.utc) + timedelta(hours=8),
+            }
+
+    async def bind_verified_owner(request):
+        request.state.request_context = SimpleNamespace(
+            principal_type="human", auth_method="supabase_jwt",
+            species_privileges=False, workspace_id="workspace-a",
+            principal_id="human-owner", role="owner",
+            metadata={"authority_source": "verified_kcpg_hmac"},
+        )
+
+    monkeypatch.setattr(module, "require_auth_context", bind_verified_owner)
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: Repository())
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "production")
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+
+    response = TestClient(app).post(
+        "/workload/sessions/renew",
+        json={
+            "agent_id": "director-a",
+            "public_jwk": {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
+            "session_ttl_seconds": 28800,
+            "reason": "Renew expired Director session",
+        },
+    )
+    assert response.status_code == 201
+    payload = response.json()
+    assert payload["workspace_id"] == "workspace-a"
+    assert payload["agent_id"] == "director-a"
+    assert payload["key_id"] == "wk-existing"
+    assert payload["key_expires_at"] is None
+    assert payload["authority_added"] is False
+    assert captured["created_by"] == "human-owner"
+    assert captured["session_ttl_seconds"] == 28800
+    assert captured["environment"] == "production"
+
+
+def test_director_session_renewal_requires_reason_and_bounded_ttl():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    body = {
+        "agent_id": "director-a",
+        "public_jwk": {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
+        "session_ttl_seconds": 86400,
+        "reason": "short",
+    }
+    response = TestClient(app).post("/workload/sessions/renew", json=body)
+    assert response.status_code == 422
+
+
+def test_director_session_renewal_repository_locks_identity_and_key_and_audits_atomically():
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+    from core.director_workload_identity import public_jwk_thumbprint
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    thumbprint = public_jwk_thumbprint(jwk)
+    now = datetime.now(timezone.utc)
+    key_expiry = now + timedelta(hours=2)
+    identity = AgentIdentity(
+        agent_id="director-a", workspace_id="workspace-a", name="Director",
+        purpose="Workspace Director", agent_class="director", version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch"), metadata={},
+    )
+    identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
+    identity_tuple = (
+        identity.workspace_id, identity.agent_id, identity.name, identity.purpose,
+        identity.agent_class, identity.version, identity.status.value,
+        list(identity.declared_capabilities), {}, identity.identity_fingerprint,
+    )
+
+    class Cursor:
+        def __init__(self):
+            self.rowcount = 1
+            self.current = None
+            self.statements = []
+            self.session_exists = False
+            self.expired_sessions = [("ws-expired-session",)]
+            self.inserted_session = None
+            self.expired_session_revoked = False
+
+        def execute(self, sql, params=None):
+            self.statements.append((sql, params))
+            if "FROM public.agent_identities" in sql:
+                self.current = ("identity", identity_tuple)
+            elif "FROM public.agent_workload_key_bindings" in sql and "FOR UPDATE" in sql:
+                self.current = ("keys", [(
+                    "wk-existing", thumbprint, jwk, "active", key_expiry, None
+                )])
+            elif "FROM public.agent_capability_permissions" in sql:
+                self.current = ("permissions", [
+                    ("director:read", "allow", {"environment": "production"}),
+                    ("director:dispatch", "allow", {"environment": "production"}),
+                ])
+            elif "UPDATE public.agent_workload_key_bindings" in sql:
+                self.key_promoted = True
+                self.rowcount = 1
+            elif "FROM public.agent_workload_sessions" in sql and "expires_at <= now()" in sql:
+                self.current = ("expired", self.expired_sessions)
+            elif "UPDATE public.agent_workload_sessions" in sql:
+                self.expired_session_revoked = True
+                self.rowcount = 1
+            elif "FROM public.agent_workload_sessions" in sql and "expires_at > now()" in sql:
+                self.current = ("session", ("session-existing", datetime.now(timezone.utc) + timedelta(hours=2), "production") if self.session_exists else None)
+            elif "INSERT INTO public.agent_workload_sessions" in sql:
+                self.inserted_session = params
+                self.rowcount = 1
+            elif "INSERT INTO public.agent_workload_identity_audit" in sql:
+                self.audit_params = params
+                self.rowcount = 1
+
+        def fetchone(self):
+            kind, value = self.current
+            return value
+
+        def fetchall(self):
+            kind, value = self.current
+            return value
+
+    cursor = Cursor()
+
+    class Repository(PostgresAgentRegistryRepository):
+        @contextmanager
+        def _transaction(self, workspace_id):
+            assert workspace_id == "workspace-a"
+            yield cursor
+
+    repository = object.__new__(Repository)
+    result = repository.renew_workload_session(
+        workspace_id="workspace-a", agent_id="director-a",
+        key_thumbprint=thumbprint, public_jwk=jwk,
+        environment="production", session_id="ws-new-session",
+        session_ttl_seconds=28800, created_by="human-owner",
+        creation_reason="Renew expired Director session",
+    )
+    assert result["key_id"] == "wk-existing"
+    assert result["expires_at"] > key_expiry
+    assert cursor.inserted_session[5] > key_expiry
+    assert cursor.key_promoted is True
+    assert cursor.expired_session_revoked is True
+    assert any("SET expires_at = NULL" in sql for sql, _ in cursor.statements)
+    assert any("SET revoked_at = now()" in sql and "expires_at <= now()" in sql for sql, _ in cursor.statements)
+    assert cursor.audit_params[3] == "Renew expired Director session"
+    assert any("FROM public.agent_identities" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
+    assert any("FROM public.agent_workload_key_bindings" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
+    assert any("INSERT INTO public.agent_workload_identity_audit" in sql for sql, _ in cursor.statements)
+    assert any("expires_at > now()" in sql and "revoked_at IS NULL" in sql for sql, _ in cursor.statements)
+    assert any("expires_at <= now()" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
+
+
+def test_director_session_renewal_repository_reuses_existing_live_session_and_promotes_key():
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+    from core.director_workload_identity import public_jwk_thumbprint
+    from services.v71_19_agent_registry_postgres_repository import RegistryRecordConflict
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    thumbprint = public_jwk_thumbprint(jwk)
+    expiry = datetime.now(timezone.utc) + timedelta(days=1)
+    identity = AgentIdentity(
+        agent_id="director-a", workspace_id="workspace-a", name="Director",
+        purpose="Workspace Director", agent_class="director", version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch"), metadata={},
+    )
+    identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
+    identity_tuple = (
+        identity.workspace_id, identity.agent_id, identity.name, identity.purpose,
+        identity.agent_class, identity.version, identity.status.value,
+        list(identity.declared_capabilities), {}, identity.identity_fingerprint,
+    )
+
+    class Cursor:
+        rowcount = 1
+        def execute(self, sql, params=None):
+            if "FROM public.agent_identities" in sql:
+                self.current = identity_tuple
+            elif "FROM public.agent_workload_key_bindings" in sql:
+                self.current = [("wk-existing", thumbprint, jwk, "active", expiry, None)]
+            elif "FROM public.agent_capability_permissions" in sql:
+                self.current = [
+                    ("director:read", "allow", {"environment": "production"}),
+                    ("director:dispatch", "allow", {"environment": "production"}),
+                ]
+            elif "FROM public.agent_workload_sessions" in sql and "expires_at <= now()" in sql:
+                self.current = []
+            elif "FROM public.agent_workload_sessions" in sql and "expires_at > now()" in sql:
+                self.current = ("session-still-live", expiry, "production")
+            elif "INSERT INTO public.agent_workload_identity_audit" in sql:
+                self.current = None
+            elif "INSERT INTO public.agent_workload_sessions" in sql:
+                raise AssertionError("No session insert is permitted when a live session exists")
+        def fetchone(self): return self.current
+        def fetchall(self): return self.current
+
+    cursor = Cursor()
+    class Repository(PostgresAgentRegistryRepository):
+        @contextmanager
+        def _transaction(self, workspace_id):
+            yield cursor
+    repository = object.__new__(Repository)
+
+    result = repository.renew_workload_session(
+        workspace_id="workspace-a", agent_id="director-a",
+        key_thumbprint=thumbprint, public_jwk=jwk,
+        environment="production", session_id="ws-new-session",
+        session_ttl_seconds=28800, created_by="human-owner",
+        creation_reason="Renew expired Director session",
+    )
+    assert result["session_id"] == "session-still-live"
+    assert result["expires_at"] == expiry
+    assert result["environment"] == "production"
+    assert not any("INSERT INTO public.agent_workload_sessions" in sql for sql, _ in cursor.statements)
+
+
+
+@pytest.mark.parametrize("key_status,key_revoked_at,key_expiry_is_past", [
+    ("revoked", datetime.now(timezone.utc), False),
+    ("active", None, True),
+])
+def test_director_session_renewal_rejects_revoked_or_expired_key(key_status, key_revoked_at, key_expiry_is_past):
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+    from services.v71_19_agent_registry_postgres_repository import (
+        PostgresAgentRegistryRepository, RegistryRecordConflict,
+    )
+    from core.director_workload_identity import public_jwk_thumbprint
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    thumbprint = public_jwk_thumbprint(jwk)
+    expiry = datetime.now(timezone.utc) - timedelta(minutes=1) if key_expiry_is_past else datetime.now(timezone.utc) + timedelta(days=1)
+    identity = AgentIdentity(
+        agent_id="director-a", workspace_id="workspace-a", name="Director",
+        purpose="Workspace Director", agent_class="director", version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch"), metadata={},
+    )
+    identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
+    identity_tuple = (
+        identity.workspace_id, identity.agent_id, identity.name, identity.purpose,
+        identity.agent_class, identity.version, identity.status.value,
+        list(identity.declared_capabilities), {}, identity.identity_fingerprint,
+    )
+
+    class Cursor:
+        rowcount = 1
+        def execute(self, sql, params=None):
+            if "FROM public.agent_identities" in sql:
+                self.current = identity_tuple
+            elif "FROM public.agent_workload_key_bindings" in sql:
+                self.current = [("wk-existing", thumbprint, jwk, key_status, expiry, key_revoked_at)]
+            elif "INSERT INTO" in sql:
+                raise AssertionError("Invalid key must never create a session or audit")
+        def fetchone(self): return self.current
+        def fetchall(self): return self.current
+
+    cursor = Cursor()
+    class Repository(PostgresAgentRegistryRepository):
+        @contextmanager
+        def _transaction(self, workspace_id):
+            yield cursor
+    repository = object.__new__(Repository)
+
+    with pytest.raises(RegistryRecordConflict, match="revoked, expired or mismatched"):
+        repository.renew_workload_session(
+            workspace_id="workspace-a", agent_id="director-a",
+            key_thumbprint=thumbprint, public_jwk=jwk,
+            environment="production", session_id="ws-new-session",
+            session_ttl_seconds=28800, created_by="human-owner",
+            creation_reason="Renew expired Director session",
+        )

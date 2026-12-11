@@ -94,6 +94,17 @@ def _resolver(state, error=None):
     return PostgresDirectorWorkloadGrantResolver(repo, clock=lambda: NOW), repo
 
 
+def test_non_expiring_registered_key_resolves_until_revoked(valid_state):
+    valid_state["key"]["expires_at"] = None
+    resolver, _ = _resolver(valid_state)
+    grant = resolver.resolve_active_grant(
+        workspace_id="workspace-a", agent_id="agent-a",
+        key_thumbprint=valid_state["key"]["key_thumbprint"],
+    )
+    assert grant is not None
+    assert grant.granted_scopes == frozenset({"director:read", "director:dispatch"})
+
+
 def test_resolves_only_current_v71_permissions_for_exact_workspace_agent_and_key(valid_state):
     thumbprint = valid_state["key"]["key_thumbprint"]
     resolver, repo = _resolver(valid_state)
