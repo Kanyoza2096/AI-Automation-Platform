@@ -439,6 +439,105 @@ class PostgresAgentRegistryRepository:
                 })),
             )
 
+    def activate_engineering_worker_identity(
+        self, *, identity: Any, expected_fingerprint: str, permission: Any,
+        key_id: str, key_thumbprint: str, public_jwk: Mapping[str, Any],
+        key_expires_at: Any, session_id: str, environment: str,
+        session_expires_at: Any, actor_id: str, reason: str,
+    ) -> None:
+        """Atomically activate one proposed worker with its sole build grant and key/session."""
+        from core.director_workload_identity import public_jwk_thumbprint
+        from services.v71_1_agent_identity import AgentStatus
+        from services.v71_2_agent_capability_permissions import PermissionEffect
+
+        workspace = str(getattr(identity, "workspace_id", "") or "").strip()
+        agent = str(getattr(identity, "agent_id", "") or "").strip()
+        actor, why = str(actor_id or "").strip(), str(reason or "").strip()
+        env, kid = str(environment or "").strip(), str(key_id or "").strip()
+        thumbprint, sid = str(key_thumbprint or "").strip(), str(session_id or "").strip()
+        expected = str(expected_fingerprint or "").strip()
+        capability = "engineering:execute_build"
+        if not all((workspace, agent, actor, why, env, kid, thumbprint, sid, expected)):
+            raise ValueError("workspace, agent, actor, reason, environment, key, session and fingerprint are required")
+        if (
+            identity.status != AgentStatus.ACTIVE
+            or identity.agent_class != "engineering_worker"
+            or tuple(identity.declared_capabilities) != (capability,)
+            or identity.identity_fingerprint != identity.fingerprint()
+            or permission.workspace_id != workspace
+            or permission.agent_id != agent
+            or permission.capability != capability
+            or permission.effect != PermissionEffect.ALLOW
+            or dict(permission.scope) != {"environment": env}
+            or permission.permission_fingerprint != permission.fingerprint()
+            or public_jwk_thumbprint(public_jwk) != thumbprint
+        ):
+            raise ValueError("Engineering Worker activation is outside the least-privilege contract")
+
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """UPDATE public.agent_identities
+                      SET status = 'active', declared_capabilities = %s::jsonb,
+                          identity_fingerprint = %s, updated_at = now()
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND status = 'proposed' AND identity_fingerprint = %s
+                      AND agent_class = 'engineering_worker'
+                      AND declared_capabilities = '[]'::jsonb""",
+                (self._json([capability]), identity.identity_fingerprint,
+                 workspace, agent, expected),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Engineering Worker identity is not the expected proposed revision")
+            cursor.execute(
+                """INSERT INTO public.agent_capability_permissions
+                       (permission_id, workspace_id, agent_id, capability, effect,
+                        scope_json, version, permission_fingerprint)
+                   VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (permission.permission_id, workspace, agent, permission.capability,
+                 permission.effect.value, self._json(dict(permission.scope)),
+                 permission.version, permission.permission_fingerprint),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Engineering Worker grant conflicted; activation rolled back")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_key_bindings
+                       (workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
+                        expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (workspace, agent, kid, thumbprint, self._json(dict(public_jwk)),
+                 key_expires_at, actor, why),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Engineering Worker key conflicts; activation rolled back")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_sessions
+                       (workspace_id, agent_id, session_id, key_thumbprint, environment,
+                        expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (workspace, agent, sid, thumbprint, env, session_expires_at, actor, why),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Engineering Worker session conflicts; activation rolled back")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_identity_audit
+                       (workspace_id, agent_id, actor_id, event_type, reason, details)
+                   VALUES (%s, %s, %s, 'engineering_worker_identity_activated', %s, %s::jsonb)""",
+                (workspace, agent, actor, why, self._json({
+                    "identity_status": "active",
+                    "worker_id": dict(identity.metadata).get("worker_id"),
+                    "granted_capabilities": [capability],
+                    "environment": env,
+                    "key_id": kid,
+                    "session_id": sid,
+                    "execution_authority": "engineering_build_only_after_admission",
+                    "publishing_authority": False,
+                    "director_authority": False,
+                })),
+            )
+
     def register_workload_key(
         self, *, workspace_id: str, agent_id: str, key_id: str,
         key_thumbprint: str, public_jwk: Mapping[str, Any],
