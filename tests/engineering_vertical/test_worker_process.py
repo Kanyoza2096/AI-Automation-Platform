@@ -16,10 +16,10 @@ def test_enabled_worker_requires_trusted_host_factory():
     env = {
         "KDO_ENGINEERING_WORKER_ENABLED": "true",
         "KDO_ENGINEERING_DATABASE_URL": "postgresql://worker:secret@localhost:5432/kdo",
-        "KDO_ENGINEERING_WORKER_ID": "worker-a",
-        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKER_ID": "kdo-engineering-worker-primary-01",
+        "KDO_ENGINEERING_TENANT_ID": "workspace-a",
         "KDO_ENGINEERING_WORKSPACE_ID": "workspace-a",
-        "KDO_ENGINEERING_WORKER_ACTOR_ID": "engineering-worker",
+        "KDO_ENGINEERING_AGENT_ID": "kdo-engineering-worker-agent-a",
     }
     with pytest.raises(RuntimeError, match="trusted_worker_host_factory_required"):
         run_worker(env)
@@ -29,10 +29,10 @@ def test_enabled_worker_rejects_malformed_factory_path():
     env = {
         "KDO_ENGINEERING_WORKER_ENABLED": "true",
         "KDO_ENGINEERING_DATABASE_URL": "postgresql://worker:secret@localhost:5432/kdo",
-        "KDO_ENGINEERING_WORKER_ID": "worker-a",
-        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKER_ID": "kdo-engineering-worker-primary-01",
+        "KDO_ENGINEERING_TENANT_ID": "workspace-a",
         "KDO_ENGINEERING_WORKSPACE_ID": "workspace-a",
-        "KDO_ENGINEERING_WORKER_ACTOR_ID": "engineering-worker",
+        "KDO_ENGINEERING_AGENT_ID": "kdo-engineering-worker-agent-a",
         "KDO_ENGINEERING_WORKER_HOST_FACTORY": "not-a-module-path",
     }
     with pytest.raises(RuntimeError, match="trusted_worker_host_factory_path_invalid"):
@@ -87,10 +87,10 @@ def test_remote_runtime_mode_uses_daytona_for_patch_and_tests_without_docker_pre
     env = {
         "KDO_ENGINEERING_WORKER_ENABLED": "true",
         "KDO_ENGINEERING_DATABASE_URL": "postgresql://worker:secret@localhost:5432/kdo",
-        "KDO_ENGINEERING_WORKER_ID": "worker-a",
-        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKER_ID": "kdo-engineering-worker-primary-01",
+        "KDO_ENGINEERING_TENANT_ID": "workspace-a",
         "KDO_ENGINEERING_WORKSPACE_ID": "workspace-a",
-        "KDO_ENGINEERING_WORKER_ACTOR_ID": "engineering-worker",
+        "KDO_ENGINEERING_AGENT_ID": "kdo-engineering-worker-agent-a",
         "KDO_ENGINEERING_WORKER_HOST_FACTORY": "trusted.module:factory",
         "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
         "KDO_ENGINEERING_REMOTE_TESTS_ENABLED": "true",
