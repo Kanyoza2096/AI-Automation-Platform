@@ -720,6 +720,7 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
     assert any("FROM public.agent_identities" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
     assert any("FROM public.agent_workload_key_bindings" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
     assert any("INSERT INTO public.agent_workload_identity_audit" in sql for sql, _ in cursor.statements)
+    assert any("expires_at > now()" in sql and "revoked_at IS NULL" in sql for sql, _ in cursor.statements)
 
 
 def test_director_session_renewal_repository_rejects_existing_live_session():
