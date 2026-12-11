@@ -164,6 +164,10 @@ def _runtime_for_request(request: Request) -> dict[str, Any]:
         # fixed-key SECURITY DEFINER function; there is no env-key fallback.
         provider = VaultDirectorWorkloadKeyProvider()
         resolver = PostgresDirectorWorkloadGrantResolver(repository)
+        # When the Director FastAPI app is mounted under /director, bind DPoP
+        # htu to the externally visible mounted path. Direct app tests retain
+        # the unmounted /workload path.
+        root_path = str(request.scope.get("root_path") or "").rstrip("/")
         replay_store = RedisDPoPReplayStore(redis_client)
         token_verifier = WorkloadTokenVerifier(
             issuer=issuer, audience=audience, key_provider=provider
@@ -175,7 +179,7 @@ def _runtime_for_request(request: Request) -> dict[str, Any]:
             key_provider=provider,
             grant_resolver=resolver,
             possession_verifier=WorkloadKeyPossessionVerifier(replay_store),
-            token_endpoint_uri=public_origin.rstrip("/") + "/workload/token",
+            token_endpoint_uri=public_origin.rstrip("/") + root_path + "/workload/token",
         )
         runtime = {
             "repository": repository,
