@@ -541,6 +541,126 @@ class PostgresAgentRegistryRepository:
             if cursor.rowcount != 1:
                 raise RegistryRecordConflict("workload session conflicts; entire enrollment rolled back")
 
+    def renew_workload_session(
+        self, *, workspace_id: str, agent_id: str, key_thumbprint: str,
+        public_jwk: Mapping[str, Any], environment: str, session_id: str,
+        session_ttl_seconds: int, created_by: str, creation_reason: str,
+    ) -> dict[str, Any]:
+        """Renew a session only for an existing, active, unexpired public key."""
+        from datetime import datetime, timedelta, timezone
+        from core.director_workload_identity import public_jwk_thumbprint
+
+        workspace, agent = str(workspace_id or "").strip(), str(agent_id or "").strip()
+        thumbprint, env = str(key_thumbprint or "").strip(), str(environment or "").strip()
+        sid = str(session_id or "").strip()
+        actor, reason = str(created_by or "").strip(), str(creation_reason or "").strip()
+        ttl = int(session_ttl_seconds)
+        if not all((workspace, agent, thumbprint, env, sid, actor, reason)):
+            raise ValueError("workspace, agent, key, environment, session, actor and reason are required")
+        if ttl < 60 or ttl > 43200:
+            raise ValueError("session TTL must be between 60 and 43200 seconds")
+        if public_jwk_thumbprint(public_jwk) != thumbprint:
+            raise ValueError("public JWK thumbprint mismatch")
+
+        with self._transaction(workspace) as cursor:
+            # Lock the key row so concurrent renewal requests serialize on the
+            # same registered key, including the active-session check below.
+            cursor.execute(
+                """SELECT key_id, key_thumbprint, public_jwk, status, expires_at, revoked_at
+                     FROM public.agent_workload_key_bindings
+                    WHERE workspace_id = %s AND agent_id = %s AND key_thumbprint = %s
+                    FOR UPDATE""",
+                (workspace, agent, thumbprint),
+            )
+            keys = cursor.fetchall()
+            if len(keys) != 1:
+                raise RegistryRecordConflict("registered workload key is missing or ambiguous")
+            key_id, stored_thumbprint, stored_jwk, key_status, key_expiry, key_revoked_at = keys[0]
+            if isinstance(stored_jwk, str):
+                stored_jwk = json.loads(stored_jwk)
+            if (
+                key_status != "active" or key_revoked_at is not None
+                or key_expiry is None or key_expiry <= datetime.now(timezone.utc)
+                or stored_thumbprint != thumbprint
+                or public_jwk_thumbprint(stored_jwk) != thumbprint
+                or dict(stored_jwk) != dict(public_jwk)
+            ):
+                raise RegistryRecordConflict("registered workload key is revoked, expired or mismatched")
+
+            # The identity's grants are deliberately checked again here rather
+            # than creating a session that cannot be used by the token resolver.
+            cursor.execute(
+                """SELECT capability, effect, scope_json
+                     FROM public.agent_capability_permissions
+                    WHERE workspace_id = %s AND agent_id = %s
+                    ORDER BY capability""",
+                (workspace, agent),
+            )
+            grants = cursor.fetchall()
+            normalized = []
+            for capability, effect, scope in grants:
+                if isinstance(scope, str):
+                    scope = json.loads(scope)
+                normalized.append((capability, effect, scope))
+            expected = {
+                ("director:read", "allow", {"environment": env}),
+                ("director:dispatch", "allow", {"environment": env}),
+            }
+            if len(normalized) != 2 or set(
+                (capability, effect, json.dumps(scope, sort_keys=True))
+                for capability, effect, scope in normalized
+            ) != set(
+                (capability, effect, json.dumps(scope, sort_keys=True))
+                for capability, effect, scope in expected
+            ):
+                raise RegistryRecordConflict("Director workload permissions do not match the least-privilege contract")
+
+            cursor.execute(
+                """SELECT session_id
+                     FROM public.agent_workload_sessions
+                    WHERE workspace_id = %s AND agent_id = %s
+                      AND key_thumbprint = %s AND status = 'active'
+                      AND revoked_at IS NULL AND expires_at > now()
+                    FOR UPDATE""",
+                (workspace, agent, thumbprint),
+            )
+            if cursor.fetchone() is not None:
+                raise RegistryRecordConflict("a valid workload session already exists for this key")
+
+            expires_at = min(
+                datetime.now(timezone.utc) + timedelta(seconds=ttl), key_expiry
+            )
+            if expires_at <= datetime.now(timezone.utc):
+                raise RegistryRecordConflict("registered workload key has no remaining validity")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_sessions
+                       (workspace_id, agent_id, session_id, key_thumbprint, environment,
+                        expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""",
+                (workspace, agent, sid, thumbprint, env, expires_at, actor, reason),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("workload session creation conflicted")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_identity_audit
+                       (workspace_id, agent_id, actor_id, event_type, reason, details)
+                   VALUES (%s, %s, %s, 'director_workload_session_renewed', %s, %s::jsonb)""",
+                (workspace, agent, actor, reason, self._json({
+                    "key_id": key_id, "key_thumbprint": thumbprint,
+                    "session_id": sid, "environment": env,
+                    "expires_at": expires_at.isoformat(),
+                    "session_ttl_seconds_requested": ttl,
+                    "authority_added": False,
+                })),
+            )
+            return {
+                "session_id": sid,
+                "key_id": key_id,
+                "expires_at": expires_at,
+                "environment": env,
+            }
+
     def create_workload_session(
         self, *, workspace_id: str, agent_id: str, session_id: str,
         key_thumbprint: str, environment: str, expires_at: Any,
