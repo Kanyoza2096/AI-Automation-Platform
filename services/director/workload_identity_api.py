@@ -319,6 +319,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "workspace_id": workspace,
             "agent_id": body.agent_id,
             "key_id": result["key_id"],
+            "key_expires_at": None,
             "session_id": result["session_id"],
             "environment": result["environment"],
             "expires_at": result["expires_at"].isoformat(),
