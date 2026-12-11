@@ -251,3 +251,91 @@ def test_repository_rejects_active_or_capability_bearing_identity(identity):
             reason="Register the isolated staging worker identity",
         )
     assert connection.cursor_instance.calls == []
+
+
+def test_engineering_worker_activation_is_human_authorized_and_atomic(monkeypatch):
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    proposed = _identity()
+    class ActivationRepository:
+        def __init__(self):
+            self.calls = []
+        def get_agent_identity(self, *, workspace_id, agent_id):
+            assert workspace_id == "workspace-a"
+            assert agent_id == proposed.agent_id
+            return {
+                "workspace_id": proposed.workspace_id, "agent_id": proposed.agent_id,
+                "name": proposed.name, "purpose": proposed.purpose,
+                "agent_class": proposed.agent_class, "version": proposed.version,
+                "status": proposed.status.value,
+                "declared_capabilities": [],
+                "metadata": dict(proposed.metadata),
+                "identity_fingerprint": proposed.identity_fingerprint,
+            }
+        def activate_engineering_worker_identity(self, **kwargs):
+            self.calls.append(kwargs)
+
+    repository = ActivationRepository()
+    client = _client(monkeypatch, repository)
+    private = Ed25519PrivateKey.generate()
+    raw = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    jwk = {
+        "kty": "OKP", "crv": "Ed25519",
+        "x": base64.urlsafe_b64encode(raw).rstrip(b"=").decode(),
+    }
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "staging")
+    response = client.post(
+        f"/workload/identities/engineering-worker/{proposed.agent_id}/activate",
+        json={
+            "worker_id": "kdo-engineering-worker-primary-01",
+            "public_jwk": jwk,
+            "reason": "Authorize isolated build execution for the worker",
+        },
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["status"] == "active"
+    assert payload["granted_scopes"] == ["engineering:execute_build"]
+    assert payload["publishing_authority"] is False
+    assert payload["director_authority"] is False
+    assert len(repository.calls) == 1
+    activation = repository.calls[0]
+    assert activation["expected_fingerprint"] == proposed.identity_fingerprint
+    assert activation["identity"].status == AgentStatus.ACTIVE
+    assert activation["identity"].declared_capabilities == ("engineering:execute_build",)
+    assert activation["permission"].capability == "engineering:execute_build"
+    assert activation["permission"].scope == {"environment": "staging"}
+    assert activation["actor_id"] == "human-owner"
+
+
+def test_engineering_worker_activation_rejects_wrong_worker_binding(monkeypatch):
+    proposed = _identity()
+    class ActivationRepository:
+        def __init__(self):
+            self.calls = []
+        def get_agent_identity(self, **_kwargs):
+            return {
+                "workspace_id": proposed.workspace_id, "agent_id": proposed.agent_id,
+                "name": proposed.name, "purpose": proposed.purpose,
+                "agent_class": proposed.agent_class, "version": proposed.version,
+                "status": proposed.status.value, "declared_capabilities": [],
+                "metadata": dict(proposed.metadata),
+                "identity_fingerprint": proposed.identity_fingerprint,
+            }
+        def activate_engineering_worker_identity(self, **kwargs):
+            self.calls.append(kwargs)
+    repository = ActivationRepository()
+    client = _client(monkeypatch, repository)
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "staging")
+    response = client.post(
+        f"/workload/identities/engineering-worker/{proposed.agent_id}/activate",
+        json={
+            "worker_id": "kdo-engineering-worker-other-01",
+            "public_jwk": {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
+            "reason": "Authorize isolated build execution for the worker",
+        },
+    )
+    assert response.status_code == 409
+    assert repository.calls == []
