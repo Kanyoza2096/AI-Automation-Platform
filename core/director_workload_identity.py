@@ -31,6 +31,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 
 ALLOWED_DIRECTOR_SCOPES = frozenset({"director:read", "director:dispatch", "director:swarm"})
+# Workload capabilities are globally allowlisted, then narrowed by the
+# registered agent class and its live Agent Registry grants.
+ALLOWED_ENGINEERING_WORKER_SCOPES = frozenset({"engineering:execute_build"})
+ALLOWED_WORKLOAD_SCOPES = ALLOWED_DIRECTOR_SCOPES | ALLOWED_ENGINEERING_WORKER_SCOPES
 MAX_WORKLOAD_TOKEN_LIFETIME_SECONDS = 300
 DPOP_CLOCK_SKEW_SECONDS = 60
 DPOP_REPLAY_TTL_SECONDS = 120
@@ -335,7 +339,7 @@ class WorkloadTokenIssuer:
             requested = frozenset(str(scope).strip() for scope in requested_scopes)
         except TypeError as exc:
             raise WorkloadIdentityError("requested_scope_collection_required") from exc
-        if not requested or not requested.issubset(ALLOWED_DIRECTOR_SCOPES):
+        if not requested or not requested.issubset(ALLOWED_WORKLOAD_SCOPES):
             raise WorkloadIdentityError("requested_scope_not_allowed")
 
         # Only this server-side resolver can establish current identity, key
@@ -357,8 +361,8 @@ class WorkloadTokenIssuer:
             or not grant.session_id
         ):
             raise WorkloadIdentityError("workload_binding_inactive_or_mismatched")
-        if not grant.granted_scopes.issubset(ALLOWED_DIRECTOR_SCOPES):
-            raise WorkloadIdentityError("registry_contains_unapproved_director_scope")
+        if not grant.granted_scopes.issubset(ALLOWED_WORKLOAD_SCOPES):
+            raise WorkloadIdentityError("registry_contains_unapproved_workload_scope")
         scopes = requested.intersection(grant.granted_scopes)
         if not scopes:
             raise WorkloadIdentityError("no_requested_scope_is_granted")
@@ -478,7 +482,7 @@ class WorkloadTokenVerifier:
             or not scopes
             or any(not isinstance(x, str) for x in scopes)
             or len(scopes) != len(set(scopes))
-            or not set(scopes).issubset(ALLOWED_DIRECTOR_SCOPES)
+            or not set(scopes).issubset(ALLOWED_WORKLOAD_SCOPES)
         ):
             raise WorkloadIdentityError("invalid_workload_scope_claim")
         token_id = claims["jti"]
