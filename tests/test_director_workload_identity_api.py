@@ -692,7 +692,7 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
                 self.expired_session_revoked = True
                 self.rowcount = 1
             elif "FROM public.agent_workload_sessions" in sql and "expires_at > now()" in sql:
-                self.current = ("session", ("session-existing",) if self.session_exists else None)
+                self.current = ("session", ("session-existing", datetime.now(timezone.utc) + timedelta(hours=2), "production") if self.session_exists else None)
             elif "INSERT INTO public.agent_workload_sessions" in sql:
                 self.inserted_session = params
                 self.rowcount = 1
@@ -778,7 +778,7 @@ def test_director_session_renewal_repository_rejects_existing_live_session():
             elif "FROM public.agent_workload_sessions" in sql and "expires_at <= now()" in sql:
                 self.current = []
             elif "FROM public.agent_workload_sessions" in sql and "expires_at > now()" in sql:
-                self.current = ("session-still-live",)
+                self.current = ("session-still-live", expiry, "production")
             elif "INSERT INTO public.agent_workload_identity_audit" in sql:
                 self.current = None
             elif "INSERT INTO public.agent_workload_sessions" in sql:
@@ -793,14 +793,17 @@ def test_director_session_renewal_repository_rejects_existing_live_session():
             yield cursor
     repository = object.__new__(Repository)
 
-    with pytest.raises(RegistryRecordConflict, match="valid workload session already exists"):
-        repository.renew_workload_session(
-            workspace_id="workspace-a", agent_id="director-a",
-            key_thumbprint=thumbprint, public_jwk=jwk,
-            environment="production", session_id="ws-new-session",
-            session_ttl_seconds=28800, created_by="human-owner",
-            creation_reason="Renew expired Director session",
-        )
+    result = repository.renew_workload_session(
+        workspace_id="workspace-a", agent_id="director-a",
+        key_thumbprint=thumbprint, public_jwk=jwk,
+        environment="production", session_id="ws-new-session",
+        session_ttl_seconds=28800, created_by="human-owner",
+        creation_reason="Renew expired Director session",
+    )
+    assert result["session_id"] == "session-still-live"
+    assert result["expires_at"] == expiry
+    assert result["environment"] == "production"
+    assert not any("INSERT INTO public.agent_workload_sessions" in sql for sql, _ in cursor.statements)
 
 
 
