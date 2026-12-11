@@ -739,7 +739,7 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
     assert any("expires_at <= now()" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
 
 
-def test_director_session_renewal_repository_rejects_existing_live_session():
+def test_director_session_renewal_repository_reuses_existing_live_session_and_promotes_key():
     from contextlib import contextmanager
     from datetime import datetime, timedelta, timezone
     from services.v71_1_agent_identity import AgentIdentity, AgentStatus
