@@ -563,6 +563,49 @@ class PostgresAgentRegistryRepository:
             raise ValueError("public JWK thumbprint mismatch")
 
         with self._transaction(workspace) as cursor:
+            # Serialize against identity status/fingerprint changes as well as
+            # key revocation. Both rows remain locked through session creation.
+            cursor.execute(
+                """SELECT workspace_id, agent_id, name, purpose, agent_class, version,
+                          status, declared_capabilities, metadata, identity_fingerprint
+                     FROM public.agent_identities
+                    WHERE workspace_id = %s AND agent_id = %s
+                    FOR UPDATE""",
+                (workspace, agent),
+            )
+            identity_row = cursor.fetchone()
+            if identity_row is None:
+                raise RegistryRecordConflict("active Director identity is missing")
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            (identity_workspace, identity_agent, identity_name, identity_purpose,
+             identity_class, identity_version, identity_status, declared, metadata,
+             identity_fingerprint) = identity_row
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            identity = AgentIdentity(
+                agent_id=str(identity_agent),
+                workspace_id=str(identity_workspace),
+                name=str(identity_name),
+                purpose=str(identity_purpose),
+                agent_class=str(identity_class),
+                version=str(identity_version),
+                status=AgentStatus(str(identity_status)),
+                declared_capabilities=tuple(declared or ()),
+                metadata=metadata or {},
+                identity_fingerprint=str(identity_fingerprint),
+            )
+            if (
+                identity.workspace_id != workspace
+                or identity.agent_id != agent
+                or identity.status != AgentStatus.ACTIVE
+                or identity.identity_fingerprint != identity.fingerprint()
+                or set(identity.declared_capabilities) != {"director:read", "director:dispatch"}
+                or len(identity.declared_capabilities) != 2
+            ):
+                raise RegistryRecordConflict("Director identity is inactive or outside the least-privilege contract")
+
             # Lock the key row so concurrent renewal requests serialize on the
             # same registered key, including the active-session check below.
             cursor.execute(
