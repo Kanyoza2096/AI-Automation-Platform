@@ -7,9 +7,7 @@ module never enables or starts the worker.
 """
 from __future__ import annotations
 
-import hashlib
 import os
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
