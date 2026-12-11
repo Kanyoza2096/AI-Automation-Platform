@@ -212,6 +212,27 @@ def test_issuer_and_verifier_create_scoped_short_lived_agent_principal(
     assert principal.confirmation_thumbprint == grant.key_thumbprint
 
 
+def test_issuer_and_verifier_accept_registered_engineering_worker_scope(
+    issuer, verifier, dpop_key, grant
+):
+    from core.director_workload_identity import WorkloadGrant
+
+    private, jwk = dpop_key
+    issuer.grant_resolver.grant = WorkloadGrant(
+        workspace_id=grant.workspace_id,
+        agent_id=grant.agent_id,
+        session_id=grant.session_id,
+        environment=grant.environment,
+        key_thumbprint=grant.key_thumbprint,
+        agent_status="active",
+        session_status="active",
+        granted_scopes=frozenset({"engineering:execute_build"}),
+    )
+    token = issue_token(issuer, private, jwk, {"engineering:execute_build"})
+    principal = verifier.verify(token)
+    assert principal.scopes == frozenset({"engineering:execute_build"})
+
+
 def test_issuer_intersects_requested_scopes_with_registry_grants(
     keys, dpop_key, clock
 ):
