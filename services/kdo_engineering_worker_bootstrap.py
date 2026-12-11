@@ -97,6 +97,12 @@ def validate_production_worker_config(config: ProductionWorkerConfig) -> None:
         config.worker_id, config.tenant_id, config.workspace_id, config.actor_id
     )):
         raise EngineeringWorkerBootstrapError("worker_identity_and_scope_required")
+    if (
+        not config.actor_id.startswith("kdo-engineering-worker-")
+        or not config.worker_id.startswith("kdo-engineering-worker-")
+        or config.tenant_id != config.workspace_id
+    ):
+        raise EngineeringWorkerBootstrapError("registered_engineering_worker_identity_and_workspace_scope_required")
     if isinstance(config.lease_seconds, bool) or not 30 <= config.lease_seconds <= 3600:
         raise EngineeringWorkerBootstrapError("lease_seconds_out_of_range")
     if config.heartbeat_interval_seconds is not None and not (
