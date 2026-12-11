@@ -52,7 +52,9 @@ reviewing their exact purpose:
 - `KDO_ENGINEERING_WORKER_ID`
 - `KDO_ENGINEERING_TENANT_ID`
 - `KDO_ENGINEERING_WORKSPACE_ID`
-- `KDO_ENGINEERING_WORKER_ACTOR_ID`
+- `KDO_ENGINEERING_AGENT_ID` (registered Agent Registry identity)
+- `KDO_ENGINEERING_WORKLOAD_PRIVATE_KEY_B64` (private seed stored only as a Render secret)
+- `KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN` (HTTPS backend origin)
 - `KDO_ENGINEERING_WORKER_HOST_FACTORY`
 - `KDO_ENGINEERING_TEST_EXECUTION_MODE`
 - `KDO_ENGINEERING_REMOTE_TESTS_ENABLED`
@@ -65,7 +67,11 @@ reviewing their exact purpose:
 Do not copy the existing service's entire environment blindly. In particular,
 do not reuse broad service-role credentials where a restricted credential is
 available. Do not enable the worker as part of creating or deploying this
-service.
+service. The old `KDO_ENGINEERING_WORKER_ACTOR_ID` and
+`KDO_ENGINEERING_WORKER_API_TOKEN` values are legacy and are no longer used
+for workload authentication. See
+`ENGINEERING_WORKER_WORKLOAD_IDENTITY_RUNBOOK.md` for the explicit key
+registration and activation flow.
 
 ## Safety and operations
 
