@@ -439,6 +439,52 @@ class PostgresAgentRegistryRepository:
                 })),
             )
 
+    def upgrade_director_swarm_authority(self, *, identity: Any, expected_fingerprint: str,
+                                         permission: Any, actor_id: str, reason: str,
+                                         environment: str) -> None:
+        """Atomically add director:swarm to the existing Director identity and audit it."""
+        from services.v71_1_agent_identity import AgentStatus
+        from services.v71_2_agent_capability_permissions import PermissionEffect
+        workspace = str(identity.workspace_id).strip()
+        agent = str(identity.agent_id).strip()
+        actor, why, env = str(actor_id or "").strip(), str(reason or "").strip(), str(environment or "").strip()
+        expected = str(expected_fingerprint or "").strip()
+        base = {"director:read", "director:dispatch"}
+        expanded = base | {"director:swarm"}
+        if not all((workspace, agent, actor, why, env, expected)):
+            raise ValueError("workspace, agent, actor, reason, environment and fingerprint are required")
+        if (identity.agent_class != "director" or identity.status != AgentStatus.ACTIVE
+            or set(identity.declared_capabilities) != expanded
+            or identity.identity_fingerprint != identity.fingerprint()
+            or permission.workspace_id != workspace or permission.agent_id != agent
+            or permission.capability != "director:swarm" or permission.effect != PermissionEffect.ALLOW
+            or dict(permission.scope) != {"environment": env}
+            or permission.permission_fingerprint != permission.fingerprint()):
+            raise ValueError("Director Swarm upgrade is outside the bounded authority contract")
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                "UPDATE public.agent_identities SET declared_capabilities = %s::jsonb, metadata = %s::jsonb, identity_fingerprint = %s, updated_at = now() WHERE workspace_id = %s AND agent_id = %s AND agent_class = 'director' AND status = 'active' AND declared_capabilities = %s::jsonb AND identity_fingerprint = %s",
+                (self._json(list(identity.declared_capabilities)), self._json(dict(identity.metadata)),
+                 identity.identity_fingerprint, workspace, agent, self._json(sorted(base)), expected),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Director identity changed or is not at the expected two-scope revision")
+            cursor.execute(
+                "INSERT INTO public.agent_capability_permissions (permission_id, workspace_id, agent_id, capability, effect, scope_json, version, permission_fingerprint) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s) ON CONFLICT DO NOTHING",
+                (permission.permission_id, workspace, agent, permission.capability, permission.effect.value,
+                 self._json(dict(permission.scope)), permission.version, permission.permission_fingerprint),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Director Swarm permission insert conflicted; transaction rolled back")
+            cursor.execute(
+                "INSERT INTO public.agent_workload_identity_audit (workspace_id, agent_id, actor_id, event_type, reason, details) VALUES (%s, %s, %s, 'director_swarm_authority_granted', %s, %s::jsonb)",
+                (workspace, agent, actor, why, self._json({"environment": env, "previous_scopes": sorted(base),
+                 "granted_scopes": sorted(expanded), "new_scope": "director:swarm",
+                 "allowed_routes": ["POST /missions/{mission_id}/orchestration/swarm/assess",
+                                    "POST /missions/{mission_id}/orchestration/worker-wave"],
+                 "publishing_authority": False, "unrestricted_execution_authority": False})),
+            )
+
     def activate_engineering_worker_identity(
         self, *, identity: Any, expected_fingerprint: str, permission: Any,
         key_id: str, key_thumbprint: str, public_jwk: Mapping[str, Any],
