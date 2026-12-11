@@ -482,7 +482,7 @@ class WorkloadTokenVerifier:
             or not scopes
             or any(not isinstance(x, str) for x in scopes)
             or len(scopes) != len(set(scopes))
-            or not set(scopes).issubset(ALLOWED_DIRECTOR_SCOPES)
+            or not set(scopes).issubset(ALLOWED_WORKLOAD_SCOPES)
         ):
             raise WorkloadIdentityError("invalid_workload_scope_claim")
         token_id = claims["jti"]
