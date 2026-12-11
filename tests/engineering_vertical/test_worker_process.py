@@ -136,10 +136,10 @@ def test_remote_runtime_mode_without_opt_in_fails_before_database_import(monkeyp
     env = {
         "KDO_ENGINEERING_WORKER_ENABLED": "true",
         "KDO_ENGINEERING_DATABASE_URL": "postgresql://worker:secret@localhost:5432/kdo",
-        "KDO_ENGINEERING_WORKER_ID": "worker-a",
-        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKER_ID": "kdo-engineering-worker-primary-01",
+        "KDO_ENGINEERING_TENANT_ID": "workspace-a",
         "KDO_ENGINEERING_WORKSPACE_ID": "workspace-a",
-        "KDO_ENGINEERING_WORKER_ACTOR_ID": "engineering-worker",
+        "KDO_ENGINEERING_AGENT_ID": "kdo-engineering-worker-agent-a",
         "KDO_ENGINEERING_WORKER_HOST_FACTORY": "trusted.module:factory",
         "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
     }
@@ -182,10 +182,10 @@ def test_runtime_readiness_loss_stops_worker_polling_and_records_degraded_heartb
     env = {
         "KDO_ENGINEERING_WORKER_ENABLED": "true",
         "KDO_ENGINEERING_DATABASE_URL": "postgresql://worker:secret@localhost:5432/kdo",
-        "KDO_ENGINEERING_WORKER_ID": "worker-a",
-        "KDO_ENGINEERING_TENANT_ID": "tenant-a",
+        "KDO_ENGINEERING_WORKER_ID": "kdo-engineering-worker-primary-01",
+        "KDO_ENGINEERING_TENANT_ID": "workspace-a",
         "KDO_ENGINEERING_WORKSPACE_ID": "workspace-a",
-        "KDO_ENGINEERING_WORKER_ACTOR_ID": "engineering-worker",
+        "KDO_ENGINEERING_AGENT_ID": "kdo-engineering-worker-agent-a",
         "KDO_ENGINEERING_WORKER_HOST_FACTORY": "trusted.module:factory",
         "KDO_ENGINEERING_TEST_EXECUTION_MODE": "remote",
         "KDO_ENGINEERING_REMOTE_TESTS_ENABLED": "true",
