@@ -603,16 +603,14 @@ class PostgresAgentRegistryRepository:
                     scope = json.loads(scope)
                 normalized.append((capability, effect, scope))
             expected = {
-                ("director:read", "allow", {"environment": env}),
-                ("director:dispatch", "allow", {"environment": env}),
+                ("director:read", "allow", json.dumps({"environment": env}, sort_keys=True)),
+                ("director:dispatch", "allow", json.dumps({"environment": env}, sort_keys=True)),
             }
-            if len(normalized) != 2 or set(
+            actual = {
                 (capability, effect, json.dumps(scope, sort_keys=True))
                 for capability, effect, scope in normalized
-            ) != set(
-                (capability, effect, json.dumps(scope, sort_keys=True))
-                for capability, effect, scope in expected
-            ):
+            }
+            if len(normalized) != 2 or actual != expected:
                 raise RegistryRecordConflict("Director workload permissions do not match the least-privilege contract")
 
             cursor.execute(
