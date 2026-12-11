@@ -123,17 +123,17 @@ class EngineeringWorkerWorkloadClient:
                 "agent_id": self.agent_id,
                 "public_jwk": self.public_jwk,
             }
-            nonce = self._post("/workload/nonce", identity)
+            nonce = self._post("/director/workload/nonce", identity)
             token_uri = str(nonce.get("token_endpoint_uri") or "")
             parsed = urlsplit(token_uri)
             if (
                 parsed.scheme != "https" or parsed.netloc != urlsplit(self.origin).netloc
-                or parsed.path != "/workload/token" or parsed.query or parsed.fragment
+                or parsed.path != "/director/workload/token" or parsed.query or parsed.fragment
             ):
                 raise EngineeringWorkloadAuthenticationError("untrusted_workload_token_endpoint")
             proof = self._proof(method="POST", uri=token_uri, nonce=str(nonce.get("nonce") or ""))
             token_payload = self._post(
-                "/workload/token",
+                "/director/workload/token",
                 {
                     **identity,
                     "requested_scopes": ["engineering:execute_build"],
@@ -156,16 +156,16 @@ class EngineeringWorkerWorkloadClient:
             return False
         token = self._access_token()
         nonce = self._post(
-            "/workload/resource-nonce", {},
+            "/director/workload/resource-nonce", {},
             authorization="DPoP " + token,
         )
         proof = self._proof(
             method="POST",
-            uri=self.origin + "/workload/engineering/authorize",
+            uri=self.origin + "/director/workload/engineering/authorize",
             nonce=str(nonce.get("nonce") or ""),
         )
         receipt = self._post(
-            "/workload/engineering/authorize",
+            "/director/workload/engineering/authorize",
             {
                 "worker_id": self.worker_id,
                 "action": action,
