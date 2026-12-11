@@ -150,9 +150,9 @@ class PostgresDirectorWorkloadGrantResolver:
                     if permission.capability not in identity.declared_capabilities:
                         return None
                     permissions.append(permission)
-                elif permission.capability in ALLOWED_DIRECTOR_SCOPES | ALLOWED_ENGINEERING_WORKER_SCOPES:
-                    # A permission from another agent class is a malformed
-                    # registry state, not a capability to silently ignore.
+                else:
+                    # Any permission outside the exact registered agent-class
+                    # allowlist is malformed authority state; fail closed.
                     return None
             granted = set()
             for scope_name in class_scopes:
