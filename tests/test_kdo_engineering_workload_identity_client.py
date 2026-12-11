@@ -34,7 +34,7 @@ def test_client_builds_registered_public_jwk_and_dpop_proof():
     )
     proof = client._proof(
         method="POST",
-        uri="https://kdo.example.test/workload/token",
+        uri="https://kdo.example.test/director/workload/token",
         nonce="one-time-nonce",
     )
     header_part, claims_part, signature_part = proof.split(".")
@@ -46,7 +46,7 @@ def test_client_builds_registered_public_jwk_and_dpop_proof():
     assert header["alg"] == "EdDSA"
     assert header["jwk"] == client.public_jwk
     assert claims["htm"] == "POST"
-    assert claims["htu"] == "https://kdo.example.test/workload/token"
+    assert claims["htu"] == "https://kdo.example.test/director/workload/token"
     assert claims["nonce"] == "one-time-nonce"
     assert claims["jti"]
 
@@ -63,16 +63,16 @@ def test_client_performs_nonce_token_and_resource_proof_exchange():
     calls = []
     def fake_post(path, body, *, authorization=None, proof=None):
         calls.append((path, dict(body), authorization, proof))
-        if path == "/workload/nonce":
-            return {"nonce": "issuance-nonce", "token_endpoint_uri": "https://kdo.example.test/workload/token"}
-        if path == "/workload/token":
+        if path == "/director/workload/nonce":
+            return {"nonce": "issuance-nonce", "token_endpoint_uri": "https://kdo.example.test/director/workload/token"}
+        if path == "/director/workload/token":
             assert body["requested_scopes"] == ["engineering:execute_build"]
             assert body["possession_proof"]
             return {"access_token": "signed.jwt.token", "token_type": "DPoP", "expires_in": 300}
-        if path == "/workload/resource-nonce":
+        if path == "/director/workload/resource-nonce":
             assert authorization == "DPoP signed.jwt.token"
             return {"nonce": "resource-nonce"}
-        if path == "/workload/engineering/authorize":
+        if path == "/director/workload/engineering/authorize":
             assert authorization == "DPoP signed.jwt.token"
             assert proof
             return {
@@ -87,8 +87,8 @@ def test_client_performs_nonce_token_and_resource_proof_exchange():
         tenant_id="workspace-a", workspace_id="workspace-a",
     ) is True
     assert [call[0] for call in calls] == [
-        "/workload/nonce", "/workload/token",
-        "/workload/resource-nonce", "/workload/engineering/authorize",
+        "/director/workload/nonce", "/director/workload/token",
+        "/director/workload/resource-nonce", "/director/workload/engineering/authorize",
     ]
 
 
