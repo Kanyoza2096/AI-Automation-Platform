@@ -6,7 +6,10 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from core.director_workload_identity import ALLOWED_DIRECTOR_SCOPES, WorkloadGrant, public_jwk_thumbprint
+from core.director_workload_identity import (
+    ALLOWED_DIRECTOR_SCOPES, ALLOWED_ENGINEERING_WORKER_SCOPES,
+    WorkloadGrant, public_jwk_thumbprint,
+)
 from services.v71_1_agent_identity import AgentIdentity, AgentStatus
 from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
 from services.v71_19_agent_registry_postgres_repository import RegistryPersistenceUnavailable
@@ -124,6 +127,12 @@ class PostgresDirectorWorkloadGrantResolver:
             environment, session_id = str(session.get("environment") or "").strip(), str(session.get("session_id") or "").strip()
             if not environment or not session_id:
                 return None
+            class_scopes = {
+                "director": ALLOWED_DIRECTOR_SCOPES,
+                "engineering_worker": ALLOWED_ENGINEERING_WORKER_SCOPES,
+            }.get(identity.agent_class, frozenset())
+            if not class_scopes:
+                return None
             permissions = []
             for row in permission_rows:
                 if not isinstance(row, Mapping):
@@ -139,12 +148,14 @@ class PostgresDirectorWorkloadGrantResolver:
                 )
                 if permission.permission_fingerprint != permission.fingerprint():
                     return None
-                if permission.capability in ALLOWED_DIRECTOR_SCOPES:
+                if permission.capability in class_scopes:
                     if permission.capability not in identity.declared_capabilities:
                         return None
                     permissions.append(permission)
+                else:
+                    return None
             granted = set()
-            for scope_name in ALLOWED_DIRECTOR_SCOPES:
+            for scope_name in class_scopes:
                 candidates = [p for p in permissions if p.capability == scope_name]
                 if any(p.effect == PermissionEffect.DENY and self._permission_applies(p, environment) for p in candidates):
                     continue

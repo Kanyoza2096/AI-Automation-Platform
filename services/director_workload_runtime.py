@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 from core.director_workload_identity import (
     ALLOWED_DIRECTOR_SCOPES,
+    ALLOWED_ENGINEERING_WORKER_SCOPES,
     WorkloadGrant,
     WorkloadIdentityError,
     WorkloadKeyUnavailable,
@@ -266,8 +267,14 @@ class PostgresDirectorWorkloadGrantResolver:
                 "workspace_id": workspace,
                 "environment": environment,
             }
+            class_scopes = {
+                "director": ALLOWED_DIRECTOR_SCOPES,
+                "engineering_worker": ALLOWED_ENGINEERING_WORKER_SCOPES,
+            }.get(identity.agent_class, frozenset())
+            if not class_scopes:
+                return None
             granted = set()
-            for scope in ALLOWED_DIRECTOR_SCOPES:
+            for scope in class_scopes:
                 allowed, _ = permission_registry.check(
                     agent_id=agent_id,
                     capability=scope,

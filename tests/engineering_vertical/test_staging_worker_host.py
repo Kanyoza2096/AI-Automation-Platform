@@ -1,5 +1,3 @@
-import hashlib
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -111,8 +109,8 @@ def _worker_config():
     return ProductionWorkerConfig(
         enabled=True,
         database_url="postgresql://postgres.project-ref@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
-        worker_id="worker-1", tenant_id="tenant-1",
-        workspace_id="workspace-1", actor_id="token-1",
+        worker_id="kdo-engineering-worker-primary-01", tenant_id="workspace-1",
+        workspace_id="workspace-1", actor_id="kdo-engineering-worker-agent-a",
     )
 
 
@@ -194,64 +192,39 @@ class FakeScopeConnection:
         pass
 
 
-def test_authenticated_workflow_authorizer_checks_actor_scope_role_and_token():
-    token = {
-        "id": "token-1", "workspace_id": "workspace-1",
-        "name": "kdo-engineering-worker",
-        "permissions": ["write"], "expires_at": (datetime.now(timezone.utc) + timedelta(days=90)).isoformat(), "revoked": False,
-        "credential_purpose": "engineering_worker",
-        "resource_constraints": {
-            "tenant_id": "tenant-1",
-            "allowed_actions": ["execute_build"],
-        },
-    }
-    config = _worker_config()
+def test_authenticated_workflow_authorizer_requires_registered_workload_client():
+    class WorkloadClient:
+        def authorize(self, **kwargs):
+            return (
+                kwargs["actor_id"] == "kdo-engineering-worker-agent-a"
+                and kwargs["action"] == "execute_build"
+                and kwargs["tenant_id"] == "workspace-1"
+                and kwargs["workspace_id"] == "workspace-1"
+            )
+
+    authorize = _build_authenticated_workflow_authorizer(workload_client=WorkloadClient())
+    assert authorize(
+        "kdo-engineering-worker-agent-a", "execute_build", "workspace-1", "workspace-1"
+    ) is True
+    assert authorize(
+        "legacy-token-id", "execute_build", "workspace-1", "workspace-1"
+    ) is False
+    assert authorize(
+        "kdo-engineering-worker-agent-a", "publish", "workspace-1", "workspace-1"
+    ) is False
+
+
+def test_authenticated_workflow_authorizer_fails_closed_when_identity_client_is_unavailable():
+    class UnavailableWorkloadClient:
+        def authorize(self, **_kwargs):
+            raise RuntimeError("identity service unavailable")
+
     authorize = _build_authenticated_workflow_authorizer(
-        db=FakeDatabase(token), config=config, worker_token="kny_test_secret",
-        connection_factory=FakeScopeConnection,
+        workload_client=UnavailableWorkloadClient()
     )
-    assert authorize("token-1", "execute_build", "tenant-1", "workspace-1") is True
-    assert authorize("other-token", "execute_build", "tenant-1", "workspace-1") is False
-    assert authorize("token-1", "execute_build", "other-tenant", "workspace-1") is False
-    assert authorize("token-1", "execute_build", "tenant-1", "other-workspace") is False
-    assert authorize("token-1", "submit_plan", "tenant-1", "workspace-1") is False
-
-
-def test_authenticated_workflow_authorizer_rejects_read_only_and_expired_tokens():
-    config = _worker_config()
-    read_only = {
-        "id": "token-1", "workspace_id": "workspace-1",
-        "name": "kdo-engineering-worker",
-        "permissions": ["read"], "expires_at": None, "revoked": False,
-        "credential_purpose": "engineering_worker",
-        "resource_constraints": {
-            "tenant_id": "tenant-1",
-            "allowed_actions": ["execute_build"],
-        },
-    }
-    authorize = _build_authenticated_workflow_authorizer(
-        db=FakeDatabase(read_only), config=config, worker_token="kny_test_secret",
-        connection_factory=FakeScopeConnection,
-    )
-    assert authorize("token-1", "execute_build", "tenant-1", "workspace-1") is False
-
-    expired = {
-        "id": "token-1", "workspace_id": "workspace-1",
-        "name": "kdo-engineering-worker",
-        "permissions": ["write"],
-        "expires_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
-        "revoked": False,
-        "credential_purpose": "engineering_worker",
-        "resource_constraints": {
-            "tenant_id": "tenant-1",
-            "allowed_actions": ["execute_build"],
-        },
-    }
-    authorize_expired = _build_authenticated_workflow_authorizer(
-        db=FakeDatabase(expired), config=config, worker_token="kny_test_secret",
-        connection_factory=FakeScopeConnection,
-    )
-    assert authorize_expired("token-1", "execute_build", "tenant-1", "workspace-1") is False
+    assert authorize(
+        "kdo-engineering-worker-agent-a", "execute_build", "workspace-1", "workspace-1"
+    ) is False
 
 
 

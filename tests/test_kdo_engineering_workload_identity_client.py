@@ -1,0 +1,128 @@
+from __future__ import annotations
+
+import base64
+import json
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from services.kdo_engineering_workload_identity_client import (
+    EngineeringWorkerWorkloadClient,
+    EngineeringWorkloadAuthenticationError,
+)
+
+
+def _private_key_secret():
+    private = Ed25519PrivateKey.generate()
+    raw = private.private_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PrivateFormat.Raw,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return private, base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def test_client_builds_registered_public_jwk_and_dpop_proof():
+    private, secret = _private_key_secret()
+    client = EngineeringWorkerWorkloadClient(
+        origin="https://kdo.example.test",
+        workspace_id="workspace-a",
+        agent_id="agent-worker-a",
+        worker_id="kdo-engineering-worker-primary-01",
+        private_key_b64=secret,
+    )
+    proof = client._proof(
+        method="POST",
+        uri="https://kdo.example.test/director/workload/token",
+        nonce="one-time-nonce",
+    )
+    header_part, claims_part, signature_part = proof.split(".")
+    decode = lambda part: base64.urlsafe_b64decode(part + "=" * ((4 - len(part) % 4) % 4))
+    header = json.loads(decode(header_part))
+    claims = json.loads(decode(claims_part))
+    private.public_key().verify(decode(signature_part), f"{header_part}.{claims_part}".encode())
+    assert header["typ"] == "dpop+jwt"
+    assert header["alg"] == "EdDSA"
+    assert header["jwk"] == client.public_jwk
+    assert claims["htm"] == "POST"
+    assert claims["htu"] == "https://kdo.example.test/director/workload/token"
+    assert claims["nonce"] == "one-time-nonce"
+    assert claims["jti"]
+
+
+def test_client_performs_nonce_token_and_resource_proof_exchange():
+    _, secret = _private_key_secret()
+    client = EngineeringWorkerWorkloadClient(
+        origin="https://kdo.example.test",
+        workspace_id="workspace-a",
+        agent_id="agent-worker-a",
+        worker_id="kdo-engineering-worker-primary-01",
+        private_key_b64=secret,
+    )
+    calls = []
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append((path, dict(body), authorization, proof))
+        if path == "/director/workload/nonce":
+            return {"nonce": "issuance-nonce", "token_endpoint_uri": "https://kdo.example.test/director/workload/token"}
+        if path == "/director/workload/token":
+            assert body["requested_scopes"] == ["engineering:execute_build"]
+            assert body["possession_proof"]
+            return {"access_token": "signed.jwt.token", "token_type": "DPoP", "expires_in": 300}
+        if path == "/director/workload/resource-nonce":
+            assert authorization == "DPoP signed.jwt.token"
+            return {"nonce": "resource-nonce"}
+        if path == "/director/workload/engineering/authorize":
+            assert authorization == "DPoP signed.jwt.token"
+            assert proof
+            return {
+                "authorized": True, "agent_id": "agent-worker-a",
+                "worker_id": "kdo-engineering-worker-primary-01",
+                "workspace_id": "workspace-a", "action": "execute_build",
+            }
+        raise AssertionError(path)
+    client._post = fake_post
+    assert client.authorize(
+        actor_id="agent-worker-a", action="execute_build",
+        tenant_id="workspace-a", workspace_id="workspace-a",
+    ) is True
+    assert [call[0] for call in calls] == [
+        "/director/workload/nonce", "/director/workload/token",
+        "/director/workload/resource-nonce", "/director/workload/engineering/authorize",
+    ]
+
+
+def test_client_refuses_identity_or_scope_mismatch_before_network():
+    _, secret = _private_key_secret()
+    client = EngineeringWorkerWorkloadClient(
+        origin="https://kdo.example.test",
+        workspace_id="workspace-a",
+        agent_id="agent-worker-a",
+        worker_id="kdo-engineering-worker-primary-01",
+        private_key_b64=secret,
+    )
+    client._access_token = lambda: pytest.fail("must not request a token")
+    assert client.authorize(
+        actor_id="different-agent", action="execute_build",
+        tenant_id="workspace-a", workspace_id="workspace-a",
+    ) is False
+    assert client.authorize(
+        actor_id="agent-worker-a", action="publish",
+        tenant_id="workspace-a", workspace_id="workspace-a",
+    ) is False
+
+
+@pytest.mark.parametrize("origin", [
+    "http://kdo.example.test",
+    "https://kdo.example.test/path",
+    "https://user:pass@kdo.example.test",
+])
+def test_client_requires_exact_https_origin(origin):
+    _, secret = _private_key_secret()
+    with pytest.raises(EngineeringWorkloadAuthenticationError):
+        EngineeringWorkerWorkloadClient(
+            origin=origin, workspace_id="workspace-a",
+            agent_id="agent-worker-a",
+            worker_id="kdo-engineering-worker-primary-01",
+            private_key_b64=secret,
+        )

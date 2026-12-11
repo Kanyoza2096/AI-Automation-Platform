@@ -16,10 +16,10 @@ def config(**overrides):
     values = dict(
         enabled=True,
         database_url="postgresql://worker:secret@db.example.test:5432/kdo",
-        worker_id="worker-a",
-        tenant_id="tenant-a",
+        worker_id="kdo-engineering-worker-primary-01",
+        tenant_id="workspace-a",
         workspace_id="workspace-a",
-        actor_id="engineering-worker",
+        actor_id="kdo-engineering-worker-agent-a",
     )
     values.update(overrides)
     return ProductionWorkerConfig(**values)
@@ -72,6 +72,13 @@ def test_production_worker_rejects_invalid_identity_and_lease():
         validate_production_worker_config(config(worker_id=" "))
     with pytest.raises(EngineeringWorkerBootstrapError, match="lease_seconds"):
         validate_production_worker_config(config(lease_seconds=10))
+
+
+def test_production_worker_rejects_legacy_api_token_actor_and_cross_workspace_scope():
+    with pytest.raises(EngineeringWorkerBootstrapError, match="registered_engineering_worker_identity"):
+        validate_production_worker_config(config(actor_id="tok-d98a350f9b3c"))
+    with pytest.raises(EngineeringWorkerBootstrapError, match="registered_engineering_worker_identity"):
+        validate_production_worker_config(config(tenant_id="another-workspace"))
 
 
 def test_bootstrap_requires_postgres_queue_and_never_falls_back_to_sqlite():
@@ -131,9 +138,9 @@ def test_bootstrap_runs_scoped_worker_and_publishes_lifecycle_health(monkeypatch
         max_jobs=1,
     )
 
-    assert captured["tenant_id"] == "tenant-a"
+    assert captured["tenant_id"] == "workspace-a"
     assert captured["workspace_id"] == "workspace-a"
-    assert captured["worker_id"] == "worker-a"
+    assert captured["worker_id"] == "kdo-engineering-worker-primary-01"
     assert captured["queue"] is queue
     assert captured["max_jobs"] == 1
     assert result["health"]["status"] == "stopped"

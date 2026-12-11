@@ -11,7 +11,9 @@ The dedicated worker process must set `KDO_ENGINEERING_WORKER_ENABLED=true` and 
 - `KDO_ENGINEERING_DATABASE_URL`: PostgreSQL connection URL (never SQLite).
 - `KDO_ENGINEERING_WORKER_ID`: unique worker identity.
 - `KDO_ENGINEERING_TENANT_ID` and `KDO_ENGINEERING_WORKSPACE_ID`: explicit claim scope.
-- `KDO_ENGINEERING_WORKER_ACTOR_ID`: governed workflow actor identity.
+- `KDO_ENGINEERING_AGENT_ID`: active Agent Registry machine identity (not a human or API-token ID).
+- `KDO_ENGINEERING_WORKLOAD_PRIVATE_KEY_B64`: private Ed25519 seed held only as a worker secret.
+- `KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN`: HTTPS backend workload API origin.
 - Optional lease, heartbeat, poll, and backoff settings.
 
 The host constructs the PostgreSQL connection factory, `PostgresEngineeringBuildQueue`, governed workflow, and bounded executor, then explicitly calls `run_production_engineering_worker`. The bootstrap checks PostgreSQL connectivity and confirms the queue/task/workspace schema exists before polling. SQLite queues are rejected; there is no fallback.

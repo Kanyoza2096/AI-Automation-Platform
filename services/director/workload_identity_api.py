@@ -82,6 +82,28 @@ class EngineeringWorkerIdentityProvisionBody(BaseModel):
         extra = "forbid"
 
 
+class EngineeringWorkerActivationBody(BaseModel):
+    worker_id: str = Field(..., min_length=1, max_length=96, pattern="^kdo-engineering-worker-[a-z0-9-]{1,64}$")
+    public_jwk: Ed25519PublicJWK
+    environment: str | None = Field(default=None, min_length=1, max_length=32)
+    key_ttl_seconds: int = Field(default=2592000, ge=300, le=7776000)
+    session_ttl_seconds: int = Field(default=28800, ge=60, le=43200)
+    reason: str = Field(..., min_length=8, max_length=500)
+
+    class Config:
+        extra = "forbid"
+
+
+class EngineeringWorkloadAuthorizationBody(BaseModel):
+    worker_id: str = Field(..., min_length=1, max_length=96, pattern="^kdo-engineering-worker-[a-z0-9-]{1,64}$")
+    action: str = Field(..., pattern="^execute_build$")
+    tenant_id: str = Field(..., min_length=1, max_length=128)
+    workspace_id: str = Field(..., min_length=1, max_length=128)
+
+    class Config:
+        extra = "forbid"
+
+
 class WorkloadKeyEnrollmentBody(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=128)
     public_jwk: Ed25519PublicJWK
@@ -142,6 +164,10 @@ def _runtime_for_request(request: Request) -> dict[str, Any]:
         # fixed-key SECURITY DEFINER function; there is no env-key fallback.
         provider = VaultDirectorWorkloadKeyProvider()
         resolver = PostgresDirectorWorkloadGrantResolver(repository)
+        # When the Director FastAPI app is mounted under /director, bind DPoP
+        # htu to the externally visible mounted path. Direct app tests retain
+        # the unmounted /workload path.
+        root_path = str(request.scope.get("root_path") or "").rstrip("/")
         replay_store = RedisDPoPReplayStore(redis_client)
         token_verifier = WorkloadTokenVerifier(
             issuer=issuer, audience=audience, key_provider=provider
@@ -153,7 +179,7 @@ def _runtime_for_request(request: Request) -> dict[str, Any]:
             key_provider=provider,
             grant_resolver=resolver,
             possession_verifier=WorkloadKeyPossessionVerifier(replay_store),
-            token_endpoint_uri=public_origin.rstrip("/") + "/workload/token",
+            token_endpoint_uri=public_origin.rstrip("/") + root_path + "/workload/token",
         )
         runtime = {
             "repository": repository,
@@ -223,6 +249,8 @@ def _route_policy(method: str, path: str) -> str | None:
         return "director:read"
     if method == "POST" and path == "/workload/resource-nonce":
         return "director:read"
+    if method == "POST" and path == "/workload/engineering/authorize":
+        return "engineering:execute_build"
     if method == "POST" and re.fullmatch(
         r"/missions/[^/]{1,128}/orchestration/swarm/assess", path
     ):
@@ -388,6 +416,53 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "scope": sorted(principal.scopes),
         }
 
+    @router.post("/workload/engineering/authorize")
+    async def authorize_engineering_workload(
+        body: EngineeringWorkloadAuthorizationBody, request: Request,
+    ):
+        principal = getattr(request.state, "workload_principal", None)
+        if principal is None:
+            raise HTTPException(401, "Authenticated Engineering Worker workload principal required")
+        if (
+            body.workspace_id != principal.workspace_id
+            or body.tenant_id != principal.workspace_id
+            or body.action != "execute_build"
+        ):
+            raise HTTPException(403, "Engineering Worker workspace or action scope mismatch")
+        repository = _registry_for_request(request)
+        try:
+            identity_row = repository.get_agent_identity(
+                workspace_id=principal.workspace_id, agent_id=principal.agent_id
+            )
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Engineering Worker identity lookup unavailable") from exc
+        if not isinstance(identity_row, dict):
+            raise HTTPException(403, "Registered Engineering Worker identity required")
+        metadata = identity_row.get("metadata") or {}
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except Exception as exc:
+                raise HTTPException(403, "Engineering Worker identity metadata invalid") from exc
+        declared = identity_row.get("declared_capabilities") or []
+        if isinstance(declared, str):
+            try:
+                declared = json.loads(declared)
+            except Exception as exc:
+                raise HTTPException(403, "Engineering Worker capability declaration invalid") from exc
+        if (
+            identity_row.get("agent_class") != "engineering_worker"
+            or str(metadata.get("worker_id", "")) != body.worker_id
+            or str(identity_row.get("status", "")) != "active"
+            or "engineering:execute_build" not in declared
+        ):
+            raise HTTPException(403, "Workload identity is not the registered Engineering Worker")
+        return {
+            "authorized": True, "agent_id": principal.agent_id,
+            "worker_id": body.worker_id, "workspace_id": principal.workspace_id,
+            "action": "execute_build", "authority": "engineering_build_only",
+        }
+
     @router.post("/workload/resource-nonce")
     async def workload_resource_nonce(request: Request):
         runtime = _runtime_for_request(request)
@@ -542,6 +617,102 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "next_step": "Review identity and separately authorize it through the governed Agent Registry lifecycle.",
         }
 
+    @router.post("/workload/identities/engineering-worker/{agent_id}/activate", status_code=200)
+    async def activate_engineering_worker_identity(
+        agent_id: str, body: EngineeringWorkerActivationBody, request: Request,
+    ):
+        """Human-authorized atomic activation with one build capability and one key/session."""
+        await require_auth_context(request)
+        workspace, actor = _human_workspace_operator(request)
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        if not environment or (body.environment is not None and body.environment != environment):
+            raise HTTPException(409, "Requested workload environment does not match server policy")
+        if body.session_ttl_seconds > body.key_ttl_seconds:
+            raise HTTPException(422, "Session expiry cannot exceed key expiry")
+        repository = _registry_for_request(request)
+        try:
+            row = repository.get_agent_identity(workspace_id=workspace, agent_id=agent_id)
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Agent identity registry is unavailable") from exc
+        if not isinstance(row, dict):
+            raise HTTPException(404, "Proposed Engineering Worker identity not found")
+        try:
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
+            declared = row["declared_capabilities"]
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            metadata = row["metadata"]
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            if not isinstance(metadata, Mapping):
+                raise ValueError("invalid identity metadata")
+            proposed = AgentIdentity(
+                agent_id=str(row["agent_id"]), workspace_id=str(row["workspace_id"]),
+                name=str(row["name"]), purpose=str(row["purpose"]),
+                agent_class=str(row["agent_class"]), version=str(row["version"]),
+                status=AgentStatus(str(row["status"])),
+                declared_capabilities=tuple(declared or ()), metadata=dict(metadata),
+                identity_fingerprint=str(row["identity_fingerprint"]),
+            )
+            if (
+                proposed.status != AgentStatus.PROPOSED
+                or proposed.agent_class != "engineering_worker"
+                or proposed.declared_capabilities
+                or proposed.identity_fingerprint != proposed.fingerprint()
+                or str(metadata.get("worker_id", "")) != body.worker_id
+            ):
+                raise ValueError("identity is not an unchanged proposed Engineering Worker")
+            capability = "engineering:execute_build"
+            active = AgentIdentity(**{
+                **proposed.__dict__, "status": AgentStatus.ACTIVE,
+                "declared_capabilities": (capability,), "identity_fingerprint": "",
+            })
+            active = AgentIdentity(**{
+                **active.__dict__, "identity_fingerprint": active.fingerprint()
+            })
+            permission = AgentCapabilityPermission(
+                permission_id="perm_" + secrets.token_urlsafe(18),
+                workspace_id=workspace, agent_id=agent_id, capability=capability,
+                effect=PermissionEffect.ALLOW, scope={"environment": environment}, version="1",
+            )
+            permission = AgentCapabilityPermission(**{
+                **permission.__dict__, "permission_fingerprint": permission.fingerprint()
+            })
+            jwk = body.public_jwk.model_dump()
+            thumbprint = public_jwk_thumbprint(jwk)
+        except Exception as exc:
+            raise HTTPException(409, "Engineering Worker identity or public key is invalid") from exc
+        now = datetime.now(timezone.utc)
+        key_id = "wk_" + secrets.token_urlsafe(12)
+        session_id = "ws_" + secrets.token_urlsafe(18)
+        key_expires = now + timedelta(seconds=body.key_ttl_seconds)
+        session_expires = now + timedelta(seconds=body.session_ttl_seconds)
+        try:
+            repository.activate_engineering_worker_identity(
+                identity=active, expected_fingerprint=proposed.identity_fingerprint,
+                permission=permission, key_id=key_id, key_thumbprint=thumbprint,
+                public_jwk=jwk, key_expires_at=key_expires, session_id=session_id,
+                environment=environment, session_expires_at=session_expires,
+                actor_id=actor, reason=body.reason,
+            )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, "Engineering Worker changed or conflicts with an existing grant/key; no activation committed") from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Engineering Worker activation registry is unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(503, "Engineering Worker activation failed closed") from exc
+        return {
+            "agent_id": agent_id, "worker_id": body.worker_id,
+            "workspace_id": workspace, "status": "active",
+            "granted_scopes": [capability], "key_id": key_id,
+            "key_thumbprint": thumbprint, "session_id": session_id,
+            "environment": environment, "key_expires_at": key_expires.isoformat(),
+            "session_expires_at": session_expires.isoformat(),
+            "publishing_authority": False, "director_authority": False,
+            "created_by": actor,
+        }
+
     @router.post("/workload/keys")
     async def enroll_workload_key(body: WorkloadKeyEnrollmentBody, request: Request):
         await require_auth_context(request)
@@ -685,6 +856,11 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 return JSONResponse({"detail": "This Director route is not available to workload principals"}, status_code=403)
             runtime = _runtime_for_request(request)
             principal = runtime["token_verifier"].verify(token)
+            if path == "/workload/resource-nonce":
+                allowed_nonce_scopes = {"director:read", "engineering:execute_build"}
+                policy = next((scope for scope in sorted(allowed_nonce_scopes) if scope in principal.scopes), None)
+                if policy is None:
+                    return JSONResponse({"detail": "Workload token lacks a supported resource scope"}, status_code=403)
             grant = _live_grant(
                 runtime, principal.workspace_id, principal.agent_id,
                 principal.confirmation_thumbprint,
