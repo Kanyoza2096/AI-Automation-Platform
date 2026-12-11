@@ -665,7 +665,9 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
             self.current = None
             self.statements = []
             self.session_exists = False
+            self.expired_sessions = [("ws-expired-session",)]
             self.inserted_session = None
+            self.expired_session_revoked = False
 
         def execute(self, sql, params=None):
             self.statements.append((sql, params))
@@ -684,7 +686,10 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
                 self.key_promoted = True
                 self.rowcount = 1
             elif "FROM public.agent_workload_sessions" in sql and "expires_at <= now()" in sql:
-                self.current = ("expired", [])
+                self.current = ("expired", self.expired_sessions)
+            elif "UPDATE public.agent_workload_sessions" in sql:
+                self.expired_session_revoked = True
+                self.rowcount = 1
             elif "FROM public.agent_workload_sessions" in sql and "expires_at > now()" in sql:
                 self.current = ("session", ("session-existing",) if self.session_exists else None)
             elif "INSERT INTO public.agent_workload_sessions" in sql:
@@ -722,7 +727,9 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
     assert result["expires_at"] > key_expiry
     assert cursor.inserted_session[5] > key_expiry
     assert cursor.key_promoted is True
+    assert cursor.expired_session_revoked is True
     assert any("SET expires_at = NULL" in sql for sql, _ in cursor.statements)
+    assert any("SET revoked_at = now()" in sql and "expires_at <= now()" in sql for sql, _ in cursor.statements)
     assert cursor.audit_params[3] == "Renew expired Director session"
     assert any("FROM public.agent_identities" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
     assert any("FROM public.agent_workload_key_bindings" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
