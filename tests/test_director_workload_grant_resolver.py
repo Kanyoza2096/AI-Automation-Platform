@@ -26,7 +26,7 @@ def _jwk():
 def _identity(status=AgentStatus.ACTIVE):
     identity = AgentIdentity(
         agent_id="agent-a", workspace_id="workspace-a", name="Director",
-        purpose="Governed Director", status=status,
+        purpose="Governed Director", agent_class="director", status=status,
         declared_capabilities=("director:read", "director:dispatch"),
         metadata={},
     )
@@ -61,7 +61,7 @@ def valid_state():
     return {
         "identity": {
             "workspace_id": "workspace-a", "agent_id": "agent-a", "name": "Director",
-            "purpose": "Governed Director", "agent_class": "business_worker", "version": "1",
+            "purpose": "Governed Director", "agent_class": "director", "version": "1",
             "status": "active", "declared_capabilities": ["director:read", "director:dispatch"],
             "metadata": {}, "identity_fingerprint": _identity().identity_fingerprint,
         },
@@ -264,3 +264,67 @@ def test_resolver_grants_advisory_swarm_only_with_explicit_declared_allow_permis
     )
     assert grant is not None
     assert "director:swarm" in grant.granted_scopes
+
+
+def test_engineering_worker_resolves_only_its_build_capability(valid_state):
+    identity = AgentIdentity(
+        agent_id="agent-a", workspace_id="workspace-a", name="Engineering Worker",
+        purpose="Dedicated build worker", agent_class="engineering_worker",
+        status=AgentStatus.ACTIVE, declared_capabilities=("engineering:execute_build",),
+        metadata={"worker_id": "kdo-engineering-worker-primary-01"},
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+    valid_state["identity"].update({
+        "name": identity.name, "purpose": identity.purpose,
+        "agent_class": identity.agent_class,
+        "declared_capabilities": ["engineering:execute_build"],
+        "metadata": dict(identity.metadata),
+        "identity_fingerprint": identity.identity_fingerprint,
+    })
+    permission = _permission("build", "engineering:execute_build")
+    valid_state["permissions"] = [{
+        "permission_id": permission.permission_id, "workspace_id": permission.workspace_id,
+        "agent_id": permission.agent_id, "capability": permission.capability,
+        "effect": permission.effect.value, "scope_json": dict(permission.scope),
+        "version": permission.version, "permission_fingerprint": permission.permission_fingerprint,
+    }]
+    resolver, _ = _resolver(valid_state)
+    grant = resolver.resolve_active_grant(
+        workspace_id="workspace-a", agent_id="agent-a",
+        key_thumbprint=valid_state["key"]["key_thumbprint"],
+    )
+    assert grant is not None
+    assert grant.granted_scopes == frozenset({"engineering:execute_build"})
+
+
+def test_engineering_worker_rejects_director_capability(valid_state):
+    identity = AgentIdentity(
+        agent_id="agent-a", workspace_id="workspace-a", name="Engineering Worker",
+        purpose="Dedicated build worker", agent_class="engineering_worker",
+        status=AgentStatus.ACTIVE, declared_capabilities=("engineering:execute_build",),
+        metadata={"worker_id": "kdo-engineering-worker-primary-01"},
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+    valid_state["identity"].update({
+        "name": identity.name, "purpose": identity.purpose,
+        "agent_class": identity.agent_class,
+        "declared_capabilities": ["engineering:execute_build"],
+        "metadata": dict(identity.metadata),
+        "identity_fingerprint": identity.identity_fingerprint,
+    })
+    permission = _permission("director", "director:dispatch")
+    valid_state["permissions"] = [{
+        "permission_id": permission.permission_id, "workspace_id": permission.workspace_id,
+        "agent_id": permission.agent_id, "capability": permission.capability,
+        "effect": permission.effect.value, "scope_json": dict(permission.scope),
+        "version": permission.version, "permission_fingerprint": permission.permission_fingerprint,
+    }]
+    resolver, _ = _resolver(valid_state)
+    assert resolver.resolve_active_grant(
+        workspace_id="workspace-a", agent_id="agent-a",
+        key_thumbprint=valid_state["key"]["key_thumbprint"],
+    ) is None
