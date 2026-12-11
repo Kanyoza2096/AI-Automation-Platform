@@ -346,11 +346,17 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 metadata = json.loads(metadata)
             except Exception as exc:
                 raise HTTPException(403, "Engineering Worker identity metadata invalid") from exc
+        declared = identity_row.get("declared_capabilities") or []
+        if isinstance(declared, str):
+            try:
+                declared = json.loads(declared)
+            except Exception as exc:
+                raise HTTPException(403, "Engineering Worker capability declaration invalid") from exc
         if (
             identity_row.get("agent_class") != "engineering_worker"
             or str(metadata.get("worker_id", "")) != body.worker_id
             or str(identity_row.get("status", "")) != "active"
-            or "engineering:execute_build" not in (identity_row.get("declared_capabilities") or [])
+            or "engineering:execute_build" not in declared
         ):
             raise HTTPException(403, "Workload identity is not the registered Engineering Worker")
         return {
@@ -536,6 +542,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         if not isinstance(row, dict):
             raise HTTPException(404, "Proposed Engineering Worker identity not found")
         try:
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
             declared = row["declared_capabilities"]
             if isinstance(declared, str):
                 declared = json.loads(declared)
@@ -752,9 +760,14 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         try:
             policy = _route_policy(request.method.upper(), path)
             if policy is None:
-                return JSONResponse({"detail": "This Director route is not available to workload principals"}, status_code=403)
+                return JSONResponse({"detail": "This workload route is not available to autonomous principals"}, status_code=403)
             runtime = _runtime_for_request(request)
             principal = runtime["token_verifier"].verify(token)
+            if path == "/workload/resource-nonce":
+                allowed_nonce_scopes = {"director:read", "engineering:execute_build"}
+                policy = next((scope for scope in sorted(allowed_nonce_scopes) if scope in principal.scopes), None)
+                if policy is None:
+                    return JSONResponse({"detail": "Workload token lacks a supported resource scope"}, status_code=403)
             grant = _live_grant(
                 runtime, principal.workspace_id, principal.agent_id,
                 principal.confirmation_thumbprint,
