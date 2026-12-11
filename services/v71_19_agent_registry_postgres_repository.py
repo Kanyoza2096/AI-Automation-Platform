@@ -729,7 +729,7 @@ class PostgresAgentRegistryRepository:
                 )
 
             cursor.execute(
-                """SELECT session_id
+                """SELECT session_id, expires_at, environment
                      FROM public.agent_workload_sessions
                     WHERE workspace_id = %s AND agent_id = %s
                       AND key_thumbprint = %s AND status = 'active'
@@ -737,8 +737,17 @@ class PostgresAgentRegistryRepository:
                     FOR UPDATE""",
                 (workspace, agent, thumbprint),
             )
-            if cursor.fetchone() is not None:
-                raise RegistryRecordConflict("a valid workload session already exists for this key")
+            live_session = cursor.fetchone()
+            if live_session is not None:
+                # Preserve a live session, but commit any key promotion made
+                # above. Never create a duplicate active session.
+                live_session_id, live_expires_at, live_environment = live_session
+                return {
+                    "session_id": live_session_id,
+                    "key_id": key_id,
+                    "expires_at": live_expires_at,
+                    "environment": live_environment,
+                }
 
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl)
             cursor.execute(
