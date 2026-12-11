@@ -383,10 +383,11 @@ def test_repository_activation_commits_identity_grant_key_session_and_audit_atom
         actor_id="human-owner", reason="Approve bounded Engineering build execution",
     )
     calls = connection.cursor_instance.calls
-    assert len(calls) == 6
+    assert len(calls) == 7
     assert "UPDATE public.agent_identities" in calls[2][0]
     assert "INSERT INTO public.agent_capability_permissions" in calls[3][0]
     assert "INSERT INTO public.agent_workload_key_bindings" in calls[4][0]
     assert "INSERT INTO public.agent_workload_sessions" in calls[5][0]
+    assert "'engineering_worker_identity_activated'" in calls[6][0]
     assert connection.committed is True
     assert connection.closed is True
