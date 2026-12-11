@@ -74,6 +74,13 @@ class DirectorIdentityProvisionBody(BaseModel):
         extra = "forbid"
 
 
+class DirectorSwarmAuthorityUpgradeBody(BaseModel):
+    reason: str = Field(..., min_length=8, max_length=500)
+
+    class Config:
+        extra = "forbid"
+
+
 class EngineeringWorkerIdentityProvisionBody(BaseModel):
     worker_id: str = Field(..., min_length=1, max_length=96, pattern="^kdo-engineering-worker-[a-z0-9-]{1,64}$")
     reason: str = Field(..., min_length=8, max_length=500)
@@ -315,8 +322,11 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 identity.workspace_id != workspace
                 or identity.status != AgentStatus.ACTIVE
                 or identity.identity_fingerprint != identity.fingerprint()
-                or set(identity.declared_capabilities) != {"director:read", "director:dispatch"}
-                or len(identity.declared_capabilities) != 2
+                or set(identity.declared_capabilities) not in (
+                    {"director:read", "director:dispatch"},
+                    {"director:read", "director:dispatch", "director:swarm"},
+                )
+                or len(identity.declared_capabilities) not in (2, 3)
             ):
                 raise ValueError("identity is outside the Director workload contract")
             jwk = body.public_jwk.model_dump()
@@ -548,6 +558,70 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "execution_authority": False, "publishing_authority": False, "created_by": actor,
             "next_step": "Enroll a client-held Ed25519 public key through /workload/keys.",
         }
+
+    @router.post("/workload/identities/director/swarm-authority", status_code=200)
+    async def grant_director_swarm_authority(body: DirectorSwarmAuthorityUpgradeBody, request: Request):
+        """Audited, one-way upgrade of the existing Director identity for bounded Swarm routes."""
+        await require_auth_context(request)
+        workspace, actor = _human_workspace_operator(request)
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        if not environment:
+            raise HTTPException(503, "Director workload environment is not configured")
+        import hashlib
+        from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+        from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
+        agent_id = "director-" + hashlib.sha256(workspace.encode("utf-8")).hexdigest()[:20]
+        repository = _registry_for_request(request)
+        try:
+            row = repository.get_agent_identity(workspace_id=workspace, agent_id=agent_id)
+            if not isinstance(row, dict):
+                raise HTTPException(404, "Director identity not found in this workspace")
+            declared = row["declared_capabilities"]
+            if isinstance(declared, str): declared = json.loads(declared)
+            metadata = row.get("metadata") or {}
+            if isinstance(metadata, str): metadata = json.loads(metadata)
+            current = AgentIdentity(agent_id=str(row["agent_id"]), workspace_id=str(row["workspace_id"]),
+                name=str(row["name"]), purpose=str(row["purpose"]), agent_class=str(row["agent_class"]),
+                version=str(row["version"]), status=AgentStatus(str(row["status"])),
+                declared_capabilities=tuple(declared), metadata=metadata,
+                identity_fingerprint=str(row["identity_fingerprint"]))
+            base = {"director:read", "director:dispatch"}
+            expanded = base | {"director:swarm"}
+            if (current.workspace_id != workspace or current.agent_class != "director"
+                or current.status != AgentStatus.ACTIVE or current.identity_fingerprint != current.fingerprint()
+                or set(current.declared_capabilities) not in (base, expanded)):
+                raise HTTPException(409, "Director identity is not at an eligible revision")
+            if set(current.declared_capabilities) == expanded:
+                return {"agent_id": agent_id, "workspace_id": workspace, "status": "already_enabled",
+                    "granted_scopes": sorted(expanded), "authority_added": False}
+            updated_metadata = dict(current.metadata)
+            updated_metadata["swarm_authority"] = "bounded_worker_wave_and_advisory_assessment"
+            updated = AgentIdentity(agent_id=current.agent_id, workspace_id=current.workspace_id,
+                name=current.name, purpose=current.purpose, agent_class=current.agent_class,
+                version=current.version, status=current.status,
+                declared_capabilities=("director:dispatch", "director:read", "director:swarm"),
+                metadata=updated_metadata)
+            updated = AgentIdentity(**{**updated.__dict__, "identity_fingerprint": updated.fingerprint()})
+            permission = AgentCapabilityPermission(permission_id="perm_" + secrets.token_urlsafe(18),
+                workspace_id=workspace, agent_id=agent_id, capability="director:swarm",
+                effect=PermissionEffect.ALLOW, scope={"environment": environment}, version="1")
+            permission = AgentCapabilityPermission(**{**permission.__dict__,
+                "permission_fingerprint": permission.fingerprint()})
+            repository.upgrade_director_swarm_authority(identity=updated,
+                expected_fingerprint=current.identity_fingerprint, permission=permission,
+                actor_id=actor, reason=body.reason, environment=environment)
+        except HTTPException:
+            raise
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Director authority registry is unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(503, "Director Swarm authority upgrade failed closed") from exc
+        return {"agent_id": agent_id, "workspace_id": workspace, "status": "active",
+            "granted_scopes": ["director:read", "director:dispatch", "director:swarm"],
+            "authority_added": True, "worker_wave_execution": True, "advisory_swarm_assessment": True,
+            "publishing_authority": False, "unrestricted_execution_authority": False, "created_by": actor}
 
     @router.post("/workload/identities/engineering-worker", status_code=201)
     async def provision_engineering_worker_identity(
