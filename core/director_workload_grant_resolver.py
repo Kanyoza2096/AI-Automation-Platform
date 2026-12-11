@@ -106,7 +106,9 @@ class PostgresDirectorWorkloadGrantResolver:
             if public_jwk_thumbprint(_json_mapping(key_row["public_jwk"])) != thumbprint:
                 return None
             now = datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
-            if _as_datetime(key_row["valid_from"]) > now or _as_datetime(key_row["expires_at"]) <= now:
+            if _as_datetime(key_row["valid_from"]) > now:
+                return None
+            if key_row.get("expires_at") is not None and _as_datetime(key_row["expires_at"]) <= now:
                 return None
             active_sessions = []
             for row in sessions:
