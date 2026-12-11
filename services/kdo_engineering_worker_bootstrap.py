@@ -49,7 +49,7 @@ class ProductionWorkerConfig:
             worker_id=env.get("KDO_ENGINEERING_WORKER_ID", "").strip(),
             tenant_id=env.get("KDO_ENGINEERING_TENANT_ID", "").strip(),
             workspace_id=env.get("KDO_ENGINEERING_WORKSPACE_ID", "").strip(),
-            actor_id=env.get("KDO_ENGINEERING_WORKER_ACTOR_ID", "").strip(),
+            actor_id=env.get("KDO_ENGINEERING_AGENT_ID", "").strip(),
             lease_seconds=_positive_int(env.get("KDO_ENGINEERING_LEASE_SECONDS", "300"), "lease_seconds"),
             heartbeat_interval_seconds=_optional_float(env.get("KDO_ENGINEERING_HEARTBEAT_SECONDS")),
             poll_interval_seconds=_positive_float(env.get("KDO_ENGINEERING_POLL_SECONDS", "2"), "poll_seconds"),
@@ -97,6 +97,12 @@ def validate_production_worker_config(config: ProductionWorkerConfig) -> None:
         config.worker_id, config.tenant_id, config.workspace_id, config.actor_id
     )):
         raise EngineeringWorkerBootstrapError("worker_identity_and_scope_required")
+    if (
+        not config.actor_id.startswith("kdo-engineering-worker-")
+        or not config.worker_id.startswith("kdo-engineering-worker-")
+        or config.tenant_id != config.workspace_id
+    ):
+        raise EngineeringWorkerBootstrapError("registered_engineering_worker_identity_and_workspace_scope_required")
     if isinstance(config.lease_seconds, bool) or not 30 <= config.lease_seconds <= 3600:
         raise EngineeringWorkerBootstrapError("lease_seconds_out_of_range")
     if config.heartbeat_interval_seconds is not None and not (
