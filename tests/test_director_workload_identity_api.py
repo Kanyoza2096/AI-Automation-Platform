@@ -680,7 +680,12 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
                     ("director:read", "allow", {"environment": "production"}),
                     ("director:dispatch", "allow", {"environment": "production"}),
                 ])
-            elif "FROM public.agent_workload_sessions" in sql and "FOR UPDATE" in sql:
+            elif "UPDATE public.agent_workload_key_bindings" in sql:
+                self.key_promoted = True
+                self.rowcount = 1
+            elif "FROM public.agent_workload_sessions" in sql and "expires_at <= now()" in sql:
+                self.current = ("expired", [])
+            elif "FROM public.agent_workload_sessions" in sql and "expires_at > now()" in sql:
                 self.current = ("session", ("session-existing",) if self.session_exists else None)
             elif "INSERT INTO public.agent_workload_sessions" in sql:
                 self.inserted_session = params
@@ -714,13 +719,16 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
         creation_reason="Renew expired Director session",
     )
     assert result["key_id"] == "wk-existing"
-    assert result["expires_at"] == key_expiry
-    assert cursor.inserted_session[5] == key_expiry
+    assert result["expires_at"] > key_expiry
+    assert cursor.inserted_session[5] > key_expiry
+    assert cursor.key_promoted is True
+    assert any("SET expires_at = NULL" in sql for sql, _ in cursor.statements)
     assert cursor.audit_params[3] == "Renew expired Director session"
     assert any("FROM public.agent_identities" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
     assert any("FROM public.agent_workload_key_bindings" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
     assert any("INSERT INTO public.agent_workload_identity_audit" in sql for sql, _ in cursor.statements)
     assert any("expires_at > now()" in sql and "revoked_at IS NULL" in sql for sql, _ in cursor.statements)
+    assert any("expires_at <= now()" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
 
 
 def test_director_session_renewal_repository_rejects_existing_live_session():
@@ -759,10 +767,14 @@ def test_director_session_renewal_repository_rejects_existing_live_session():
                     ("director:read", "allow", {"environment": "production"}),
                     ("director:dispatch", "allow", {"environment": "production"}),
                 ]
-            elif "FROM public.agent_workload_sessions" in sql:
+            elif "FROM public.agent_workload_sessions" in sql and "expires_at <= now()" in sql:
+                self.current = []
+            elif "FROM public.agent_workload_sessions" in sql and "expires_at > now()" in sql:
                 self.current = ("session-still-live",)
-            elif "INSERT INTO" in sql:
-                raise AssertionError("No insert is permitted when a live session exists")
+            elif "INSERT INTO public.agent_workload_identity_audit" in sql:
+                self.current = None
+            elif "INSERT INTO public.agent_workload_sessions" in sql:
+                raise AssertionError("No session insert is permitted when a live session exists")
         def fetchone(self): return self.current
         def fetchall(self): return self.current
 
