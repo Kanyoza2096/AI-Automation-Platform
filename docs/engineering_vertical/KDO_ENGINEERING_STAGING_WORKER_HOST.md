@@ -9,7 +9,7 @@ The trusted worker entrypoint now has a concrete staging host factory at
 - The canonical KDO LLM Gateway.
 - The canonical Action Kernel, explicitly configured with the same durable Supabase
   client and with in-memory execution disabled.
-- A workspace-scoped `kny_` API token for the worker identity.
+- The registered Engineering Worker Agent Registry identity and its Ed25519 DPoP workload client.
 - The PostgreSQL build queue and task/workspace repositories supplied by the worker
   process.
 - A PostgreSQL event adapter using the existing hash-chained
@@ -20,16 +20,13 @@ queue, launch Docker, execute tasks, deploy code, or modify production.
 
 ## Authentication and scope
 
-The worker token must be a dedicated `kny_` API token stored in the staging
-`api_tokens` table. Its persisted token record ID must exactly equal
-`KDO_ENGINEERING_WORKER_ACTOR_ID`. It must be bound to the configured workspace and
-have an operator-level permission (`write`, `operator`, `admin`, or `owner`).
-
-Before the workflow authorizer permits `execute_build`, it rechecks token existence,
-revocation, expiry, workspace binding, active workspace status, the configured
-actor/tenant/workspace tuple, and the persisted engineering task scope. All other
-workflow actions are denied by this worker-specific callback. Council + Action Kernel
-authorization remains a separate gate for each consequential worker action.
+The worker authenticates as the registered machine agent, not as a human.
+Its private Ed25519 seed is held only as a secret on the dedicated Render worker;
+the Agent Registry stores the public JWK, key thumbprint, active session, and
+explicit `engineering:execute_build` grant. The worker obtains short-lived
+DPoP-bound credentials and rechecks the exact workspace/action authorization
+through the backend. The legacy `kny_` API token is not a workload identity
+and is no longer used by this authorizer. There is no fallback to that token.
 
 The factory also requires both Supabase URL and PostgreSQL DSN to match the explicitly
 configured `KDO_ENGINEERING_EXPECTED_SUPABASE_PROJECT_REF`. For the current KDO
@@ -45,17 +42,20 @@ Never commit real values or paste the worker token into chat:
 - `KDO_ENGINEERING_DATABASE_URL`
 - `KDO_ENGINEERING_WORKER_ID`
 - `KDO_ENGINEERING_TENANT_ID` and `KDO_ENGINEERING_WORKSPACE_ID`
-- `KDO_ENGINEERING_WORKER_ACTOR_ID` (the persisted API-token record ID)
-- `KDO_ENGINEERING_WORKER_API_TOKEN` (dedicated staging `kny_` token)
+- `KDO_ENGINEERING_AGENT_ID` (the registered Agent Registry agent ID)
+- `KDO_ENGINEERING_WORKLOAD_PRIVATE_KEY_B64` (worker-held Ed25519 private seed; Render secret only)
+- `KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN` (HTTPS backend origin; no path)
 - `KDO_ENGINEERING_SOURCE_REPOSITORY_PATH`
 - `KDO_ENGINEERING_MANAGED_WORKSPACE_ROOT`
 - `KDO_ENGINEERING_WORKER_REPAIR_CAPABILITIES` (operator allowlist)
 - `KDO_ENGINEERING_WORKER_IMAGE` (immutable digest-pinned image)
 
 The Procfile worker remains disabled by default. Keep
-`KDO_ENGINEERING_WORKER_ENABLED=false` until the actual Render runtime has a verified
-Docker CLI and daemon, hard cancellation, rootless/user-namespace isolation, disk
-quotas, egress controls, and the full staging acceptance tests have passed.
+`KDO_ENGINEERING_WORKER_ENABLED=false` until the native workload identity
+nonce/token/DPoP authorization flow, Daytona isolation, hard cancellation,
+resource limits, egress controls, and the full staging acceptance tests have
+passed. See `ENGINEERING_WORKER_WORKLOAD_IDENTITY_RUNBOOK.md` for the key and
+activation sequence.
 
 ## Live staging schema observation — 2026-11-04
 
