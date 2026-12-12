@@ -129,6 +129,79 @@ class NewsAPIProvider(WebKnowledgeProvider):
             return []
 
 
+
+
+class HackerNewsProvider(WebKnowledgeProvider):
+    """Free, keyless Hacker News search via the public Algolia API."""
+
+    name = "hackernews"
+
+    def search(self, query: str, max_results: int = 5) -> List[WebResult]:
+        import requests
+
+        limit = max(1, min(int(max_results), 20))
+        raw_queries = [part.strip() for part in str(query or "").split(",") if len(part.strip()) >= 3]
+        search_queries = raw_queries[:4] if len(raw_queries) > 1 else [str(query or "").strip()]
+        if not any(search_queries):
+            return []
+        per_query = max(1, (limit + len(search_queries) - 1) // len(search_queries))
+        hits_by_id = {}
+        try:
+            for search_query in search_queries:
+                response = requests.get(
+                    "https://hn.algolia.com/api/v1/search",
+                    params={"query": search_query, "tags": "story", "hitsPerPage": per_query},
+                    headers={"User-Agent": "KanyozaWebIntelligence/1.0"},
+                    timeout=15,
+                )
+                if response.status_code != 200:
+                    logger.warning("Hacker News search HTTP %s", response.status_code)
+                    continue
+                for hit in (response.json().get("hits") or []):
+                    if not isinstance(hit, dict):
+                        continue
+                    object_id = str(hit.get("objectID") or "").strip()
+                    key = object_id or str(hit.get("url") or hit.get("title") or "")
+                    if key:
+                        hits_by_id.setdefault(key, hit)
+
+            ranked_hits = sorted(
+                hits_by_id.values(),
+                key=lambda hit: int(hit.get("points") or 0),
+                reverse=True,
+            )
+            results: List[WebResult] = []
+            for hit in ranked_hits[:limit]:
+                object_id = str(hit.get("objectID") or "").strip()
+                title = str(hit.get("title") or hit.get("story_title") or "").strip()
+                story_text = str(hit.get("story_text") or "").strip()
+                points = int(hit.get("points") or 0)
+                comments = int(hit.get("num_comments") or 0)
+                url = str(hit.get("url") or "").strip()
+                if not url and object_id:
+                    url = f"https://news.ycombinator.com/item?id={object_id}"
+                if not title and not story_text:
+                    continue
+                snippet = story_text[:1200] if story_text else (
+                    f"Hacker News discussion signal: {points} points and "
+                    f"{comments} comments. Engagement is a popularity indicator, "
+                    "not factual proof of the story's claims."
+                )
+                results.append(WebResult(
+                    title=title or "Hacker News discussion",
+                    url=url,
+                    snippet=snippet,
+                    source=self.name,
+                    score=float(points),
+                    published_at=hit.get("created_at"),
+                    raw=hit,
+                ))
+            return results
+        except Exception as exc:
+            logger.warning("Hacker News search failed: %s", type(exc).__name__)
+            return []
+
+
 class DuckDuckGoProvider(WebKnowledgeProvider):
     """No API key — HTML/instant answer lite fallback."""
 
@@ -210,6 +283,7 @@ PROVIDERS = {
     "tavily": TavilyProvider,
     "brave": BraveProvider,
     "newsapi": NewsAPIProvider,
+    "hackernews": HackerNewsProvider,
     "duckduckgo": DuckDuckGoProvider,
     "ddg": DuckDuckGoProvider,
     "reddit": RedditProvider,
@@ -218,11 +292,11 @@ PROVIDERS = {
 
 def build_default_providers() -> List[WebKnowledgeProvider]:
     """Prefer configured paid/quality providers, always keep free fallbacks."""
-    order = ["tavily", "brave", "newsapi", "duckduckgo", "reddit"]
+    order = ["tavily", "brave", "newsapi", "duckduckgo", "hackernews", "reddit"]
     out: List[WebKnowledgeProvider] = []
     for name in order:
         cls = PROVIDERS[name]
         inst = cls()
-        if inst.is_configured() or name in ("duckduckgo", "reddit"):
+        if inst.is_configured() or name in ("hackernews", "duckduckgo", "reddit"):
             out.append(inst)
     return out

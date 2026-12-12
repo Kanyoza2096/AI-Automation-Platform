@@ -40,9 +40,17 @@ class ContentIntelligenceMissionAdapter:
         except (TypeError, ValueError) as exc:
             raise ValueError("research_limits_must_be_integers") from exc
 
+        research_context = "\n".join(
+            str(value).strip()
+            for value in (
+                context.inputs.get("context"),
+                context.inputs.get("source_material"),
+            )
+            if value
+        )
         result = await self._engine.analyze(
             topic,
-            context=str(context.inputs.get("context") or "")[:4000],
+            context=research_context[:4000],
             max_results=max_results,
             fetch_top=fetch_top,
             workspace_id=context.workspace_id,
