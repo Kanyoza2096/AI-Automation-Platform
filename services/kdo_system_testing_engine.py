@@ -1322,6 +1322,9 @@ class KdoSystemTestingEngine:
                     os.getenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", "").strip()
                 ),
                 "database_configured": self._conn is not None,
+                "durable_storage_configured": self.durable_storage,
+                "queue_execution_enabled": self.durable_storage,
+                "certification_enabled": self.durable_storage,
                 "sandbox_root_accessible": os.access(self.sandbox_root, os.R_OK | os.W_OK),
                 "mcp_replay_protection": replay_protection_posture(),
                 "mcp_identity_trust_model": "server_resolved_actor_registry",
@@ -1358,8 +1361,18 @@ class KdoSystemTestingEngine:
         )
         record("secret_presence", lambda: {"configured": self._configured_secret_names()})
         record("integrations", lambda: self.integrations.configuration_summary())
+        record(
+            "storage_posture",
+            lambda: {
+                "status": "pass" if self.durable_storage else "blocked",
+                "mode": "operator_configured_durable" if self.durable_storage else "ephemeral_read_only",
+                "queue_execution_enabled": self.durable_storage,
+                "certification_enabled": self.durable_storage,
+            },
+        )
 
-        failed = [check for check in checks if check["status"] != "pass"]
+        failed = [check for check in checks if check["status"] == "fail"]
+        blocked = [check for check in checks if check["status"] == "blocked"]
         return {
             "read_only": True,
             "mutations_performed": False,
@@ -1372,6 +1385,7 @@ class KdoSystemTestingEngine:
                 "total": len(checks),
                 "passed": len(checks) - len(failed),
                 "failed": len(failed),
+                "blocked": len(blocked),
             },
         }
 
