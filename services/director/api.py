@@ -2213,7 +2213,7 @@ def create_app(director: Director, *, redis_client=None):
                     or getattr(context, "species_privileges", False)
                     or str(getattr(context, "workspace_id", "") or "") != workspace_id
                 ):
-                    raise HTTPException(403, "A signed human workspace operator is required for task decisions")
+                    raise HTTPException(403, "A trusted workspace identity is required for bounded advisory execution")
                 # Bind each specialist to its canonical persisted task. Client-
                 # supplied objective/input text is intentionally ignored.
                 description = str(
