@@ -266,8 +266,23 @@ def _human_workspace_operator(request: Request) -> tuple[str, str]:
     workspace = str(getattr(context, "workspace_id", "") or "").strip()
     actor = str(getattr(context, "principal_id", "") or "").strip()
     role = str(getattr(context, "role", "") or "").lower()
-    if not workspace or not actor or role not in {"admin", "owner"}:
-        raise HTTPException(403, "Workspace owner or admin authority is required")
+    platform_role = str(getattr(context, "platform_role", "") or "").lower()
+    platform_role_verified = directly_verified or (
+        gateway_verified
+        and isinstance(metadata, Mapping)
+        and metadata.get("platform_role_source") == "verified_kcpg_hmac"
+    )
+    has_platform_access = getattr(context, "has_permission", None)
+    platform_super_admin = (
+        platform_role_verified
+        and platform_role == "super_admin"
+        and callable(has_platform_access)
+        and bool(has_platform_access("platform:control_plane:access"))
+    )
+    if not workspace or not actor or (
+        role not in {"admin", "owner"} and not platform_super_admin
+    ):
+        raise HTTPException(403, "Workspace owner, admin, or verified platform super-admin authority is required")
     return workspace, actor
 
 
