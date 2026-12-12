@@ -87,6 +87,11 @@ def run() -> int:
                 "engineering_workload_private_key_invalid",
                 "untrusted_workload_token_endpoint",
                 "invalid_workload_token_response",
+                "workload_token_registry_mismatch",
+                "workload_token_scope_not_supported",
+                "workload_token_scope_not_granted",
+                "workload_route_not_allowed",
+                "workload_token_rejected",
             }
             or part.startswith("/director/workload/")
             or part.isdigit()
