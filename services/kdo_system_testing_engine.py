@@ -23,6 +23,7 @@ provider adapters and no worker process.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -1716,16 +1717,27 @@ def _probe_mcp_headers(
     tenant_id: str,
     workspace_id: str,
     actor_id: str,
+    signing_secret: str,
     role: str = "operator",
     scopes: Iterable[str] = (READ_SCOPE, MUTATE_SCOPE, CERTIFY_SCOPE),
 ) -> dict[str, str]:
+    scopes_csv = ",".join(scopes)
+    timestamp = str(int(time.time() * 1000))
+    nonce = uuid.uuid4().hex
+    canonical = "|".join((tenant_id, workspace_id, actor_id, role, scopes_csv, timestamp, nonce))
+    signature = hmac.new(
+        signing_secret.encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
     return {
         "authorization": f"Bearer {token}",
         "x-kdo-mcp-tenant-id": tenant_id,
         "x-kdo-mcp-workspace-id": workspace_id,
         "x-kdo-mcp-actor-id": actor_id,
         "x-kdo-mcp-role": role,
-        "x-kdo-mcp-scopes": ",".join(scopes),
+        "x-kdo-mcp-scopes": scopes_csv,
+        "x-kdo-mcp-timestamp": timestamp,
+        "x-kdo-mcp-nonce": nonce,
+        "x-kdo-mcp-signature": signature,
     }
 
 
@@ -2126,12 +2138,14 @@ def _runner_mcp_unknown_tool_denied(ctx: _ExecutionContext) -> dict[str, Any]:
     from services.kdo_system_testing_mcp_adapter import KdoSystemTestingMcpAdapter
 
     token = "probe-token-0123456789"
-    adapter = KdoSystemTestingMcpAdapter(engine=ctx.engine, token=token, signing_secret="")
+    signing_secret = "probe-mcp-signing-secret-for-local-certification"
+    adapter = KdoSystemTestingMcpAdapter(engine=ctx.engine, token=token, signing_secret=signing_secret)
     headers = _probe_mcp_headers(
         token,
         tenant_id=ctx.principal.tenant_id,
         workspace_id=ctx.principal.workspace_id,
         actor_id="probe-mcp",
+        signing_secret=signing_secret,
     )
     response = adapter.handle(
         {
@@ -2157,6 +2171,7 @@ def _runner_mcp_audit_evidence(ctx: _ExecutionContext) -> dict[str, Any]:
         tenant_id=ctx.principal.tenant_id,
         workspace_id=ctx.principal.workspace_id,
         actor_id="probe-mcp-audit",
+        signing_secret=signing_secret,
     )
     response = adapter.handle(
         {
