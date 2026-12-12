@@ -652,7 +652,8 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
         agent_id="director-a", workspace_id="workspace-a", name="Director",
         purpose="Workspace Director", agent_class="director", version="1",
         status=AgentStatus.ACTIVE,
-        declared_capabilities=("director:read", "director:dispatch"), metadata={},
+        declared_capabilities=("director:read", "director:dispatch", "director:swarm"),
+        metadata={"swarm_authority": "bounded_worker_wave_and_advisory_assessment"},
     )
     identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
     identity_tuple = (
@@ -683,6 +684,7 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
                 self.current = ("permissions", [
                     ("director:read", "allow", {"environment": "production"}),
                     ("director:dispatch", "allow", {"environment": "production"}),
+                    ("director:swarm", "allow", {"environment": "production"}),
                 ])
             elif "UPDATE public.agent_workload_key_bindings" in sql:
                 self.key_promoted = True
