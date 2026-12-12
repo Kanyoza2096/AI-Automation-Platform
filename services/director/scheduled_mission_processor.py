@@ -431,6 +431,11 @@ class ScheduledMissionProposalProcessor:
                             task_ids=task_ids,
                             correlation_id=str(proposal.get("correlation_id") or ""),
                             request_id=str(proposal.get("request_id") or ""),
+                            task_dependencies={
+                                str(item.get("task_id")): list(item.get("depends_on") or [])
+                                for item in (proposal.get("tasks") or [])
+                                if isinstance(item, Mapping) and item.get("task_id")
+                            },
                         )
                         log.info(
                             "Director workload dispatch receipt mission_id=%s status=%s waves=%s",
