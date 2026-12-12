@@ -238,20 +238,48 @@ class DirectorWorkloadClient:
         task_ids: Sequence[str],
         correlation_id: str,
         request_id: str,
+        task_dependencies: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, Any]:
-        """Assess, register and execute a bounded advisory roster for one admitted mission."""
+        """Assess, register and execute advisory specialists in dependency order."""
         mission = str(mission_id or "").strip()
         tasks = [str(item).strip() for item in task_ids if str(item).strip()]
         correlation = str(correlation_id or "").strip()
         request = str(request_id or "").strip()
-        if not mission or not tasks or len(tasks) > 12 or not correlation or not request:
+        if not mission or not tasks or len(tasks) > 12 or len(tasks) != len(set(tasks)) or not correlation or not request:
             raise DirectorWorkloadDispatchError("director_workload_mission_dispatch_input_invalid")
+
+        dependencies = {
+            str(task): [str(value) for value in (values or [])]
+            for task, values in (task_dependencies or {}).items()
+        }
+        if set(dependencies) - set(tasks) or any(
+            dependency not in tasks for values in dependencies.values() for dependency in values
+        ):
+            raise DirectorWorkloadDispatchError("director_workload_task_dependency_scope_invalid")
+        ordered_tasks: list[str] = []
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def visit(task: str) -> None:
+            if task in visiting:
+                raise DirectorWorkloadDispatchError("director_workload_task_dependency_cycle")
+            if task in visited:
+                return
+            visiting.add(task)
+            for dependency in dependencies.get(task, []):
+                visit(dependency)
+            visiting.remove(task)
+            visited.add(task)
+            ordered_tasks.append(task)
+
+        for task in tasks:
+            visit(task)
 
         digest = hashlib.sha256(f"{mission}:{request}".encode("utf-8")).hexdigest()
         assessment = self._authorized_post(
             f"/director/missions/{mission}/orchestration/swarm/assess",
             {
-                "task_ids": tasks,
+                "task_ids": ordered_tasks,
                 "idempotency_prefix": "swp_" + digest[:12],
                 "correlation_id": correlation[:128],
             },
@@ -270,24 +298,37 @@ class DirectorWorkloadClient:
                 "external_actions_permitted": False,
             }
 
+        agent_records = assessment.get("agents") or {}
+        agents_by_task: dict[str, list[str]] = {task: [] for task in ordered_tasks}
+        for agent_id in agents:
+            record = agent_records.get(agent_id) if isinstance(agent_records, Mapping) else None
+            task_id = str(record.get("task_id") or "").strip() if isinstance(record, Mapping) else ""
+            if task_id not in agents_by_task:
+                raise DirectorWorkloadDispatchError("director_workload_spawned_agent_task_out_of_scope")
+            agents_by_task[task_id].append(agent_id)
+
         waves = []
-        for index in range(0, len(agents), self.MAX_WAVE_AGENTS):
-            batch = agents[index:index + self.MAX_WAVE_AGENTS]
-            wave = self._authorized_post(
-                f"/director/missions/{mission}/orchestration/worker-wave",
-                {
-                    "agent_ids": batch,
-                    "idempotency_prefix": f"wvw_{digest[:12]}_{index // self.MAX_WAVE_AGENTS}",
-                    "correlation_id": correlation[:128],
-                    "timeout_seconds": 120,
-                },
-            )
-            waves.append(wave)
+        wave_index = 0
+        for task_id in ordered_tasks:
+            task_agents = agents_by_task[task_id]
+            for offset in range(0, len(task_agents), self.MAX_WAVE_AGENTS):
+                batch = task_agents[offset:offset + self.MAX_WAVE_AGENTS]
+                wave = self._authorized_post(
+                    f"/director/missions/{mission}/orchestration/worker-wave",
+                    {
+                        "agent_ids": batch,
+                        "idempotency_prefix": f"wvw_{digest[:10]}_{wave_index}",
+                        "correlation_id": correlation[:128],
+                        "timeout_seconds": 120,
+                    },
+                )
+                waves.append(wave)
+                wave_index += 1
         return {
             "mission_id": mission,
             "assessment": assessment,
             "worker_waves": waves,
-            "status": "executed" if waves else "no_worker_wave",
+            "status": "dispatched" if waves else "no_worker_wave",
             "external_actions_permitted": False,
         }
 
