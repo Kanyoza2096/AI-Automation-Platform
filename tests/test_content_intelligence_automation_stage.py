@@ -257,4 +257,43 @@ def test_hacker_news_is_enabled_as_a_free_default_provider(monkeypatch):
     for key in ("TAVILY_API_KEY", "BRAVE_API_KEY", "NEWSAPI_KEY"):
         monkeypatch.delenv(key, raising=False)
     names = [provider.name for provider in build_default_providers()]
-    assert names == ["hackernews", "duckduckgo", "reddit"]
+    assert names == ["duckduckgo", "hackernews", "reddit"]
+
+
+
+def test_hacker_news_search_splits_candidate_areas_into_bounded_queries(monkeypatch):
+    import requests
+
+    seen = []
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, query):
+            self.query = query
+
+        def json(self):
+            return {"hits": [{
+                "objectID": self.query,
+                "title": f"Story about {self.query}",
+                "url": f"https://example.com/{self.query.replace(' ', '-')}",
+                "points": 10,
+                "num_comments": 2,
+            }]}
+
+    def fake_get(url, **kwargs):
+        seen.append(kwargs["params"]["query"])
+        return Response(kwargs["params"]["query"])
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    results = HackerNewsProvider().search(
+        "debugging distributed systems, reliability trade-offs, developer experience",
+        max_results=6,
+    )
+
+    assert seen == [
+        "debugging distributed systems",
+        "reliability trade-offs",
+        "developer experience",
+    ]
+    assert len(results) == 3
