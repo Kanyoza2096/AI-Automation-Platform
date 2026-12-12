@@ -2221,9 +2221,11 @@ def create_app(director: Director, *, redis_client=None):
 
                 persisted_agents = snapshot.state_snapshot.get("agents", {})
                 persisted_agents = persisted_agents if isinstance(persisted_agents, Mapping) else {}
+                original_candidate_ids = [item.agent_id for item in candidates]
                 candidate_agent_ids = list(dict.fromkeys(
-                    [item.agent_id for item in candidates]
+                    original_candidate_ids
                     + [item.agent_id for item in new_candidates]
+                    + reused_agent_ids
                 ))
                 registered_agent_ids = [
                     agent_id for agent_id in candidate_agent_ids
@@ -2243,8 +2245,8 @@ def create_app(director: Director, *, redis_client=None):
                     for agent_id in registered_agent_ids
                 )
                 retry_agent_ids = [
-                    item.agent_id for item in new_candidates
-                    if item.agent_id not in {candidate.agent_id for candidate in candidates}
+                    agent_id for agent_id in candidate_agent_ids
+                    if agent_id not in set(original_candidate_ids)
                 ]
                 return {
                     "accepted": True,
