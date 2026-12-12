@@ -48,7 +48,7 @@ from services.v71_19_agent_registry_postgres_repository import (
 )
 
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("kanyoza.director.workload_identity_api")
 
 
 def _safe_workload_rejection_code(exc: WorkloadIdentityError) -> str:
@@ -177,6 +177,10 @@ def _registry_for_request(request: Request) -> PostgresAgentRegistryRepository:
         repository = PostgresAgentRegistryRepository()
         repository.verify("workload-registry-configuration-probe")
     except Exception as exc:
+        logger.warning(
+            "director_workload_dependency_unavailable dependency=registry error_type=%s",
+            type(exc).__name__,
+        )
         raise HTTPException(503, "Restricted workload registry is unavailable") from exc
     request.app.state.kdo_director_workload_repository = repository
     return repository
@@ -190,6 +194,10 @@ def _runtime_for_request(request: Request) -> dict[str, Any]:
         repository = _registry_for_request(request)
         redis_client = getattr(request.app.state, "kdo_director_workload_redis", None)
         if redis_client is None or not bool(getattr(redis_client, "is_available", False)):
+            logger.warning(
+                "director_workload_dependency_unavailable dependency=shared_redis client_present=%s",
+                redis_client is not None,
+            )
             raise WorkloadReplayStoreUnavailable("shared Redis replay store is unavailable")
         issuer = os.getenv("KDO_DIRECTOR_WORKLOAD_ISSUER", "").strip()
         audience = os.getenv("KDO_DIRECTOR_WORKLOAD_AUDIENCE", "").strip()
@@ -235,9 +243,17 @@ def _runtime_for_request(request: Request) -> dict[str, Any]:
         }
         request.app.state.kdo_director_workload_runtime = runtime
         return runtime
-    except HTTPException:
+    except HTTPException as exc:
+        logger.warning(
+            "director_workload_runtime_initialization_rejected status=%s",
+            exc.status_code,
+        )
         raise
     except Exception as exc:
+        logger.warning(
+            "director_workload_runtime_initialization_failed error_type=%s",
+            type(exc).__name__,
+        )
         raise HTTPException(503, "Director workload identity is not configured or available") from exc
 
 
@@ -292,6 +308,10 @@ def _live_grant(runtime: Mapping[str, Any], workspace: str, agent: str, thumbpri
             workspace_id=workspace, agent_id=agent, key_thumbprint=thumbprint
         )
     except Exception as exc:
+        logger.warning(
+            "director_workload_grant_resolution_failed error_type=%s",
+            type(exc).__name__,
+        )
         raise HTTPException(503, "Live workload grant verification is unavailable") from exc
     if grant is None:
         raise HTTPException(403, "No active registered workload grant")
@@ -582,6 +602,10 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 session_id=grant.session_id, purpose="issuance",
             )
         except Exception as exc:
+            logger.warning(
+                "director_workload_issuance_nonce_failed error_type=%s",
+                type(exc).__name__,
+            )
             raise HTTPException(503, "Workload proof nonce service is unavailable") from exc
         return {
             "nonce": nonce,
