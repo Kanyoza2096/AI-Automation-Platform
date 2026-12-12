@@ -237,14 +237,18 @@ class _FakeQuery:
 
 
 class _FakeSupabase:
-    def __init__(self, proposals=None, rpc_result=None):
+    def __init__(self, proposals=None, missions=None, rpc_result=None):
         self.proposals = list(proposals or [])
+        self.missions = list(missions or [])
         self.rpc_result = rpc_result
         self.rpc_calls = []
 
     def table(self, name):
-        assert name == "director_scheduled_mission_proposals"
-        return _FakeQuery(self.proposals)
+        if name == "director_scheduled_mission_proposals":
+            return _FakeQuery(self.proposals)
+        if name == "director_missions":
+            return _FakeQuery(self.missions)
+        raise AssertionError(f"unexpected table: {name}")
 
     def rpc(self, name, params):
         self.rpc_calls.append((name, params))
@@ -709,10 +713,15 @@ async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monk
             "correlation_id": "correlation-a",
             "mission_id": "mission-a",
             "tasks": [
-                {"task_id": "task-research", "depends_on": []},
-                {"task_id": "task-draft", "depends_on": ["task-research"]},
+                {"task_id": "smtask-research", "depends_on": []},
+                {"task_id": "smtask-draft", "depends_on": ["smtask-research"]},
             ],
         },
+    }], missions=[{
+        "mission_id": "mission-a",
+        "workspace_id": "workspace-a",
+        "status": "admitted",
+        "task_ids": ["task-canonical-research", "task-canonical-draft"],
     }])
     processor = ScheduledMissionProposalProcessor(
         director_store=SimpleNamespace(),
@@ -724,12 +733,12 @@ async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monk
     assert client.rpc_calls == []
     assert dispatch_calls == [{
         "mission_id": "mission-a",
-        "task_ids": ["task-research", "task-draft"],
+        "task_ids": ["task-canonical-research", "task-canonical-draft"],
         "correlation_id": "correlation-a",
         "request_id": request["request_id"],
         "task_dependencies": {
-            "task-research": [],
-            "task-draft": ["task-research"],
+            "task-canonical-research": [],
+            "task-canonical-draft": ["task-canonical-research"],
         },
     }]
 
