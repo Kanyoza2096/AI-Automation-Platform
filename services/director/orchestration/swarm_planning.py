@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Iterable, Protocol, Sequence
+from typing import Iterable, Mapping, Protocol, Sequence
 
 
 class _Adapter(Protocol):
@@ -104,13 +104,22 @@ def plan_swarm(
     ):
         raise ValueError("swarm_complexity_score_out_of_range")
 
-    scoped_tasks = {str(task_id).strip() for task_id in task_ids if str(task_id).strip()}
+    ordered_tasks: list[str] = []
+    for raw_task_id in task_ids:
+        task_id = str(raw_task_id or "").strip()
+        if task_id and task_id not in ordered_tasks:
+            ordered_tasks.append(task_id)
+    scoped_tasks = set(ordered_tasks)
     if not scoped_tasks:
         raise ValueError("swarm_requires_existing_mission_tasks")
     if len(candidates) > 64:
         raise ValueError("swarm_candidate_limit_exceeded")
 
-    target = max(1, min(limits.max_agents, math.ceil(float(complexity_score) * limits.max_agents)))
+    task_order = {task_id: index for index, task_id in enumerate(ordered_tasks)}
+    complexity_target = max(
+        1,
+        min(limits.max_agents, math.ceil(float(complexity_score) * limits.max_agents)),
+    )
     seen_agent_ids: set[str] = set()
     seen_assignments: set[tuple[str, str, str]] = set()
     validated: list[SwarmCandidate] = []
@@ -132,8 +141,35 @@ def plan_swarm(
             raise ValueError("swarm_candidate_capability_not_registered")
         validated.append(candidate)
 
-    # Stable deterministic ordering makes replay and audit records reproducible.
-    validated.sort(key=lambda item: (-item.priority, item.task_id, item.engine_id, item.agent_id))
+    # Cover the mission's earliest dependency-ordered tasks before spending
+    # capacity on additional specialists for tasks already covered. Task IDs
+    # are opaque identifiers and must never determine execution priority.
+    validated.sort(
+        key=lambda item: (
+            task_order.get(item.task_id, len(task_order)),
+            -item.priority,
+            item.engine_id,
+            item.agent_id,
+        )
+    )
+    coverage_candidates: list[SwarmCandidate] = []
+    additional_candidates: list[SwarmCandidate] = []
+    covered_tasks: set[str] = set()
+    for candidate in validated:
+        if candidate.task_id not in covered_tasks:
+            coverage_candidates.append(candidate)
+            covered_tasks.add(candidate.task_id)
+        else:
+            additional_candidates.append(candidate)
+
+    coverage_floor = min(
+        len(covered_tasks),
+        limits.max_agents,
+        limits.max_parallel_agents,
+    )
+    target = max(complexity_target, coverage_floor)
+    ordered_candidates = coverage_candidates + additional_candidates
+
     per_task: dict[str, int] = {}
     selected: list[SwarmCandidate] = []
     deferred: list[SwarmCandidate] = []
@@ -145,7 +181,7 @@ def plan_swarm(
         "per_task_cap": 0,
         "token_cap": 0,
     }
-    for candidate in validated:
+    for candidate in ordered_candidates:
         task_count = per_task.get(candidate.task_id, 0)
         if len(selected) >= target:
             reason = "target_reached"
@@ -166,7 +202,9 @@ def plan_swarm(
         tokens += candidate.estimated_tokens
 
     rationale = [
-        f"complexity_target:{target}",
+        f"complexity_target:{complexity_target}",
+        f"task_coverage_floor:{coverage_floor}",
+        f"target_agent_count:{target}",
         f"candidate_pool:{len(validated)}",
         f"selected:{len(selected)}",
         f"deferred:{len(deferred)}",
@@ -193,3 +231,38 @@ def plan_swarm(
         max_parallel_agents=limits.max_parallel_agents,
         rationale=tuple(rationale),
     )
+
+
+
+def partition_existing_candidates(
+    candidates: Sequence[SwarmCandidate],
+    existing_agents: Mapping[str, Mapping[str, object]],
+) -> tuple[list[SwarmCandidate], list[str]]:
+    """Separate exact persisted assignment replays from genuinely new agents.
+
+    Reusing an agent ID is safe only when its immutable task/engine/capability
+    assignment still matches. Conflicting reuse fails closed.
+    """
+    new_candidates: list[SwarmCandidate] = []
+    reused_agent_ids: list[str] = []
+    reusable_statuses = {"spawned", "running", "completed", "outcome_unknown"}
+    for candidate in candidates:
+        existing = existing_agents.get(candidate.agent_id)
+        if existing is None:
+            new_candidates.append(candidate)
+            continue
+        if not isinstance(existing, Mapping):
+            raise ValueError("swarm_candidate_existing_agent_record_invalid")
+        if (
+            str(existing.get("task_id") or "") != candidate.task_id
+            or str(existing.get("engine_id") or "") != candidate.engine_id
+            or str(existing.get("capability") or "") != candidate.capability
+            or str(existing.get("role") or "") != candidate.role
+            or str(existing.get("status") or "") not in reusable_statuses
+        ):
+            raise ValueError("swarm_candidate_existing_agent_assignment_conflict")
+        existing_tokens = existing.get("estimated_tokens")
+        if existing_tokens is not None and int(existing_tokens) != candidate.estimated_tokens:
+            raise ValueError("swarm_candidate_existing_agent_budget_conflict")
+        reused_agent_ids.append(candidate.agent_id)
+    return new_candidates, reused_agent_ids
