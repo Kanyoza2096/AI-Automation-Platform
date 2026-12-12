@@ -50,7 +50,10 @@ def _patch_recovery_dependencies(monkeypatch, *, mission_status="running"):
     import services.director.orchestration.store as store_module
     import services.job_stats_service as stats_module
 
-    state = {"admissions": [], "spawn_calls": [], "execution_calls": [], "finalizations": [], "sweeps": []}
+    state = {
+        "admissions": [], "spawn_calls": [], "execution_calls": [],
+        "finalizations": [], "sweeps": [], "admitted_task_ids": None,
+    }
     agents_by_mission = {}
 
     class FakeRPC:
@@ -88,9 +91,11 @@ def _patch_recovery_dependencies(monkeypatch, *, mission_status="running"):
 
         async def admit_platform_recovery_mission(self, **kwargs):
             state["admissions"].append(kwargs)
+            if state["admitted_task_ids"] is None:
+                state["admitted_task_ids"] = [task["id"] for task in kwargs["tasks"]]
             return {
                 "mission_id": kwargs["mission_id"],
-                "task_ids": [task["id"] for task in kwargs["tasks"]],
+                "task_ids": list(state["admitted_task_ids"]),
                 "replayed": len(state["admissions"]) > 1,
             }
 
@@ -241,3 +246,33 @@ def test_terminal_recovery_redelivery_sweeps_without_respawning_agents(monkeypat
     assert state["spawn_calls"] == []
     assert state["execution_calls"] == []
     assert state["finalizations"] == []
+
+
+def test_recovery_event_same_cohort_with_changed_diagnostics_reuses_original_admission(monkeypatch):
+    state = _patch_recovery_dependencies(monkeypatch)
+    consumer = EventConsumer()
+    first_payload = _recovery_payload()
+
+    assert consumer._handle_director_job_recovery_request(first_payload) is True
+    first = state["admissions"][0]
+    first_task_ids = [task["id"] for task in first["tasks"]]
+    first_execution_count = len(state["execution_calls"])
+
+    # Same failed-job cohort, but refreshed counts and proposals. These are
+    # mutable diagnostic observations, not a new admission identity.
+    refreshed = _recovery_payload()
+    refreshed["correlation_id"] = "job-recovery-refreshed-diagnostics"
+    refreshed["failure_intelligence"]["categories"]["provider_availability"]["count"] = 8
+    refreshed["failure_intelligence"]["categories"]["provider_availability"]["recovery_proposals"] = [
+        {"kind": "inspect_provider_health", "evidence": "refreshed"}
+    ]
+
+    assert consumer._handle_director_job_recovery_request(refreshed) is True
+    second = state["admissions"][1]
+
+    assert first["idempotency_key"] == second["idempotency_key"]
+    assert first["mission_id"] == second["mission_id"]
+    assert first["request_fingerprint"] == second["request_fingerprint"]
+    assert state["admitted_task_ids"] == first_task_ids
+    assert len(state["execution_calls"]) == first_execution_count
+    assert len(state["spawn_calls"]) == 2
