@@ -129,6 +129,14 @@ class DirectorWorkloadClient:
                     "This Director route is not available to workload principals": "workload_route_not_allowed",
                     "Workload identity dependencies are unavailable": "workload_dependencies_unavailable",
                     "A verified advisory swarm workload grant is required": "workload_scope_not_granted",
+                    "Restricted workload registry is unavailable": "workload_registry_unavailable",
+                    "Live workload grant verification is unavailable": "workload_grant_verification_unavailable",
+                    "Director workload identity is not configured or available": "workload_runtime_unavailable",
+                    "Workload proof nonce service is unavailable": "workload_nonce_service_unavailable",
+                    "Director workload issuer dependency is unavailable": "workload_issuer_dependency_unavailable",
+                    "Director workload issuer returned an unverifiable token": "workload_issuer_token_unverifiable",
+                    "Director workload token issuance failed closed": "workload_token_issuance_failed",
+                    "Workload credential or possession proof was rejected": "workload_credential_or_proof_rejected",
                 }.get(detail, safe_code)
             except Exception:
                 pass

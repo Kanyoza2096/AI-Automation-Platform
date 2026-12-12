@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import base64
+import io
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 import pytest
@@ -188,3 +190,31 @@ def test_director_workload_dispatch_rejects_empty_assessment_instead_of_success(
             }],
             complexity_score=0.4,
         )
+
+@pytest.mark.parametrize(
+    ("detail", "safe_code"),
+    [
+        ("Workload proof nonce service is unavailable", "workload_nonce_service_unavailable"),
+        ("Live workload grant verification is unavailable", "workload_grant_verification_unavailable"),
+        ("Director workload identity is not configured or available", "workload_runtime_unavailable"),
+    ],
+)
+def test_director_workload_client_maps_known_503_details_to_safe_codes(
+    monkeypatch, detail, safe_code
+):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def reject(request, timeout):
+        body = ('{"detail":"' + detail + '"}').encode("utf-8")
+        raise HTTPError(request.full_url, 503, "Service Unavailable", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.urlopen", reject
+    )
+    with pytest.raises(DirectorWorkloadDispatchError, match=safe_code):
+        client._post("/director/workload/nonce", {"workspace_id": "workspace-a"})
