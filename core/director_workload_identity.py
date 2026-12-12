@@ -233,7 +233,10 @@ class WorkloadKeyPossessionVerifier:
         session_id: str,
         method: str,
         target_uri: str,
+        purpose: str = "issuance",
     ) -> None:
+        if purpose not in {"issuance", "session_renewal"}:
+            raise WorkloadIdentityError("invalid_workload_possession_purpose")
         header, claims, signature = _decode_compact_jws(proof)
         if set(header) != {"typ", "alg", "jwk"}:
             raise WorkloadIdentityError("invalid_workload_possession_header")
@@ -274,7 +277,7 @@ class WorkloadKeyPossessionVerifier:
             consumed = self.replay_store.consume_nonce_and_claim_proof(
                 key_thumbprint=thumbprint,
                 session_id=session_id,
-                purpose="issuance",
+                purpose=purpose,
                 nonce=nonce,
                 proof_jti=proof_jti,
                 ttl_seconds=DPOP_REPLAY_TTL_SECONDS,
@@ -610,7 +613,7 @@ def issue_dpop_nonce(
 ) -> str:
     if (
         not key_thumbprint or not session_id
-        or purpose not in {"issuance", "resource"}
+        or purpose not in {"issuance", "resource", "session_renewal"}
         or not 1 <= ttl_seconds <= DPOP_NONCE_TTL_SECONDS
     ):
         raise WorkloadIdentityError("invalid_dpop_nonce_binding")
