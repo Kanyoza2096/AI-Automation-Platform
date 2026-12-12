@@ -31,6 +31,7 @@ def test_workload_route_allowlist(method, path, expected):
         ("/director/workload/resource-nonce", "/director", "/workload/resource-nonce"),
         ("/workload/resource-nonce", "/director", "/workload/resource-nonce"),
         ("/workload/resource-nonce", "", "/workload/resource-nonce"),
+        ("/director/workload/resource-nonce", "", "/workload/resource-nonce"),
     ],
 )
 def test_normalize_mounted_workload_route_path(path, root_path, expected):
