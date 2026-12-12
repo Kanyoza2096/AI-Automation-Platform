@@ -7,7 +7,6 @@ runtime permissions or release authority.
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Mapping
 
 from services.kdo_engineering_agent_registry import ROLE_BY_ID
@@ -186,8 +185,17 @@ def make_engineering_plan_generator(gateway: Any):
             # Keep provider exceptions private; expose only a stable diagnostic code.
             raise EngineeringPlannerError("llm_gateway_exception") from exc
         if not getattr(result, "ok", False):
-            raw_reason = getattr(result, "reason", None)
-            safe_reason = re.sub(r"[^A-Za-z0-9_.:-]", "_", str(raw_reason or "provider_failure"))[:100]
+            raw_reason = str(getattr(result, "reason", "") or "").lower()
+            # Map internal gateway reasons to a fixed public vocabulary. Provider
+            # exception text can contain URLs, response fragments, or credentials.
+            known_codes = (
+                "caller_not_allowed", "gateway_disabled", "no_providers_configured",
+                "budget_exhausted", "circuit_open", "structured_output_truncated",
+                "structured_parse_failed", "missing_keys", "structured_schema_invalid",
+                "ai_fabric_import_error", "ai_policy_error", "orchestrator_error",
+                "gemini_error", "empty_response", "no_orchestrator",
+            )
+            safe_reason = next((code for code in known_codes if raw_reason.startswith(code)), "provider_failure")
             raise EngineeringPlannerError(f"llm_planning_unavailable:{safe_reason}")
         data = getattr(result, "data", None)
         if not isinstance(data, dict) or data.get("status") != "succeeded":

@@ -73,9 +73,10 @@ def test_planner_rejects_failed_gateway_response():
 
 def test_planner_preserves_safe_gateway_failure_reason():
     gw = Gateway({}, ok=False)
-    gw.result.reason = "provider_timeout: nvidia"
-    with pytest.raises(EngineeringPlannerError, match=r"llm_planning_unavailable:provider_timeout:_nvidia"):
+    gw.result.reason = "provider_error: secret-token-123"
+    with pytest.raises(EngineeringPlannerError, match="llm_planning_unavailable:provider_failure") as error:
         make_engineering_plan_generator(gw)(task=TASK, workspace_id="workspace-1")
+    assert "secret-token" not in str(error.value)
 
 
 def test_planner_does_not_expose_gateway_exception_text():
