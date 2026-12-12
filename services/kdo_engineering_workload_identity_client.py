@@ -223,10 +223,24 @@ class EngineeringWorkerWorkloadClient:
         ):
             return False
         token = self._access_token()
-        nonce = self._post(
-            "/director/workload/resource-nonce", {},
-            authorization="DPoP " + token,
-        )
+        try:
+            nonce = self._post(
+                "/director/workload/resource-nonce", {},
+                authorization="DPoP " + token,
+            )
+        except EngineeringWorkloadAuthenticationError as exc:
+            if not str(exc).endswith(":no_active_registered_workload_grant"):
+                raise
+            # The token may have been cached just before the session expired
+            # (for example, after a sleeping worker resumed). Discard it and
+            # let the single bounded issuance path renew the session once.
+            self._token = None
+            self._token_expires_at = 0
+            token = self._access_token()
+            nonce = self._post(
+                "/director/workload/resource-nonce", {},
+                authorization="DPoP " + token,
+            )
         proof = self._proof(
             method="POST",
             uri=self.origin + "/director/workload/engineering/authorize",
