@@ -412,6 +412,20 @@ class ScheduledMissionProposalProcessor:
         if os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "").strip().lower() != "true":
             return True
         mission = str(mission_id or "").strip()
+        # Runtime dispatch is intentionally opt-in per admitted mission. A
+        # global enable without an explicit mission allowlist must never
+        # release a backlog of unrelated scheduled/admitted work.
+        allowlist = {
+            value.strip()
+            for value in os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "").split(",")
+            if value.strip()
+        }
+        if not allowlist or mission not in allowlist:
+            log.info(
+                "Director workload dispatch held by mission allowlist mission_id=%s",
+                mission or "missing",
+            )
+            return True
         tasks = [str(value).strip() for value in task_ids if str(value).strip()]
         if not mission or not tasks:
             log.warning(
