@@ -920,6 +920,8 @@ def test_engineering_session_renewal_challenge_is_machine_key_scoped_not_human_a
             return {
                 "identity": {
                     **identity.__dict__,
+                    "status": "active",
+                    "declared_capabilities": ["engineering:execute_build"],
                 },
                 "key": {
                     "status": "active", "key_thumbprint": thumbprint,
@@ -981,7 +983,11 @@ def test_engineering_session_renewal_challenge_rejects_revoked_key(monkeypatch):
     class Repository:
         def get_workload_grant_records(self, **kwargs):
             return {
-                "identity": {**identity.__dict__},
+                "identity": {
+                    **identity.__dict__,
+                    "status": "active",
+                    "declared_capabilities": ["engineering:execute_build"],
+                },
                 "key": {
                     "status": "active", "key_thumbprint": thumbprint,
                     "public_jwk": jwk, "valid_from": datetime.now(timezone.utc) - timedelta(minutes=1),
