@@ -315,7 +315,12 @@ class MissionOrchestrationRuntime:
         limits: SwarmLimits | None,
     ) -> SwarmPlan:
         mission_task_ids = set(current.task_ids)
-        requested_task_ids = {str(value).strip() for value in task_ids if str(value).strip()}
+        requested_task_order: list[str] = []
+        for value in task_ids:
+            task_id = str(value or "").strip()
+            if task_id and task_id not in requested_task_order:
+                requested_task_order.append(task_id)
+        requested_task_ids = set(requested_task_order)
         if not requested_task_ids or not requested_task_ids.issubset(mission_task_ids):
             raise MissionTransitionRejected("swarm_tasks_outside_mission_scope")
 
@@ -374,7 +379,7 @@ class MissionOrchestrationRuntime:
         )
         return plan_swarm(
             complexity_score=complexity_score,
-            task_ids=sorted(requested_task_ids),
+            task_ids=requested_task_order,
             candidates=available_candidates,
             registry=self.adapters,
             limits=effective_limits,
