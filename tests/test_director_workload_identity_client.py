@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import base64
+from urllib.parse import urlsplit
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+
+from services.director_workload_identity_client import (
+    DirectorWorkloadClient,
+    DirectorWorkloadDispatchError,
+)
+
+
+def _seed_b64():
+    private = Ed25519PrivateKey.generate()
+    raw = private.private_bytes(
+        Encoding.Raw, PrivateFormat.Raw, NoEncryption()
+    )
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def test_director_workload_client_derives_public_jwk_from_runtime_proof_key():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    assert client.public_jwk["kty"] == "OKP"
+    assert client.public_jwk["crv"] == "Ed25519"
+    assert len(client.public_jwk["x"]) == 43
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://kdo.example",
+        "https://kdo.example/path",
+        "https://user:password@kdo.example",
+        "https://kdo.example?token=unsafe",
+    ],
+)
+def test_director_workload_client_rejects_untrusted_origin(origin):
+    with pytest.raises(DirectorWorkloadDispatchError):
+        DirectorWorkloadClient(
+            origin=origin,
+            workspace_id="workspace-a",
+            agent_id="director-agent-a",
+            private_key_b64=_seed_b64(),
+        )
+
+
+def test_director_workload_client_rejects_invalid_private_seed():
+    with pytest.raises(DirectorWorkloadDispatchError, match="proof_key_invalid"):
+        DirectorWorkloadClient(
+            origin="https://kdo.example",
+            workspace_id="workspace-a",
+            agent_id="director-agent-a",
+            private_key_b64="not-a-valid-ed25519-seed",
+        )
+
+
+def test_director_workload_proof_is_bound_to_token_and_exact_uri():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    proof = client._proof(
+        method="POST",
+        uri="https://kdo.example/director/missions/mission-a/orchestration/worker-wave",
+        nonce="one-time-resource-nonce",
+        access_token="header.payload.signature",
+    )
+    header, claims, signature = proof.split(".")
+    assert header and signature
+    import json
+    decoded = base64.urlsafe_b64decode(claims + "=" * ((4 - len(claims) % 4) % 4))
+    payload = json.loads(decoded)
+    assert payload["htm"] == "POST"
+    assert payload["htu"] == "https://kdo.example/director/missions/mission-a/orchestration/worker-wave"
+    assert payload["nonce"] == "one-time-resource-nonce"
+    assert payload["ath"]
