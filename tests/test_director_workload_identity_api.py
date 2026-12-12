@@ -238,10 +238,13 @@ def test_runtime_uses_in_process_vault_backed_issuer(monkeypatch):
     monkeypatch.setattr(module, "WorkloadKeyPossessionVerifier", lambda store: possession)
     monkeypatch.setattr(module, "DPoPVerifier", lambda store, token_verifier: dpop)
 
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-        kdo_director_workload_runtime=None,
-        kdo_director_workload_redis=AvailableRedis(),
-    )))
+    request = SimpleNamespace(
+        scope={},
+        app=SimpleNamespace(state=SimpleNamespace(
+            kdo_director_workload_runtime=None,
+            kdo_director_workload_redis=AvailableRedis(),
+        )),
+    )
     runtime = module._runtime_for_request(request)
 
     assert runtime["token_issuer"] is issuer
@@ -527,6 +530,9 @@ def test_initial_workload_nonce_returns_canonical_token_endpoint(monkeypatch):
         "public_origin": "https://api.example",
         "environment": "production",
         "replay_store": object(),
+        "token_issuer": SimpleNamespace(
+            token_endpoint_uri="https://api.example/workload/token"
+        ),
     }
     monkeypatch.setattr(module, "_runtime_for_request", lambda _request: runtime)
     monkeypatch.setattr(
@@ -675,7 +681,7 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
     identity_tuple = (
         identity.workspace_id, identity.agent_id, identity.name, identity.purpose,
         identity.agent_class, identity.version, identity.status.value,
-        list(identity.declared_capabilities), {}, identity.identity_fingerprint,
+        list(identity.declared_capabilities), dict(identity.metadata), identity.identity_fingerprint,
     )
 
     class Cursor:
@@ -784,7 +790,10 @@ def test_director_session_renewal_repository_reuses_existing_live_session_and_pr
 
     class Cursor:
         rowcount = 1
+        def __init__(self):
+            self.statements = []
         def execute(self, sql, params=None):
+            self.statements.append((sql, params))
             if "FROM public.agent_identities" in sql:
                 self.current = identity_tuple
             elif "FROM public.agent_workload_key_bindings" in sql:
