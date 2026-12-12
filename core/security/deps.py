@@ -21,7 +21,15 @@ logger = logging.getLogger("kanyoza.security.deps")
 
 def _bind_verified_gateway_human_context(request: Request, machine_ctx: RequestContext, correlation: str) -> Optional[RequestContext]:
     """Bind a short-lived KCPG HMAC actor envelope to a service-authenticated request."""
-    if not getattr(machine_ctx, "species_privileges", False):
+    # KCPG may reach this dependency after request middleware has already
+    # bound the Python service credential as a machine RequestContext. Accept
+    # that exact authenticated service principal as well as the legacy
+    # species-privileged context; never accept arbitrary workspace machines.
+    is_gateway_service = (
+        getattr(machine_ctx, "principal_type", "") == "machine"
+        and getattr(machine_ctx, "auth_method", "") == "python_service"
+    )
+    if not getattr(machine_ctx, "species_privileges", False) and not is_gateway_service:
         return None
     names = {"timestamp": "x-kcpg-context-timestamp", "request_id": "x-kcpg-context-request-id", "workspace_id": "x-kcpg-context-workspace-id", "actor_id": "x-kcpg-context-actor-id", "actor_role": "x-kcpg-context-actor-role", "platform_role": "x-kcpg-context-platform-role", "workload_htu": "x-kcpg-context-workload-htu", "signature": "x-kcpg-context-signature"}
     values = {key: request.headers.get(header) for key, header in names.items()}
