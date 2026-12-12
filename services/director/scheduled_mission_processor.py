@@ -901,6 +901,11 @@ class ScheduledMissionProposalProcessor:
         fingerprint = str(request["request_fingerprint"])
 
         if self.supabase is None:
+            log.error(
+                "Director proposal processor has no Supabase client request_id=%s workspace_id=%s",
+                request_id,
+                workspace_id,
+            )
             return False
         if await self._read_existing_proposal(
             workspace_id=workspace_id,
