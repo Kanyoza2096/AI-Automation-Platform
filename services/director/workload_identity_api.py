@@ -266,6 +266,15 @@ def _live_grant(runtime: Mapping[str, Any], workspace: str, agent: str, thumbpri
     return grant
 
 
+def _normalize_workload_route_path(path: str, root_path: str) -> str:
+    """Normalize mounted and unmounted ASGI paths to the Director-local route."""
+    root = str(root_path or "").rstrip("/")
+    value = str(path or "")
+    if root and value.startswith(root + "/"):
+        return value[len(root):]
+    return value
+
+
 def _route_policy(method: str, path: str) -> str | None:
     """Explicit workload route allowlist. Unlisted Director routes are denied."""
     # /status exposes platform-wide diagnostics, counters and learning state.
@@ -1074,7 +1083,8 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         # confusing human Supabase Bearer JWTs with agent workload tokens.
         if scheme.lower() != "dpop" or token.count(".") != 2:
             return await call_next(request)
-        path = request.url.path
+        root_path = str(request.scope.get("root_path") or "")
+        path = _normalize_workload_route_path(request.url.path, root_path)
         if path in {"/workload/nonce", "/workload/token", "/workload/keys"} or re.fullmatch(
             r"/workload/(?:keys/[^/]+/revoke|sessions/[^/]+/revoke)", path
         ):
@@ -1107,7 +1117,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 proof = request.headers.get("dpop", "")
                 if not proof:
                     return JSONResponse({"detail": "DPoP proof is required"}, status_code=401)
-                target_path = (request.scope.get("root_path", "") or "") + request.url.path
+                target_path = root_path.rstrip("/") + path
                 target = runtime["public_origin"] + (target_path if target_path.startswith("/") else "/" + target_path)
                 runtime["dpop_verifier"].verify(
                     access_token=token, principal=principal, proof=proof,
