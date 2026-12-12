@@ -292,3 +292,89 @@ def test_partition_existing_swarm_assignments_rejects_conflicting_agent_reuse():
 
     with pytest.raises(ValueError, match="existing_agent_assignment_conflict"):
         partition_existing_candidates([existing_candidate], existing_agents)
+
+
+
+def test_partition_retries_unavailable_research_with_one_stable_new_agent_id():
+    from services.director.orchestration.swarm_planning import partition_existing_candidates
+
+    original = candidate("research-agent", "task-research", "content_intelligence", "research.analyze")
+    existing_agents = {
+        "research-agent": {
+            "task_id": "task-research",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "content_intelligence specialist",
+            "estimated_tokens": 1000,
+            "status": "completed",
+            "contribution": {"status": "unavailable"},
+        }
+    }
+
+    new_candidates, reused = partition_existing_candidates([original], existing_agents)
+
+    assert [item.agent_id for item in new_candidates] == ["research-agent-retry1"]
+    assert reused == []
+
+
+def test_partition_reuses_existing_retry_agent_on_replay_without_spawning_duplicate():
+    from services.director.orchestration.swarm_planning import partition_existing_candidates
+
+    original = candidate("research-agent", "task-research", "content_intelligence", "research.analyze")
+    retry = candidate("research-agent-retry1", "task-research", "content_intelligence", "research.analyze")
+    existing_agents = {
+        "research-agent": {
+            "task_id": "task-research",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "content_intelligence specialist",
+            "estimated_tokens": 1000,
+            "status": "completed",
+            "contribution": {"status": "unavailable"},
+        },
+        "research-agent-retry1": {
+            "task_id": "task-research",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "content_intelligence specialist",
+            "estimated_tokens": 1000,
+            "status": "spawned",
+        },
+    }
+
+    new_candidates, reused = partition_existing_candidates([original], existing_agents)
+
+    assert new_candidates == []
+    assert reused == ["research-agent-retry1"]
+
+
+def test_partition_bounds_unavailable_research_to_one_retry():
+    from services.director.orchestration.swarm_planning import partition_existing_candidates
+
+    original = candidate("research-agent", "task-research", "content_intelligence", "research.analyze")
+    retry = candidate("research-agent-retry1", "task-research", "content_intelligence", "research.analyze")
+    existing_agents = {
+        "research-agent": {
+            "task_id": "task-research",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "content_intelligence specialist",
+            "estimated_tokens": 1000,
+            "status": "completed",
+            "contribution": {"status": "unavailable"},
+        },
+        "research-agent-retry1": {
+            "task_id": "task-research",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "content_intelligence specialist",
+            "estimated_tokens": 1000,
+            "status": "completed",
+            "contribution": {"status": "unavailable"},
+        },
+    }
+
+    new_candidates, reused = partition_existing_candidates([original], existing_agents)
+
+    assert new_candidates == []
+    assert reused == ["research-agent-retry1"]
