@@ -856,8 +856,6 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
         if not environment or (body.environment is not None and body.environment != environment):
             raise HTTPException(409, "Requested workload environment does not match server policy")
-        if body.session_ttl_seconds > body.key_ttl_seconds:
-            raise HTTPException(422, "Session expiry cannot exceed key expiry")
         repository = _registry_for_request(request)
         try:
             row = repository.get_agent_identity(workspace_id=workspace, agent_id=agent_id)
@@ -915,7 +913,9 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         now = datetime.now(timezone.utc)
         key_id = "wk_" + secrets.token_urlsafe(12)
         session_id = "ws_" + secrets.token_urlsafe(18)
-        key_expires = now + timedelta(seconds=body.key_ttl_seconds)
+        # Engineering Worker keys are stable until explicit revocation/rotation.
+        # Only workload sessions receive a bounded expiry.
+        key_expires = None
         session_expires = now + timedelta(seconds=body.session_ttl_seconds)
         try:
             repository.activate_engineering_worker_identity(
@@ -936,7 +936,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "workspace_id": workspace, "status": "active",
             "granted_scopes": [capability], "key_id": key_id,
             "key_thumbprint": thumbprint, "session_id": session_id,
-            "environment": environment, "key_expires_at": key_expires.isoformat(),
+            "environment": environment, "key_expires_at": None,
             "session_expires_at": session_expires.isoformat(),
             "publishing_authority": False, "director_authority": False,
             "created_by": actor,
