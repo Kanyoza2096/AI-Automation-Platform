@@ -36,17 +36,60 @@ class Supervisor:
             "KDO_ENGINEERING_WORKER_ENABLED", ""
         ).strip().lower() == "true"
         self.child: subprocess.Popen[bytes] | None = None
+        self.diagnostic_thread: threading.Thread | None = None
         self.started = False
         self.lock = threading.Lock()
+
+    def _run_auth_diagnostic(self) -> None:
+        """Run only the bounded one-shot auth check; never start the worker."""
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "scripts.engineering_workload_auth_diagnostic"],
+                env=self.environ,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=45,
+                check=False,
+            )
+            output = (result.stdout or "").strip()
+            if output:
+                # The diagnostic emits a deliberately sanitized single JSON
+                # record; never log stderr or environment/credential values.
+                LOG.info("Engineering workload auth diagnostic result: %s", output[:2000])
+            LOG.info(
+                "Engineering workload auth diagnostic process completed: exit_code=%s",
+                result.returncode,
+            )
+        except subprocess.TimeoutExpired:
+            LOG.error("Engineering workload auth diagnostic failed: timeout")
+        except Exception as exc:
+            LOG.error(
+                "Engineering workload auth diagnostic failed: error=%s",
+                type(exc).__name__,
+            )
 
     def start(self) -> None:
         with self.lock:
             if self.started:
                 raise RuntimeError("worker_supervisor_already_started")
             self.started = True
-            # Keep the HTTP service alive without launching a worker when
-            # disabled. The current worker entry point exits immediately in
-            # disabled mode; spawning it would make Render health fail.
+            # The opt-in diagnostic is an independent one-shot subprocess. It
+            # runs while the actual worker remains disabled, and does not
+            # construct the host or touch the job queue.
+            diagnostic_enabled = self.environ.get(
+                "KDO_ENGINEERING_WORKLOAD_AUTH_DIAGNOSTIC", ""
+            ).strip().lower() == "true"
+            if not self.enabled and diagnostic_enabled:
+                self.diagnostic_thread = threading.Thread(
+                    target=self._run_auth_diagnostic,
+                    name="kdo-engineering-auth-diagnostic",
+                    daemon=True,
+                )
+                self.diagnostic_thread.start()
+            # The worker itself is started only when its separate execution
+            # switch is explicitly enabled.
             if self.enabled:
                 self.child = subprocess.Popen(
                     [sys.executable, "-m", "services.kdo_engineering_worker_process"],
