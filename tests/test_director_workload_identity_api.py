@@ -1098,3 +1098,121 @@ def test_director_in_process_client_derives_public_key_without_exposing_private_
     assert client.public_jwk["kty"] == "OKP"
     assert client.public_jwk["crv"] == "Ed25519"
     assert len(client.public_jwk["x"]) == 43
+
+
+def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_private_key(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from services.director import workload_identity_api as module
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    agent_id = "director-runtime-test"
+    workspace_id = "workspace-a"
+    identity = AgentIdentity(
+        agent_id=agent_id, workspace_id=workspace_id, name="Director",
+        purpose="Workspace Director", agent_class="director", version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch", "director:swarm"),
+        metadata={},
+    )
+    identity = AgentIdentity(**{**identity.__dict__, "identity_fingerprint": identity.fingerprint()})
+    private_key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    public_jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    grant = SimpleNamespace(
+        workspace_id=workspace_id, agent_id=agent_id, environment="production",
+        agent_status="active", session_status="active", session_id="session-a",
+        key_thumbprint="thumb-a",
+        granted_scopes=frozenset({"director:read", "director:dispatch", "director:swarm"}),
+    )
+    expiry = datetime.now(timezone.utc) + timedelta(hours=8)
+
+    class Repository:
+        def get_agent_identity(self, *, workspace_id, agent_id):
+            assert workspace_id == 'workspace-a' and agent_id == 'director-runtime-test'
+            return {
+                "workspace_id": identity.workspace_id, "agent_id": identity.agent_id,
+                "name": identity.name, "purpose": identity.purpose,
+                "agent_class": identity.agent_class, "version": identity.version,
+                "status": identity.status.value,
+                "declared_capabilities": list(identity.declared_capabilities),
+                "metadata": {}, "identity_fingerprint": identity.identity_fingerprint,
+            }
+
+        def get_workload_grant_records(self, **kwargs):
+            return {
+                "key": {"key_id": "runtime-key-1"},
+                "sessions": [{"session_id": "session-a", "expires_at": expiry}],
+            }
+
+    class KeyProvider:
+        def signing_key(self, kid):
+            assert kid == module.DIRECTOR_SIGNING_KEY_ID
+            return object()
+
+    class TokenIssuer:
+        key_provider = KeyProvider()
+        token_endpoint_uri = "https://api.example/director/workload/token"
+
+        def issue(self, **kwargs):
+            assert kwargs["workspace_id"] == workspace_id
+            assert kwargs["agent_id"] == agent_id
+            assert kwargs["possession_proof"] == "backend-signed-proof"
+            return "short-lived-token"
+
+    principal = SimpleNamespace(
+        workspace_id=workspace_id, agent_id=agent_id, session_id="session-a",
+        confirmation_thumbprint="thumb-a",
+        scopes=frozenset({"director:read", "director:dispatch", "director:swarm"}),
+    )
+    runtime = {
+        "environment": "production", "resolver": SimpleNamespace(resolve_active_grant=lambda **_: grant),
+        "token_issuer": TokenIssuer(), "token_verifier": SimpleNamespace(verify=lambda token: principal),
+        "replay_store": object(),
+    }
+
+    async def bind_owner(request):
+        request.state.request_context = SimpleNamespace(
+            principal_type="human", auth_method="supabase_jwt",
+            species_privileges=False, workspace_id=workspace_id,
+            principal_id="owner-a", role="owner",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "production")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", agent_id)
+    monkeypatch.setattr(module, "require_auth_context", bind_owner)
+    monkeypatch.setattr(module, "_human_workspace_operator", lambda _request: (workspace_id, "owner-a"))
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: Repository())
+    monkeypatch.setattr(module, "_runtime_for_request", lambda _request: runtime)
+    monkeypatch.setattr(module, "public_jwk_thumbprint", lambda _jwk: "thumb-a")
+    monkeypatch.setattr(module, "issue_dpop_nonce", lambda *_args, **_kwargs: "one-time-nonce")
+    monkeypatch.setattr(
+        "services.director.runtime_agent_proof_key.load_runtime_director_proof_key",
+        lambda: (private_key, public_jwk),
+    )
+    monkeypatch.setattr(
+        "services.director.runtime_agent_proof_key.create_runtime_possession_proof",
+        lambda *_args, **_kwargs: "backend-signed-proof",
+    )
+
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post(
+        "/workload/runtime-key/enroll-and-verify",
+        json={"reason": "Verify backend-held Director proof key"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["runtime_key_custody"] == "backend_secret"
+    assert payload["dpop_possession_verified"] is True
+    assert payload["vault_signer_verified"] is True
+    assert payload["token_discarded"] is True
+    assert payload["key_thumbprint"] == "thumb-a"
+    assert payload["key_id"] == "runtime-key-1"
+    assert payload["session_expires_at"] == expiry.isoformat()
+    assert payload["execution_authority"] is False
+    assert payload["publishing_authority"] is False
+    assert "private_key" not in payload and "access_token" not in payload

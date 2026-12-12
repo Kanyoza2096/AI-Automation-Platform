@@ -121,6 +121,13 @@ class EngineeringWorkloadAuthorizationBody(BaseModel):
         extra = "forbid"
 
 
+class RuntimeDirectorKeyEnrollmentBody(BaseModel):
+    reason: str = Field(..., min_length=8, max_length=500)
+
+    class Config:
+        extra = "forbid"
+
+
 class WorkloadKeyEnrollmentBody(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=128)
     public_jwk: Ed25519PublicJWK
@@ -976,6 +983,207 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "publishing_authority": False, "director_authority": False,
             "created_by": actor,
         }
+
+    @router.post("/workload/runtime-key/enroll-and-verify")
+    async def enroll_runtime_director_key(
+        body: RuntimeDirectorKeyEnrollmentBody, request: Request,
+    ):
+        """Owner-authorized enrollment and proof of the backend-held Director key."""
+        await require_auth_context(request)
+        workspace, actor = _human_workspace_operator(request)
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        configured_agent_id = os.getenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", "").strip()
+        if not environment or not configured_agent_id:
+            raise HTTPException(503, "Director runtime key identity configuration is incomplete")
+
+        # Load and derive the public key from the exact private seed held by the
+        # KDO service. The private key never leaves this process.
+        try:
+            from services.director.runtime_agent_proof_key import (
+                create_runtime_possession_proof, load_runtime_director_proof_key,
+            )
+            proof_key, public_jwk = load_runtime_director_proof_key()
+            thumbprint = public_jwk_thumbprint(public_jwk)
+            runtime = _runtime_for_request(request)
+            # Fail before writing a new registry binding if the independent
+            # Vault signer cannot provide its dedicated Ed25519 signing key.
+            signing_key = runtime["token_issuer"].key_provider.signing_key(DIRECTOR_SIGNING_KEY_ID)
+            if signing_key is None:
+                raise RuntimeError("director_vault_signer_unavailable")
+        except Exception as exc:
+            raise HTTPException(503, "Director runtime proof key or Vault signer is unavailable") from exc
+
+        repository = _registry_for_request(request)
+        try:
+            row = repository.get_agent_identity(
+                workspace_id=workspace, agent_id=configured_agent_id
+            )
+            if not isinstance(row, dict):
+                raise HTTPException(404, "Configured Director identity was not found in this workspace")
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            declared = row.get("declared_capabilities") or []
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            metadata = row.get("metadata") or {}
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            identity = AgentIdentity(
+                agent_id=str(row.get("agent_id", "")),
+                workspace_id=str(row.get("workspace_id", "")),
+                name=str(row.get("name", "")),
+                purpose=str(row.get("purpose", "")),
+                agent_class=str(row.get("agent_class", "")),
+                version=str(row.get("version", "")),
+                status=AgentStatus(str(row.get("status", ""))),
+                declared_capabilities=tuple(declared),
+                metadata=metadata,
+                identity_fingerprint=str(row.get("identity_fingerprint", "")),
+            )
+            allowed_director_scopes = {"director:read", "director:dispatch", "director:swarm"}
+            if (
+                identity.workspace_id != workspace
+                or identity.status != AgentStatus.ACTIVE
+                or identity.agent_class != "director"
+                or identity.identity_fingerprint != identity.fingerprint()
+                or set(identity.declared_capabilities) not in (
+                    {"director:read", "director:dispatch"},
+                    {"director:read", "director:dispatch", "director:swarm"},
+                )
+                or len(identity.declared_capabilities) not in (2, 3)
+            ):
+                raise HTTPException(409, "Existing Director identity is outside the approved workload contract")
+
+            # Reuse a live binding for this exact key. If the key exists but its
+            # bounded session expired, rotate only the session; never replace
+            # the identity, grants, or an unrelated browser-held key.
+            grant = runtime["resolver"].resolve_active_grant(
+                workspace_id=workspace, agent_id=configured_agent_id,
+                key_thumbprint=thumbprint,
+            )
+            key_id = None
+            session_id = None
+            if grant is None:
+                key_id = "wk_" + secrets.token_urlsafe(12)
+                session_id = "ws_" + secrets.token_urlsafe(18)
+                now = datetime.now(timezone.utc)
+                try:
+                    repository.register_workload_binding(
+                        workspace_id=workspace,
+                        agent_id=configured_agent_id,
+                        key_id=key_id,
+                        key_thumbprint=thumbprint,
+                        public_jwk=public_jwk,
+                        key_expires_at=None,
+                        session_id=session_id,
+                        environment=environment,
+                        session_expires_at=now + timedelta(seconds=28800),
+                        created_by=actor,
+                        creation_reason=body.reason,
+                    )
+                except RegistryRecordConflict:
+                    renewed = repository.renew_workload_session(
+                        workspace_id=workspace,
+                        agent_id=configured_agent_id,
+                        key_thumbprint=thumbprint,
+                        public_jwk=public_jwk,
+                        environment=environment,
+                        session_id="ws_" + secrets.token_urlsafe(18),
+                        session_ttl_seconds=28800,
+                        created_by=actor,
+                        creation_reason=body.reason,
+                    )
+                    key_id = renewed["key_id"]
+                    session_id = renewed["session_id"]
+                grant = runtime["resolver"].resolve_active_grant(
+                    workspace_id=workspace, agent_id=configured_agent_id,
+                    key_thumbprint=thumbprint,
+                )
+            if (
+                grant is None
+                or grant.workspace_id != workspace
+                or grant.agent_id != configured_agent_id
+                or grant.key_thumbprint != thumbprint
+                or grant.environment != environment
+                or grant.agent_status != "active" or grant.session_status != "active"
+                or not {"director:read", "director:dispatch"}.issubset(grant.granted_scopes)
+                or not grant.granted_scopes.issubset(allowed_director_scopes)
+            ):
+                raise HTTPException(403, "Runtime Director key has no matching active least-privilege grant")
+            session_id = grant.session_id
+            records = repository.get_workload_grant_records(
+                workspace_id=workspace, agent_id=configured_agent_id,
+                key_thumbprint=thumbprint,
+            )
+            key_record = records.get("key") or {}
+            key_id = key_record.get("key_id") or key_id
+
+            nonce = issue_dpop_nonce(
+                runtime["replay_store"], key_thumbprint=thumbprint,
+                session_id=session_id, purpose="issuance",
+            )
+            possession_proof = create_runtime_possession_proof(
+                proof_key, public_jwk, nonce=nonce,
+                target_uri=runtime["token_issuer"].token_endpoint_uri,
+            )
+            token = runtime["token_issuer"].issue(
+                workspace_id=workspace,
+                agent_id=configured_agent_id,
+                public_jwk=public_jwk,
+                requested_scopes=sorted(grant.granted_scopes),
+                possession_proof=possession_proof,
+            )
+            principal = runtime["token_verifier"].verify(token)
+            if (
+                principal.workspace_id != workspace
+                or principal.agent_id != configured_agent_id
+                or principal.session_id != session_id
+                or principal.confirmation_thumbprint != thumbprint
+                or principal.scopes != frozenset(grant.granted_scopes)
+            ):
+                raise RuntimeError("director_runtime_token_self_check_failed")
+            # The access token and private key are deliberately discarded.
+            return {
+                "status": "active",
+                "workspace_id": workspace,
+                "agent_id": configured_agent_id,
+                "key_id": key_id,
+                "key_thumbprint": thumbprint,
+                "session_id": session_id,
+                "environment": environment,
+                "key_expires_at": None,
+                "session_expires_at": (
+                    records.get("sessions", [{}])[0].get("expires_at").isoformat()
+                    if records.get("sessions")
+                    and isinstance(records.get("sessions")[0], dict)
+                    and hasattr(records.get("sessions")[0].get("expires_at"), "isoformat")
+                    else (
+                        records.get("sessions", [{}])[0].get("expires_at")
+                        if records.get("sessions")
+                        and isinstance(records.get("sessions")[0], dict)
+                        else None
+                    )
+                ),
+                "granted_scopes": sorted(principal.scopes),
+                "runtime_key_custody": "backend_secret",
+                "dpop_possession_verified": True,
+                "vault_signer_verified": True,
+                "token_discarded": True,
+                "execution_authority": False,
+                "publishing_authority": False,
+                "verified_by": actor,
+            }
+        except HTTPException:
+            raise
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Director workload registry is unavailable") from exc
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, "Runtime Director key binding conflicts with an existing registry record") from exc
+        except Exception as exc:
+            logger.warning(
+                "director_runtime_key_enrollment_failed",
+                extra={"workspace_id": workspace, "agent_id": configured_agent_id},
+            )
+            raise HTTPException(503, "Director runtime key enrollment or cryptographic verification failed closed") from exc
 
     @router.post("/workload/keys")
     async def enroll_workload_key(body: WorkloadKeyEnrollmentBody, request: Request):
