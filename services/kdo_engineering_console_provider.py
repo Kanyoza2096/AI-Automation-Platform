@@ -875,7 +875,13 @@ class PostgresEngineeringConsoleProvider:
                 "repository_binding": binding,
             }, workspace_id=workspace_id)
         except Exception as exc:
-            raise EngineeringConsoleProviderError("dynamic_planning_failed") from exc
+            # Preserve only the planner's sanitized diagnostic code. Never return
+            # provider payloads, prompts, credentials, or exception text to clients.
+            from services.kdo_engineering_phase16_11_planner import EngineeringPlannerError
+            if isinstance(exc, EngineeringPlannerError):
+                reason = str(exc)[:140]
+                raise EngineeringConsoleProviderError(f"dynamic_planning_failed:{reason}") from exc
+            raise EngineeringConsoleProviderError("dynamic_planning_failed:unexpected_planner_error") from exc
         if not isinstance(proposal, dict) or not isinstance(proposal.get("steps"), list):
             raise EngineeringConsoleProviderError("invalid_planner_response")
         return {"task_id": task.task_id, "revision": task.revision, **proposal}
