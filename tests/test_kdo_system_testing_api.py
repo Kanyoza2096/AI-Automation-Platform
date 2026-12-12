@@ -255,6 +255,7 @@ def test_mcp_endpoint_rejects_malformed_json(engine):
 def test_mcp_notification_returns_accepted(engine, monkeypatch):
     token = "api-test-token-0123456789abcdef"
     monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
     client = make_client(engine)
     response = client.post(
         f"{BASE}/mcp",
