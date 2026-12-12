@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from api.dependencies import (
     auth_user_email_var,
     auth_workspace_id_var,
-    require_auth,
+    require_auth_context,
     require_workspace_operator,
 )
 from core.request_context import RequestContext
@@ -42,7 +42,16 @@ def make_client(engine, *, operator=True):
     app = FastAPI()
     app.include_router(router)
     app.state.kdo_system_testing_engine = engine
-    app.dependency_overrides[require_auth] = lambda: True
+    async def fake_auth_context(request: Request) -> RequestContext:
+        return RequestContext(
+            principal_id=request.headers.get("x-test-user", "operator@example.test"),
+            workspace_id=request.headers.get("x-test-workspace", "ws-1"),
+            role=request.headers.get("x-test-role", "operator"),
+            principal_type="human",
+            auth_method="supabase_jwt",
+        )
+
+    app.dependency_overrides[require_auth_context] = fake_auth_context
     if operator:
         async def fake_operator(request: Request) -> RequestContext:
             return RequestContext(
@@ -114,6 +123,35 @@ def mcp_headers(token, *, tenant="tenant-1", workspace="ws-1", actor="mcp@exampl
         "X-KDO-MCP-Timestamp": timestamp,
         "X-KDO-MCP-Nonce": nonce,
         "X-KDO-MCP-Signature": signature,
+    }
+
+
+
+def test_read_routes_use_verified_gateway_actor_context(engine):
+    client = make_client(engine)
+    captured = {}
+    original = engine.catalog
+
+    def capture_catalog(principal):
+        captured["actor_id"] = principal.actor_id
+        captured["workspace_id"] = principal.workspace_id
+        captured["role"] = principal.role
+        return original(principal)
+
+    engine.catalog = capture_catalog
+    response = client.get(
+        f"{BASE}/catalog",
+        headers={
+            "x-test-user": "gateway-human-actor",
+            "x-test-workspace": "ws-gateway",
+            "x-test-role": "viewer",
+        },
+    )
+    assert response.status_code == 200
+    assert captured == {
+        "actor_id": "gateway-human-actor",
+        "workspace_id": "ws-gateway",
+        "role": "viewer",
     }
 
 
