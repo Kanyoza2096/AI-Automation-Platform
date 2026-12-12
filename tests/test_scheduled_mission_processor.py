@@ -693,8 +693,9 @@ async def test_auto_admitted_mission_does_not_dispatch_when_feature_flag_is_off(
     ) is True
 
 
+@pytest.mark.parametrize("mission_status", ["admitted", "running"])
 @pytest.mark.asyncio
-async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monkeypatch):
+async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monkeypatch, mission_status):
     from services import director_workload_identity_client as client_module
 
     request = _request()
@@ -739,7 +740,7 @@ async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monk
     }], missions=[{
         "mission_id": "mission-a",
         "workspace_id": "workspace-a",
-        "status": "admitted",
+        "status": mission_status,
         "task_ids": ["task-canonical-research", "task-canonical-draft"],
     }])
     processor = ScheduledMissionProposalProcessor(
@@ -866,3 +867,56 @@ async def test_workload_dispatch_fails_closed_without_mission_allowlist(monkeypa
         action_type="manual_content_research",
     ) is True
     assert dispatch_calls == []
+
+
+
+@pytest.mark.parametrize("mission_status", ["completed", "partial", "failed", "cancelled"])
+@pytest.mark.asyncio
+async def test_terminal_admitted_mission_replay_is_acknowledged_without_dispatch(
+    monkeypatch, mission_status
+):
+    from services import director_workload_identity_client as client_module
+
+    request = _request()
+    dispatch_calls = []
+
+    class FakeClient:
+        @classmethod
+        def from_environment(cls, *, workspace_id):
+            return cls()
+
+        def dispatch_mission(self, **kwargs):
+            dispatch_calls.append(kwargs)
+            return {"status": "dispatched"}
+
+    monkeypatch.setattr(client_module, "DirectorWorkloadClient", FakeClient)
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "mission-a")
+    client = _FakeSupabase(proposals=[{
+        "proposal_id": "sched_prop_terminal",
+        "workspace_id": "workspace-a",
+        "request_id": request["request_id"],
+        "request_fingerprint": request["request_fingerprint"],
+        "status": "admitted",
+        "payload": {
+            "proposal_id": "sched_prop_terminal",
+            "request_id": request["request_id"],
+            "correlation_id": "correlation-a",
+            "mission_id": "mission-a",
+            "tasks": [{"task_id": "smtask-research", "depends_on": []}],
+        },
+    }], missions=[{
+        "mission_id": "mission-a",
+        "workspace_id": "workspace-a",
+        "status": mission_status,
+        "task_ids": ["task-canonical-research"],
+    }])
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=client,
+        gateway=object(),
+    )
+
+    assert await processor.process(request) is True
+    assert dispatch_calls == []
+    assert client.rpc_calls == []
