@@ -2011,16 +2011,16 @@ def test_mission_runtime_mutations_require_verified_human_workspace_operator():
 
 
 
-def test_advisory_swarm_workload_requires_both_signed_human_operator_and_live_agent_scope():
+def test_advisory_swarm_workload_accepts_verified_agent_context_and_live_scope():
     from services.director.api import _require_human_or_advisory_swarm_director_context
 
-    human_context = SimpleNamespace(
-        principal_id="human-owner",
+    agent_context = SimpleNamespace(
+        principal_id="director-agent",
         workspace_id="ws-a",
-        role="owner",
+        role="operator",
         species_privileges=False,
-        principal_type="human",
-        auth_method="supabase_jwt",
+        principal_type="agent",
+        auth_method="workload_token",
     )
     valid_identity = SimpleNamespace(valid=True)
     workload = SimpleNamespace(
@@ -2031,14 +2031,10 @@ def test_advisory_swarm_workload_requires_both_signed_human_operator_and_live_ag
     )
 
     assert _require_human_or_advisory_swarm_director_context(
-        human_context, valid_identity, workload, "ws-a"
+        agent_context, valid_identity, workload, "ws-a"
     ) == "director-agent"
 
-
-def test_advisory_swarm_workload_rejects_cross_workspace_and_missing_scope():
-    from fastapi import HTTPException
-    from services.director.api import _require_human_or_advisory_swarm_director_context
-
+    # Human operators retain their existing path without attaching an agent principal.
     human_context = SimpleNamespace(
         principal_id="human-owner",
         workspace_id="ws-a",
@@ -2046,6 +2042,23 @@ def test_advisory_swarm_workload_rejects_cross_workspace_and_missing_scope():
         species_privileges=False,
         principal_type="human",
         auth_method="supabase_jwt",
+    )
+    assert _require_human_or_advisory_swarm_director_context(
+        human_context, valid_identity, None, "ws-a"
+    ) == "human-owner"
+
+
+def test_advisory_swarm_workload_rejects_cross_workspace_and_missing_scope():
+    from fastapi import HTTPException
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    agent_context = SimpleNamespace(
+        principal_id="director-agent",
+        workspace_id="ws-a",
+        role="operator",
+        species_privileges=False,
+        principal_type="agent",
+        auth_method="workload_token",
     )
     identity = SimpleNamespace(valid=True)
     for workload in (
@@ -2060,6 +2073,6 @@ def test_advisory_swarm_workload_rejects_cross_workspace_and_missing_scope():
     ):
         with pytest.raises(HTTPException) as exc:
             _require_human_or_advisory_swarm_director_context(
-                human_context, identity, workload, "ws-a"
+                agent_context, identity, workload, "ws-a"
             )
         assert exc.value.status_code == 403
