@@ -458,6 +458,30 @@ class ScheduledMissionProposalProcessor:
                     "depends_on": [task_id_map[value] for value in dependencies],
                 })
             payload["tasks"] = mapped_tasks
+            preview = payload.get("swarm_preview")
+            if isinstance(preview, Mapping):
+                mapped_preview = dict(preview)
+                raw_candidates = preview.get("candidates")
+                if isinstance(raw_candidates, list):
+                    mapped_candidates = []
+                    for candidate in raw_candidates:
+                        if not isinstance(candidate, Mapping):
+                            return False
+                        mapped_candidate_task = task_id_map.get(
+                            str(candidate.get("task_id") or "").strip()
+                        )
+                        if not mapped_candidate_task:
+                            log.error(
+                                "Admitted Director proposal specialist task mapping invalid mission_id=%s",
+                                mission_id,
+                            )
+                            return False
+                        mapped_candidates.append({
+                            **dict(candidate),
+                            "task_id": mapped_candidate_task,
+                        })
+                    mapped_preview["candidates"] = mapped_candidates
+                payload["swarm_preview"] = mapped_preview
             return await self._dispatch_admitted_mission(
                 workspace_id=workspace_id,
                 mission_id=mission_id,
@@ -496,14 +520,54 @@ class ScheduledMissionProposalProcessor:
             )
             return False
         task_dependencies = {}
-        for item in (proposal.get("tasks") or []):
-            if not isinstance(item, Mapping) or not item.get("task_id"):
-                continue
+        proposal_tasks = [
+            item for item in (proposal.get("tasks") or [])
+            if isinstance(item, Mapping) and str(item.get("task_id") or "").strip()
+        ]
+        if len(proposal_tasks) != len(tasks):
+            log.error("Director workload proposal task receipt mismatch mission_id=%s", mission)
+            return False
+        proposal_to_runtime = {
+            str(item["task_id"]).strip(): task_id
+            for item, task_id in zip(proposal_tasks, tasks)
+        }
+        for item, runtime_task_id in zip(proposal_tasks, tasks):
             raw_dependencies = item.get("depends_on") or []
-            task_dependencies[str(item["task_id"])] = (
-                [str(value) for value in raw_dependencies]
-                if isinstance(raw_dependencies, (list, tuple)) else []
-            )
+            if not isinstance(raw_dependencies, (list, tuple)):
+                log.error("Director workload proposal dependencies invalid mission_id=%s", mission)
+                return False
+            mapped_dependencies = []
+            for value in raw_dependencies:
+                mapped = proposal_to_runtime.get(str(value))
+                if not mapped:
+                    log.error("Director workload proposal dependency is outside mission mission_id=%s", mission)
+                    return False
+                mapped_dependencies.append(mapped)
+            task_dependencies[runtime_task_id] = mapped_dependencies
+
+        preview = proposal.get("swarm_preview")
+        raw_candidates = preview.get("candidates") if isinstance(preview, Mapping) else None
+        if not isinstance(raw_candidates, list) or not raw_candidates:
+            log.error("Director workload dispatch held: persisted specialist roster missing mission_id=%s", mission)
+            return False
+        candidate_assignments = []
+        for item in raw_candidates:
+            if not isinstance(item, Mapping):
+                return False
+            candidate_task_id = proposal_to_runtime.get(str(item.get("task_id") or "").strip())
+            required_fields = ("agent_id", "engine_id", "capability", "role", "priority", "estimated_tokens")
+            if not candidate_task_id or any(item.get(field) is None for field in required_fields):
+                log.error("Director workload persisted specialist roster invalid mission_id=%s", mission)
+                return False
+            candidate_assignments.append({
+                "agent_id": str(item["agent_id"]),
+                "task_id": candidate_task_id,
+                "engine_id": str(item["engine_id"]),
+                "capability": str(item["capability"]),
+                "role": str(item["role"]),
+                "priority": int(item["priority"]),
+                "estimated_tokens": int(item["estimated_tokens"]),
+            })
         try:
             from services.director_workload_identity_client import DirectorWorkloadClient
             client = DirectorWorkloadClient.from_environment(workspace_id=workspace_id)
@@ -514,7 +578,17 @@ class ScheduledMissionProposalProcessor:
                 correlation_id=str(proposal.get("correlation_id") or ""),
                 request_id=str(proposal.get("request_id") or ""),
                 task_dependencies=task_dependencies,
+                candidate_assignments=candidate_assignments,
+                complexity_score=(
+                    float(preview.get("complexity_score"))
+                    if isinstance(preview, Mapping)
+                    and isinstance(preview.get("complexity_score"), (int, float))
+                    and not isinstance(preview.get("complexity_score"), bool)
+                    else None
+                ),
             )
+            if not isinstance(dispatch, Mapping) or not dispatch.get("worker_waves"):
+                raise RuntimeError("director_workload_dispatch_receipt_missing_worker_wave")
             log.info(
                 "Director workload dispatch receipt mission_id=%s status=%s waves=%s",
                 mission,

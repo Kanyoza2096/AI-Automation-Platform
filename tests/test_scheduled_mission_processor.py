@@ -633,7 +633,14 @@ async def test_auto_admitted_mission_uses_director_workload_client_when_explicit
         "proposal_id": "proposal-a",
         "request_id": "request-a",
         "correlation_id": "correlation-a",
-        "tasks": [{"task_id": "task-a"}, {"task_id": "task-b"}],
+        "tasks": [{"task_id": "task-a", "depends_on": []}, {"task_id": "task-b", "depends_on": ["task-a"]}],
+        "swarm_preview": {
+            "complexity_score": 0.4,
+            "candidates": [
+                {"agent_id": "agent-a", "task_id": "task-a", "engine_id": "content_intelligence", "capability": "research.analyze", "role": "Researcher", "priority": 10, "estimated_tokens": 500},
+                {"agent_id": "agent-b", "task_id": "task-b", "engine_id": "content_drafting", "capability": "content.draft_text", "role": "Drafter", "priority": 8, "estimated_tokens": 500},
+            ],
+        },
     }
 
     assert await processor._try_auto_admit_proposal(
@@ -647,7 +654,12 @@ async def test_auto_admitted_mission_uses_director_workload_client_when_explicit
         "task_ids": ["task-a", "task-b"],
         "correlation_id": "correlation-a",
         "request_id": "request-a",
-        "task_dependencies": {"task-a": [], "task-b": []},
+        "task_dependencies": {"task-a": [], "task-b": ["task-a"]},
+        "candidate_assignments": [
+            {"agent_id": "agent-a", "task_id": "task-a", "engine_id": "content_intelligence", "capability": "research.analyze", "role": "Researcher", "priority": 10, "estimated_tokens": 500},
+            {"agent_id": "agent-b", "task_id": "task-b", "engine_id": "content_drafting", "capability": "content.draft_text", "role": "Drafter", "priority": 8, "estimated_tokens": 500},
+        ],
+        "complexity_score": 0.4,
     }]
 
 
@@ -716,6 +728,13 @@ async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monk
                 {"task_id": "smtask-research", "depends_on": []},
                 {"task_id": "smtask-draft", "depends_on": ["smtask-research"]},
             ],
+            "swarm_preview": {
+                "complexity_score": 0.55,
+                "candidates": [
+                    {"agent_id": "agent-research", "task_id": "smtask-research", "engine_id": "content_intelligence", "capability": "research.analyze", "role": "Researcher", "priority": 10, "estimated_tokens": 500},
+                    {"agent_id": "agent-draft", "task_id": "smtask-draft", "engine_id": "content_drafting", "capability": "content.draft_text", "role": "Drafter", "priority": 8, "estimated_tokens": 500},
+                ],
+            },
         },
     }], missions=[{
         "mission_id": "mission-a",
@@ -740,6 +759,11 @@ async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monk
             "task-canonical-research": [],
             "task-canonical-draft": ["task-canonical-research"],
         },
+        "candidate_assignments": [
+            {"agent_id": "agent-research", "task_id": "task-canonical-research", "engine_id": "content_intelligence", "capability": "research.analyze", "role": "Researcher", "priority": 10, "estimated_tokens": 500},
+            {"agent_id": "agent-draft", "task_id": "task-canonical-draft", "engine_id": "content_drafting", "capability": "content.draft_text", "role": "Drafter", "priority": 8, "estimated_tokens": 500},
+        ],
+        "complexity_score": 0.55,
     }]
 
 

@@ -108,6 +108,26 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
         return {"status": "completed", "results": [{"status": "completed"}]}
 
     client._authorized_post = fake_authorized_post
+    persisted_roster = [
+        {
+            "agent_id": "agent-research",
+            "task_id": "task-research",
+            "engine_id": "content_intelligence",
+            "capability": "research.analyze",
+            "role": "Researcher",
+            "priority": 10,
+            "estimated_tokens": 500,
+        },
+        {
+            "agent_id": "agent-draft",
+            "task_id": "task-draft",
+            "engine_id": "content_drafting",
+            "capability": "content.draft_text",
+            "role": "Drafter",
+            "priority": 8,
+            "estimated_tokens": 500,
+        },
+    ]
     result = client.dispatch_mission(
         mission_id="mission-a",
         task_ids=["task-draft", "task-research"],
@@ -117,11 +137,54 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
             "task-draft": ["task-research"],
             "task-research": [],
         },
+        candidate_assignments=persisted_roster,
+        complexity_score=0.55,
     )
 
+    assess_body = next(body for path, body in calls if path.endswith("/swarm/assess"))
+    assert assess_body["candidate_assignments"] == persisted_roster
+    assert assess_body["complexity_score"] == 0.55
     wave_calls = [body for path, body in calls if path.endswith("/worker-wave")]
     assert [body["agent_ids"] for body in wave_calls] == [
         ["agent-research"],
         ["agent-draft"],
     ]
     assert result["status"] == "dispatched"
+
+
+
+def test_director_workload_dispatch_rejects_empty_assessment_instead_of_success():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def fake_authorized_post(path, body):
+        if path.endswith("/swarm/assess"):
+            return {"spawned_agents": [], "agents": {}}
+        raise AssertionError("worker-wave must not run without spawned specialists")
+
+    client._authorized_post = fake_authorized_post
+    with pytest.raises(
+        DirectorWorkloadDispatchError,
+        match="spawned_no_specialists",
+    ):
+        client.dispatch_mission(
+            mission_id="mission-a",
+            task_ids=["task-a"],
+            correlation_id="correlation-a",
+            request_id="request-a",
+            task_dependencies={"task-a": []},
+            candidate_assignments=[{
+                "agent_id": "agent-a",
+                "task_id": "task-a",
+                "engine_id": "content_intelligence",
+                "capability": "research.analyze",
+                "role": "Researcher",
+                "priority": 10,
+                "estimated_tokens": 500,
+            }],
+            complexity_score=0.4,
+        )
