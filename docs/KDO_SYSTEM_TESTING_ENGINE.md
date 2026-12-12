@@ -26,7 +26,7 @@ provider adapter and does not start a worker process.
 | Isolated mutation | Mutation tests run only when the environment is non-production, `KDO_SYSTEM_TESTING_ALLOW_MUTATION` is on and the caller holds `kdo.testing.mutate`. Each run gets its own sandbox directory. |
 | Immutable evidence | A per-workspace SHA-256 hash chain. SQLite triggers reject `UPDATE` and `DELETE` on the evidence table. |
 | Durable queue and recovery | Leased runs, heartbeats, bounded retries, lease-expiry recovery and idempotency keys. |
-| Authentication | Human routes use the canonical FastAPI auth dependencies. MCP uses a service bearer token plus a mandatory HMAC-signed tenant/workspace/actor envelope. HMAC proves envelope integrity only; roles and scopes are capped by a server-side actor registry, never trusted from the caller. |
+| Authentication | Human routes use the canonical FastAPI auth dependencies. MCP uses a service bearer token plus a mandatory HMAC-signed tenant/workspace/actor envelope. HMAC proves envelope integrity only; the server-side actor registry binds each actor to one tenant, workspace and role, so signed caller values are never authoritative. |
 | Live subsystem probes | A separate adapter performs bounded `GET`/`HEAD` requests only, against explicitly configured targets and an operator host allowlist. It resolves and validates the destination address, then pins the connection to that address. Missing configuration is `NOT_CONFIGURED`, never a pass. |
 | No production action | No merge, deploy, release, provider call, secret change or production flag change exists in the engine. |
 
@@ -131,7 +131,8 @@ export KDO_SYSTEM_TESTING_ALLOW_INSECURE_TARGETS=true
 export KDO_SYSTEM_TESTING_TARGET_ALLOW_PRIVATE=true
 
 # MCP authority comes from this server-side registry, not from the signed header.
-export KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES='{"mcp-client":"operator"}'
+# Every actor is bound to one tenant, one workspace and one role.
+export KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES='{"mcp-client":{"role":"operator","tenant_id":"tenant-1","workspace_id":"ws-1"}}'
 
 # Backend API target.
 export KDO_SYSTEM_TESTING_TARGET_BACKEND_API_URL="https://backend.internal.example"
@@ -233,11 +234,14 @@ Role mapping:
 Explicit scopes are validated as a subset of the role's authority. A viewer
 cannot elevate itself by supplying a mutation scope in the MCP envelope.
 
-For MCP calls the effective role is `min(requested_role, registered_role)` from
-`KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES`. An actor absent from the registry is
-rejected. A signed role or scope above the registry binding is rejected. The
-HMAC signature authenticates the envelope, not the issuer, so the signing secret
-must be held only by a trusted internal signer or gateway.
+For MCP calls the effective identity is the registry binding:
+`KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` maps each actor to exactly one
+`tenant_id`, one `workspace_id` and one role. A signed tenant or workspace that
+differs from the binding is rejected with `identity_scope_mismatch`. An actor
+absent from the registry is rejected. A role-only entry fails closed. A signed
+role or scope above the registry binding is rejected. The HMAC signature
+authenticates the envelope, not the issuer, so the signing secret must be held
+only by a trusted internal signer or gateway.
 
 Tenancy is enforced on every queue and evidence operation. A missing record in
 the caller's tenant/workspace returns not found rather than revealing that it
@@ -315,7 +319,7 @@ format, schemas and examples.
 | `KDO_SYSTEM_TESTING_ALLOW_MUTATION` | off | Explicit staging/sandbox mutation flag. |
 | `KDO_SYSTEM_TESTING_MCP_TOKEN` | unset | MCP service bearer token. Unset disables MCP calls. Keep it inside the trusted caller. |
 | `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` | unset | Mandatory HMAC secret, at least 32 bytes. Unset or weak fails closed. |
-| `KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` | `{}` | JSON actor-to-role registry. An actor absent from it is rejected. |
+| `KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` | `{}` | JSON actor registry binding each actor to `role`, `tenant_id` and `workspace_id`. All fields are required; role-only entries fail closed. |
 | `KDO_SYSTEM_TESTING_INSTANCE_COUNT` | `1` | Process count used for replay-safety posture. |
 | `KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE` | off | Explicit acknowledgement that process-local nonce/rate-limit state is not shared across instances. |
 | `KDO_SYSTEM_TESTING_TARGET_ALLOWED_HOSTS` | unset | Comma-separated host allowlist for subsystem probes. Required for any probe. |

@@ -33,7 +33,7 @@ flag was contacted or changed.
   configuration. Mutation remains fail-closed.
 - `tests/test_kdo_system_testing_engine.py`,
   `tests/test_kdo_system_testing_api.py` and
-  `tests/test_kdo_system_testing_integrations.py` — 71 deterministic tests.
+  `tests/test_kdo_system_testing_integrations.py` — 74 deterministic tests.
 - `docs/KDO_SYSTEM_TESTING_ENGINE.md`,
   `docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md` and
   `docs/KDO_SYSTEM_TESTING_CERTIFICATION.json`.
@@ -42,11 +42,13 @@ flag was contacted or changed.
 
 | Check | Result |
 |---|---|
-| Focused engine, API and integration tests | **71 passed** |
-| Catalog tests executed | **31** (25 read-only, 6 staging mutation) |
+| Pytest: `tests/test_kdo_system_testing_engine.py` | **14 passed** |
+| Pytest: `tests/test_kdo_system_testing_api.py` | **25 passed** |
+| Pytest: `tests/test_kdo_system_testing_integrations.py` | **35 passed** (mock transport, no external network) |
+| Pytest total | **74 passed, 1 warning** |
+| Certification catalog tests executed | **31** (25 read-only, 6 staging mutation; not pytest tests) |
 | Read-only certification | **25/25 passed** |
 | Staging mutation certification | **31/31 passed** |
-| Integration adapter unit tests | **35 passed** (mock transport, no external network) |
 | Flake8 (changed modules) | clean |
 | Bandit (changed modules) | no findings |
 | Evidence chain verification | valid after append, tamper attempt and staging run |
@@ -66,7 +68,7 @@ python -m bandit -q -r services/kdo_system_testing_engine.py services/kdo_system
 
 | Area | Finding | Resolution |
 |---|---|---|
-| MCP identity trust | HMAC authenticates the envelope, not the issuer. A caller holding the shared secret could assert a role or scope. | The adapter now requires a server-side actor registry (`KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES`). Unknown actors are rejected; requested roles are capped by the registry binding; requested scopes must fit the registered role. The docs and report state that the signing secret and bearer token must stay inside a trusted internal signer or gateway. This is a deployment boundary, not issuer authentication inside the adapter. |
+| MCP identity trust | HMAC authenticates the envelope, not the issuer. A caller holding the shared secret could assert a tenant, workspace, role or scope. | The adapter requires a server-side actor registry (`KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES`) binding each actor to one `tenant_id`, one `workspace_id` and one role. Unknown actors, role-only entries, tenant/workspace substitution and role/scope elevation are rejected. The engine principal is built from the registry binding, not from the signed envelope. The docs and report state that the signing secret and bearer token must stay inside a trusted internal signer or gateway. |
 | Replay state | Nonce and rate-limit state is process-local. | Documented explicitly. Health and certification expose `replay_protection: in_process`. If `KDO_SYSTEM_TESTING_INSTANCE_COUNT > 1`, the adapter fails closed unless the operator sets `KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE=true`, which only acknowledges the limitation. |
 | SSRF | A hostname allowlist alone does not stop DNS rebinding or private/metadata resolution. | The adapter resolves the host, validates every returned address, rejects metadata/link-local/multicast/reserved/unspecified and IPv4-mapped unsafe addresses, gates private and loopback addresses behind explicit flags, then pins the connection to the validated IP while keeping hostname SNI and certificate checks. Redirects stay disabled and proxies are bypassed. |
 | Route authorization | Mutation and certification checks must be consistent. | Catalog, diagnostics, health, integrations, run reads and evidence reads require read scope. Enqueue, execute, cancel and recover require workspace operator plus mutate. Certification requires operator plus certify. Cancel and evidence routes now go through engine scope checks instead of calling stores directly. |
@@ -130,10 +132,39 @@ The PR's focused workflows also run two suites outside this change:
 - `tests/test_v71_19_agent_registry_postgres_repository.py` (Agent Registry
   persistence/workload identity workflow).
 
-Both were reproduced on the untouched base SHA
-`30c43180372baaec9198778a7157e499403d1883` without this branch applied, so they
-are baseline failures rather than regressions from this PR. They are not
-modified here.
+GitHub Actions has no Engineering Vertical or Agent Registry run for base SHA
+`30c43180372baaec9198778a7157e499403d1883`; a query of workflow runs for that
+SHA returns only unrelated connector/schema workflows. The evidence is therefore
+a clean local worktree at that exact SHA, compared with the PR head:
+
+```bash
+git worktree add /tmp/kdo-base 30c43180372baaec9198778a7157e499403d1883
+cd /tmp/kdo-base && git rev-parse HEAD
+# 30c43180372baaec9198778a7157e499403d1883
+
+python -m pytest tests/engineering_vertical/test_worker_composition.py -q
+# base: 8 failed, 3 passed
+python -m pytest tests/test_v71_19_agent_registry_postgres_repository.py -q
+# base: 2 failed, 24 passed, 1 skipped
+```
+
+The same commands at the PR head produce identical results:
+
+```bash
+cd /workspace/project/AI-Automation-Platform && git rev-parse HEAD
+# PR head SHA
+
+python -m pytest tests/engineering_vertical/test_worker_composition.py -q
+# head: 8 failed, 3 passed
+python -m pytest tests/test_v71_19_agent_registry_postgres_repository.py -q
+# head: 2 failed, 24 passed, 1 skipped
+```
+
+The current head CI logs report Engineering Vertical `8 failed, 1287 passed,
+1 skipped` and Agent Registry `2 failed, 160 passed`. The failures are the same
+baseline tests, not regressions from this PR. This PR does not modify the
+Engineering Worker, its bootstrap, the Agent Registry repository, or any
+production flag.
 
 ## Remaining work before production acceptance
 

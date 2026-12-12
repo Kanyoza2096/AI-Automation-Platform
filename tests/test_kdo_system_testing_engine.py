@@ -342,7 +342,13 @@ def test_mcp_rejects_unauthenticated_and_unknown_tools(engine):
         engine=engine,
         token="token-0123456789abcdef",
         signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes",
-        actor_roles={"mcp@example.test": "operator"},
+        actor_roles={
+            "mcp@example.test": {
+                "role": "operator",
+                "tenant_id": "tenant-1",
+                "workspace_id": "ws-1",
+            }
+        },
     )
     unauthenticated = adapter.handle(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kdo_testing_health"}},
@@ -367,7 +373,13 @@ def test_mcp_tool_call_is_audited_and_scoped(engine):
         engine=engine,
         token=token,
         signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes",
-        actor_roles={"mcp@example.test": "operator"},
+        actor_roles={
+            "mcp@example.test": {
+                "role": "operator",
+                "tenant_id": "tenant-1",
+                "workspace_id": "ws-1",
+            }
+        },
     )
     response = adapter.handle(
         {
@@ -408,7 +420,13 @@ def test_mcp_signed_identity_envelope(engine):
         engine=engine,
         token=token,
         signing_secret=secret,
-        actor_roles={"mcp@example.test": "operator"},
+        actor_roles={
+            "mcp@example.test": {
+                "role": "operator",
+                "tenant_id": "tenant-1",
+                "workspace_id": "ws-1",
+            }
+        },
     )
     headers = mcp_headers(token, signing_secret=secret)
     response = adapter.handle(

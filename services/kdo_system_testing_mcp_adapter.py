@@ -246,12 +246,13 @@ def _headers_lower(headers: Mapping[str, Any] | None) -> dict[str, str]:
     return {str(key).lower(): str(value) for key, value in dict(headers or {}).items()}
 
 
-def _load_actor_roles(raw: Any) -> tuple[dict[str, str], str | None]:
-    """Load the operator-owned actor -> role registry.
+def _load_actor_roles(raw: Any) -> tuple[dict[str, dict[str, str]], str | None]:
+    """Load the operator-owned actor -> tenant/workspace/role registry.
 
     The HMAC proves envelope integrity from a trusted signer; it does not make
-    the client-asserted role authoritative. Authority comes only from this
-    server-side registry. An empty or invalid registry fails closed.
+    the client-asserted tenant, workspace, role or scope authoritative. Every
+    actor must be bound to one tenant, one workspace and one role. An empty,
+    invalid or role-only registry fails closed.
     """
     if raw is None:
         return {}, "mcp_actor_registry_not_configured"
@@ -264,15 +265,27 @@ def _load_actor_roles(raw: Any) -> tuple[dict[str, str], str | None]:
             return {}, "mcp_actor_registry_invalid"
     if not isinstance(raw, Mapping):
         return {}, "mcp_actor_registry_invalid"
-    registry: dict[str, str] = {}
-    for actor, role in raw.items():
+    registry: dict[str, dict[str, str]] = {}
+    for actor, binding in raw.items():
         actor_id = str(actor or "").strip()
-        role_name = str(role or "").strip().lower()
-        if not actor_id or role_name not in ASSIGNABLE_ROLES:
+        if not actor_id or not isinstance(binding, Mapping):
+            return {}, "mcp_actor_registry_binding_required"
+        if set(binding) - {"role", "tenant_id", "workspace_id"}:
+            return {}, "mcp_actor_registry_invalid"
+        role_name = str(binding.get("role") or "").strip().lower()
+        tenant_id = str(binding.get("tenant_id") or "").strip()
+        workspace_id = str(binding.get("workspace_id") or "").strip()
+        if not tenant_id or not workspace_id:
+            return {}, "mcp_actor_registry_binding_required"
+        if role_name not in ASSIGNABLE_ROLES:
             return {}, "mcp_actor_registry_invalid"
         if normalize_role(role_name) != role_name:
             return {}, "mcp_actor_registry_invalid"
-        registry[actor_id] = role_name
+        registry[actor_id] = {
+            "role": role_name,
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+        }
     if not registry:
         return {}, "mcp_actor_registry_not_configured"
     return registry, None
@@ -355,7 +368,7 @@ class KdoSystemTestingMcpAdapter:
         token: str | None = None,
         signing_secret: str | None = None,
         rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE,
-        actor_roles: Mapping[str, str] | str | None = None,
+        actor_roles: Mapping[str, Any] | str | None = None,
     ) -> None:
         self.engine = engine
         self.token = (
@@ -451,9 +464,12 @@ class KdoSystemTestingMcpAdapter:
         self._check_nonce(actor_id, nonce, now_ms / 1000.0)
         self._check_rate_limit(actor_id)
 
-        bound_role = self.actor_roles.get(actor_id)
-        if bound_role is None:
+        binding = self.actor_roles.get(actor_id)
+        if binding is None:
             raise McpError(-32001, "actor_not_registered")
+        if tenant_id != binding["tenant_id"] or workspace_id != binding["workspace_id"]:
+            raise McpError(-32002, "identity_scope_mismatch")
+        bound_role = binding["role"]
         requested_role = normalize_role(role)
         if role_level(requested_role) > role_level(bound_role):
             raise McpError(-32002, "requested_role_exceeds_registered_authority")
@@ -462,8 +478,8 @@ class KdoSystemTestingMcpAdapter:
         if unknown:
             raise McpError(-32002, "scope_exceeds_role_authority")
         return TestingPrincipal(
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
+            tenant_id=binding["tenant_id"],
+            workspace_id=binding["workspace_id"],
             actor_id=actor_id,
             role=requested_role,
             scopes=tuple(sorted(granted)),

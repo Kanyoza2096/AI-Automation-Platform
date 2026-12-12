@@ -46,30 +46,48 @@ missing or weak secret fails closed.
 
 The HMAC proves that the envelope was produced by a holder of the shared
 signing secret. It does not prove the issuer's identity, and it does not make
-caller-supplied `role` or `scopes` authoritative. Authority is taken from a
-server-side actor registry, not from the signed header alone.
+caller-supplied `tenant_id`, `workspace_id`, `role` or `scopes` authoritative.
+Authority is taken from a server-side actor registry that binds each actor to
+one tenant, one workspace and one role.
 
 | Variable | Meaning |
 |---|---|
-| `KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` | JSON object mapping actor id to `viewer`, `operator`, `admin` or `owner`. |
+| `KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` | JSON object mapping actor id to `{"role", "tenant_id", "workspace_id"}`. All three fields are required. |
 | `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` | HMAC key, at least 32 bytes, held only by the trusted signer. |
 | `KDO_SYSTEM_TESTING_MCP_TOKEN` | Bearer token, held only by the trusted caller. |
 
+Example:
+
+```json
+{
+  "mcp-client": {
+    "role": "operator",
+    "tenant_id": "tenant-1",
+    "workspace_id": "ws-1"
+  }
+}
+```
+
 An actor absent from the registry is rejected with `actor_not_registered`. A
-signed role above the registry binding is rejected with
-`requested_role_exceeds_registered_authority`. A signed scope outside the
-registered role's authority is rejected with `scope_exceeds_role_authority`.
+role-only entry is rejected with `mcp_actor_registry_binding_required`. A signed
+`tenant_id` or `workspace_id` that differs from the actor binding is rejected
+with `identity_scope_mismatch`, so a caller cannot substitute another tenant or
+workspace even with a valid signature. A signed role above the registry binding
+is rejected with `requested_role_exceeds_registered_authority`. A signed scope
+outside the registered role's authority is rejected with
+`scope_exceeds_role_authority`. The principal used by the engine takes tenant,
+workspace and role from the registry, not from the envelope.
 
 If the signing secret is shared with a remote client, that client can assert
-any registered actor and any role up to that actor's registry binding. Deploy
-the adapter behind a trusted internal signer or gateway that owns the secret,
-or terminate the MCP connection at that boundary. Without such a boundary the
-design does not provide trusted issuer identity.
+any registered actor inside that actor's bound tenant and workspace, up to the
+bound role. Deploy the adapter behind a trusted internal signer or gateway that
+owns the secret, or terminate the MCP connection at that boundary. Without such
+a boundary the design does not provide trusted issuer identity.
 
 | Header | Required | Meaning |
 |---|---|---|
-| `X-KDO-MCP-Tenant-Id` | yes | Tenant scope. |
-| `X-KDO-MCP-Workspace-Id` | yes | Workspace scope. |
+| `X-KDO-MCP-Tenant-Id` | yes | Tenant scope; must equal the actor registry binding. |
+| `X-KDO-MCP-Workspace-Id` | yes | Workspace scope; must equal the actor registry binding. |
 | `X-KDO-MCP-Actor-Id` | yes | Audited actor identifier; must exist in the server registry. |
 | `X-KDO-MCP-Role` | no | Requested role. Default `viewer`. Capped by the registry binding. |
 | `X-KDO-MCP-Scopes` | no | Requested scopes. Must be a subset of the registered role's authority. |
@@ -232,7 +250,12 @@ SHA-256 and optional error code. Argument values are never written to evidence.
 ## Examples
 
 The examples use `requests` and compute every required header. A curl call that
-omits the timestamp, nonce or signature headers cannot succeed.
+omits the timestamp, nonce or signature headers cannot succeed. The actor
+registry must bind `mcp-client` to `tenant-1`, `ws-1` and `operator`.
+
+```bash
+export KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES='{"mcp-client":{"role":"operator","tenant_id":"tenant-1","workspace_id":"ws-1"}}'
+```
 
 ```python
 import hashlib
@@ -290,8 +313,9 @@ Each request needs a fresh nonce. Reusing a nonce returns `-32001`.
   the bearer token and signing secret must stay inside a trusted internal
   caller or gateway.
 - HMAC authenticates the envelope, not the issuer. Authority comes from the
-  server-side actor registry; the adapter never trusts a signed role or scope
-  by itself.
+  server-side actor registry, which binds each actor to one tenant, one
+  workspace and one role. The adapter never trusts a signed tenant, workspace,
+  role or scope by itself.
 - Nonce replay tracking and rate limiting are in-process. Multi-instance
   deployment fails closed unless explicitly acknowledged, and still needs
   ingress rate limiting and upstream replay control.

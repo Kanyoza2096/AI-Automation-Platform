@@ -2297,7 +2297,13 @@ def _runner_mcp_unknown_tool_denied(ctx: _ExecutionContext) -> dict[str, Any]:
         engine=ctx.engine,
         token=token,
         signing_secret=signing_secret,
-        actor_roles={"probe-mcp": "operator"},
+        actor_roles={
+            "probe-mcp": {
+                "role": "operator",
+                "tenant_id": ctx.principal.tenant_id,
+                "workspace_id": ctx.principal.workspace_id,
+            }
+        },
     )
     headers = _probe_mcp_headers(
         token,
@@ -2329,7 +2335,13 @@ def _runner_mcp_audit_evidence(ctx: _ExecutionContext) -> dict[str, Any]:
         engine=ctx.engine,
         token=token,
         signing_secret=signing_secret,
-        actor_roles={"probe-mcp-audit": "operator"},
+        actor_roles={
+            "probe-mcp-audit": {
+                "role": "operator",
+                "tenant_id": ctx.principal.tenant_id,
+                "workspace_id": ctx.principal.workspace_id,
+            }
+        },
     )
     headers = _probe_mcp_headers(
         token,

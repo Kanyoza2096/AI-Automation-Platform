@@ -79,7 +79,15 @@ def make_client(engine, *, operator=True):
 def mcp_actor_registry(monkeypatch):
     monkeypatch.setenv(
         "KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES",
-        json.dumps({"mcp@example.test": "operator"}),
+        json.dumps(
+            {
+                "mcp@example.test": {
+                    "role": "operator",
+                    "tenant_id": "tenant-1",
+                    "workspace_id": "ws-1",
+                }
+            }
+        ),
     )
 
 
@@ -402,13 +410,58 @@ def test_mcp_rejects_actor_absent_from_server_registry(engine, monkeypatch):
     assert response.json()["error"]["message"] == "actor_not_registered"
 
 
+def test_mcp_rejects_cross_tenant_identity_substitution(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    client = make_client(engine)
+
+    response = _mcp_request(client, mcp_headers(token, tenant="tenant-2"))
+    assert response.json()["error"]["code"] == -32002
+    assert response.json()["error"]["message"] == "identity_scope_mismatch"
+
+
+def test_mcp_rejects_cross_workspace_identity_substitution(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    client = make_client(engine)
+
+    response = _mcp_request(client, mcp_headers(token, workspace="ws-2"))
+    assert response.json()["error"]["code"] == -32002
+    assert response.json()["error"]["message"] == "identity_scope_mismatch"
+
+
+def test_mcp_rejects_role_only_actor_registry(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    monkeypatch.setenv(
+        "KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES",
+        json.dumps({"mcp@example.test": "operator"}),
+    )
+    client = make_client(engine)
+
+    response = _mcp_request(client, mcp_headers(token))
+    assert response.json()["error"]["code"] == -32001
+    assert response.json()["error"]["message"] == "mcp_actor_registry_binding_required"
+
+
 def test_mcp_cannot_self_assert_role_above_registry_binding(engine, monkeypatch):
     token = "api-test-token-0123456789abcdef"
     monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
     monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
     monkeypatch.setenv(
         "KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES",
-        json.dumps({"mcp@example.test": "viewer"}),
+        json.dumps(
+            {
+                "mcp@example.test": {
+                    "role": "viewer",
+                    "tenant_id": "tenant-1",
+                    "workspace_id": "ws-1",
+                }
+            }
+        ),
     )
     client = make_client(engine)
 
