@@ -389,17 +389,79 @@ class ScheduledMissionProposalProcessor:
                 action_type=action_type,
             )
         if row.get("status") == "admitted" and isinstance(row.get("payload"), Mapping):
-            payload = row["payload"]
-            tasks = payload.get("tasks") or []
-            task_ids = [
+            payload = dict(row["payload"])
+            mission_id = str(payload.get("mission_id") or "").strip()
+            proposal_tasks = payload.get("tasks") or []
+            if not mission_id or not isinstance(proposal_tasks, list) or not proposal_tasks:
+                log.error(
+                    "Admitted Director proposal lacks mission/task receipt proposal_id=%s",
+                    row.get("proposal_id"),
+                )
+                return False
+
+            # Admission persists canonical Director task IDs in the mission
+            # snapshot. Proposal IDs (smtask_*) are stable proposal references,
+            # not runtime mission task IDs. Resolve and map them before swarm
+            # assessment so the runtime can only operate on persisted tasks.
+            mission_response = await asyncio.to_thread(
+                lambda: self.supabase.table("director_missions")
+                .select("mission_id,workspace_id,status,task_ids")
+                .eq("workspace_id", workspace_id)
+                .eq("mission_id", mission_id)
+                .limit(1)
+                .execute()
+            )
+            mission_rows = list(getattr(mission_response, "data", None) or [])
+            mission_row = mission_rows[0] if mission_rows else None
+            canonical_task_ids = (
+                mission_row.get("task_ids")
+                if isinstance(mission_row, Mapping) else None
+            )
+            proposal_task_ids = [
                 str(item.get("task_id") or "").strip()
-                for item in tasks
-                if isinstance(item, Mapping) and str(item.get("task_id") or "").strip()
-            ] if isinstance(tasks, list) else []
+                for item in proposal_tasks
+                if isinstance(item, Mapping)
+            ]
+            if (
+                not isinstance(mission_row, Mapping)
+                or mission_row.get("status") != "admitted"
+                or not isinstance(canonical_task_ids, list)
+                or len(canonical_task_ids) != len(proposal_task_ids)
+                or len(proposal_task_ids) != len(proposal_tasks)
+                or len(set(proposal_task_ids)) != len(proposal_task_ids)
+                or len(set(canonical_task_ids)) != len(canonical_task_ids)
+                or any(not str(value or "").strip() for value in canonical_task_ids)
+            ):
+                log.error(
+                    "Admitted Director mission task receipt mismatch mission_id=%s proposal_id=%s",
+                    mission_id,
+                    row.get("proposal_id"),
+                )
+                return False
+
+            task_id_map = {
+                proposal_id: str(mission_task_id).strip()
+                for proposal_id, mission_task_id in zip(proposal_task_ids, canonical_task_ids)
+            }
+            mapped_tasks = []
+            for item in proposal_tasks:
+                dependencies = item.get("depends_on") or []
+                if not isinstance(dependencies, list) or any(value not in task_id_map for value in dependencies):
+                    log.error(
+                        "Admitted Director proposal dependency mapping invalid mission_id=%s",
+                        mission_id,
+                    )
+                    return False
+                mapped_tasks.append({
+                    **dict(item),
+                    "task_id": task_id_map[str(item["task_id"]).strip()],
+                    "depends_on": [task_id_map[value] for value in dependencies],
+                })
+            payload["tasks"] = mapped_tasks
             return await self._dispatch_admitted_mission(
                 workspace_id=workspace_id,
-                mission_id=str(payload.get("mission_id") or ""),
-                task_ids=task_ids,
+                mission_id=mission_id,
+                task_ids=[task_id_map[value] for value in proposal_task_ids],
                 proposal=payload,
             )
         return True
