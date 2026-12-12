@@ -380,7 +380,7 @@ class ScheduledMissionProposalProcessor:
             )
             return False
         row = rows[0]
-        log.info(
+        log.warning(
             "Director admitted-request replay found proposal workspace_id=%s request_id=%s status=%s",
             workspace_id,
             request_id,
@@ -907,7 +907,7 @@ class ScheduledMissionProposalProcessor:
                 workspace_id,
             )
             return False
-        log.info(
+        log.warning(
             "Director proposal processor started request_id=%s workspace_id=%s",
             request_id,
             workspace_id,
@@ -925,7 +925,7 @@ class ScheduledMissionProposalProcessor:
                 type(exc).__name__,
             )
             return False
-        log.info(
+        log.warning(
             "Director existing proposal lookup completed request_id=%s ready=%s",
             request_id,
             existing_ready,
@@ -945,7 +945,7 @@ class ScheduledMissionProposalProcessor:
                 "p_lease_seconds": 300,
             },
         )
-        log.info(
+        log.warning(
             "Director proposal request claim result request_id=%s claimed=%s status=%s",
             request_id,
             bool(claim.get("claimed")) if isinstance(claim, Mapping) else False,
@@ -981,6 +981,15 @@ class ScheduledMissionProposalProcessor:
             or claim.get("brand_id") != request.get("brand_id")
             or claim.get("request_fingerprint") != fingerprint
         ):
+            log.error(
+                "Director proposal claim receipt rejected request_id=%s token_present=%s request_match=%s workspace_match=%s brand_match=%s fingerprint_match=%s",
+                request_id,
+                bool(token),
+                claim.get("request_id") == request_id,
+                claim.get("workspace_id") == workspace_id,
+                claim.get("brand_id") == request.get("brand_id"),
+                claim.get("request_fingerprint") == fingerprint,
+            )
             if token:
                 await self._execute_rpc(
                     "release_director_scheduled_mission_request",
