@@ -35,3 +35,33 @@ def test_workflow_trigger_awaits_scheduler_manager_result():
 
     assert len(calls) == 1
     assert isinstance(parents[calls[0]], ast.Await)
+
+
+def test_director_manual_trigger_enqueues_without_inline_proposal_processing():
+    """Manual Director triggers must return after durable enqueue, not wait for planning."""
+    source_path = (
+        Path(__file__).resolve().parents[1]
+        / "api"
+        / "routers"
+        / "workflows.py"
+    )
+    module = ast.parse(source_path.read_text(encoding="utf-8"))
+    workflow_trigger = next(
+        node for node in module.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "workflow_trigger"
+    )
+    names = {
+        node.id for node in ast.walk(workflow_trigger) if isinstance(node, ast.Name)
+    }
+    attributes = {
+        node.attr for node in ast.walk(workflow_trigger) if isinstance(node, ast.Attribute)
+    }
+
+    assert "ScheduledMissionProposalProcessor" not in names
+    assert "publish_event" in attributes
+    assert "event_id" in names
+    assert "status_code" in names
+    assert "proposal_ready" not in {
+        node.value for node in ast.walk(workflow_trigger)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
