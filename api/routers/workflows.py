@@ -299,19 +299,27 @@ async def workflow_trigger(
                 director_store=director_store,
                 supabase_client=supabase,
             )
-            processed = await processor.process(request_envelope)
+            try:
+                processed = await processor.process(request_envelope)
+            except Exception:
+                # Preserve the durable request and hand transient failures to
+                # the same retryable event consumer used by scheduled intake.
+                processed = False
             retry_event_id = None
             if not processed:
                 # A durable inbox row alone is not a retry queue. Only report
                 # deferred processing when the canonical event bus accepts it.
-                from core.unified_bus import UnifiedEventBus
-                event_bus = container.try_resolve(UnifiedEventBus)
-                if event_bus is not None:
-                    retry_event_id = await event_bus.publish_event(
-                        "director.scheduled_content_mission.requested",
-                        request_envelope,
-                        source="api.manual_director_intake",
-                    )
+                try:
+                    from core.unified_bus import UnifiedEventBus
+                    event_bus = container.try_resolve(UnifiedEventBus)
+                    if event_bus is not None:
+                        retry_event_id = await event_bus.publish_event(
+                            "director.scheduled_content_mission.requested",
+                            request_envelope,
+                            source="api.manual_director_intake",
+                        )
+                except Exception:
+                    retry_event_id = None
                 if not retry_event_id:
                     return _ok({
                         "ok": False,
