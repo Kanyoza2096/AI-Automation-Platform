@@ -140,21 +140,38 @@ class HackerNewsProvider(WebKnowledgeProvider):
         import requests
 
         limit = max(1, min(int(max_results), 20))
+        raw_queries = [part.strip() for part in str(query or "").split(",") if len(part.strip()) >= 3]
+        search_queries = raw_queries[:4] if len(raw_queries) > 1 else [str(query or "").strip()]
+        if not any(search_queries):
+            return []
+        per_query = max(1, (limit + len(search_queries) - 1) // len(search_queries))
+        hits_by_id = {}
         try:
-            response = requests.get(
-                "https://hn.algolia.com/api/v1/search",
-                params={"query": query, "tags": "story", "hitsPerPage": limit},
-                headers={"User-Agent": "KanyozaWebIntelligence/1.0"},
-                timeout=15,
-            )
-            if response.status_code != 200:
-                logger.warning("Hacker News search HTTP %s", response.status_code)
-                return []
-            hits = (response.json().get("hits") or [])[:limit]
-            results: List[WebResult] = []
-            for hit in hits:
-                if not isinstance(hit, dict):
+            for search_query in search_queries:
+                response = requests.get(
+                    "https://hn.algolia.com/api/v1/search",
+                    params={"query": search_query, "tags": "story", "hitsPerPage": per_query},
+                    headers={"User-Agent": "KanyozaWebIntelligence/1.0"},
+                    timeout=15,
+                )
+                if response.status_code != 200:
+                    logger.warning("Hacker News search HTTP %s", response.status_code)
                     continue
+                for hit in (response.json().get("hits") or []):
+                    if not isinstance(hit, dict):
+                        continue
+                    object_id = str(hit.get("objectID") or "").strip()
+                    key = object_id or str(hit.get("url") or hit.get("title") or "")
+                    if key:
+                        hits_by_id.setdefault(key, hit)
+
+            ranked_hits = sorted(
+                hits_by_id.values(),
+                key=lambda hit: int(hit.get("points") or 0),
+                reverse=True,
+            )
+            results: List[WebResult] = []
+            for hit in ranked_hits[:limit]:
                 object_id = str(hit.get("objectID") or "").strip()
                 title = str(hit.get("title") or hit.get("story_title") or "").strip()
                 story_text = str(hit.get("story_text") or "").strip()
@@ -275,7 +292,7 @@ PROVIDERS = {
 
 def build_default_providers() -> List[WebKnowledgeProvider]:
     """Prefer configured paid/quality providers, always keep free fallbacks."""
-    order = ["tavily", "brave", "newsapi", "hackernews", "duckduckgo", "reddit"]
+    order = ["tavily", "brave", "newsapi", "duckduckgo", "hackernews", "reddit"]
     out: List[WebKnowledgeProvider] = []
     for name in order:
         cls = PROVIDERS[name]
