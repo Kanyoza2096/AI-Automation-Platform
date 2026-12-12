@@ -321,7 +321,6 @@ def test_partition_reuses_existing_retry_agent_on_replay_without_spawning_duplic
     from services.director.orchestration.swarm_planning import partition_existing_candidates
 
     original = candidate("research-agent", "task-research", "content_intelligence", "research.analyze")
-    retry = candidate("research-agent-retry1", "task-research", "content_intelligence", "research.analyze")
     existing_agents = {
         "research-agent": {
             "task_id": "task-research",
