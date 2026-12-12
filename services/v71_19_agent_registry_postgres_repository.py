@@ -1176,7 +1176,7 @@ class PostgresAgentRegistryRepository:
             identity_rows = self._rows(cursor)
             cursor.execute(
                 """SELECT workspace_id, agent_id, key_id, key_thumbprint, public_jwk,
-                          status, valid_from, expires_at
+                          status, valid_from, expires_at, revoked_at
                      FROM public.agent_workload_key_bindings
                     WHERE workspace_id = %s AND agent_id = %s AND key_thumbprint = %s""",
                 (workspace, agent, thumbprint),
