@@ -1327,6 +1327,14 @@ class BrandScheduler:
                 # PUBLISHED slot and re-failing a terminal-FAILED slot.
                 source_kind = str(meta.get("source") or "scheduled").strip().lower()
                 manual_job_id = meta.get("automation_job_id")
+                if source_kind == "manual":
+                    self._dead_letter_queue.resolve(
+                        entry,
+                        "manual publishing is disabled during Director-only cutover; "
+                        "manual jobs are not replayed",
+                    )
+                    continue
+
                 if source_kind == "manual" and manual_job_id and self._job_service:
                     manual_job = _job_call(
                         self._job_service, "find_by_id", str(manual_job_id)
@@ -1603,7 +1611,14 @@ class BrandScheduler:
         return accepted
 
     def _process_queued_manual_jobs(self, limit: int = 25) -> int:
-        """Execute persisted manual jobs outside the HTTP request lifecycle."""
+        """Manual publishing is fenced during the Director-only cutover."""
+        logger.info(
+            "[%s] Manual publishing is disabled; queued manual jobs are held "
+            "until Director scheduled-mission execution is accepted",
+            self.brand.name,
+        )
+        return 0
+
         if not self._job_service or not self.ai_profile:
             return 0
         workspace_id = str(getattr(self.brand, "workspace_id", "") or "")
@@ -2117,6 +2132,15 @@ class BrandScheduler:
         scheduled_caption: Optional[str] = None,
         existing_job: Optional[AutomationJob] = None,
     ) -> bool:
+        job_source = str(getattr(existing_job, "source", "") or "").strip().lower()
+        if str(source or "").strip().lower() == "manual" or job_source == "manual":
+            logger.warning(
+                "[%s] Manual publish request fenced; scheduled content must enter "
+                "through the Director mission-delegation path",
+                getattr(getattr(self, "brand", None), "name", "unknown"),
+            )
+            return False
+
         job_id = str(getattr(existing_job, "job_id", "") or f"pub_{datetime.now().strftime('%Y%m%d')}_{uuid.uuid4().hex[:8]}")
         agent_name = self.ai_profile.name if self.ai_profile else "Gemini"
 
