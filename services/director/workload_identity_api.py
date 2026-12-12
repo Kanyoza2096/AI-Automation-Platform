@@ -439,6 +439,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or identity_model.workspace_id != body.workspace_id
                 or not grant_ok
                 or key.get("status") != "active"
+                or key.get("revoked_at") is not None
                 or key.get("key_thumbprint") != thumbprint
                 or dict(key.get("public_jwk") or {}) != body.public_jwk.model_dump()
                 or (key_valid_from and key_valid_from > now)
