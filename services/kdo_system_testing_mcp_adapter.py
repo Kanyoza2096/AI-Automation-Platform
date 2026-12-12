@@ -3,8 +3,8 @@
 The adapter implements a JSON-RPC 2.0 MCP surface (``initialize``, ``ping``,
 ``tools/list``, ``tools/call``) over an in-process handler. Authentication is a
 service bearer token plus an explicit tenant/workspace/actor identity envelope.
-When ``KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET`` is configured the identity
-envelope must also carry a short-lived HMAC signature.
+A dedicated ``KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET`` is mandatory. Every
+identity envelope must carry a short-lived HMAC signature and a one-time nonce.
 
 Authorization is never inferred from the MCP client. The adapter builds a
 TestingPrincipal and delegates every scope, tenancy and environment decision to
@@ -316,6 +316,7 @@ class KdoSystemTestingMcpAdapter:
         self.rate_limit_per_minute = max(1, int(rate_limit_per_minute))
         self._rate_lock = threading.RLock()
         self._rate_windows: dict[str, list[float]] = {}
+        self._used_nonces: dict[str, float] = {}
 
     @property
     def configured(self) -> bool:
@@ -324,6 +325,8 @@ class KdoSystemTestingMcpAdapter:
     def _authenticate(self, headers: Mapping[str, Any]) -> TestingPrincipal:
         if not self.configured:
             raise McpError(-32001, "mcp_not_configured")
+        if len(self.signing_secret.encode("utf-8")) < 32:
+            raise McpError(-32001, "mcp_identity_signing_unconfigured")
         lowered = _headers_lower(headers)
         authorization = lowered.get("authorization", "")
         scheme, _, presented = authorization.partition(" ")
@@ -344,27 +347,31 @@ class KdoSystemTestingMcpAdapter:
             if scope.strip()
         )
 
-        if self.signing_secret:
-            timestamp = lowered.get("x-kdo-mcp-timestamp", "").strip()
-            signature = lowered.get("x-kdo-mcp-signature", "").strip()
-            if not timestamp or not signature:
-                raise McpError(-32001, "signed_identity_required")
-            try:
-                timestamp_value = int(timestamp)
-            except ValueError as exc:
-                raise McpError(-32001, "invalid_identity_timestamp") from exc
-            if abs(int(time.time() * 1000) - timestamp_value) > SIGNATURE_MAX_AGE_SECONDS * 1000:
-                raise McpError(-32001, "expired_identity_envelope")
-            scopes_csv = ",".join(scopes)
-            canonical = "|".join((tenant_id, workspace_id, actor_id, role, scopes_csv, timestamp))
-            expected = hmac.new(
-                self.signing_secret.encode("utf-8"),
-                canonical.encode("utf-8"),
-                hashlib.sha256,
-            ).hexdigest()
-            if not hmac.compare_digest(expected, signature):
-                raise McpError(-32001, "invalid_identity_signature")
+        timestamp = lowered.get("x-kdo-mcp-timestamp", "").strip()
+        nonce = lowered.get("x-kdo-mcp-nonce", "").strip()
+        signature = lowered.get("x-kdo-mcp-signature", "").strip()
+        if not timestamp or not nonce or not signature:
+            raise McpError(-32001, "signed_identity_required")
+        if len(nonce) < 16 or len(nonce) > 128:
+            raise McpError(-32001, "invalid_identity_nonce")
+        try:
+            timestamp_value = int(timestamp)
+        except ValueError as exc:
+            raise McpError(-32001, "invalid_identity_timestamp") from exc
+        now_ms = int(time.time() * 1000)
+        if abs(now_ms - timestamp_value) > SIGNATURE_MAX_AGE_SECONDS * 1000:
+            raise McpError(-32001, "expired_identity_envelope")
+        scopes_csv = ",".join(scopes)
+        canonical = "|".join((tenant_id, workspace_id, actor_id, role, scopes_csv, timestamp, nonce))
+        expected = hmac.new(
+            self.signing_secret.encode("utf-8"),
+            canonical.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            raise McpError(-32001, "invalid_identity_signature")
 
+        self._check_nonce(actor_id, nonce, now_ms / 1000.0)
         self._check_rate_limit(actor_id)
         return TestingPrincipal(
             tenant_id=tenant_id,
@@ -373,6 +380,15 @@ class KdoSystemTestingMcpAdapter:
             role=role,
             scopes=scopes,
         )
+
+    def _check_nonce(self, actor_id: str, nonce: str, now: float) -> None:
+        key = f"{actor_id}:{nonce}"
+        cutoff = now - SIGNATURE_MAX_AGE_SECONDS
+        with self._rate_lock:
+            self._used_nonces = {item: expiry for item, expiry in self._used_nonces.items() if expiry >= now}
+            if key in self._used_nonces:
+                raise McpError(-32001, "replayed_identity_envelope")
+            self._used_nonces[key] = now + SIGNATURE_MAX_AGE_SECONDS
 
     def _check_rate_limit(self, actor_id: str) -> None:
         now = time.time()
