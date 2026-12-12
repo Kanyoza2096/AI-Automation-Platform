@@ -359,6 +359,19 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
         clear_health_evidence(engineering_health_evidence_path(env))
 
 
+def run_disabled_startup_auth_diagnostic(
+    environ: Mapping[str, str] | None = None,
+    diagnostic_runner: Callable[[], int] | None = None,
+) -> int | None:
+    """Run the explicit one-shot auth check without enabling worker execution."""
+    env = os.environ if environ is None else environ
+    if env.get("KDO_ENGINEERING_WORKLOAD_AUTH_DIAGNOSTIC", "").strip().lower() != "true":
+        return None
+    if diagnostic_runner is None:
+        from scripts.engineering_workload_auth_diagnostic import run as diagnostic_runner
+    return int(diagnostic_runner())
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO").upper(),
@@ -370,10 +383,8 @@ def main() -> None:
         # It exercises only nonce/token/DPoP/resource authorization; it never
         # composes a host, opens the job queue, or executes work. The worker
         # remains disabled regardless of the diagnostic result.
-        if os.environ.get("KDO_ENGINEERING_WORKLOAD_AUTH_DIAGNOSTIC", "").strip().lower() == "true":
-            from scripts.engineering_workload_auth_diagnostic import run as run_auth_diagnostic
-
-            diagnostic_exit_code = run_auth_diagnostic()
+        diagnostic_exit_code = run_disabled_startup_auth_diagnostic()
+        if diagnostic_exit_code is not None:
             logger.info(
                 "Engineering workload authentication diagnostic completed: exit_code=%s",
                 diagnostic_exit_code,
