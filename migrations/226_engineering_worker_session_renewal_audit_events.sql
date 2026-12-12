@@ -14,6 +14,7 @@ ALTER TABLE public.agent_workload_identity_audit
         'director_swarm_authority_granted',
         'engineering_worker_identity_proposed',
         'engineering_worker_identity_activated',
+        'engineering_worker_key_made_non_expiring',
         'engineering_worker_workload_session_expired',
         'engineering_worker_workload_session_renewed'
     ));
