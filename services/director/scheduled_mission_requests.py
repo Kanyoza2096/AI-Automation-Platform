@@ -297,6 +297,19 @@ def validate_manual_mission_request(request: Mapping[str, Any]) -> dict[str, Any
     }
     if value.get("governance") != governance:
         raise ValueError("manual_mission_governance_contract_invalid")
+    nerve = value.pop("_nerve", None)
+    if nerve is not None:
+        if not isinstance(nerve, dict):
+            raise ValueError("manual_mission_nerve_envelope_invalid")
+        if nerve.get("event_name") not in (None, "director.scheduled_content_mission.requested"):
+            raise ValueError("manual_mission_nerve_event_name_mismatch")
+        for key, expected in (
+            ("workspace_id", value["workspace_id"]),
+            ("brand_id", value["brand_id"]),
+            ("correlation_id", value["correlation_id"]),
+        ):
+            if nerve.get(key) not in (None, expected):
+                raise ValueError(f"manual_mission_nerve_{key}_mismatch")
     fingerprint = value.pop("request_fingerprint")
     if not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or _canonical_sha256(value) != fingerprint:
         raise ValueError("manual_mission_fingerprint_invalid")
