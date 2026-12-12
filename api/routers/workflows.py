@@ -295,34 +295,44 @@ async def workflow_trigger(
             if not isinstance(receipt, dict) or receipt.get("received") is not True:
                 return _err("Director could not durably accept this request; no publishing job was created", 503)
 
-            # Persist a retryable bus event as well as the durable inbox row.
-            # The inline processor below gives the caller a prompt receipt; the
-            # event consumer safely retries transient planning failures.
-            try:
-                from core.unified_bus import UnifiedEventBus
-                event_bus = container.try_resolve(UnifiedEventBus)
-                if event_bus is not None:
-                    await event_bus.publish_event(
-                        "director.scheduled_content_mission.requested",
-                        request_envelope,
-                        source="api.manual_director_intake",
-                    )
-            except Exception:
-                # The inbox row remains durable; the inline processor still runs.
-                pass
-
             processor = ScheduledMissionProposalProcessor(
                 director_store=director_store,
                 supabase_client=supabase,
             )
             processed = await processor.process(request_envelope)
+            retry_event_id = None
+            if not processed:
+                # A durable inbox row alone is not a retry queue. Only report
+                # deferred processing when the canonical event bus accepts it.
+                from core.unified_bus import UnifiedEventBus
+                event_bus = container.try_resolve(UnifiedEventBus)
+                if event_bus is not None:
+                    retry_event_id = await event_bus.publish_event(
+                        "director.scheduled_content_mission.requested",
+                        request_envelope,
+                        source="api.manual_director_intake",
+                    )
+                if not retry_event_id:
+                    return _ok({
+                        "ok": False,
+                        "status": "received_retry_unavailable",
+                        "request_id": request_envelope["request_id"],
+                        "correlation_id": request_envelope["correlation_id"],
+                        "director_intake": True,
+                        "publishing_job_created": False,
+                        "mission_admitted": False,
+                        "agents_spawned": False,
+                        "external_actions_authorized": False,
+                        "error": "Request is durable, but Director retry dispatch was not accepted.",
+                    }, status_code=503)
             return _ok({
                 "ok": True,
-                "status": "proposal_ready" if processed else "received",
+                "status": "proposal_ready" if processed else "queued_for_retry",
                 "brand": getattr(brand, "name", ""),
                 "request_id": request_envelope["request_id"],
                 "correlation_id": request_envelope["correlation_id"],
                 "replayed": bool(receipt.get("replayed")),
+                "retry_event_id": retry_event_id,
                 "director_intake": True,
                 "publishing_job_created": False,
                 "mission_admitted": False,
