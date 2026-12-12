@@ -77,6 +77,12 @@ def test_client_performs_nonce_token_and_resource_proof_exchange():
         if path == "/director/workload/engineering/authorize":
             assert authorization == "DPoP signed.jwt.token"
             assert proof
+            _, claims_part, _ = proof.split(".")
+            decode = lambda part: base64.urlsafe_b64decode(part + "=" * ((4 - len(part) % 4) % 4))
+            claims = json.loads(decode(claims_part))
+            assert claims["ath"] == base64.urlsafe_b64encode(
+                __import__("hashlib").sha256(b"signed.jwt.token").digest()
+            ).rstrip(b"=").decode()
             return {
                 "authorized": True, "agent_id": "agent-worker-a",
                 "worker_id": "kdo-engineering-worker-primary-01",

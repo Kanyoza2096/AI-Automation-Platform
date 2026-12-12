@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import hashlib
 import secrets
 import threading
 import time
@@ -104,6 +105,8 @@ class EngineeringWorkerWorkloadClient:
                     "Workload token lacks the required Director scope": "workload_token_scope_not_granted",
                     "This Director route is not available to workload principals": "workload_route_not_allowed",
                     "Workload token rejected": "workload_token_rejected",
+                    "Workload token or DPoP proof rejected": "workload_token_or_dpop_proof_rejected",
+                    "DPoP proof is required": "dpop_proof_required",
                 }.get(detail, "")
             except Exception:
                 pass
@@ -124,7 +127,7 @@ class EngineeringWorkerWorkloadClient:
             raise EngineeringWorkloadAuthenticationError("invalid_workload_endpoint_response")
         return payload
 
-    def _proof(self, *, method: str, uri: str, nonce: str) -> str:
+    def _proof(self, *, method: str, uri: str, nonce: str, access_token: str | None = None) -> str:
         header = {"typ": "dpop+jwt", "alg": "EdDSA", "jwk": self.public_jwk}
         claims = {
             "htm": method.upper(),
@@ -133,6 +136,8 @@ class EngineeringWorkerWorkloadClient:
             "jti": secrets.token_urlsafe(24),
             "nonce": nonce,
         }
+        if access_token is not None:
+            claims["ath"] = _b64u(hashlib.sha256(access_token.encode("ascii")).digest())
         left = _b64u(json.dumps(header, sort_keys=True, separators=(",", ":")).encode())
         right = _b64u(json.dumps(claims, sort_keys=True, separators=(",", ":")).encode())
         signing_input = f"{left}.{right}".encode("ascii")
@@ -250,6 +255,7 @@ class EngineeringWorkerWorkloadClient:
             method="POST",
             uri=self.origin + "/director/workload/engineering/authorize",
             nonce=str(nonce.get("nonce") or ""),
+            access_token=token,
         )
         receipt = self._post(
             "/director/workload/engineering/authorize",
