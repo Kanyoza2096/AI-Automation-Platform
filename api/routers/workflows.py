@@ -295,6 +295,22 @@ async def workflow_trigger(
             if not isinstance(receipt, dict) or receipt.get("received") is not True:
                 return _err("Director could not durably accept this request; no publishing job was created", 503)
 
+            # Persist a retryable bus event as well as the durable inbox row.
+            # The inline processor below gives the caller a prompt receipt; the
+            # event consumer safely retries transient planning failures.
+            try:
+                from core.unified_bus import UnifiedEventBus
+                event_bus = container.try_resolve(UnifiedEventBus)
+                if event_bus is not None:
+                    await event_bus.publish_event(
+                        "director.scheduled_content_mission.requested",
+                        request_envelope,
+                        source="api.manual_director_intake",
+                    )
+            except Exception:
+                # The inbox row remains durable; the inline processor still runs.
+                pass
+
             processor = ScheduledMissionProposalProcessor(
                 director_store=director_store,
                 supabase_client=supabase,
