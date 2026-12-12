@@ -1035,3 +1035,17 @@ def test_engineering_session_renewal_challenge_rejects_revoked_key(monkeypatch):
     )
     assert response.status_code == 403
 
+
+def test_workload_rejection_log_code_is_bounded_and_never_accepts_arbitrary_text():
+    from core.director_workload_identity import WorkloadIdentityError
+    from services.director.workload_identity_api import _safe_workload_rejection_code
+
+    assert _safe_workload_rejection_code(
+        WorkloadIdentityError("workload_possession_nonce_invalid_or_proof_replayed")
+    ) == "workload_possession_nonce_invalid_or_proof_replayed"
+    assert _safe_workload_rejection_code(
+        WorkloadIdentityError("proof=do-not-log-this")
+    ) == "unclassified_workload_identity_error"
+    assert _safe_workload_rejection_code(
+        WorkloadIdentityError("x" * 500)
+    ) == "unclassified_workload_identity_error"
