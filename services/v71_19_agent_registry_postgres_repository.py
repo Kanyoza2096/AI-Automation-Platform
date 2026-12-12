@@ -746,8 +746,11 @@ class PostgresAgentRegistryRepository:
                 or identity.agent_id != agent
                 or identity.status != AgentStatus.ACTIVE
                 or identity.identity_fingerprint != identity.fingerprint()
-                or set(identity.declared_capabilities) != {"director:read", "director:dispatch"}
-                or len(identity.declared_capabilities) != 2
+                or set(identity.declared_capabilities) not in (
+                    {"director:read", "director:dispatch"},
+                    {"director:read", "director:dispatch", "director:swarm"},
+                )
+                or len(identity.declared_capabilities) not in (2, 3)
             ):
                 raise RegistryRecordConflict("Director identity is inactive or outside the least-privilege contract")
 
@@ -826,11 +829,18 @@ class PostgresAgentRegistryRepository:
                 ("director:read", "allow", json.dumps({"environment": env}, sort_keys=True)),
                 ("director:dispatch", "allow", json.dumps({"environment": env}, sort_keys=True)),
             }
+            if set(identity.declared_capabilities) == {
+                "director:read", "director:dispatch", "director:swarm"
+            }:
+                expected.add((
+                    "director:swarm", "allow",
+                    json.dumps({"environment": env}, sort_keys=True),
+                ))
             actual = {
                 (capability, effect, json.dumps(scope, sort_keys=True))
                 for capability, effect, scope in normalized
             }
-            if len(normalized) != 2 or actual != expected:
+            if len(normalized) != len(expected) or actual != expected:
                 raise RegistryRecordConflict("Director workload permissions do not match the least-privilege contract")
 
             # Retire expired rows before inserting: the partial unique index
