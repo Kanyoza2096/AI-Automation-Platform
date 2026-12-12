@@ -1070,8 +1070,10 @@ class KdoSystemTestingEngine:
         sandbox_root: str | None = None,
         max_evidence_bytes: int = MAX_EVIDENCE_BYTES,
         integration_adapter: SubsystemIntegrationAdapter | None = None,
+        durable_storage: bool = True,
     ) -> None:
         self.environment = resolve_environment(environment)
+        self.durable_storage = bool(durable_storage)
         self.allow_mutation = (
             _env_flag("KDO_SYSTEM_TESTING_ALLOW_MUTATION")
             if allow_mutation is None
@@ -1098,6 +1100,12 @@ class KdoSystemTestingEngine:
         self.integrations = integration_adapter or SubsystemIntegrationAdapter.from_environment(
             environment=self.environment
         )
+
+    def _require_durable_storage(self, operation: str) -> None:
+        if not self.durable_storage:
+            raise SystemTestingEnvironmentError(
+                f"{operation}_disabled_ephemeral_storage_requires_durable_store"
+            )
 
     @property
     def is_production(self) -> bool:
@@ -1373,8 +1381,14 @@ class KdoSystemTestingEngine:
             tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
         return {
-            "status": "ok" if chain["valid"] else "degraded",
+            "status": "ok" if chain["valid"] and self.durable_storage else "degraded",
             "engine": "KDO System Testing Engine",
+            "storage": {
+                "durable": self.durable_storage,
+                "queue_execution_enabled": self.durable_storage,
+                "certification_enabled": self.durable_storage,
+                "mode": "operator_configured_durable" if self.durable_storage else "ephemeral_read_only",
+            },
             "engine_version": ENGINE_VERSION,
             "environment": self.environment,
             "production": self.is_production,
@@ -1466,6 +1480,7 @@ class KdoSystemTestingEngine:
         max_attempts: int = 3,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("queue_enqueue")
         if mode == MODE_STAGING_MUTATION:
             self._assert_mutation_allowed(principal)
         selected = self._select_tests(test_ids, mode)
@@ -1583,6 +1598,7 @@ class KdoSystemTestingEngine:
         lease_seconds: int = 60,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("queue_execute")
         run = self.queue.get(
             run_id, tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
@@ -1680,12 +1696,14 @@ class KdoSystemTestingEngine:
 
     def cancel_run(self, principal: TestingPrincipal, run_id: str) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("queue_cancel")
         return self.queue.cancel(
             run_id, tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
 
     def recover(self, principal: TestingPrincipal) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("queue_recovery")
         recovered = self.queue.recover_expired(
             tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
@@ -1716,6 +1734,7 @@ class KdoSystemTestingEngine:
         include_staging_mutation: bool = False,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, CERTIFY_SCOPE)
+        self._require_durable_storage("certification")
         mode = MODE_STAGING_MUTATION if include_staging_mutation else MODE_READ_ONLY
         if include_staging_mutation:
             self._assert_mutation_allowed(principal)
@@ -1836,12 +1855,19 @@ def create_engine_from_environment() -> KdoSystemTestingEngine | None:
     if enabled in {"0", "false", "no", "off"}:
         return None
     db_path = os.getenv("KDO_SYSTEM_TESTING_DB_PATH", "").strip()
+    durable_storage = bool(
+        db_path and _env_flag("KDO_SYSTEM_TESTING_STORAGE_DURABLE")
+    )
     if not db_path:
         root = Path(tempfile.gettempdir()) / "kdo-system-testing"
         root.mkdir(parents=True, exist_ok=True)
         db_path = str(root / "engine.db")
     sandbox_root = os.getenv("KDO_SYSTEM_TESTING_SANDBOX_ROOT", "").strip() or None
-    return KdoSystemTestingEngine(db_path=db_path, sandbox_root=sandbox_root)
+    return KdoSystemTestingEngine(
+        db_path=db_path,
+        sandbox_root=sandbox_root,
+        durable_storage=durable_storage,
+    )
 
 
 def _with_temp_engine(
