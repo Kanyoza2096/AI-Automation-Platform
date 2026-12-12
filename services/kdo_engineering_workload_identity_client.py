@@ -99,6 +99,11 @@ class EngineeringWorkerWorkloadClient:
                 safe_detail = {
                     "No active registered workload grant": "no_active_registered_workload_grant",
                     "Registered workload session belongs to a different environment": "workload_environment_mismatch",
+                    "Workload token has been revoked or narrowed by current registry policy": "workload_token_registry_mismatch",
+                    "Workload token lacks a supported resource scope": "workload_token_scope_not_supported",
+                    "Workload token lacks the required Director scope": "workload_token_scope_not_granted",
+                    "This Director route is not available to workload principals": "workload_route_not_allowed",
+                    "Workload token rejected": "workload_token_rejected",
                 }.get(detail, "")
             except Exception:
                 pass
