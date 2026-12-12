@@ -470,7 +470,22 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
                         "processing_token": "00000000-0000-4000-8000-000000000001",
                     })
                 if name == "get_director_workspace_admission_policy":
-                    return SimpleNamespace(data={"found": False})
+                    return SimpleNamespace(data={
+                        "found": True,
+                        "revision": 1,
+                        "policy": {
+                            "schema_version": "kdo.director.mission-admission-policy.v1",
+                            "enabled": True,
+                            "auto_admit_actions": ["scheduled_content_research"],
+                            "approval_modes": {"scheduled_content_research": "none"},
+                            "max_estimated_tokens": 12000,
+                            "max_tasks": 5,
+                            "allowed_specialists": [
+                                {"engine_id": "content_intelligence", "capability": "research.analyze"},
+                                {"engine_id": "condition_engine", "capability": "calculate_brand_health"},
+                            ],
+                        },
+                    })
                 if name == "record_director_scheduled_mission_proposal":
                     return SimpleNamespace(data={
                         "persisted": True,
