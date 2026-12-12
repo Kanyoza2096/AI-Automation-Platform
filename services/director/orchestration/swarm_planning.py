@@ -267,6 +267,16 @@ def partition_existing_candidates(
             and str(existing.get("status") or "") == "completed"
             and contribution_status in {"unavailable", "partial"}
         ):
+            if (
+                str(existing.get("task_id") or "") != candidate.task_id
+                or str(existing.get("engine_id") or "") != candidate.engine_id
+                or str(existing.get("capability") or "") != candidate.capability
+                or str(existing.get("role") or "") != candidate.role
+            ):
+                raise ValueError("swarm_candidate_existing_agent_assignment_conflict")
+            original_tokens = existing.get("estimated_tokens")
+            if original_tokens is not None and int(original_tokens) != candidate.estimated_tokens:
+                raise ValueError("swarm_candidate_existing_agent_budget_conflict")
             retry_agent_id = f"{candidate.agent_id[:112]}-retry1"
             candidate = replace(candidate, agent_id=retry_agent_id)
             existing = existing_agents.get(retry_agent_id)
