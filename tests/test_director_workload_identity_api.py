@@ -238,10 +238,13 @@ def test_runtime_uses_in_process_vault_backed_issuer(monkeypatch):
     monkeypatch.setattr(module, "WorkloadKeyPossessionVerifier", lambda store: possession)
     monkeypatch.setattr(module, "DPoPVerifier", lambda store, token_verifier: dpop)
 
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-        kdo_director_workload_runtime=None,
-        kdo_director_workload_redis=AvailableRedis(),
-    )))
+    request = SimpleNamespace(
+        scope={},
+        app=SimpleNamespace(state=SimpleNamespace(
+            kdo_director_workload_runtime=None,
+            kdo_director_workload_redis=AvailableRedis(),
+        )),
+    )
     runtime = module._runtime_for_request(request)
 
     assert runtime["token_issuer"] is issuer
@@ -370,6 +373,7 @@ def test_advisory_swarm_workload_guard_requires_exact_signed_agent_scope():
         species_privileges=False,
         workspace_id="workspace-a",
         principal_id="director-agent-a",
+        role="operator",
     )
     identity = SimpleNamespace(valid=True)
     principal = SimpleNamespace(
@@ -526,6 +530,9 @@ def test_initial_workload_nonce_returns_canonical_token_endpoint(monkeypatch):
         "public_origin": "https://api.example",
         "environment": "production",
         "replay_store": object(),
+        "token_issuer": SimpleNamespace(
+            token_endpoint_uri="https://api.example/workload/token"
+        ),
     }
     monkeypatch.setattr(module, "_runtime_for_request", lambda _request: runtime)
     monkeypatch.setattr(
@@ -674,7 +681,7 @@ def test_director_session_renewal_repository_locks_identity_and_key_and_audits_a
     identity_tuple = (
         identity.workspace_id, identity.agent_id, identity.name, identity.purpose,
         identity.agent_class, identity.version, identity.status.value,
-        list(identity.declared_capabilities), {}, identity.identity_fingerprint,
+        list(identity.declared_capabilities), dict(identity.metadata), identity.identity_fingerprint,
     )
 
     class Cursor:
@@ -783,7 +790,10 @@ def test_director_session_renewal_repository_reuses_existing_live_session_and_pr
 
     class Cursor:
         rowcount = 1
+        def __init__(self):
+            self.statements = []
         def execute(self, sql, params=None):
+            self.statements.append((sql, params))
             if "FROM public.agent_identities" in sql:
                 self.current = identity_tuple
             elif "FROM public.agent_workload_key_bindings" in sql:
@@ -1049,3 +1059,42 @@ def test_workload_rejection_log_code_is_bounded_and_never_accepts_arbitrary_text
     assert _safe_workload_rejection_code(
         WorkloadIdentityError("x" * 500)
     ) == "unclassified_workload_identity_error"
+
+
+def test_advisory_swarm_workload_guard_rejects_agent_context_without_verified_principal():
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    context = SimpleNamespace(
+        principal_type="agent",
+        auth_method="workload_token",
+        species_privileges=False,
+        workspace_id="workspace-a",
+        principal_id="director-agent-a",
+        role="operator",
+    )
+    with pytest.raises(HTTPException) as exc:
+        _require_human_or_advisory_swarm_director_context(
+            context, SimpleNamespace(valid=True), None, "workspace-a"
+        )
+    assert exc.value.status_code == 403
+
+
+def test_director_in_process_client_derives_public_key_without_exposing_private_jwk():
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+    from services.director_workload_identity_client import DirectorWorkloadClient
+
+    private = Ed25519PrivateKey.generate()
+    seed = private.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    encoded = base64.urlsafe_b64encode(seed).rstrip(b"=").decode("ascii")
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=encoded,
+    )
+    assert set(client.public_jwk) == {"kty", "crv", "x"}
+    assert client.public_jwk["kty"] == "OKP"
+    assert client.public_jwk["crv"] == "Ed25519"
+    assert len(client.public_jwk["x"]) == 43

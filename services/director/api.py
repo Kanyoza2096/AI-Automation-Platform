@@ -421,18 +421,18 @@ def _require_human_or_advisory_swarm_director_context(
     workload_principal: Any,
     workspace_id: str,
 ) -> str:
-    """Require a KCPG-authorized human operator, optionally bound to a workload agent.
+    """Accept either a verified human operator or a DPoP-authenticated Director agent.
 
-    The workload credential supplements—not replaces—the signed KCPG human
-    command. Only the exact advisory swarm routes attach a DPoP-verified
-    workload principal. This cannot authorize task approval, assignment,
-    governed execution, or external actions.
+    A workload principal is accepted only after the workload middleware has
+    verified its short-lived token, live registry grant, workspace binding and
+    one-time DPoP proof. This helper is used only by the advisory swarm
+    assessment and bounded worker-wave routes; it grants no task approval,
+    governed execution, publishing, deployment or external-action authority.
     """
     from fastapi import HTTPException
 
-    human_actor = _require_human_workspace_operator_context(context, workspace_id)
     if workload_principal is None:
-        return human_actor
+        return _require_human_workspace_operator_context(context, workspace_id)
 
     expected_workspace = str(workspace_id or "").strip()
     principal_id = str(getattr(workload_principal, "agent_id", "") or "").strip()
@@ -440,8 +440,12 @@ def _require_human_or_advisory_swarm_director_context(
     if (
         identity is None
         or not bool(getattr(identity, "valid", False))
-        or str(getattr(context, "principal_type", "") or "").lower() != "human"
-        or str(getattr(context, "auth_method", "") or "").lower() != "supabase_jwt"
+        or str(getattr(context, "principal_type", "") or "").lower() != "agent"
+        or str(getattr(context, "auth_method", "") or "").lower() != "workload_token"
+        or bool(getattr(context, "species_privileges", False))
+        or str(getattr(context, "workspace_id", "") or "").strip() != expected_workspace
+        or str(getattr(context, "principal_id", "") or "").strip() != principal_id
+        or str(getattr(context, "role", "") or "").lower() not in {"operator", "admin", "owner"}
         or str(getattr(workload_principal, "workspace_id", "") or "").strip() != expected_workspace
         or str(getattr(workload_principal, "actor_type", "") or "").lower() != "agent"
         or "director:swarm" not in scopes
@@ -2209,7 +2213,7 @@ def create_app(director: Director, *, redis_client=None):
                     or getattr(context, "species_privileges", False)
                     or str(getattr(context, "workspace_id", "") or "") != workspace_id
                 ):
-                    raise HTTPException(403, "A signed human workspace operator is required for task decisions")
+                    raise HTTPException(403, "A trusted workspace identity is required for bounded advisory execution")
                 # Bind each specialist to its canonical persisted task. Client-
                 # supplied objective/input text is intentionally ignored.
                 description = str(

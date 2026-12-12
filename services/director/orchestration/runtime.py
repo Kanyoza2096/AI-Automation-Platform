@@ -616,10 +616,14 @@ class MissionOrchestrationRuntime:
         task_id: str,
         task_payload: Mapping[str, Any],
     ) -> list[dict[str, Any]]:
-        if (
-            str(task_payload.get("engine_id") or "") != "content_drafting"
-            or str(task_payload.get("capability") or "") != "content.draft_text"
-        ):
+        task_specialist = (
+            str(task_payload.get("engine_id") or ""),
+            str(task_payload.get("capability") or ""),
+        )
+        if task_specialist not in {
+            ("content_intelligence", "research.analyze"),
+            ("content_drafting", "content.draft_text"),
+        }:
             return []
         raw_dependencies = task_payload.get("depends_on") or []
         if not isinstance(raw_dependencies, (list, tuple)):
@@ -689,12 +693,12 @@ class MissionOrchestrationRuntime:
         workspace_id: str | None,
         task_id: str,
     ) -> list[dict[str, Any]]:
-        """Hold adapter work until canonical prerequisites or safe draft inputs are ready.
+        """Hold adapter work until canonical prerequisites or safe advisory inputs are ready.
 
         Canonical task dependencies still require completed/verified task rows.
-        The text-only advisory drafting capability may additionally consume a
-        completed, registered advisory contribution without changing that task's
-        canonical status or granting approval.
+        Registered read-only research and text-drafting specialists may also
+        consume completed advisory contributions from their own persisted
+        dependencies without changing canonical task status or granting approval.
         """
         if not workspace_id:
             return []
@@ -713,16 +717,20 @@ class MissionOrchestrationRuntime:
             raise MissionTaskNotReady("mission_task_dependencies_invalid")
         if len(raw_dependencies) > 50:
             raise MissionTaskNotReady("mission_task_dependencies_limit_exceeded")
-        if (
-            str(task_payload.get("engine_id") or "") == "content_drafting"
-            and str(task_payload.get("capability") or "") == "content.draft_text"
-        ):
+        task_specialist = (
+            str(task_payload.get("engine_id") or ""),
+            str(task_payload.get("capability") or ""),
+        )
+        if task_specialist in {
+            ("content_intelligence", "research.analyze"),
+            ("content_drafting", "content.draft_text"),
+        }:
             current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
             allowed = task_payload.get("allowed_specialists") or []
             if not isinstance(allowed, (list, tuple)) or not any(
                 isinstance(pair, Mapping)
-                and str(pair.get("engine_id") or "") == "content_drafting"
-                and str(pair.get("capability") or "") == "content.draft_text"
+                and str(pair.get("engine_id") or "") == task_specialist[0]
+                and str(pair.get("capability") or "") == task_specialist[1]
                 for pair in allowed
             ):
                 raise MissionTaskNotReady("mission_task_advisory_specialist_not_allowed")

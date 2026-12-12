@@ -71,6 +71,16 @@ The private key is retrieved on demand by `VaultDirectorWorkloadKeyProvider` thr
 
 This provides application-level separation, not separate-process isolation: compromise of the KDO backend process could invoke the signing module. The restricted database role and fixed Vault function limit direct database access, but do not claim the stronger isolation of a private issuer process.
 
+## Director agent proof-key custody and in-process dispatch
+
+The Director agent's DPoP proof key is distinct from the Vault-held token-issuer signing key. The agent proof key is generated for the Director workload, and its private Ed25519 seed is held only as the restricted runtime secret `KDO_DIRECTOR_AGENT_PROOF_KEY_B64` on the existing KDO backend service. The corresponding public JWK is enrolled through the verified human owner/admin `POST /director/workload/keys` route. The browser must not be the sole custodian of this private key, and the private seed must never be stored in Agent Registry rows, logs, mission payloads, or chat.
+
+The in-process `DirectorWorkloadClient` uses the existing backend's HTTPS origin, obtains a short-lived DPoP token, and calls only the existing advisory swarm assessment and worker-wave routes. Its workspace and agent identifiers are explicit runtime configuration. Automatic handoff from the admitted-mission processor is disabled unless `KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED=true`; enabling this flag does not expand the Agent Registry grant or add publishing authority.
+
+The two advisory swarm routes accept either a verified human operator or a fully verified Director workload principal. For workload calls, the middleware must establish the agent request context only after validating the DPoP-bound token, live workspace grant, exact `director:swarm` scope, and one-time replay-protected proof. No human identity is fabricated. The worker-wave route continues to hydrate task objectives and inputs from canonical persisted workspace/mission task records.
+
+The runtime proof key remains inside the same KDO backend deployment; this is application-level isolation within the existing service, not a claim of separate-process isolation. Compromise of that backend process could access the proof key and invoke its narrowly granted advisory routes.
+
 ## Required runtime configuration
 
 The workload token surface remains unavailable until the following are explicitly configured:
@@ -81,6 +91,9 @@ The workload token surface remains unavailable until the following are explicitl
 - `KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN`: HTTPS origin only, with no path; used to bind DPoP proofs to the exact token endpoint.
 - `KDO_DIRECTOR_WORKLOAD_ENVIRONMENT`: exact environment binding used for key/session enrollment and every grant check.
 - Existing canonical Redis client with shared, atomic EVAL support and no in-memory fallback.
+- `KDO_DIRECTOR_WORKLOAD_AGENT_ID`: the existing registered Director agent ID.
+- `KDO_DIRECTOR_AGENT_PROOF_KEY_B64`: the 32-byte Ed25519 agent proof-key seed, stored only as a secret on the existing KDO backend service; never the Vault issuer signing key.
+- `KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED=true`: explicit opt-in for the admitted-mission processor to hand work to the Director workload; leave unset until the proof key is enrolled and DPoP is verified.
 
 The private key remains in Supabase Vault. Do not configure `KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64`, remote issuer URL/token, or public-key JSON map for this in-process path. The fixed key ID is `kdo-director-workload-v1`.
 
@@ -90,4 +103,4 @@ The restricted registry repository sets transaction-local `app.workspace_id` and
 
 ## Deployment status
 
-Registry, signer-role and Vault key provisioning have been performed in the production KDO database, and the restricted signer DSN has been saved on the existing backend service. The live Render-to-Vault signer connection has not yet been verified, and no workload identity, key binding, session or capability grant has been enrolled. This integration change does not enable the Engineering Worker, dispatch a worker wave, approve a mission or grant publishing/deployment authority. Keep autonomous execution disabled until signer connectivity, token issuance, DPoP verification and the remaining Scheduler-to-Director event contract are tested.
+The production KDO workspace already has an active Director workload identity, public-key binding, workload session and explicit `director:read`, `director:dispatch`, and `director:swarm` grants. The previously registered proof private key was held only in the browser and is not available to the backend runtime. A new runtime-held proof key must therefore be generated, its public JWK enrolled against the existing identity, and token issuance plus DPoP verification tested before enabling `KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED`. The restricted Vault signer connection must also be verified in the live KDO backend. Keep autonomous dispatch disabled until those checks pass. This integration does not enable the Engineering Worker, approve tasks, or grant publishing/deployment authority.

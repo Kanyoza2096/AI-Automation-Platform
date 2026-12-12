@@ -3,8 +3,9 @@
 A processed inbox request becomes a reviewable advisory proposal. The processor
 may atomically admit it only when the current workspace policy explicitly
 pre-authorises routine research with approval mode none. That conversion
-creates planned, non-executable task rows and never spawns agents, grants
-execution authority, or invokes content publication.
+creates planned task rows. When the separate workload-dispatch flag is enabled,
+the registered Director workload may spawn and run bounded advisory specialists;
+it never grants external-action authority or invokes content publication.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 from typing import Any, Mapping, Sequence
 
@@ -386,7 +388,73 @@ class ScheduledMissionProposalProcessor:
                 proposal=row["payload"],
                 action_type=action_type,
             )
+        if row.get("status") == "admitted" and isinstance(row.get("payload"), Mapping):
+            payload = row["payload"]
+            tasks = payload.get("tasks") or []
+            task_ids = [
+                str(item.get("task_id") or "").strip()
+                for item in tasks
+                if isinstance(item, Mapping) and str(item.get("task_id") or "").strip()
+            ] if isinstance(tasks, list) else []
+            return await self._dispatch_admitted_mission(
+                workspace_id=workspace_id,
+                mission_id=str(payload.get("mission_id") or ""),
+                task_ids=task_ids,
+                proposal=payload,
+            )
         return True
+
+    async def _dispatch_admitted_mission(
+        self, *, workspace_id: str, mission_id: str,
+        task_ids: Sequence[str], proposal: Mapping[str, Any],
+    ) -> bool:
+        """Dispatch only an already-admitted mission through the registered Director workload."""
+        if os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "").strip().lower() != "true":
+            return True
+        mission = str(mission_id or "").strip()
+        tasks = [str(value).strip() for value in task_ids if str(value).strip()]
+        if not mission or not tasks:
+            log.warning(
+                "Director admitted mission has no dispatchable task receipt proposal_id=%s",
+                proposal.get("proposal_id"),
+            )
+            return False
+        task_dependencies = {}
+        for item in (proposal.get("tasks") or []):
+            if not isinstance(item, Mapping) or not item.get("task_id"):
+                continue
+            raw_dependencies = item.get("depends_on") or []
+            task_dependencies[str(item["task_id"])] = (
+                [str(value) for value in raw_dependencies]
+                if isinstance(raw_dependencies, (list, tuple)) else []
+            )
+        try:
+            from services.director_workload_identity_client import DirectorWorkloadClient
+            client = DirectorWorkloadClient.from_environment(workspace_id=workspace_id)
+            dispatch = await asyncio.to_thread(
+                client.dispatch_mission,
+                mission_id=mission,
+                task_ids=tasks,
+                correlation_id=str(proposal.get("correlation_id") or ""),
+                request_id=str(proposal.get("request_id") or ""),
+                task_dependencies=task_dependencies,
+            )
+            log.info(
+                "Director workload dispatch receipt mission_id=%s status=%s waves=%s",
+                mission,
+                str(dispatch.get("status") or "unknown"),
+                len(dispatch.get("worker_waves") or []),
+            )
+            return True
+        except Exception as dispatch_exc:
+            # Admission remains durable. Return retryable so the existing
+            # inbox/event lease can retry this idempotent dispatch handoff.
+            log.warning(
+                "Director workload dispatch deferred mission_id=%s reason=%s",
+                mission,
+                type(dispatch_exc).__name__,
+            )
+            return False
 
     async def _try_auto_admit_proposal(
         self, *, workspace_id: str, proposal: Mapping[str, Any],
@@ -406,6 +474,12 @@ class ScheduledMissionProposalProcessor:
                     result.get("mission_id"),
                     proposal.get("proposal_id"),
                     len(result.get("task_ids") or []),
+                )
+                return await self._dispatch_admitted_mission(
+                    workspace_id=workspace_id,
+                    mission_id=str(result.get("mission_id") or ""),
+                    task_ids=result.get("task_ids") or [],
+                    proposal=proposal,
                 )
             return True
         except RuntimeError as exc:

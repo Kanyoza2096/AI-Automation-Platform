@@ -311,7 +311,7 @@ def test_proposal_migration_enforces_review_only_authority_and_worker_claims():
 
 
 @pytest.mark.asyncio
-async def test_processor_persists_review_only_proposal_and_roster_preview_without_spawning():
+async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispatch_when_flag_off(monkeypatch):
     request = _request()
     research_id = "smtask_" + hashlib.sha256(
         f"workspace-a|{request['request_id']}|research".encode("utf-8")
@@ -493,10 +493,18 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
                         "proposal_id": params["p_proposal_id"],
                         "status": params["p_status"],
                     })
+                if name == "persist_director_workspace_mission_admission":
+                    return SimpleNamespace(data={
+                        "persisted": True,
+                        "replayed": False,
+                        "mission_id": "mission-test",
+                        "task_ids": ["task-research", "task-health"],
+                    })
                 pytest.fail(f"Unexpected RPC: {name}")
 
             return SimpleNamespace(execute=execute)
 
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", raising=False)
     gateway = FakeGateway()
     client = FakeSupabase()
     processor = ScheduledMissionProposalProcessor(
@@ -510,8 +518,10 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
     assert len(gateway.calls) == 2
     assert [name for name, _ in client.rpc_calls] == [
         "claim_director_scheduled_mission_request",
+        "get_director_workspace_admission_policy",
         "record_director_scheduled_mission_proposal",
         "get_director_workspace_admission_policy",
+        "persist_director_workspace_mission_admission",
     ]
 
     stored = next(params for name, params in client.rpc_calls if name == "record_director_scheduled_mission_proposal")
@@ -533,9 +543,21 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
 
 
 @pytest.mark.asyncio
-async def test_manual_request_replay_stays_review_only_without_auto_admission():
+async def test_manual_request_replay_stays_review_only_when_policy_does_not_authorise_it(monkeypatch):
     from uuid import uuid4
     from services.director.scheduled_mission_requests import build_manual_mission_request
+    from services.director import workspace_mission_admission_store as admission_module
+
+    class ReviewOnlyAdmissionStore:
+        def __init__(self, _supabase):
+            pass
+
+        async def admit_if_pre_authorised(self, **_kwargs):
+            return {"persisted": False, "decision": "review_required"}
+
+    monkeypatch.setattr(
+        admission_module, "WorkspaceMissionAdmissionStore", ReviewOnlyAdmissionStore
+    )
 
     request = build_manual_mission_request(
         workspace_id="workspace-a",
@@ -561,3 +583,150 @@ async def test_manual_request_replay_stays_review_only_without_auto_admission():
 
     assert await processor.process(request) is True
     assert client.rpc_calls == []
+
+
+@pytest.mark.asyncio
+async def test_auto_admitted_mission_uses_director_workload_client_when_explicitly_enabled(monkeypatch):
+    from services.director import workspace_mission_admission_store as admission_module
+    from services import director_workload_identity_client as client_module
+
+    admission_calls = []
+    dispatch_calls = []
+
+    class FakeAdmissionStore:
+        def __init__(self, _supabase):
+            pass
+
+        async def admit_if_pre_authorised(self, **kwargs):
+            admission_calls.append(kwargs)
+            return {
+                "decision": "auto_admit",
+                "persisted": True,
+                "mission_id": "mission-a",
+                "task_ids": ["task-a", "task-b"],
+            }
+
+    class FakeClient:
+        @classmethod
+        def from_environment(cls, *, workspace_id):
+            assert workspace_id == "workspace-a"
+            return cls()
+
+        def dispatch_mission(self, **kwargs):
+            dispatch_calls.append(kwargs)
+            return {"status": "dispatched", "worker_waves": [{"status": "completed"}]}
+
+    monkeypatch.setattr(admission_module, "WorkspaceMissionAdmissionStore", FakeAdmissionStore)
+    monkeypatch.setattr(client_module, "DirectorWorkloadClient", FakeClient)
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=object(),
+    )
+    proposal = {
+        "proposal_id": "proposal-a",
+        "request_id": "request-a",
+        "correlation_id": "correlation-a",
+        "tasks": [{"task_id": "task-a"}, {"task_id": "task-b"}],
+    }
+
+    assert await processor._try_auto_admit_proposal(
+        workspace_id="workspace-a",
+        proposal=proposal,
+        action_type="manual_content_research",
+    ) is True
+    assert admission_calls[0]["action_type"] == "manual_content_research"
+    assert dispatch_calls == [{
+        "mission_id": "mission-a",
+        "task_ids": ["task-a", "task-b"],
+        "correlation_id": "correlation-a",
+        "request_id": "request-a",
+        "task_dependencies": {"task-a": [], "task-b": []},
+    }]
+
+
+@pytest.mark.asyncio
+async def test_auto_admitted_mission_does_not_dispatch_when_feature_flag_is_off(monkeypatch):
+    from services.director import workspace_mission_admission_store as admission_module
+
+    class FakeAdmissionStore:
+        def __init__(self, _supabase):
+            pass
+
+        async def admit_if_pre_authorised(self, **kwargs):
+            return {
+                "decision": "auto_admit",
+                "persisted": True,
+                "mission_id": "mission-a",
+                "task_ids": ["task-a"],
+            }
+
+    monkeypatch.setattr(admission_module, "WorkspaceMissionAdmissionStore", FakeAdmissionStore)
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", raising=False)
+
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=object(),
+    )
+    assert await processor._try_auto_admit_proposal(
+        workspace_id="workspace-a",
+        proposal={"proposal_id": "proposal-a"},
+        action_type="manual_content_research",
+    ) is True
+
+
+@pytest.mark.asyncio
+async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monkeypatch):
+    from services import director_workload_identity_client as client_module
+
+    request = _request()
+    dispatch_calls = []
+
+    class FakeClient:
+        @classmethod
+        def from_environment(cls, *, workspace_id):
+            assert workspace_id == "workspace-a"
+            return cls()
+
+        def dispatch_mission(self, **kwargs):
+            dispatch_calls.append(kwargs)
+            return {"status": "dispatched", "worker_waves": [{"status": "completed"}]}
+
+    monkeypatch.setattr(client_module, "DirectorWorkloadClient", FakeClient)
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    client = _FakeSupabase(proposals=[{
+        "proposal_id": "sched_prop_admitted",
+        "workspace_id": "workspace-a",
+        "request_id": request["request_id"],
+        "request_fingerprint": request["request_fingerprint"],
+        "status": "admitted",
+        "payload": {
+            "proposal_id": "sched_prop_admitted",
+            "request_id": request["request_id"],
+            "correlation_id": "correlation-a",
+            "mission_id": "mission-a",
+            "tasks": [
+                {"task_id": "task-research", "depends_on": []},
+                {"task_id": "task-draft", "depends_on": ["task-research"]},
+            ],
+        },
+    }])
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=client,
+        gateway=object(),
+    )
+
+    assert await processor.process(request) is True
+    assert client.rpc_calls == []
+    assert dispatch_calls == [{
+        "mission_id": "mission-a",
+        "task_ids": ["task-research", "task-draft"],
+        "correlation_id": "correlation-a",
+        "request_id": request["request_id"],
+        "task_dependencies": {
+            "task-research": [],
+            "task-draft": ["task-research"],
+        },
+    }]

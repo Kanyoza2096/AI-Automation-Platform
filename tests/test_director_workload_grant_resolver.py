@@ -255,7 +255,22 @@ def test_permission_fingerprint_tampering_fails_closed(valid_state):
 
 def test_resolver_grants_advisory_swarm_only_with_explicit_declared_allow_permission(valid_state):
     state = json.loads(json.dumps(valid_state, default=str))
-    state["identity"]["declared_capabilities"].append("director:swarm")
+    identity = AgentIdentity(
+        agent_id="agent-a",
+        workspace_id="workspace-a",
+        name="Director",
+        purpose="Governed Director",
+        agent_class="director",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("director:read", "director:dispatch", "director:swarm"),
+        metadata={},
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__,
+        "identity_fingerprint": identity.fingerprint(),
+    })
+    state["identity"]["declared_capabilities"] = list(identity.declared_capabilities)
+    state["identity"]["identity_fingerprint"] = identity.identity_fingerprint
     permission = _permission("swarm", "director:swarm", PermissionEffect.ALLOW)
     state["permissions"].append({
         "permission_id": permission.permission_id,

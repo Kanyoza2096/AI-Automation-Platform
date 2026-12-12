@@ -1497,7 +1497,7 @@ def test_default_registry_requires_explicit_workspace_brand_verifier():
         meta_engine=FakeMetaEngine(),
     )
     descriptions = {item["engine_id"]: item for item in registry.describe()}
-    assert set(descriptions) == {"content_intelligence", "condition_engine", "meta_engine"}
+    assert set(descriptions) == {"content_intelligence", "content_drafting", "condition_engine", "meta_engine"}
     assert "platform.health.snapshot" in descriptions["meta_engine"]["capabilities"]
     assert "calculate_brand_health" in descriptions["condition_engine"]["capabilities"]
     assert descriptions["condition_engine"]["authority"] == "none"
@@ -4341,15 +4341,22 @@ async def test_text_draft_rejects_incomplete_or_untrusted_advisory_dependencies(
 
 
 @pytest.mark.asyncio
-async def test_non_drafting_advisory_task_does_not_bypass_canonical_dependency_gate():
+async def test_registered_research_specialist_can_consume_completed_advisory_dependency():
     store = MemoryMissionStore()
     _seed_advisory_draft_dependency(store)
     store.task["payload"]["engine_id"] = "content_intelligence"
     store.task["payload"]["capability"] = "research.analyze"
+    store.task["payload"]["allowed_specialists"] = [{
+        "engine_id": "content_intelligence",
+        "capability": "research.analyze",
+    }]
     runtime = MissionOrchestrationRuntime(store=store, adapters=AdapterRegistry())
-    with pytest.raises(MissionTaskNotReady, match="mission_dependency_not_completed"):
-        await runtime.ensure_task_dependencies_ready(
-            mission_id=store.mission_id,
-            workspace_id=store.workspace_id,
-            task_id=store.task_id,
-        )
+    context = await runtime.ensure_task_dependencies_ready(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+    )
+    assert len(context) == 1
+    assert context[0]["task_id"] == "task-research-dependency"
+    assert context[0]["status"] == "advisory_completed"
+    assert store.task["status"] == "planned"
