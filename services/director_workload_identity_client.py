@@ -119,8 +119,10 @@ class DirectorWorkloadClient:
         except HTTPError as exc:
             status = int(exc.code)
             safe_code = "request_rejected"
+            raw_body = b""
             try:
-                body_data = json.loads(exc.read(2048).decode("utf-8"))
+                raw_body = exc.read(2048)
+                body_data = json.loads(raw_body.decode("utf-8"))
                 if isinstance(body_data, dict):
                     detail = body_data.get("detail")
                     safe_code = {
@@ -159,6 +161,17 @@ class DirectorWorkloadClient:
                         and re.fullmatch(r"[a-z][a-z0-9_]{1,79}", detail)
                     ):
                         safe_code = detail
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                # Render/proxy failures may return HTML or plain text rather
+                # than the JSON contract used by the Director API. Classify
+                # only the response shape, never its contents.
+                lowered = raw_body.lstrip().lower()
+                if not raw_body:
+                    safe_code = "empty_response_body"
+                elif lowered.startswith(b"<!doctype html") or b"<html" in lowered[:512]:
+                    safe_code = "non_json_html_response"
+                else:
+                    safe_code = "non_json_response"
             except Exception:
                 pass
             raise DirectorWorkloadDispatchError(
