@@ -1068,3 +1068,24 @@ def test_advisory_swarm_workload_guard_rejects_agent_context_without_verified_pr
             context, SimpleNamespace(valid=True), None, "workspace-a"
         )
     assert exc.value.status_code == 403
+
+
+def test_director_in_process_client_derives_public_key_without_exposing_private_jwk():
+    import base64
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
+    from services.director_workload_identity_client import DirectorWorkloadClient
+
+    private = Ed25519PrivateKey.generate()
+    seed = private.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    encoded = base64.urlsafe_b64encode(seed).rstrip(b"=").decode("ascii")
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=encoded,
+    )
+    assert set(client.public_jwk) == {"kty", "crv", "x"}
+    assert client.public_jwk["kty"] == "OKP"
+    assert client.public_jwk["crv"] == "Ed25519"
+    assert len(client.public_jwk["x"]) == 43
