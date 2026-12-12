@@ -248,8 +248,6 @@ async def workflow_trigger(
             from uuid import uuid4
             from services.director import get_director
             from services.director.scheduled_mission_requests import build_manual_mission_request
-            from services.director.scheduled_mission_processor import ScheduledMissionProposalProcessor
-
             objective = body.get("objective") if isinstance(body, dict) else None
             if objective is not None and (not isinstance(objective, str) or not objective.strip() or len(objective) > 4000):
                 return _err("objective must be a non-empty string of at most 4000 characters", 400)
@@ -295,59 +293,50 @@ async def workflow_trigger(
             if not isinstance(receipt, dict) or receipt.get("received") is not True:
                 return _err("Director could not durably accept this request; no publishing job was created", 503)
 
-            processor = ScheduledMissionProposalProcessor(
-                director_store=director_store,
-                supabase_client=supabase,
-            )
+            # Enqueue immediately after the durable inbox receipt. Proposal generation
+            # can take longer than the gateway's request deadline, so it belongs to
+            # the existing event consumer, not this synchronous HTTP request.
             try:
-                processed = await processor.process(request_envelope)
+                from core.unified_bus import UnifiedEventBus
+                event_bus = container.try_resolve(UnifiedEventBus)
+                event_id = None
+                if event_bus is not None:
+                    event_id = await event_bus.publish_event(
+                        "director.scheduled_content_mission.requested",
+                        request_envelope,
+                        source="api.manual_director_intake",
+                    )
             except Exception:
-                # Preserve the durable request and hand transient failures to
-                # the same retryable event consumer used by scheduled intake.
-                processed = False
-            retry_event_id = None
-            if not processed:
-                # A durable inbox row alone is not a retry queue. Only report
-                # deferred processing when the canonical event bus accepts it.
-                try:
-                    from core.unified_bus import UnifiedEventBus
-                    event_bus = container.try_resolve(UnifiedEventBus)
-                    if event_bus is not None:
-                        retry_event_id = await event_bus.publish_event(
-                            "director.scheduled_content_mission.requested",
-                            request_envelope,
-                            source="api.manual_director_intake",
-                        )
-                except Exception:
-                    retry_event_id = None
-                if not retry_event_id:
-                    return _ok({
-                        "ok": False,
-                        "status": "received_retry_unavailable",
-                        "request_id": request_envelope["request_id"],
-                        "correlation_id": request_envelope["correlation_id"],
-                        "director_intake": True,
-                        "publishing_job_created": False,
-                        "mission_admitted": False,
-                        "agents_spawned": False,
-                        "external_actions_authorized": False,
-                        "error": "Request is durable, but Director retry dispatch was not accepted.",
-                    }, status_code=503)
+                event_id = None
+
+            if not event_id:
+                return _ok({
+                    "ok": False,
+                    "status": "received_dispatch_unavailable",
+                    "request_id": request_envelope["request_id"],
+                    "correlation_id": request_envelope["correlation_id"],
+                    "director_intake": True,
+                    "publishing_job_created": False,
+                    "mission_admitted": False,
+                    "agents_spawned": False,
+                    "external_actions_authorized": False,
+                    "error": "Request is durable, but Director event dispatch was not accepted.",
+                }, status_code=503)
+
             return _ok({
                 "ok": True,
-                "status": "proposal_ready" if processed else "queued_for_retry",
+                "status": "queued_for_processing",
                 "brand": getattr(brand, "name", ""),
                 "request_id": request_envelope["request_id"],
                 "correlation_id": request_envelope["correlation_id"],
+                "event_id": str(event_id),
                 "replayed": bool(receipt.get("replayed")),
-                "retry_event_id": retry_event_id,
                 "director_intake": True,
                 "publishing_job_created": False,
                 "mission_admitted": False,
                 "agents_spawned": False,
                 "external_actions_authorized": False,
-            })
-
+            }, status_code=202)
         # Manual publishing must use the manager-owned scheduler so the
         # durable JobService and distributed lock dependencies are retained.
         # Constructing a one-off scheduler here would bypass that composition.
