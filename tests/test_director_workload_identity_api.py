@@ -370,6 +370,7 @@ def test_advisory_swarm_workload_guard_requires_exact_signed_agent_scope():
         species_privileges=False,
         workspace_id="workspace-a",
         principal_id="director-agent-a",
+        role="operator",
     )
     identity = SimpleNamespace(valid=True)
     principal = SimpleNamespace(
