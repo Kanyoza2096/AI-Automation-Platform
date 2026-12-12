@@ -18,7 +18,7 @@ Supported methods:
 |---|---|
 | `initialize` | Protocol version, tool capability and server info. |
 | `ping` | Empty result. |
-| `tools/list` | The ten tool definitions with JSON Schema inputs. |
+| `tools/list` | The eleven tool definitions with JSON Schema inputs. |
 | `tools/call` | Dispatches a tool through the engine. |
 | `notifications/*` | No response. |
 
@@ -77,6 +77,7 @@ across multiple processes.
 | `kdo_testing_catalog` | read | yes | Catalog and boundaries. |
 | `kdo_testing_diagnostics` | read | yes | Safe read-only diagnostics. |
 | `kdo_testing_health` | read | yes | Queue depth and chain integrity. |
+| `kdo_testing_integration_probes` | read | yes | Bounded read-only probes of operator-configured KDO subsystems. |
 | `kdo_testing_enqueue_run` | mutate | no | Enqueue a bounded run. |
 | `kdo_testing_execute_run` | mutate | no | Claim and execute a run. |
 | `kdo_testing_run_status` | read | yes | Read one run. |
@@ -133,7 +134,9 @@ All schemas are `type: object` with `additionalProperties: false`.
 
 `kdo_testing_run_status` requires `run_id`. `kdo_testing_list_runs` accepts an
 optional status enum and a limit from 1 to 1000. `kdo_testing_evidence` accepts
-an optional `run_id` and a limit from 1 to 1000. The other tools take no
+an optional `run_id` and a limit from 1 to 1000. `kdo_testing_integration_probes`
+takes no arguments: target URLs, hosts and credentials come only from operator
+environment configuration, never from MCP input. The other tools take no
 arguments.
 
 ## Results
@@ -232,3 +235,7 @@ curl -sS -X POST "$BASE/api/v1/kdo/system-testing/mcp" \
 - The MCP route is intentionally not protected by the Supabase human session;
   the service token and identity envelope are its authentication boundary.
 - No live integration is claimed by passing MCP tests.
+- `kdo_testing_integration_probes` takes no arguments. It can only reach
+  operator-configured targets, uses `GET`/`HEAD` only, rejects redirects and
+  returns `NOT_CONFIGURED` or `NOT_TESTED` rather than a pass when a target is
+  absent or undocumented.

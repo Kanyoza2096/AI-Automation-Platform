@@ -330,7 +330,11 @@ def test_certification_is_deterministic_and_bounded(engine):
 
 
 def test_mcp_rejects_unauthenticated_and_unknown_tools(engine):
-    adapter = KdoSystemTestingMcpAdapter(engine=engine, token="token-0123456789abcdef", signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes")
+    adapter = KdoSystemTestingMcpAdapter(
+        engine=engine,
+        token="token-0123456789abcdef",
+        signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes",
+    )
     unauthenticated = adapter.handle(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kdo_testing_health"}},
         headers={},
@@ -350,7 +354,11 @@ def test_mcp_rejects_unauthenticated_and_unknown_tools(engine):
 
 def test_mcp_tool_call_is_audited_and_scoped(engine):
     token = "token-0123456789abcdef"
-    adapter = KdoSystemTestingMcpAdapter(engine=engine, token=token, signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes")
+    adapter = KdoSystemTestingMcpAdapter(
+        engine=engine,
+        token=token,
+        signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes",
+    )
     response = adapter.handle(
         {
             "jsonrpc": "2.0",

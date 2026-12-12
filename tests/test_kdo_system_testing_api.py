@@ -19,6 +19,7 @@ from api.dependencies import (
 from core.request_context import RequestContext
 from routes.kdo_system_testing_routes import router
 from services.kdo_system_testing_engine import KdoSystemTestingEngine
+from services.kdo_system_testing_integrations import SubsystemIntegrationAdapter
 
 BASE = "/api/v1/kdo/system-testing"
 MCP_TEST_SECRET = "test-only-mcp-identity-secret-at-least-32-bytes"
@@ -107,6 +108,30 @@ def test_catalog_diagnostics_and_health(engine):
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
     assert health.json()["evidence"]["chain_valid"] is True
+
+
+def test_integration_targets_and_probe_are_read_only(engine):
+    engine.integrations = SubsystemIntegrationAdapter.from_environment(
+        environment="staging", environ={}
+    )
+    client = make_client(engine)
+
+    targets = client.get(f"{BASE}/integrations")
+    assert targets.status_code == 200
+    body = targets.json()
+    assert body["included_in_local_certification"] is False
+    assert body["end_to_end_verified"] is False
+    assert len(body["targets"]) == 5
+    assert all(target["configured"] is False for target in body["targets"])
+
+    probes = client.post(f"{BASE}/integrations/probe")
+    assert probes.status_code == 200
+    result = probes.json()
+    assert result["summary"]["PASS"] == 0
+    assert result["summary"]["NOT_CONFIGURED"] == 2
+    assert result["summary"]["NOT_TESTED"] == 3
+    assert result["end_to_end_verified"] is False
+    assert result["mutating_methods"] == []
 
 
 def test_enqueue_execute_and_read_evidence(engine):
@@ -212,7 +237,7 @@ def test_mcp_endpoint_authentication_and_tools(engine, monkeypatch):
         headers=mcp_headers(token),
     )
     assert tools.status_code == 200
-    assert len(tools.json()["result"]["tools"]) == 10
+    assert len(tools.json()["result"]["tools"]) == 11
 
     health = client.post(
         f"{BASE}/mcp",
@@ -241,6 +266,32 @@ def test_mcp_endpoint_authentication_and_tools(engine, monkeypatch):
     assert unknown.json()["error"]["code"] == -32601
 
 
+def test_mcp_integration_probe_tool_is_read_only(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    engine.integrations = SubsystemIntegrationAdapter.from_environment(
+        environment="staging", environ={}
+    )
+    client = make_client(engine)
+    response = client.post(
+        f"{BASE}/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {"name": "kdo_testing_integration_probes", "arguments": {}},
+        },
+        headers=mcp_headers(token),
+    )
+    assert response.status_code == 200
+    payload = response.json()["result"]["structuredContent"]
+    assert response.json()["result"]["isError"] is False
+    assert payload["summary"]["PASS"] == 0
+    assert payload["end_to_end_verified"] is False
+    assert payload["mutating_methods"] == []
+
+
 def test_mcp_endpoint_rejects_malformed_json(engine):
     client = make_client(engine)
     response = client.post(
@@ -263,7 +314,6 @@ def test_mcp_notification_returns_accepted(engine, monkeypatch):
         headers=mcp_headers(token),
     )
     assert response.status_code == 202
-
 
 
 def test_mcp_fails_closed_without_identity_signing_secret(engine, monkeypatch):

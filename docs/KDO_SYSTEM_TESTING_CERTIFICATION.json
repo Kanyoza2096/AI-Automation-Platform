@@ -12,10 +12,12 @@
     "Read-only diagnostics perform no writes and no provider calls.",
     "Staging mutation requires a non-production environment and the explicit mutation flag.",
     "Sandbox mutation is filesystem-isolated per run, not a container or VM boundary.",
-    "The MCP adapter requires a service bearer token and an explicit identity envelope.",
+    "The MCP adapter requires a service bearer token and a signed identity envelope.",
+    "Live subsystem probes use only bounded GET/HEAD against operator-configured targets and a host allowlist.",
+    "Missing target configuration is reported as NOT_CONFIGURED or NOT_TESTED, never as a pass.",
     "No merge, deploy, release, secret change or production flag change is performed."
   ],
-  "bundle_digest": "232eb7a84244749da555bbc7b12691d95276f4ab7bda9f041f28ee0a6788a082",
+  "bundle_digest": "4a62bddd54ec41bca4d2ef40bafc96833051a8d5c1fd9da914421c2684235a0e",
   "catalog": {
     "by_category": {
       "api": 1,
@@ -72,7 +74,7 @@
   "certification_scope": "local_deterministic_contracts",
   "engine_certification": {
     "catalog_total": 25,
-    "certification_digest": "5ea8d41180ee2557b36dec959bf2af12cf3290475dffb90144b646ff09f9fe95",
+    "certification_digest": "ad3d6911f3ff14bde5b15607e4df2b0fdadf86c759cef84652291b427efa33c2",
     "certified": true,
     "evidence_chain_valid": true,
     "failed": 0,
@@ -81,28 +83,70 @@
   },
   "engine_version": "1.0.0",
   "files": {
-    "docs/KDO_SYSTEM_TESTING_ENGINE.md": "68ecf16c7fe73bec1167bb296877334b35b30b11c84ffaed067ffb9e5c8c0380",
-    "docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md": "28dc9fe6b1e738c4121a06d3c3eee0488938e8ab015479160fa30bd6a6d61981",
-    "routes/kdo_system_testing_routes.py": "6a9e40e7f9a84c2954b0ee24bced85420ac66481fd07e476d8069ffba208a789",
-    "services/kdo_system_testing_engine.py": "13bcab456953991ded30ae366044d8beb414a4eae33200a45e9e28f214bdd884",
-    "services/kdo_system_testing_mcp_adapter.py": "75628868b52a209ec2d07af46d1da07e6b6cfadac44a92aaac580bb202e822e2",
-    "tests/test_kdo_system_testing_api.py": "752337e21dc3bfe66eb7bae503774948db9876753790e2bb481fa8c3dd2361e0",
-    "tests/test_kdo_system_testing_engine.py": "a89a28530b5d755ff66d19dc605b90240943b121c300d7dd4c56d0aa173af37d"
+    "docs/KDO_SYSTEM_TESTING_ENGINE.md": "c200f382895fde2f9d3733a558cb0672548ed4d1c551726b0c3135caf05a53b3",
+    "docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md": "cae1036b75872aa9675691597abf580aa181f3d66648e912727091b3a509dc75",
+    "routes/kdo_system_testing_routes.py": "f16318b1b0561548d7b55596af807d531495ac36f6548030f48e180d5e58cd67",
+    "services/kdo_system_testing_engine.py": "96ad7534247ae46a026f6923fe8bc6c71fae7bdf22a2d7d8edb14d6dda9a0ba7",
+    "services/kdo_system_testing_integrations.py": "25454025a02e0422a6c1c797b6953c96bef5c13e0ef864901ec673d09e610133",
+    "services/kdo_system_testing_mcp_adapter.py": "6391c8ddabdc89b977a7e8ef6ab0c02ddc7507014efc8ef484578673d9c918a8",
+    "tests/test_kdo_system_testing_api.py": "4db14e22b6a4ad6d439c671eb8a9febf6ee49e285a7d1268369d3ea196a8945c",
+    "tests/test_kdo_system_testing_engine.py": "fa5db07e46bf58923e82a842a8f4dd2474852d26dde86d56363d245f543bc916",
+    "tests/test_kdo_system_testing_integrations.py": "242a6532b179668797bbab021ede497e39b61edb85de03b170dbaabda1074837"
   },
   "focused_tests": {
-    "api_mcp_tests": 10,
-    "command": "python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py -q",
+    "api_mcp_tests": 15,
+    "command": "python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py tests/test_kdo_system_testing_integrations.py -q",
     "engine_contract_tests": 14,
+    "integration_adapter_tests": 22,
     "result": "pass",
-    "total": 24
+    "total": 51
   },
   "generated_at": "2026-12-12T00:00:00+00:00",
+  "integration_scope": "separate_live_read_only_probes_not_certified",
   "known_limitations": [
     "No live Supabase, Redis, provider or deployment was contacted.",
     "SQLite is a local durable store, not a multi-process production queue.",
     "Tenant isolation is proven for the testing engine's own stores, not for the platform database.",
-    "MCP transport is supplied by the host HTTP route."
+    "MCP transport is supplied by the host HTTP route.",
+    "Live subsystem probes are separate from this manifest and were not run for this bundle."
   ],
+  "live_integrations_verified": false,
   "phase": "KDO System Testing Engine",
-  "status": "LOCAL_DETERMINISTIC_CERTIFIED"
+  "status": "LOCAL_DETERMINISTIC_CERTIFIED",
+  "subsystem_integrations": {
+    "included_in_local_certification": false,
+    "note": "Live probes are a separate read-only surface. A local certification never certifies a live KDO subsystem.",
+    "targets": [
+      {
+        "default_state": "NOT_CONFIGURED",
+        "documented_source": "main.py::_register_health_endpoints",
+        "probe_path": "/health/live",
+        "target_id": "backend_api"
+      },
+      {
+        "default_state": "NOT_CONFIGURED",
+        "documented_source": "routes/command_center_routes.py::command_center_diagnostics",
+        "probe_path": "/api/v1/command-center/diagnostics",
+        "target_id": "command_center"
+      },
+      {
+        "default_state": "NOT_TESTED",
+        "documented_source": null,
+        "probe_path": null,
+        "target_id": "director"
+      },
+      {
+        "default_state": "NOT_TESTED",
+        "documented_source": null,
+        "probe_path": null,
+        "target_id": "kcpg_gateway"
+      },
+      {
+        "default_state": "NOT_TESTED",
+        "documented_source": null,
+        "probe_path": null,
+        "target_id": "supabase"
+      }
+    ]
+  }
 }

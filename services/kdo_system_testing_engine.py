@@ -40,6 +40,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Mapping
 
 from core.authorization import normalize_role
+from services.kdo_system_testing_integrations import SubsystemIntegrationAdapter
 
 ENGINE_VERSION = "1.0.0"
 CATALOG_VERSION = "2026.12.12"
@@ -1011,6 +1012,7 @@ class KdoSystemTestingEngine:
         allow_mutation: bool | None = None,
         sandbox_root: str | None = None,
         max_evidence_bytes: int = MAX_EVIDENCE_BYTES,
+        integration_adapter: SubsystemIntegrationAdapter | None = None,
     ) -> None:
         self.environment = resolve_environment(environment)
         self.allow_mutation = (
@@ -1036,6 +1038,9 @@ class KdoSystemTestingEngine:
             sandbox_root or tempfile.mkdtemp(prefix="kdo-system-testing-sandbox-")
         ).resolve()
         self.sandbox_root.mkdir(parents=True, exist_ok=True)
+        self.integrations = integration_adapter or SubsystemIntegrationAdapter.from_environment(
+            environment=self.environment
+        )
 
     @property
     def is_production(self) -> bool:
@@ -1175,6 +1180,7 @@ class KdoSystemTestingEngine:
             "by_mode": by_mode,
             "by_category": by_category,
             "tests": [definition.to_dict() for definition in self._catalog],
+            "integrations": self.integrations.describe_targets(),
             "boundaries": {
                 "read_only_diagnostics": True,
                 "production_mutations": False,
@@ -1278,6 +1284,7 @@ class KdoSystemTestingEngine:
             },
         )
         record("secret_presence", lambda: {"configured": self._configured_secret_names()})
+        record("integrations", lambda: self.integrations.configuration_summary())
 
         failed = [check for check in checks if check["status"] != "pass"]
         return {
@@ -1320,9 +1327,25 @@ class KdoSystemTestingEngine:
                 "head": chain["head"],
                 "chain_valid": chain["valid"],
             },
+            "integrations": self.integrations.configuration_summary(),
             "read_only": True,
             "generated_at": _now_iso(),
         }
+
+    def integration_targets(self, principal: TestingPrincipal) -> dict[str, Any]:
+        """Describe configured subsystem targets without contacting them."""
+        self._require_scope(principal, READ_SCOPE)
+        return self.integrations.describe_targets()
+
+    def run_integration_probes(self, principal: TestingPrincipal) -> dict[str, Any]:
+        """Run bounded read-only probes against operator-configured targets.
+
+        This is intentionally outside the deterministic local catalog. It
+        performs network GET/HEAD requests only, never appends evidence and
+        never mutates the engine stores.
+        """
+        self._require_scope(principal, READ_SCOPE)
+        return self.integrations.probe_all()
 
     def enqueue_run(
         self,
@@ -1624,6 +1647,15 @@ class KdoSystemTestingEngine:
                 "can_call_provider": False,
                 "can_change_production_flags": False,
                 "live_integrations_verified": False,
+                "integration_scope": "not_verified_by_local_certification",
+                "subsystem_integrations": {
+                    **self.integrations.configuration_summary(),
+                    "included_in_local_certification": False,
+                    "note": (
+                        "Live subsystem probes are a separate read-only surface. "
+                        "This local manifest does not certify any live target."
+                    ),
+                },
                 "catalog_total": len(selected),
                 "passed": len(results) - len(failed),
                 "failed": len(failed),
@@ -1640,6 +1672,8 @@ class KdoSystemTestingEngine:
                     "Local deterministic contracts only.",
                     "No live provider, database or deployment was contacted.",
                     "No production mutation, merge, deploy or flag change was performed.",
+                    "Live subsystem probes are separate and are not part of this certification.",
+                    "Missing target configuration is reported as NOT_CONFIGURED, never as a pass.",
                     "Live integration verification remains an external operator step.",
                 ],
             }

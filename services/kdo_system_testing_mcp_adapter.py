@@ -100,6 +100,21 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "kdo_testing_integration_probes",
+        "description": (
+            "Run bounded read-only HTTP probes against operator-configured KDO "
+            "subsystem targets. No caller-supplied URLs, hosts or headers. "
+            "Missing configuration is reported as NOT_CONFIGURED, never as a pass."
+        ),
+        "inputSchema": _schema({}),
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
+    },
+    {
         "name": "kdo_testing_enqueue_run",
         "description": (
             "Enqueue a bounded test run. Staging mutation runs require a staging/sandbox "
@@ -383,7 +398,6 @@ class KdoSystemTestingMcpAdapter:
 
     def _check_nonce(self, actor_id: str, nonce: str, now: float) -> None:
         key = f"{actor_id}:{nonce}"
-        cutoff = now - SIGNATURE_MAX_AGE_SECONDS
         with self._rate_lock:
             self._used_nonces = {item: expiry for item, expiry in self._used_nonces.items() if expiry >= now}
             if key in self._used_nonces:
@@ -482,6 +496,9 @@ class KdoSystemTestingMcpAdapter:
             "kdo_testing_catalog": lambda principal, args: self.engine.catalog(),
             "kdo_testing_diagnostics": lambda principal, args: self.engine.run_diagnostics(principal),
             "kdo_testing_health": lambda principal, args: self.engine.health(principal),
+            "kdo_testing_integration_probes": lambda principal, args: self.engine.run_integration_probes(
+                principal
+            ),
             "kdo_testing_enqueue_run": lambda principal, args: self.engine.enqueue_run(
                 principal,
                 test_ids=args.get("test_ids"),

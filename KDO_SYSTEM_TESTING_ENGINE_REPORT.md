@@ -18,14 +18,21 @@ flag was contacted or changed.
   with idempotency and bounded retry, recovery, scope/role/tenancy enforcement
   and deterministic certification manifests.
 - `services/kdo_system_testing_mcp_adapter.py` — authenticated JSON-RPC 2.0 MCP
-  adapter with ten tool schemas, bearer-token authentication, optional HMAC
-  identity envelope, rate limiting, audit evidence and stable error codes.
+  adapter with eleven tool schemas, bearer-token authentication, mandatory
+  HMAC-signed identity envelope, nonce replay rejection, rate limiting, audit
+  evidence and stable error codes.
+- `services/kdo_system_testing_integrations.py` — read-only subsystem
+  integration adapter. It probes explicitly configured KDO targets with bounded
+  `GET`/`HEAD`, a host allowlist, redirect rejection, timeout and response-size
+  caps, and secret redaction. Missing or undocumented targets are
+  `NOT_CONFIGURED`/`NOT_TESTED`, never `PASS`.
 - `routes/kdo_system_testing_routes.py` — authenticated HTTP surface plus the
   `/api/v1/kdo/system-testing/mcp` endpoint.
 - `main.py` — mounts the router and initializes the engine from environment
   configuration. Mutation remains fail-closed.
-- `tests/test_kdo_system_testing_engine.py` and
-  `tests/test_kdo_system_testing_api.py` — 24 deterministic tests.
+- `tests/test_kdo_system_testing_engine.py`,
+  `tests/test_kdo_system_testing_api.py` and
+  `tests/test_kdo_system_testing_integrations.py` — 51 deterministic tests.
 - `docs/KDO_SYSTEM_TESTING_ENGINE.md`,
   `docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md` and
   `docs/KDO_SYSTEM_TESTING_CERTIFICATION.json`.
@@ -34,10 +41,11 @@ flag was contacted or changed.
 
 | Check | Result |
 |---|---|
-| Focused engine and API tests | **24 passed** |
+| Focused engine, API and integration tests | **51 passed** |
 | Catalog tests executed | **31** (25 read-only, 6 staging mutation) |
 | Read-only certification | **25/25 passed** |
 | Staging mutation certification | **31/31 passed** |
+| Integration adapter unit tests | **22 passed** (mock transport, no external network) |
 | Evidence chain verification | valid after append, tamper attempt and staging run |
 | Sandbox cleanup | verified after every mutation run |
 | Python compilation | passed for all changed modules |
@@ -46,7 +54,7 @@ flag was contacted or changed.
 Run:
 
 ```bash
-python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py -q
+python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py tests/test_kdo_system_testing_integrations.py -q
 ```
 
 ## Authorization boundaries
@@ -83,6 +91,10 @@ evidence reads return not found.
 5. The MCP adapter is an in-process handler; the HTTP route supplies transport.
 6. Live staging acceptance remains an operator-run step with isolated
    credentials and retained evidence.
+7. No subsystem target is configured by default. Local runs report
+   `NOT_CONFIGURED` or `NOT_TESTED`; they do not certify a live KDO subsystem.
+8. Live subsystem probes are a separate read-only surface and are not part of
+   the local certification pass count.
 
 ## Remaining work before production acceptance
 
@@ -92,6 +104,8 @@ evidence reads return not found.
 4. Independently review the MCP token distribution and HMAC envelope.
 5. Verify ingress rate limiting and authentication at the deployed edge.
 6. Confirm the production environment remains mutation-disabled.
+7. Run the subsystem probes against an explicitly authorized non-production
+   target with operator-supplied configuration and retain the result digests.
 
 ## Closure statement
 

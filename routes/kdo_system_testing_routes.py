@@ -117,6 +117,32 @@ async def health(request: Request, _: bool = Depends(require_auth)) -> dict[str,
         raise _http_error(exc) from exc
 
 
+@router.post("/integrations/probe")
+async def probe_integrations(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
+    """Run bounded read-only probes against operator-configured subsystems.
+
+    Targets come only from deployment configuration. No request argument can
+    supply a URL, host, path or header.
+    """
+    engine = _engine(request)
+    principal = _principal_from_context(request)
+    try:
+        return engine.run_integration_probes(principal)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/integrations")
+async def integration_targets(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
+    """Describe configured subsystem targets without contacting them."""
+    engine = _engine(request)
+    principal = _principal_from_context(request)
+    try:
+        return engine.integration_targets(principal)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
 @router.post("/runs")
 async def enqueue_run(
     request: Request,

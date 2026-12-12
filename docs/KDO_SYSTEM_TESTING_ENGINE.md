@@ -27,6 +27,7 @@ provider adapter and does not start a worker process.
 | Immutable evidence | A per-workspace SHA-256 hash chain. SQLite triggers reject `UPDATE` and `DELETE` on the evidence table. |
 | Durable queue and recovery | Leased runs, heartbeats, bounded retries, lease-expiry recovery and idempotency keys. |
 | Authentication | Human routes use the canonical FastAPI auth dependencies. MCP uses a service bearer token plus a tenant/workspace/actor envelope, optionally HMAC-signed. |
+| Live subsystem probes | A separate adapter performs bounded `GET`/`HEAD` requests only, against explicitly configured targets and an operator host allowlist. Missing configuration is `NOT_CONFIGURED`, never a pass. |
 | No production action | No merge, deploy, release, provider call, secret change or production flag change exists in the engine. |
 
 ## Components
@@ -34,10 +35,11 @@ provider adapter and does not start a worker process.
 | Component | Location |
 |---|---|
 | Engine runtime, catalog, ledger, queue | `services/kdo_system_testing_engine.py` |
+| Read-only subsystem probes | `services/kdo_system_testing_integrations.py` |
 | Authenticated MCP adapter | `services/kdo_system_testing_mcp_adapter.py` |
 | HTTP and MCP routes | `routes/kdo_system_testing_routes.py` |
 | Route mount and engine initialization | `main.py` |
-| Focused tests | `tests/test_kdo_system_testing_engine.py`, `tests/test_kdo_system_testing_api.py` |
+| Focused tests | `tests/test_kdo_system_testing_engine.py`, `tests/test_kdo_system_testing_api.py`, `tests/test_kdo_system_testing_integrations.py` |
 
 ## Execution modes
 
@@ -48,6 +50,84 @@ provider adapter and does not start a worker process.
 
 `run_diagnostics` is separate from both modes: it executes immediately, in
 process, and is the only path intentionally available in production.
+
+## Live subsystem integration probes
+
+The deterministic catalog certifies the engine's own contracts. It does not
+contact a live KDO subsystem. A separate read-only adapter,
+`services/kdo_system_testing_integrations.py`, can probe real, operator-configured
+targets. It is deliberately outside `TEST_CATALOG`, so a local certification can
+never be confused with live KDO verification.
+
+### Target registry
+
+Paths are fixed in code from documented repository routes. A caller cannot
+supply a URL, path, host or header.
+
+| Target | Probe path | Documented source | Default state |
+|---|---|---|---|
+| `backend_api` | `/health/live` | `main.py::_register_health_endpoints` | `NOT_CONFIGURED` until configured |
+| `command_center` | `/api/v1/command-center/diagnostics` | `routes/command_center_routes.py::command_center_diagnostics` | `NOT_CONFIGURED` until configured |
+| `director` | none | No documented read-only HTTP health route | `NOT_TESTED` |
+| `kcpg_gateway` | none | Only an authenticated event ingress is documented; it is not a read endpoint | `NOT_TESTED` |
+| `supabase` | none | No documented safe health/read endpoint in this repository | `NOT_TESTED` |
+
+`NOT_TESTED` and `NOT_CONFIGURED` are never reported as `PASS`.
+
+### Result statuses
+
+| Status | Meaning |
+|---|---|
+| `PASS` | The target returned a 2xx response within the timeout and size cap. |
+| `FAIL` | A redirect, oversized response or non-auth 4xx/5xx status. |
+| `BLOCKED` | Invalid scheme, unapproved host, missing allowlist, credentials in URL, 401/403 or 429. |
+| `NOT_CONFIGURED` | The target has no operator-supplied URL. |
+| `NOT_TESTED` | No documented read-only health route exists for the target. |
+| `INCONCLUSIVE` | Timeout or connection/TLS error; health could not be determined. |
+
+Each result records the target id, name, redacted endpoint identity, method,
+HTTP status, latency, timestamp, a safe reason code and an evidence digest. It
+never records a response body, request header value or credential.
+
+### Safety controls
+
+- Only `GET` and `HEAD` are possible. There is no mutating method.
+- HTTPS is required. Plain HTTP is allowed only when the environment is
+  non-production, `KDO_SYSTEM_TESTING_ALLOW_INSECURE_TARGETS` is on, and the host
+  is loopback.
+- The target host must appear in `KDO_SYSTEM_TESTING_TARGET_ALLOWED_HOSTS`.
+- Redirects are rejected, proxies are disabled, the timeout is bounded and the
+  response body is capped and discarded.
+- Only `User-Agent`, `Accept` and an operator-supplied `Authorization` bearer
+  header are sent.
+- Probes do not append evidence and do not mutate the engine stores.
+
+### Operator configuration contract
+
+Configuration is supplied only through environment variables. No MCP argument
+or HTTP request body can set a target.
+
+```bash
+# Required: hosts the adapter may contact.
+export KDO_SYSTEM_TESTING_TARGET_ALLOWED_HOSTS="backend.internal.example,command-center.internal.example"
+
+# Optional: bounded transport controls.
+export KDO_SYSTEM_TESTING_TARGET_TIMEOUT_SECONDS=3
+export KDO_SYSTEM_TESTING_TARGET_MAX_RESPONSE_BYTES=65536
+
+# Optional: enable plain-HTTP loopback targets for local/test mode only.
+export KDO_SYSTEM_TESTING_ALLOW_INSECURE_TARGETS=true
+
+# Backend API target.
+export KDO_SYSTEM_TESTING_TARGET_BACKEND_API_URL="https://backend.internal.example"
+
+# Command Center target (bearer token is optional and never returned).
+export KDO_SYSTEM_TESTING_TARGET_COMMAND_CENTER_URL="https://command-center.internal.example"
+export KDO_SYSTEM_TESTING_TARGET_COMMAND_CENTER_BEARER_TOKEN="<operator-managed-token>"
+```
+
+Never commit real tokens. The adapter reports only `auth_configured: true/false`
+and never renders a token value.
 
 ## Test catalog (31)
 
@@ -183,6 +263,8 @@ Base path: `/api/v1/kdo/system-testing`
 | GET | `/catalog` | authenticated | Catalog and boundaries. |
 | POST | `/diagnostics` | authenticated | Safe read-only diagnostics. |
 | GET | `/health` | authenticated | Engine, queue and chain health. |
+| GET | `/integrations` | authenticated | Describe configured subsystem targets without contacting them. |
+| POST | `/integrations/probe` | authenticated | Run bounded read-only subsystem probes. |
 | POST | `/runs` | workspace operator | Enqueue a run. |
 | GET | `/runs` | authenticated | List workspace runs. |
 | GET | `/runs/{run_id}` | authenticated | Read one run. |
@@ -212,6 +294,13 @@ format, schemas and examples.
 | `KDO_SYSTEM_TESTING_ALLOW_MUTATION` | off | Explicit staging/sandbox mutation flag. |
 | `KDO_SYSTEM_TESTING_MCP_TOKEN` | unset | MCP service bearer token. Unset disables MCP calls. |
 | `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` | unset | Optional HMAC secret for the identity envelope. |
+| `KDO_SYSTEM_TESTING_TARGET_ALLOWED_HOSTS` | unset | Comma-separated host allowlist for subsystem probes. Required for any probe. |
+| `KDO_SYSTEM_TESTING_ALLOW_INSECURE_TARGETS` | off | Allows plain-HTTP loopback probes in non-production only. |
+| `KDO_SYSTEM_TESTING_TARGET_TIMEOUT_SECONDS` | `3` | Per-probe timeout, capped at 10 seconds. |
+| `KDO_SYSTEM_TESTING_TARGET_MAX_RESPONSE_BYTES` | `65536` | Response body cap, capped at 1 MiB. |
+| `KDO_SYSTEM_TESTING_TARGET_BACKEND_API_URL` | unset | Backend API base URL. Probe path is fixed to `/health/live`. |
+| `KDO_SYSTEM_TESTING_TARGET_COMMAND_CENTER_URL` | unset | Command Center base URL. Probe path is fixed to `/api/v1/command-center/diagnostics`. |
+| `KDO_SYSTEM_TESTING_TARGET_COMMAND_CENTER_BEARER_TOKEN` | unset | Optional Command Center bearer token; never rendered. |
 
 The resolved environment comes from `KDO_ENVIRONMENT`, `APP_ENV`,
 `ENVIRONMENT`, and defaults to `production`. Production mutation is always
@@ -249,6 +338,9 @@ production data directory.
 - `authority: none`, `can_authorize: false`, `can_execute: false`,
   `can_call_provider: false`, `can_change_production_flags: false`
 - `live_integrations_verified: false`
+- `integration_scope: not_verified_by_local_certification`
+- `subsystem_integrations` with configured and not-configured target ids,
+  `included_in_local_certification: false` and an explicit note
 - `certification_digest` over all manifest fields except the digest itself
 - `evidence_record` for the completion record
 - explicit honest boundaries
@@ -268,3 +360,7 @@ or operator authorization.
    database. It proves the testing engine's own scoping.
 6. Live staging acceptance still requires an operator-run deployment with
    isolated credentials and retained evidence.
+7. No subsystem target is configured by default. A local run reports
+   `NOT_CONFIGURED` or `NOT_TESTED`; it never certifies a live KDO subsystem.
+8. Live subsystem probes are a separate read-only surface and are not part of
+   the deterministic certification manifest's pass count.
