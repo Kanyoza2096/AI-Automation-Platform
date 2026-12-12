@@ -124,3 +124,75 @@ def test_inbox_migration_has_no_executable_sql_after_commit():
     tail = migration.split("COMMIT;", 1)[1]
     assert not tail.strip()
     assert migration.count("COMMIT;") == 1
+
+
+
+def test_manual_request_has_unique_identity_and_no_scheduled_job_or_slot():
+    from uuid import uuid4
+    from services.director.scheduled_mission_requests import (
+        build_manual_mission_request,
+        validate_director_mission_request,
+    )
+
+    first = build_manual_mission_request(
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        platform="facebook",
+        objective="Prepare a fresh evidence-grounded content proposal.",
+        expected_outcome="A reviewable draft; no publication.",
+        request_nonce=str(uuid4()),
+    )
+    second = build_manual_mission_request(
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        platform="facebook",
+        objective="Prepare a fresh evidence-grounded content proposal.",
+        expected_outcome="A reviewable draft; no publication.",
+        request_nonce=str(uuid4()),
+    )
+    assert first["trigger_source"] == "manual"
+    assert first["request_id"] != second["request_id"]
+    assert first["idempotency_key"] != second["idempotency_key"]
+    assert "automation_job_id" not in first
+    assert "job_id" not in first
+    assert "automation_job_idempotency_key" not in first
+    assert "scheduled_slot" not in first
+    assert validate_director_mission_request(first) == first
+    assert first["governance"]["external_actions_authorized"] is False
+
+
+def test_manual_request_validator_rejects_tampering_and_scheduled_identity():
+    from uuid import uuid4
+    from services.director.scheduled_mission_requests import (
+        build_manual_mission_request,
+        validate_director_mission_request,
+    )
+
+    request = build_manual_mission_request(
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        platform="facebook",
+        objective="Prepare a content proposal.",
+        expected_outcome="A reviewable draft.",
+        request_nonce=str(uuid4()),
+    )
+    request["automation_job_id"] = "fake-job"
+    with pytest.raises(ValueError, match="fingerprint|source"):
+        validate_director_mission_request(request)
+
+
+def test_manual_inbox_migration_is_separate_from_automation_job_binding():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "227_director_manual_mission_intake.sql"
+    ).read_text(encoding="utf-8")
+    assert "record_director_manual_mission_request" in migration
+    assert "automation_job_id DROP NOT NULL" in migration
+    assert "p_request ? 'automation_job_id'" in migration
+    assert "p_request ? 'scheduled_slot'" in migration
+    assert "b.id::text = v_brand AND b.workspace_id::text = v_workspace" in migration
+    assert "ON CONFLICT DO NOTHING" in migration
+    assert "TO service_role" in migration
