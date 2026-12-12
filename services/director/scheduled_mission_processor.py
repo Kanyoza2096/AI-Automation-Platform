@@ -458,6 +458,30 @@ class ScheduledMissionProposalProcessor:
                     "depends_on": [task_id_map[value] for value in dependencies],
                 })
             payload["tasks"] = mapped_tasks
+            preview = payload.get("swarm_preview")
+            if isinstance(preview, Mapping):
+                mapped_preview = dict(preview)
+                raw_candidates = preview.get("candidates")
+                if isinstance(raw_candidates, list):
+                    mapped_candidates = []
+                    for candidate in raw_candidates:
+                        if not isinstance(candidate, Mapping):
+                            return False
+                        mapped_candidate_task = task_id_map.get(
+                            str(candidate.get("task_id") or "").strip()
+                        )
+                        if not mapped_candidate_task:
+                            log.error(
+                                "Admitted Director proposal specialist task mapping invalid mission_id=%s",
+                                mission_id,
+                            )
+                            return False
+                        mapped_candidates.append({
+                            **dict(candidate),
+                            "task_id": mapped_candidate_task,
+                        })
+                    mapped_preview["candidates"] = mapped_candidates
+                payload["swarm_preview"] = mapped_preview
             return await self._dispatch_admitted_mission(
                 workspace_id=workspace_id,
                 mission_id=mission_id,
