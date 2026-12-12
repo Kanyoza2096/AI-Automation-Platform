@@ -433,9 +433,20 @@ class ScheduledMissionProposalProcessor:
                 for item in proposal_tasks
                 if isinstance(item, Mapping)
             ]
+            mission_status = (
+                str(mission_row.get("status") or "")
+                if isinstance(mission_row, Mapping) else ""
+            )
+            if mission_status in {"completed", "partial", "failed", "cancelled"}:
+                log.info(
+                    "Admitted Director replay found terminal mission; dispatch skipped mission_id=%s status=%s",
+                    mission_id,
+                    mission_status,
+                )
+                return True
             if (
                 not isinstance(mission_row, Mapping)
-                or mission_row.get("status") != "admitted"
+                or mission_status not in {"admitted", "running"}
                 or not isinstance(canonical_task_ids, list)
                 or len(canonical_task_ids) != len(proposal_task_ids)
                 or len(proposal_task_ids) != len(proposal_tasks)
@@ -444,9 +455,12 @@ class ScheduledMissionProposalProcessor:
                 or any(not str(value or "").strip() for value in canonical_task_ids)
             ):
                 log.error(
-                    "Admitted Director mission task receipt mismatch mission_id=%s proposal_id=%s",
+                    "Admitted Director mission task receipt mismatch mission_id=%s proposal_id=%s status=%s proposal_task_count=%s canonical_task_count=%s",
                     mission_id,
                     row.get("proposal_id"),
+                    mission_status or "missing",
+                    len(proposal_task_ids),
+                    len(canonical_task_ids) if isinstance(canonical_task_ids, list) else "invalid",
                 )
                 return False
 
