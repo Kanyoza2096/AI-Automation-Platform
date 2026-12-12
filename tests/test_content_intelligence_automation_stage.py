@@ -1,6 +1,7 @@
 import asyncio
 from services.business_automation import BusinessAutomationEngine
-from services.content_intelligence import ContentIntelligenceEngine
+from services.content_intelligence import ContentIntelligenceEngine, _derive_research_query
+from services.web_intelligence.providers import HackerNewsProvider, build_default_providers
 
 def test_condition_evaluator():
     e = BusinessAutomationEngine()
@@ -132,3 +133,127 @@ def test_business_automation_does_not_mark_failed_crm_result_completed(monkeypat
         assert False, "failed domain result must propagate as an exception"
     except RuntimeError as exc:
         assert "authoritative CRM failure" in str(exc)
+
+
+
+def test_research_query_derivation_extracts_candidate_areas_from_task_objective():
+    objective = (
+        "Select a concrete topic from the brand's coverage areas "
+        "(e.g., debugging distributed systems, reliability trade-offs, developer experience) "
+        "that resonates with engineers."
+    )
+    assert _derive_research_query(objective) == (
+        "debugging distributed systems, reliability trade-offs, developer experience"
+    )
+
+
+def test_research_query_derivation_uses_selected_topic_from_dependency_context():
+    objective = (
+        "Collect at least three credible, citable evidence items that illustrate "
+        "real trade-offs and practical lessons for the chosen topic."
+    )
+    context = "Previous specialist result: Selected topic: distributed systems reliability trade-offs."
+    assert _derive_research_query(objective, context) == (
+        "distributed systems reliability trade-offs"
+    )
+
+
+def test_content_intelligence_searches_derived_query_and_requests_explicit_topic_selection():
+    objective = (
+        "Select a concrete topic from coverage areas "
+        "(e.g., debugging distributed systems, reliability trade-offs, developer experience)."
+    )
+
+    class Result:
+        title = "Distributed systems incident report"
+        url = "https://example.com/incident"
+        snippet = "A sourced reliability trade-off."
+        source = "hackernews"
+        score = 42.0
+
+    class Web:
+        def __init__(self):
+            self.query = None
+
+        async def search_async(self, query, **kwargs):
+            self.query = query
+            return [Result()]
+
+        async def fetch_async(self, url):
+            return SimpleNamespace(text="A full incident report with measured reliability trade-offs.")
+
+    class Response:
+        ok = True
+        text = '{"summary":"Selected topic: distributed systems reliability trade-offs. Evidence supports the angle.","angles":["Reliability trade-offs"],"claims":["A sourced claim"],"risks":[],"recommendations":["Cite the report"],"confidence":0.8}'
+        mode = SimpleNamespace(value="full")
+
+    class LLM:
+        def __init__(self):
+            self.prompt = ""
+
+        async def complete_async(self, prompt, **kwargs):
+            self.prompt = prompt
+            return Response()
+
+    async def run():
+        web = Web()
+        llm = LLM()
+        result = await ContentIntelligenceEngine(web_gateway=web, llm_gateway=llm).analyze(
+            objective,
+            context="Engineering audience",
+            workspace_id="workspace-research",
+        )
+        assert web.query == (
+            "debugging distributed systems, reliability trade-offs, developer experience"
+        )
+        assert "Search query used:" in llm.prompt
+        assert "choose one concrete topic" in llm.prompt
+        assert result.mode == "full"
+        assert result.summary.startswith("Selected topic:")
+
+    asyncio.run(run())
+
+
+def test_hacker_news_provider_returns_citable_story_results(monkeypatch):
+    import requests
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {
+                "hits": [{
+                    "objectID": "12345",
+                    "title": "A distributed systems reliability lesson",
+                    "url": "https://example.com/reliability",
+                    "story_text": "A detailed public post-mortem.",
+                    "points": 87,
+                    "num_comments": 31,
+                    "created_at": "2026-12-12T10:00:00Z",
+                }]
+            }
+
+    captured = {}
+
+    def fake_get(url, **kwargs):
+        captured["url"] = url
+        captured["params"] = kwargs.get("params")
+        return Response()
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    results = HackerNewsProvider().search("distributed systems reliability", max_results=3)
+
+    assert captured["url"] == "https://hn.algolia.com/api/v1/search"
+    assert captured["params"]["tags"] == "story"
+    assert len(results) == 1
+    assert results[0].source == "hackernews"
+    assert results[0].url == "https://example.com/reliability"
+    assert results[0].snippet == "A detailed public post-mortem."
+    assert results[0].score == 87.0
+
+
+def test_hacker_news_is_enabled_as_a_free_default_provider(monkeypatch):
+    for key in ("TAVILY_API_KEY", "BRAVE_API_KEY", "NEWSAPI_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    names = [provider.name for provider in build_default_providers()]
+    assert names == ["hackernews", "duckduckgo", "reddit"]
