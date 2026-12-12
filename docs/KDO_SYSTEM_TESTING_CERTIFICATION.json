@@ -1,0 +1,108 @@
+{
+  "authority": {
+    "authority": "none",
+    "can_authorize": false,
+    "can_call_provider": false,
+    "can_change_production_flags": false,
+    "can_execute": false,
+    "live_integrations_verified": false,
+    "production_mutations": false
+  },
+  "boundaries": [
+    "Read-only diagnostics perform no writes and no provider calls.",
+    "Staging mutation requires a non-production environment and the explicit mutation flag.",
+    "Sandbox mutation is filesystem-isolated per run, not a container or VM boundary.",
+    "The MCP adapter requires a service bearer token and an explicit identity envelope.",
+    "No merge, deploy, release, secret change or production flag change is performed."
+  ],
+  "bundle_digest": "232eb7a84244749da555bbc7b12691d95276f4ab7bda9f041f28ee0a6788a082",
+  "catalog": {
+    "by_category": {
+      "api": 1,
+      "authorization": 5,
+      "catalog": 3,
+      "certification": 1,
+      "diagnostics": 3,
+      "evidence": 4,
+      "mcp": 4,
+      "queue": 4,
+      "sandbox": 4,
+      "staging": 2
+    },
+    "by_mode": {
+      "read_only": 25,
+      "staging_mutation": 6
+    },
+    "test_ids": [
+      "catalog.uniqueness",
+      "catalog.mode_partition",
+      "catalog.runner_coverage",
+      "evidence.append_verify",
+      "evidence.tamper_detection",
+      "evidence.tenant_isolation",
+      "evidence.sequence_monotonic",
+      "queue.idempotent_enqueue",
+      "queue.lease_recovery",
+      "queue.bounded_retry",
+      "queue.terminal_immutable",
+      "authorization.mutation_scope_required",
+      "authorization.certify_scope_required",
+      "authorization.cross_workspace_denied",
+      "authorization.mutation_requires_staging",
+      "authorization.mutation_requires_flag",
+      "mcp.schema_valid",
+      "mcp.auth_required",
+      "mcp.unknown_tool_denied",
+      "mcp.audit_evidence",
+      "diagnostics.read_only",
+      "diagnostics.no_secret_values",
+      "diagnostics.environment_detection",
+      "certification.digest_stable",
+      "api.contract_shapes",
+      "sandbox.write_read_delete",
+      "sandbox.path_traversal_denied",
+      "sandbox.run_isolation",
+      "sandbox.cleanup",
+      "staging.queue_roundtrip",
+      "staging.ledger_roundtrip"
+    ],
+    "total": 31
+  },
+  "catalog_version": "2026.12.12",
+  "certification_scope": "local_deterministic_contracts",
+  "engine_certification": {
+    "catalog_total": 25,
+    "certification_digest": "5ea8d41180ee2557b36dec959bf2af12cf3290475dffb90144b646ff09f9fe95",
+    "certified": true,
+    "evidence_chain_valid": true,
+    "failed": 0,
+    "mode": "read_only",
+    "passed": 25
+  },
+  "engine_version": "1.0.0",
+  "files": {
+    "docs/KDO_SYSTEM_TESTING_ENGINE.md": "68ecf16c7fe73bec1167bb296877334b35b30b11c84ffaed067ffb9e5c8c0380",
+    "docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md": "28dc9fe6b1e738c4121a06d3c3eee0488938e8ab015479160fa30bd6a6d61981",
+    "routes/kdo_system_testing_routes.py": "6a9e40e7f9a84c2954b0ee24bced85420ac66481fd07e476d8069ffba208a789",
+    "services/kdo_system_testing_engine.py": "13bcab456953991ded30ae366044d8beb414a4eae33200a45e9e28f214bdd884",
+    "services/kdo_system_testing_mcp_adapter.py": "75628868b52a209ec2d07af46d1da07e6b6cfadac44a92aaac580bb202e822e2",
+    "tests/test_kdo_system_testing_api.py": "752337e21dc3bfe66eb7bae503774948db9876753790e2bb481fa8c3dd2361e0",
+    "tests/test_kdo_system_testing_engine.py": "a89a28530b5d755ff66d19dc605b90240943b121c300d7dd4c56d0aa173af37d"
+  },
+  "focused_tests": {
+    "api_mcp_tests": 10,
+    "command": "python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py -q",
+    "engine_contract_tests": 14,
+    "result": "pass",
+    "total": 24
+  },
+  "generated_at": "2026-12-12T00:00:00+00:00",
+  "known_limitations": [
+    "No live Supabase, Redis, provider or deployment was contacted.",
+    "SQLite is a local durable store, not a multi-process production queue.",
+    "Tenant isolation is proven for the testing engine's own stores, not for the platform database.",
+    "MCP transport is supplied by the host HTTP route."
+  ],
+  "phase": "KDO System Testing Engine",
+  "status": "LOCAL_DETERMINISTIC_CERTIFIED"
+}
