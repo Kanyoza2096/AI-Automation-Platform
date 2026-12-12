@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -60,7 +61,11 @@ class DirectorWorkloadClient:
             raise DirectorWorkloadDispatchError("director_workload_identity_configuration_required")
         encoded = str(private_key_b64 or "").strip()
         try:
-            raw = base64.urlsafe_b64decode(encoded + "=" * ((4 - len(encoded) % 4) % 4))
+            raw = base64.b64decode(
+                encoded.encode("ascii") + b"=" * ((4 - len(encoded) % 4) % 4),
+                altchars=b"-_",
+                validate=True,
+            )
             if len(raw) != 32:
                 raise ValueError("Ed25519 seed must be 32 bytes")
             self.private_key = Ed25519PrivateKey.from_private_bytes(raw)
@@ -245,7 +250,12 @@ class DirectorWorkloadClient:
         tasks = [str(item).strip() for item in task_ids if str(item).strip()]
         correlation = str(correlation_id or "").strip()
         request = str(request_id or "").strip()
-        if not mission or not tasks or len(tasks) > 12 or len(tasks) != len(set(tasks)) or not correlation or not request:
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", mission)
+            or not tasks or len(tasks) > 12 or len(tasks) != len(set(tasks))
+            or any(not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", task) for task in tasks)
+            or not correlation or not request
+        ):
             raise DirectorWorkloadDispatchError("director_workload_mission_dispatch_input_invalid")
 
         dependencies = {
