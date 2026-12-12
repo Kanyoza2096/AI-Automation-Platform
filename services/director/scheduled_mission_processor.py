@@ -407,6 +407,45 @@ class ScheduledMissionProposalProcessor:
                     proposal.get("proposal_id"),
                     len(result.get("task_ids") or []),
                 )
+                if os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "").strip().lower() == "true":
+                    from services.director_workload_identity_client import (
+                        DirectorWorkloadClient,
+                    )
+                    mission_id = str(result.get("mission_id") or "").strip()
+                    task_ids = result.get("task_ids") or []
+                    if not mission_id or not isinstance(task_ids, list) or not task_ids:
+                        log.warning(
+                            "Director admitted mission has no dispatchable task receipt proposal_id=%s",
+                            proposal.get("proposal_id"),
+                        )
+                        return False
+                    try:
+                        client = DirectorWorkloadClient.from_environment(
+                            workspace_id=workspace_id,
+                        )
+                        dispatch = await asyncio.to_thread(
+                            client.dispatch_mission,
+                            mission_id=mission_id,
+                            task_ids=task_ids,
+                            correlation_id=str(proposal.get("correlation_id") or ""),
+                            request_id=str(proposal.get("request_id") or ""),
+                        )
+                        log.info(
+                            "Director workload dispatch receipt mission_id=%s status=%s waves=%s",
+                            mission_id,
+                            str(dispatch.get("status") or "unknown"),
+                            len(dispatch.get("worker_waves") or []),
+                        )
+                    except Exception as dispatch_exc:
+                        # Admission remains durable. Return retryable so the
+                        # existing inbox/event lease can retry the idempotent
+                        # admission and dispatch handoff; no authority is widened.
+                        log.warning(
+                            "Director workload dispatch deferred mission_id=%s reason=%s",
+                            mission_id,
+                            type(dispatch_exc).__name__,
+                        )
+                        return False
             return True
         except RuntimeError as exc:
             # A policy revision race or unavailable RPC remains retryable. The
