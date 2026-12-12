@@ -314,7 +314,7 @@ format, schemas and examples.
 | Variable | Default | Meaning |
 |---|---|---|
 | `KDO_SYSTEM_TESTING_ENABLED` | enabled | Set to `false` to make routes fail closed with 503. |
-| `KDO_SYSTEM_TESTING_DB_PATH` | temp directory | SQLite path. Use a durable path in a deployment. |
+| `KDO_SYSTEM_TESTING_DB_PATH` | temp directory | SQLite path. Must point to operator-provided persistent storage for unattended queue use. |\n| `KDO_SYSTEM_TESTING_STORAGE_DURABLE` | `false` | Explicit operator acknowledgement that the configured DB path is on durable storage. Without both this flag and a DB path, queue execution and certification fail closed; read-only diagnostics remain available. |
 | `KDO_SYSTEM_TESTING_SANDBOX_ROOT` | temp directory | Root for per-run sandbox directories. |
 | `KDO_SYSTEM_TESTING_ALLOW_MUTATION` | off | Explicit staging/sandbox mutation flag. |
 | `KDO_SYSTEM_TESTING_MCP_TOKEN` | unset | MCP service bearer token. Unset disables MCP calls. Keep it inside the trusted caller. |
@@ -408,3 +408,4 @@ or operator authorization.
    `NOT_CONFIGURED` or `NOT_TESTED`; it never certifies a live KDO subsystem.
 8. Live subsystem probes are a separate read-only surface and are not part of
    the deterministic certification manifest's pass count.
+\n\n### Ephemeral deployment storage\n\nOn platforms where the container filesystem can be discarded on restart or deploy, do not treat the default temporary SQLite file as durable. The engine reports `storage.mode=ephemeral_read_only` and disables enqueue, execute, cancel, recovery, and certification until an operator configures `KDO_SYSTEM_TESTING_DB_PATH` to a persistent mount and explicitly sets `KDO_SYSTEM_TESTING_STORAGE_DURABLE=true`. This flag is an operator assertion, not an automatic filesystem durability detector. The engine never creates paid storage or changes deployment infrastructure.\n
