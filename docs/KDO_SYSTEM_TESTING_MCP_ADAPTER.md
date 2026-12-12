@@ -33,15 +33,46 @@ Authorization: Bearer <token>
 The token comparison is constant-time. If the token is not configured, every
 call fails with `-32001 mcp_not_configured`.
 
-The adapter also requires a trusted identity envelope signed by an internal KDO identity issuer. The HMAC secret must be at least 32 bytes; unsigned identity is rejected even when a bearer token is valid.
+The bearer token and the signing secret are service credentials. They must be
+held only by a trusted internal caller or gateway. Do not distribute them to
+remote or untrusted MCP clients.
+
+The adapter requires a mandatory identity envelope signed with
+`KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET`. The secret must be at least 32 bytes.
+Unsigned identity is rejected even when the bearer token is valid, and a
+missing or weak secret fails closed.
+
+### Trust boundary
+
+The HMAC proves that the envelope was produced by a holder of the shared
+signing secret. It does not prove the issuer's identity, and it does not make
+caller-supplied `role` or `scopes` authoritative. Authority is taken from a
+server-side actor registry, not from the signed header alone.
+
+| Variable | Meaning |
+|---|---|
+| `KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` | JSON object mapping actor id to `viewer`, `operator`, `admin` or `owner`. |
+| `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` | HMAC key, at least 32 bytes, held only by the trusted signer. |
+| `KDO_SYSTEM_TESTING_MCP_TOKEN` | Bearer token, held only by the trusted caller. |
+
+An actor absent from the registry is rejected with `actor_not_registered`. A
+signed role above the registry binding is rejected with
+`requested_role_exceeds_registered_authority`. A signed scope outside the
+registered role's authority is rejected with `scope_exceeds_role_authority`.
+
+If the signing secret is shared with a remote client, that client can assert
+any registered actor and any role up to that actor's registry binding. Deploy
+the adapter behind a trusted internal signer or gateway that owns the secret,
+or terminate the MCP connection at that boundary. Without such a boundary the
+design does not provide trusted issuer identity.
 
 | Header | Required | Meaning |
 |---|---|---|
 | `X-KDO-MCP-Tenant-Id` | yes | Tenant scope. |
 | `X-KDO-MCP-Workspace-Id` | yes | Workspace scope. |
-| `X-KDO-MCP-Actor-Id` | yes | Audited actor identifier. |
-| `X-KDO-MCP-Role` | no | `viewer`, `operator`, `admin`, `owner`. Default `viewer`. |
-| `X-KDO-MCP-Scopes` | no | Comma-separated scopes. Must be a subset of the role's authority. |
+| `X-KDO-MCP-Actor-Id` | yes | Audited actor identifier; must exist in the server registry. |
+| `X-KDO-MCP-Role` | no | Requested role. Default `viewer`. Capped by the registry binding. |
+| `X-KDO-MCP-Scopes` | no | Requested scopes. Must be a subset of the registered role's authority. |
 
 Roles grant scopes as follows: viewer `read`; operator `read`, `mutate`,
 `certify`; admin/owner all three. Supplying a scope outside the role's authority
@@ -49,8 +80,7 @@ is rejected with `-32002`.
 
 ### Mandatory HMAC signature
 
-When `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` is set, the envelope must also
-include:
+The envelope must also include:
 
 | Header | Meaning |
 |---|---|
@@ -65,10 +95,22 @@ tenant_id|workspace_id|actor_id|role|comma_separated_scopes|timestamp|nonce
 ```
 
 The signature is valid for 300 seconds. Missing, expired, replayed or mismatched
-signatures return `-32001`. A missing/weak signing secret fails closed. The adapter
-is cached per application so its in-memory replay and rate-limit windows persist
-across requests within that process; ingress-level rate limiting is still required
-across multiple processes.
+signatures return `-32001`. The adapter is cached per application, so its
+in-memory replay and rate-limit windows are process-local.
+
+### Replay state and multi-instance deployments
+
+Nonce replay tracking and per-actor rate limiting are in-process only. They do
+not provide replay protection across replicas, workers or a restart. The
+engine health output reports this posture as `in_process`.
+
+If `KDO_SYSTEM_TESTING_INSTANCE_COUNT` is greater than 1, the MCP adapter fails
+closed unless the operator explicitly acknowledges the limitation with
+`KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE=true`. That
+acknowledgement means ingress rate limiting and an upstream replay control are
+required; it does not make the in-process state shared. For genuine
+multi-instance replay protection, terminate MCP at a gateway that enforces
+nonce replay, or run a single MCP-serving process.
 
 ## Tools
 
@@ -189,42 +231,53 @@ SHA-256 and optional error code. Argument values are never written to evidence.
 
 ## Examples
 
-Initialize:
+The examples use `requests` and compute every required header. A curl call that
+omits the timestamp, nonce or signature headers cannot succeed.
 
-```bash
-curl -sS -X POST "$BASE/api/v1/kdo/system-testing/mcp" \
-  -H "Authorization: Bearer $KDO_SYSTEM_TESTING_MCP_TOKEN" \
-  -H "X-KDO-MCP-Tenant-Id: tenant-1" \
-  -H "X-KDO-MCP-Workspace-Id: ws-1" \
-  -H "X-KDO-MCP-Actor-Id: mcp-client" \
-  -H "X-KDO-MCP-Role: operator" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize"}'
+```python
+import hashlib
+import hmac
+import os
+import time
+import uuid
+
+import requests
+
+BASE = os.environ["KDO_BASE_URL"].rstrip("/")
+TOKEN = os.environ["KDO_SYSTEM_TESTING_MCP_TOKEN"]
+SECRET = os.environ["KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET"]
+
+tenant, workspace, actor = "tenant-1", "ws-1", "mcp-client"
+role = "operator"
+scopes = "kdo.testing.read,kdo.testing.mutate,kdo.testing.certify"
+timestamp = str(int(time.time() * 1000))
+nonce = uuid.uuid4().hex
+canonical = "|".join((tenant, workspace, actor, role, scopes, timestamp, nonce))
+signature = hmac.new(SECRET.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+
+headers = {
+    "Authorization": f"Bearer {TOKEN}",
+    "X-KDO-MCP-Tenant-Id": tenant,
+    "X-KDO-MCP-Workspace-Id": workspace,
+    "X-KDO-MCP-Actor-Id": actor,
+    "X-KDO-MCP-Role": role,
+    "X-KDO-MCP-Scopes": scopes,
+    "X-KDO-MCP-Timestamp": timestamp,
+    "X-KDO-MCP-Nonce": nonce,
+    "X-KDO-MCP-Signature": signature,
+}
+
+for request_id, method in ((1, "initialize"), (2, "tools/list")):
+    response = requests.post(
+        f"{BASE}/api/v1/kdo/system-testing/mcp",
+        headers=headers,
+        json={"jsonrpc": "2.0", "id": request_id, "method": method},
+        timeout=10,
+    )
+    print(response.status_code, response.json())
 ```
 
-List tools:
-
-```bash
-curl -sS -X POST "$BASE/api/v1/kdo/system-testing/mcp" \
-  -H "Authorization: Bearer $KDO_SYSTEM_TESTING_MCP_TOKEN" \
-  -H "X-KDO-MCP-Tenant-Id: tenant-1" \
-  -H "X-KDO-MCP-Workspace-Id: ws-1" \
-  -H "X-KDO-MCP-Actor-Id: mcp-client" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-```
-
-Run read-only diagnostics:
-
-```bash
-curl -sS -X POST "$BASE/api/v1/kdo/system-testing/mcp" \
-  -H "Authorization: Bearer $KDO_SYSTEM_TESTING_MCP_TOKEN" \
-  -H "X-KDO-MCP-Tenant-Id: tenant-1" \
-  -H "X-KDO-MCP-Workspace-Id: ws-1" \
-  -H "X-KDO-MCP-Actor-Id: mcp-client" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kdo_testing_diagnostics","arguments":{}}}'
-```
+Each request needs a fresh nonce. Reusing a nonce returns `-32001`.
 
 ## Boundaries
 
@@ -233,9 +286,18 @@ curl -sS -X POST "$BASE/api/v1/kdo/system-testing/mcp" \
   to the MCP scope.
 - The adapter does not read request bodies from disk or spawn a subprocess.
 - The MCP route is intentionally not protected by the Supabase human session;
-  the service token and identity envelope are its authentication boundary.
+  the service token and signed envelope are its authentication boundary, and
+  the bearer token and signing secret must stay inside a trusted internal
+  caller or gateway.
+- HMAC authenticates the envelope, not the issuer. Authority comes from the
+  server-side actor registry; the adapter never trusts a signed role or scope
+  by itself.
+- Nonce replay tracking and rate limiting are in-process. Multi-instance
+  deployment fails closed unless explicitly acknowledged, and still needs
+  ingress rate limiting and upstream replay control.
 - No live integration is claimed by passing MCP tests.
 - `kdo_testing_integration_probes` takes no arguments. It can only reach
-  operator-configured targets, uses `GET`/`HEAD` only, rejects redirects and
-  returns `NOT_CONFIGURED` or `NOT_TESTED` rather than a pass when a target is
-  absent or undocumented.
+  operator-configured targets, uses `GET`/`HEAD` only, rejects redirects,
+  resolves and validates the destination address before connecting, pins the
+  connection to that address, and returns `NOT_CONFIGURED` or `NOT_TESTED`
+  rather than a pass when a target is absent or undocumented.

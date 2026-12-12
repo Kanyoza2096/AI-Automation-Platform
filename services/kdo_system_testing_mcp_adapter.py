@@ -21,6 +21,7 @@ import threading
 import time
 from typing import Any, Callable, Iterable, Mapping
 
+from core.authorization import normalize_role, role_level
 from services.kdo_system_testing_engine import (
     CERTIFY_SCOPE,
     ENGINE_VERSION,
@@ -36,6 +37,8 @@ from services.kdo_system_testing_engine import (
     SystemTestingSandboxError,
     SystemTestingValidationError,
     TestingPrincipal,
+    replay_protection_posture,
+    role_scopes,
 )
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -44,6 +47,8 @@ SERVER_VERSION = ENGINE_VERSION
 MAX_REQUEST_BYTES = 256_000
 DEFAULT_RATE_LIMIT_PER_MINUTE = 60
 SIGNATURE_MAX_AGE_SECONDS = 300
+ACTOR_ROLES_ENV = "KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES"
+ASSIGNABLE_ROLES = frozenset({"viewer", "operator", "admin", "owner"})
 
 
 class McpError(Exception):
@@ -241,6 +246,38 @@ def _headers_lower(headers: Mapping[str, Any] | None) -> dict[str, str]:
     return {str(key).lower(): str(value) for key, value in dict(headers or {}).items()}
 
 
+def _load_actor_roles(raw: Any) -> tuple[dict[str, str], str | None]:
+    """Load the operator-owned actor -> role registry.
+
+    The HMAC proves envelope integrity from a trusted signer; it does not make
+    the client-asserted role authoritative. Authority comes only from this
+    server-side registry. An empty or invalid registry fails closed.
+    """
+    if raw is None:
+        return {}, "mcp_actor_registry_not_configured"
+    if isinstance(raw, str):
+        if not raw.strip():
+            return {}, "mcp_actor_registry_not_configured"
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}, "mcp_actor_registry_invalid"
+    if not isinstance(raw, Mapping):
+        return {}, "mcp_actor_registry_invalid"
+    registry: dict[str, str] = {}
+    for actor, role in raw.items():
+        actor_id = str(actor or "").strip()
+        role_name = str(role or "").strip().lower()
+        if not actor_id or role_name not in ASSIGNABLE_ROLES:
+            return {}, "mcp_actor_registry_invalid"
+        if normalize_role(role_name) != role_name:
+            return {}, "mcp_actor_registry_invalid"
+        registry[actor_id] = role_name
+    if not registry:
+        return {}, "mcp_actor_registry_not_configured"
+    return registry, None
+
+
 def _json_text(payload: Any) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
 
@@ -318,6 +355,7 @@ class KdoSystemTestingMcpAdapter:
         token: str | None = None,
         signing_secret: str | None = None,
         rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE,
+        actor_roles: Mapping[str, str] | str | None = None,
     ) -> None:
         self.engine = engine
         self.token = (
@@ -332,16 +370,40 @@ class KdoSystemTestingMcpAdapter:
         self._rate_lock = threading.RLock()
         self._rate_windows: dict[str, list[float]] = {}
         self._used_nonces: dict[str, float] = {}
+        registry = actor_roles if actor_roles is not None else os.getenv(ACTOR_ROLES_ENV, "")
+        self.actor_roles, self.actor_registry_error = _load_actor_roles(registry)
+        self.replay_posture = replay_protection_posture()
 
     @property
     def configured(self) -> bool:
         return bool(self.token)
+
+    def security_posture(self) -> dict[str, Any]:
+        """Describe trust and replay boundaries without exposing secrets."""
+        return {
+            "identity_trust_model": "server_resolved_actor_registry",
+            "client_asserted_role_is_authoritative": False,
+            "actor_registry_configured": bool(self.actor_roles) and not self.actor_registry_error,
+            "actor_registry_error": self.actor_registry_error,
+            "registered_actors": len(self.actor_roles),
+            "bearer_token_configured": bool(self.token),
+            "signing_secret_configured": len(self.signing_secret.encode("utf-8")) >= 32,
+            "rate_limit_per_minute": self.rate_limit_per_minute,
+            **self.replay_posture,
+        }
+
+    def _check_deployment_guards(self) -> None:
+        if self.actor_registry_error:
+            raise McpError(-32001, self.actor_registry_error)
+        if not self.replay_posture.get("multi_instance_safe", False):
+            raise McpError(-32001, "mcp_in_process_replay_state_not_multi_instance_safe")
 
     def _authenticate(self, headers: Mapping[str, Any]) -> TestingPrincipal:
         if not self.configured:
             raise McpError(-32001, "mcp_not_configured")
         if len(self.signing_secret.encode("utf-8")) < 32:
             raise McpError(-32001, "mcp_identity_signing_unconfigured")
+        self._check_deployment_guards()
         lowered = _headers_lower(headers)
         authorization = lowered.get("authorization", "")
         scheme, _, presented = authorization.partition(" ")
@@ -388,12 +450,23 @@ class KdoSystemTestingMcpAdapter:
 
         self._check_nonce(actor_id, nonce, now_ms / 1000.0)
         self._check_rate_limit(actor_id)
+
+        bound_role = self.actor_roles.get(actor_id)
+        if bound_role is None:
+            raise McpError(-32001, "actor_not_registered")
+        requested_role = normalize_role(role)
+        if role_level(requested_role) > role_level(bound_role):
+            raise McpError(-32002, "requested_role_exceeds_registered_authority")
+        granted = role_scopes(requested_role)
+        unknown = set(scopes) - set(granted)
+        if unknown:
+            raise McpError(-32002, "scope_exceeds_role_authority")
         return TestingPrincipal(
             tenant_id=tenant_id,
             workspace_id=workspace_id,
             actor_id=actor_id,
-            role=role,
-            scopes=scopes,
+            role=requested_role,
+            scopes=tuple(sorted(granted)),
         )
 
     def _check_nonce(self, actor_id: str, nonce: str, now: float) -> None:
@@ -493,7 +566,7 @@ class KdoSystemTestingMcpAdapter:
 
     def _handlers(self) -> dict[str, Callable[[TestingPrincipal, dict[str, Any]], Any]]:
         return {
-            "kdo_testing_catalog": lambda principal, args: self.engine.catalog(),
+            "kdo_testing_catalog": lambda principal, args: self.engine.catalog(principal),
             "kdo_testing_diagnostics": lambda principal, args: self.engine.run_diagnostics(principal),
             "kdo_testing_health": lambda principal, args: self.engine.health(principal),
             "kdo_testing_integration_probes": lambda principal, args: self.engine.run_integration_probes(
@@ -512,20 +585,16 @@ class KdoSystemTestingMcpAdapter:
                 worker_id=args.get("worker_id", "mcp-worker"),
                 lease_seconds=args.get("lease_seconds", 60),
             ),
-            "kdo_testing_run_status": lambda principal, args: self.engine.queue.get(
-                args["run_id"],
-                tenant_id=principal.tenant_id,
-                workspace_id=principal.workspace_id,
+            "kdo_testing_run_status": lambda principal, args: self.engine.get_run(
+                principal, args["run_id"]
             ),
-            "kdo_testing_list_runs": lambda principal, args: self.engine.queue.list(
-                tenant_id=principal.tenant_id,
-                workspace_id=principal.workspace_id,
+            "kdo_testing_list_runs": lambda principal, args: self.engine.list_runs(
+                principal,
                 status=args.get("status"),
                 limit=args.get("limit", 100),
             ),
-            "kdo_testing_evidence": lambda principal, args: self.engine.evidence.list(
-                tenant_id=principal.tenant_id,
-                workspace_id=principal.workspace_id,
+            "kdo_testing_evidence": lambda principal, args: self.engine.list_evidence(
+                principal,
                 run_id=args.get("run_id"),
                 limit=args.get("limit", 100),
             ),
@@ -592,6 +661,8 @@ class KdoSystemTestingMcpAdapter:
 
 
 __all__ = [
+    "ACTOR_ROLES_ENV",
+    "ASSIGNABLE_ROLES",
     "MCP_PROTOCOL_VERSION",
     "MCP_TOOLS",
     "KdoSystemTestingMcpAdapter",

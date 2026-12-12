@@ -23,20 +23,20 @@ than certified end-to-end.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import socket
 import ssl
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol
 
-STATUS_PASS = "PASS"
+STATUS_PASS = "PASS"  # nosec B105
 STATUS_FAIL = "FAIL"
 STATUS_BLOCKED = "BLOCKED"
 STATUS_NOT_CONFIGURED = "NOT_CONFIGURED"
@@ -57,6 +57,7 @@ SAFE_HEADER_ALLOWLIST = frozenset({"user-agent", "accept", "authorization"})
 ENV_PREFIX = "KDO_SYSTEM_TESTING_TARGET_"
 ALLOWED_HOSTS_ENV = "KDO_SYSTEM_TESTING_TARGET_ALLOWED_HOSTS"
 ALLOW_INSECURE_ENV = "KDO_SYSTEM_TESTING_ALLOW_INSECURE_TARGETS"
+ALLOW_PRIVATE_ENV = "KDO_SYSTEM_TESTING_TARGET_ALLOW_PRIVATE"
 TIMEOUT_ENV = "KDO_SYSTEM_TESTING_TARGET_TIMEOUT_SECONDS"
 MAX_RESPONSE_BYTES_ENV = "KDO_SYSTEM_TESTING_TARGET_MAX_RESPONSE_BYTES"
 
@@ -64,6 +65,14 @@ DEFAULT_TIMEOUT_SECONDS = 3.0
 MAX_TIMEOUT_SECONDS = 10.0
 DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024
 MAX_MAX_RESPONSE_BYTES = 1024 * 1024
+DEFAULT_PORTS = {"http": 80, "https": 443}
+METADATA_ADDRESSES = frozenset(
+    {
+        ipaddress.ip_address("169.254.169.254"),
+        ipaddress.ip_address("169.254.170.2"),
+        ipaddress.ip_address("fd00:ec2::254"),
+    }
+)
 
 NON_PRODUCTION_ENVIRONMENTS = {
     "staging",
@@ -237,7 +246,43 @@ class ProbeTransport(Protocol):
         headers: Mapping[str, str],
         timeout: float,
         max_bytes: int,
+        address: str | None = None,
     ) -> ProbeHttpResponse: ...
+
+
+Resolver = Callable[[str, int | None], list[str]]
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection pinned to a pre-validated IP address."""
+
+    def __init__(self, host: str, port: int | None = None, *, address: str, **kwargs: Any) -> None:
+        self._pinned_address = address
+        super().__init__(host, port, **kwargs)
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._pinned_address, self.port), self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection pinned to an IP while keeping hostname SNI and cert checks."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int | None = None,
+        *,
+        address: str,
+        context: ssl.SSLContext,
+        **kwargs: Any,
+    ) -> None:
+        self._pinned_address = address
+        self._pinned_context = context
+        super().__init__(host, port, context=context, **kwargs)
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._pinned_address, self.port), self.timeout)
+        self.sock = self._pinned_context.wrap_socket(sock, server_hostname=self.host)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -246,7 +291,13 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 class UrllibProbeTransport:
-    """Default transport: bounded urllib GET/HEAD with proxies and redirects off."""
+    """Default transport: bounded GET/HEAD over a pinned, validated address.
+
+    The adapter resolves and validates the destination, then passes the chosen
+    IP here. The connection goes to that IP while the Host header and TLS SNI
+    use the original hostname, so a DNS answer cannot change between the safety
+    check and the connect.
+    """
 
     def request(
         self,
@@ -255,43 +306,55 @@ class UrllibProbeTransport:
         headers: Mapping[str, str],
         timeout: float,
         max_bytes: int,
+        address: str | None = None,
     ) -> ProbeHttpResponse:
         if method not in ALLOWED_METHODS:
             raise ProbeValidationError("method_not_allowed")
-        request = urllib.request.Request(url, method=method)
-        for key, value in headers.items():
-            if key.lower() not in SAFE_HEADER_ALLOWLIST:
-                continue
-            request.add_header(key, value)
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), _NoRedirectHandler()
-        )
+        if not address:
+            raise ProbeValidationError("resolved_address_required")
+        parsed = urllib.parse.urlsplit(url)
+        scheme = (parsed.scheme or "").lower()
+        host = parsed.hostname or ""
         try:
-            with opener.open(request, timeout=timeout) as response:
-                if method == "GET":
-                    body = response.read(max_bytes + 1)
-                    if len(body) > max_bytes:
-                        raise ProbeResponseTooLarge()
-                return ProbeHttpResponse(status_code=int(response.status))
-        except urllib.error.HTTPError as exc:
-            if 300 <= int(exc.code) < 400:
-                raise ProbeRedirectRejected() from exc
-            return ProbeHttpResponse(status_code=int(exc.code))
+            port = parsed.port
+        except ValueError as exc:
+            raise ProbeValidationError("invalid_url_host") from exc
+        port = port or DEFAULT_PORTS.get(scheme)
+        if not host or port is None:
+            raise ProbeValidationError("invalid_url_host")
+        path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+        safe_headers = {
+            key: value for key, value in headers.items() if key.lower() in SAFE_HEADER_ALLOWLIST
+        }
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        if scheme == "https":
+            connection: http.client.HTTPConnection = _PinnedHTTPSConnection(
+                host, port, address=address, context=context, timeout=timeout
+            )
+        elif scheme == "http":
+            connection = _PinnedHTTPConnection(host, port, address=address, timeout=timeout)
+        else:
+            raise ProbeValidationError("invalid_scheme")
+        try:
+            connection.request(method, path, headers=safe_headers)
+            response = connection.getresponse()
+            status = int(response.status)
+            if 300 <= status < 400:
+                raise ProbeRedirectRejected()
+            if method == "GET":
+                body = response.read(max_bytes + 1)
+                if len(body) > max_bytes:
+                    raise ProbeResponseTooLarge()
+            return ProbeHttpResponse(status_code=status)
         except (socket.timeout, TimeoutError) as exc:
             raise ProbeTimeout() from exc
         except ssl.SSLError as exc:
             raise ProbeConnectionError("tls_error") from exc
-        except urllib.error.URLError as exc:
-            reason = getattr(exc, "reason", None)
-            if isinstance(reason, (socket.timeout, TimeoutError)):
-                raise ProbeTimeout() from exc
-            if isinstance(reason, ssl.SSLError):
-                raise ProbeConnectionError("tls_error") from exc
-            raise ProbeConnectionError() from exc
-        except ProbeTransportError:
-            raise
-        except OSError as exc:
+        except (http.client.HTTPException, OSError) as exc:
             raise ProbeConnectionError("connection_error") from exc
+        finally:
+            connection.close()
 
 
 def _now_iso() -> str:
@@ -307,7 +370,15 @@ def _digest(payload: Mapping[str, Any]) -> str:
 
 
 def _normalize_host(host: str) -> str:
-    return (host or "").strip().lower().rstrip(".")
+    value = (host or "").strip().lower().rstrip(".")
+    if not value:
+        return ""
+    if ":" in value:
+        return value
+    try:
+        return value.encode("idna").decode("ascii")
+    except UnicodeError:
+        return value
 
 
 def _parse_allowed_hosts(raw: str | Iterable[str] | None) -> frozenset[str]:
@@ -321,8 +392,88 @@ def _parse_allowed_hosts(raw: str | Iterable[str] | None) -> frozenset[str]:
             continue
         if "://" in value:
             value = urllib.parse.urlsplit(value).netloc
-        normalized.add(value.rstrip("."))
-    return frozenset(normalized)
+        normalized.add(_normalize_allowlist_entry(value))
+    return frozenset(item for item in normalized if item)
+
+
+def _normalize_allowlist_entry(value: str) -> str:
+    """Normalize host or host:port, including bracketed IPv6 literals."""
+    value = value.strip().lower()
+    if not value:
+        return ""
+    if value.startswith("["):
+        host, _, remainder = value[1:].partition("]")
+        host = _normalize_host(host)
+        port = remainder[1:] if remainder.startswith(":") else ""
+        return f"{host}:{port}" if port else host
+    if value.count(":") == 1:
+        host, port = value.split(":", 1)
+        host = _normalize_host(host)
+        return f"{host}:{port}" if port else host
+    return _normalize_host(value)
+
+
+def _effective_port(scheme: str, port: int | None) -> int | None:
+    return port if port is not None else DEFAULT_PORTS.get((scheme or "").lower())
+
+
+def _host_allowed(host: str, port: int | None, allowed_hosts: frozenset[str]) -> bool:
+    host = _normalize_host(host)
+    if host in allowed_hosts:
+        return True
+    if port is not None and f"{host}:{port}" in allowed_hosts:
+        return True
+    return False
+
+
+def _system_resolver(host: str, port: int | None) -> list[str]:
+    infos = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+    addresses: list[str] = []
+    for info in infos:
+        address = str(info[4][0]).split("%")[0]
+        if address not in addresses:
+            addresses.append(address)
+    return addresses
+
+
+def _validate_resolved_addresses(
+    addresses: Iterable[str],
+    *,
+    allow_private: bool,
+    allow_loopback: bool,
+) -> str | None:
+    """Reject resolved addresses that cross the probe network boundary.
+
+    Link-local, metadata, multicast, reserved and unspecified addresses are
+    never permitted. Private and loopback addresses require an explicit
+    operator opt-in.
+    """
+    seen = False
+    for raw in addresses:
+        seen = True
+        try:
+            address = ipaddress.ip_address(str(raw).split("%")[0])
+        except ValueError:
+            return "invalid_resolved_address"
+        if address.version == 6 and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        if address in METADATA_ADDRESSES:
+            return "metadata_address_denied"
+        if address.is_link_local:
+            return "link_local_address_denied"
+        if address.is_multicast:
+            return "multicast_address_denied"
+        if address.is_unspecified:
+            return "unspecified_address_denied"
+        if address.is_reserved:
+            return "reserved_address_denied"
+        if address.is_loopback:
+            if not allow_loopback:
+                return "loopback_address_denied"
+            continue
+        if address.is_private and not allow_private:
+            return "private_address_denied"
+    return None if seen else "dns_resolution_failed"
 
 
 def _host_is_loopback(host: str) -> bool:
@@ -330,9 +481,12 @@ def _host_is_loopback(host: str) -> bool:
     if normalized in LOOPBACK_HOSTS:
         return True
     try:
-        return ipaddress.ip_address(normalized).is_loopback
+        address = ipaddress.ip_address(normalized)
     except ValueError:
         return False
+    if address.version == 6 and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback
 
 
 def _host_port(parsed: urllib.parse.SplitResult) -> tuple[str, int | None]:
@@ -342,14 +496,6 @@ def _host_port(parsed: urllib.parse.SplitResult) -> tuple[str, int | None]:
     except ValueError:
         port = -1
     return host, port
-
-
-def _host_allowed(host: str, port: int | None, allowed_hosts: frozenset[str]) -> bool:
-    if host in allowed_hosts:
-        return True
-    if port is not None and f"{host}:{port}" in allowed_hosts:
-        return True
-    return False
 
 
 def _netloc(host: str, port: int | None) -> str:
@@ -408,7 +554,8 @@ def _build_target_url(
             raise ProbeValidationError("insecure_host_denied")
     if not allowed_hosts:
         raise ProbeValidationError("host_allowlist_not_configured")
-    if not _host_allowed(host, port, allowed_hosts):
+    effective_port = _effective_port(scheme, port)
+    if not _host_allowed(host, effective_port, allowed_hosts):
         raise ProbeValidationError("host_not_allowlisted")
     base_path = parsed.path.rstrip("/")
     full_path = f"{base_path}/{path.lstrip('/')}" if base_path else "/" + path.lstrip("/")
@@ -438,6 +585,8 @@ class SubsystemIntegrationAdapter:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         transport: ProbeTransport | None = None,
+        resolver: "Resolver | None" = None,
+        allow_private_targets: bool = False,
     ) -> None:
         self.configurations = tuple(configurations)
         self.environment = environment
@@ -448,6 +597,8 @@ class SubsystemIntegrationAdapter:
         self.timeout_seconds = _clamp_timeout(timeout_seconds)
         self.max_response_bytes = _clamp_max_bytes(max_response_bytes)
         self.transport: ProbeTransport = transport or UrllibProbeTransport()
+        self.resolver: Resolver = resolver or _system_resolver
+        self.allow_private_targets = bool(allow_private_targets)
 
     @classmethod
     def from_environment(
@@ -456,9 +607,11 @@ class SubsystemIntegrationAdapter:
         environment: str,
         transport: ProbeTransport | None = None,
         environ: Mapping[str, str] | None = None,
+        resolver: Resolver | None = None,
     ) -> "SubsystemIntegrationAdapter":
         env = environ if environ is not None else os.environ
         allow_insecure = _env_flag(env.get(ALLOW_INSECURE_ENV, ""))
+        allow_private = _env_flag(env.get(ALLOW_PRIVATE_ENV, ""))
         allowed_hosts = _parse_allowed_hosts(env.get(ALLOWED_HOSTS_ENV, ""))
         timeout_seconds = _clamp_timeout(env.get(TIMEOUT_ENV, DEFAULT_TIMEOUT_SECONDS))
         max_response_bytes = _clamp_max_bytes(
@@ -492,6 +645,8 @@ class SubsystemIntegrationAdapter:
             timeout_seconds=timeout_seconds,
             max_response_bytes=max_response_bytes,
             transport=transport,
+            resolver=resolver,
+            allow_private_targets=allow_private,
         )
 
     def describe_targets(self) -> dict[str, Any]:
@@ -503,6 +658,7 @@ class SubsystemIntegrationAdapter:
             "mutating_methods": [],
             "environment": self.environment,
             "allow_insecure": self.allow_insecure,
+            "allow_private_targets": self.allow_private_targets,
             "host_allowlist_configured": bool(self.allowed_hosts),
             "timeout_seconds": self.timeout_seconds,
             "max_response_bytes": self.max_response_bytes,
@@ -533,6 +689,7 @@ class SubsystemIntegrationAdapter:
             "not_configured": not_configured,
             "host_allowlist_configured": bool(self.allowed_hosts),
             "allow_insecure": self.allow_insecure,
+            "allow_private_targets": self.allow_private_targets,
             "network_probe_performed": False,
         }
 
@@ -558,6 +715,7 @@ class SubsystemIntegrationAdapter:
                 "Only bounded HTTP GET/HEAD probes are performed.",
                 "Redirects are rejected and response bodies are never returned.",
                 "Targets, paths and hosts come from operator configuration, not callers.",
+                "Resolved addresses are validated and the connection is pinned to the checked IP.",
                 "Missing configuration is reported as NOT_CONFIGURED, never as PASS.",
             ],
         }
@@ -590,6 +748,36 @@ class SubsystemIntegrationAdapter:
                 reason=exc.reason,
             )
 
+        parsed = urllib.parse.urlsplit(url)
+        host, port = _host_port(parsed)
+        if port == -1:
+            return self._result(
+                configuration, status=STATUS_BLOCKED, reason="invalid_url_host"
+            )
+        effective_port = _effective_port(parsed.scheme, port)
+        try:
+            addresses = self.resolver(host, effective_port)
+        except (socket.gaierror, OSError):
+            return self._result(
+                configuration,
+                status=STATUS_INCONCLUSIVE,
+                reason="dns_resolution_failed",
+                endpoint=_redacted_endpoint(configuration.base_url, target.path),
+            )
+        resolution_reason = _validate_resolved_addresses(
+            addresses,
+            allow_private=self.allow_private_targets,
+            allow_loopback=self.allow_insecure,
+        )
+        if resolution_reason:
+            return self._result(
+                configuration,
+                status=STATUS_BLOCKED,
+                reason=resolution_reason,
+                endpoint=_redacted_endpoint(configuration.base_url, target.path),
+            )
+        pinned_address = addresses[0]
+
         headers = {
             "User-Agent": USER_AGENT,
             "Accept": "application/json",
@@ -605,6 +793,7 @@ class SubsystemIntegrationAdapter:
                 headers,
                 self.timeout_seconds,
                 self.max_response_bytes,
+                address=pinned_address,
             )
         except ProbeTimeout:
             return self._result(
@@ -717,7 +906,9 @@ __all__ = [
     "ALLOWED_METHODS",
     "ALLOWED_HOSTS_ENV",
     "ALLOW_INSECURE_ENV",
+    "ALLOW_PRIVATE_ENV",
     "MAX_RESPONSE_BYTES_ENV",
+    "METADATA_ADDRESSES",
     "NON_PRODUCTION_ENVIRONMENTS",
     "SAFE_HEADER_ALLOWLIST",
     "STATUS_BLOCKED",

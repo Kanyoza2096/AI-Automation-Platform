@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import time
 import uuid
 
@@ -74,11 +75,26 @@ def make_client(engine, *, operator=True):
     return TestClient(app)
 
 
-def mcp_headers(token, *, tenant="tenant-1", workspace="ws-1", actor="mcp@example.test", role="operator"):
-    scopes = "kdo.testing.read,kdo.testing.mutate,kdo.testing.certify"
+@pytest.fixture(autouse=True)
+def mcp_actor_registry(monkeypatch):
+    monkeypatch.setenv(
+        "KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES",
+        json.dumps({"mcp@example.test": "operator"}),
+    )
+
+
+def mcp_headers(token, *, tenant="tenant-1", workspace="ws-1", actor="mcp@example.test", role="operator", scopes=None):
+    if scopes is None:
+        scopes = {
+            "viewer": ("kdo.testing.read",),
+            "operator": ("kdo.testing.read", "kdo.testing.mutate", "kdo.testing.certify"),
+            "admin": ("kdo.testing.read", "kdo.testing.mutate", "kdo.testing.certify"),
+            "owner": ("kdo.testing.read", "kdo.testing.mutate", "kdo.testing.certify"),
+        }.get(role, ())
+    scopes_csv = ",".join(scopes)
     timestamp = str(int(time.time() * 1000))
     nonce = uuid.uuid4().hex
-    canonical = "|".join((tenant, workspace, actor, role, scopes, timestamp, nonce))
+    canonical = "|".join((tenant, workspace, actor, role, scopes_csv, timestamp, nonce))
     signature = hmac.new(MCP_TEST_SECRET.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     return {
         "Authorization": f"Bearer {token}",
@@ -86,7 +102,7 @@ def mcp_headers(token, *, tenant="tenant-1", workspace="ws-1", actor="mcp@exampl
         "X-KDO-MCP-Workspace-Id": workspace,
         "X-KDO-MCP-Actor-Id": actor,
         "X-KDO-MCP-Role": role,
-        "X-KDO-MCP-Scopes": scopes,
+        "X-KDO-MCP-Scopes": scopes_csv,
         "X-KDO-MCP-Timestamp": timestamp,
         "X-KDO-MCP-Nonce": nonce,
         "X-KDO-MCP-Signature": signature,
@@ -361,3 +377,130 @@ def test_mcp_rejects_unauthenticated_notifications(engine):
     )
     assert response.status_code == 200
     assert response.json()["error"]["code"] == -32001
+
+
+def _mcp_request(client, headers, *, request_id=1, name="kdo_testing_health", arguments=None):
+    return client.post(
+        f"{BASE}/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments or {}},
+        },
+        headers=headers,
+    )
+
+
+def test_mcp_rejects_actor_absent_from_server_registry(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    client = make_client(engine)
+
+    response = _mcp_request(client, mcp_headers(token, actor="stranger@example.test"))
+    assert response.json()["error"]["message"] == "actor_not_registered"
+
+
+def test_mcp_cannot_self_assert_role_above_registry_binding(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    monkeypatch.setenv(
+        "KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES",
+        json.dumps({"mcp@example.test": "viewer"}),
+    )
+    client = make_client(engine)
+
+    response = _mcp_request(client, mcp_headers(token, role="operator"))
+    assert response.json()["error"]["code"] == -32002
+    assert (
+        response.json()["error"]["message"]
+        == "requested_role_exceeds_registered_authority"
+    )
+
+
+def test_mcp_cannot_self_assert_scope_above_registered_role(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    client = make_client(engine)
+
+    headers = mcp_headers(
+        token,
+        role="viewer",
+        scopes=("kdo.testing.read", "kdo.testing.superuser"),
+    )
+    response = _mcp_request(client, headers)
+    assert response.json()["error"]["code"] == -32002
+    assert response.json()["error"]["message"] == "scope_exceeds_role_authority"
+
+
+def test_mcp_fails_closed_when_multi_instance_without_acknowledgement(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_INSTANCE_COUNT", "2")
+    monkeypatch.delenv(
+        "KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE", raising=False
+    )
+    client = make_client(engine)
+
+    response = client.post(
+        f"{BASE}/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+        headers=mcp_headers(token),
+    )
+    assert (
+        response.json()["error"]["message"]
+        == "mcp_in_process_replay_state_not_multi_instance_safe"
+    )
+
+
+def test_mcp_multi_instance_allows_explicit_acknowledgement(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_INSTANCE_COUNT", "2")
+    monkeypatch.setenv(
+        "KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE", "true"
+    )
+    client = make_client(engine)
+
+    response = client.post(
+        f"{BASE}/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+        headers=mcp_headers(token),
+    )
+    assert "result" in response.json()
+
+
+def test_catalog_does_not_expose_integration_endpoints_or_tokens(engine):
+    secret = "operator-target-token-value"
+    engine.integrations = SubsystemIntegrationAdapter.from_environment(
+        environment="staging",
+        environ={
+            "KDO_SYSTEM_TESTING_TARGET_BACKEND_API_URL": "https://internal.example.test",
+            "KDO_SYSTEM_TESTING_TARGET_BACKEND_API_BEARER_TOKEN": secret,
+            "KDO_SYSTEM_TESTING_TARGET_ALLOWED_HOSTS": "internal.example.test",
+        },
+    )
+    client = make_client(engine)
+    response = client.get(f"{BASE}/catalog")
+    assert response.status_code == 200
+    body = response.json()
+    serialized = json.dumps(body, sort_keys=True)
+    assert "internal.example.test" not in serialized
+    assert secret not in serialized
+    assert "targets" not in body["integrations"]
+    assert body["integrations"]["details_route"] == f"{BASE}/integrations"
+
+
+def test_health_reports_process_local_replay_protection(engine):
+    client = make_client(engine)
+    response = client.get(f"{BASE}/health")
+    assert response.status_code == 200
+    posture = response.json()["mcp_replay_protection"]
+    assert posture["replay_protection"] == "in_process"
+    assert posture["shared_store"] is False
+    assert posture["ingress_rate_limiting_required"] is True

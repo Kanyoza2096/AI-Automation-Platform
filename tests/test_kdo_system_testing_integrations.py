@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import socket
 
 import pytest
 
@@ -30,6 +31,9 @@ from services.kdo_system_testing_integrations import (
     SubsystemIntegrationAdapter,
     TargetConfiguration,
     UrllibProbeTransport,
+    _host_allowed,
+    _parse_allowed_hosts,
+    _validate_resolved_addresses,
 )
 
 SECRET = "super-secret-token-value-do-not-leak"
@@ -41,7 +45,7 @@ class FakeTransport:
         self.error = error
         self.calls: list[dict] = []
 
-    def request(self, method, url, headers, timeout, max_bytes):
+    def request(self, method, url, headers, timeout, max_bytes, address=None):
         self.calls.append(
             {
                 "method": method,
@@ -49,11 +53,16 @@ class FakeTransport:
                 "headers": dict(headers),
                 "timeout": timeout,
                 "max_bytes": max_bytes,
+                "address": address,
             }
         )
         if self.error is not None:
             raise self.error
         return ProbeHttpResponse(status_code=self.status)
+
+
+def public_resolver(host, port):
+    return ["127.0.0.1"] if host == "localhost" else ["93.184.216.34"]
 
 
 def config(target_id, url, *, token=None, reason="configured"):
@@ -72,6 +81,8 @@ def make_adapter(
     environment="staging",
     allow_insecure=False,
     allowed_hosts=("api.example.test",),
+    resolver=public_resolver,
+    allow_private_targets=False,
 ):
     return SubsystemIntegrationAdapter(
         configurations=configurations,
@@ -81,6 +92,8 @@ def make_adapter(
         timeout_seconds=1.5,
         max_response_bytes=2048,
         transport=transport,
+        resolver=resolver,
+        allow_private_targets=allow_private_targets,
     )
 
 
@@ -243,7 +256,7 @@ def test_from_environment_reads_operator_config_without_leaking_secret():
     }
     transport = FakeTransport(status=200)
     adapter = SubsystemIntegrationAdapter.from_environment(
-        environment="staging", environ=env, transport=transport
+        environment="staging", environ=env, transport=transport, resolver=public_resolver
     )
     described = adapter.describe_targets()
     backend = next(t for t in described["targets"] if t["target_id"] == "backend_api")
@@ -391,3 +404,121 @@ def test_mcp_tool_exposes_no_caller_supplied_target():
     assert tool["inputSchema"]["additionalProperties"] is False
     assert tool["annotations"]["readOnlyHint"] is True
     assert tool["annotations"]["openWorldHint"] is True
+
+
+def test_allowlist_normalizes_ipv6_trailing_dot_idna_and_default_port():
+    hosts = _parse_allowed_hosts(
+        "[::1]:8080, API.Example.Test., b\u00fccher.example, https://api.example.test:8443/path"
+    )
+    assert "::1:8080" in hosts
+    assert "api.example.test" in hosts
+    assert "xn--bcher-kva.example" in hosts
+    assert "api.example.test:8443" in hosts
+
+    assert _host_allowed("::1", 8080, hosts) is True
+    assert _host_allowed("::1", 9090, hosts) is False
+    assert _host_allowed("API.EXAMPLE.TEST.", 443, hosts) is True
+    assert _host_allowed("api.example.test", 8443, hosts) is True
+    assert _host_allowed("api.example.test", 443, frozenset({"api.example.test:443"})) is True
+
+
+def test_private_address_is_blocked_by_default_and_requires_operator_opt_in():
+    transport = FakeTransport(status=200)
+    blocked = make_adapter(
+        [config("backend_api", "https://api.example.test")],
+        transport=transport,
+        resolver=lambda host, port: ["10.1.2.3"],
+    ).probe_all()["targets"][0]
+    assert blocked["status"] == STATUS_BLOCKED
+    assert blocked["reason"] == "private_address_denied"
+    assert transport.calls == []
+
+    allowed = make_adapter(
+        [config("backend_api", "https://api.example.test")],
+        transport=FakeTransport(status=200),
+        resolver=lambda host, port: ["10.1.2.3"],
+        allow_private_targets=True,
+    ).probe_all()["targets"][0]
+    assert allowed["status"] == STATUS_PASS
+
+
+def test_metadata_and_link_local_addresses_are_always_blocked():
+    metadata = make_adapter(
+        [config("backend_api", "https://api.example.test")],
+        transport=FakeTransport(status=200),
+        resolver=lambda host, port: ["169.254.169.254"],
+        allow_private_targets=True,
+    ).probe_all()["targets"][0]
+    assert metadata["status"] == STATUS_BLOCKED
+    assert metadata["reason"] == "metadata_address_denied"
+
+    ipv6_metadata = make_adapter(
+        [config("backend_api", "https://api.example.test")],
+        transport=FakeTransport(status=200),
+        resolver=lambda host, port: ["fd00:ec2::254"],
+        allow_private_targets=True,
+    ).probe_all()["targets"][0]
+    assert ipv6_metadata["status"] == STATUS_BLOCKED
+    assert ipv6_metadata["reason"] == "metadata_address_denied"
+
+    link_local = make_adapter(
+        [config("backend_api", "https://api.example.test")],
+        transport=FakeTransport(status=200),
+        resolver=lambda host, port: ["fe80::1"],
+        allow_private_targets=True,
+    ).probe_all()["targets"][0]
+    assert link_local["status"] == STATUS_BLOCKED
+    assert link_local["reason"] == "link_local_address_denied"
+
+
+@pytest.mark.parametrize(
+    "address,reason",
+    [
+        ("224.0.0.1", "multicast_address_denied"),
+        ("0.0.0.0", "unspecified_address_denied"),
+        ("240.0.0.1", "reserved_address_denied"),
+        ("::ffff:127.0.0.1", "loopback_address_denied"),
+        ("127.0.0.1", "loopback_address_denied"),
+        ("not-an-ip", "invalid_resolved_address"),
+    ],
+)
+def test_unsafe_resolved_addresses_are_rejected(address, reason):
+    assert (
+        _validate_resolved_addresses([address], allow_private=True, allow_loopback=False)
+        == reason
+    )
+
+
+def test_empty_resolution_is_rejected():
+    assert (
+        _validate_resolved_addresses([], allow_private=False, allow_loopback=False)
+        == "dns_resolution_failed"
+    )
+
+
+def test_dns_failure_is_inconclusive_not_a_pass():
+    def failing(host, port):
+        raise socket.gaierror("nxdomain")
+
+    target = make_adapter(
+        [config("backend_api", "https://api.example.test")],
+        transport=FakeTransport(status=200),
+        resolver=failing,
+    ).probe_all()["targets"][0]
+    assert target["status"] == STATUS_INCONCLUSIVE
+    assert target["reason"] == "dns_resolution_failed"
+
+
+def test_connection_is_pinned_to_the_validated_address():
+    transport = FakeTransport(status=200)
+    make_adapter(
+        [config("backend_api", "https://api.example.test")], transport=transport
+    ).probe_all()
+    assert transport.calls[0]["address"] == "93.184.216.34"
+
+
+def test_transport_requires_a_pinned_address_without_network():
+    with pytest.raises(ProbeValidationError, match="resolved_address_required"):
+        UrllibProbeTransport().request(
+            "GET", "https://api.example.test/health/live", {}, 1.0, 1024
+        )

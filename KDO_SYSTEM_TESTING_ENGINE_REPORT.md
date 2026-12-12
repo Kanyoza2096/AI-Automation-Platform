@@ -23,16 +23,17 @@ flag was contacted or changed.
   evidence and stable error codes.
 - `services/kdo_system_testing_integrations.py` — read-only subsystem
   integration adapter. It probes explicitly configured KDO targets with bounded
-  `GET`/`HEAD`, a host allowlist, redirect rejection, timeout and response-size
-  caps, and secret redaction. Missing or undocumented targets are
-  `NOT_CONFIGURED`/`NOT_TESTED`, never `PASS`.
+  `GET`/`HEAD`, a normalized host allowlist, resolved-address validation,
+  connection pinning to the validated IP, redirect rejection, TLS 1.2+, timeout
+  and response-size caps, and secret redaction. Missing or undocumented targets
+  are `NOT_CONFIGURED`/`NOT_TESTED`, never `PASS`.
 - `routes/kdo_system_testing_routes.py` — authenticated HTTP surface plus the
   `/api/v1/kdo/system-testing/mcp` endpoint.
 - `main.py` — mounts the router and initializes the engine from environment
   configuration. Mutation remains fail-closed.
 - `tests/test_kdo_system_testing_engine.py`,
   `tests/test_kdo_system_testing_api.py` and
-  `tests/test_kdo_system_testing_integrations.py` — 51 deterministic tests.
+  `tests/test_kdo_system_testing_integrations.py` — 71 deterministic tests.
 - `docs/KDO_SYSTEM_TESTING_ENGINE.md`,
   `docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md` and
   `docs/KDO_SYSTEM_TESTING_CERTIFICATION.json`.
@@ -41,11 +42,13 @@ flag was contacted or changed.
 
 | Check | Result |
 |---|---|
-| Focused engine, API and integration tests | **51 passed** |
+| Focused engine, API and integration tests | **71 passed** |
 | Catalog tests executed | **31** (25 read-only, 6 staging mutation) |
 | Read-only certification | **25/25 passed** |
 | Staging mutation certification | **31/31 passed** |
-| Integration adapter unit tests | **22 passed** (mock transport, no external network) |
+| Integration adapter unit tests | **35 passed** (mock transport, no external network) |
+| Flake8 (changed modules) | clean |
+| Bandit (changed modules) | no findings |
 | Evidence chain verification | valid after append, tamper attempt and staging run |
 | Sandbox cleanup | verified after every mutation run |
 | Python compilation | passed for all changed modules |
@@ -55,7 +58,19 @@ Run:
 
 ```bash
 python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py tests/test_kdo_system_testing_integrations.py -q
+python -m flake8 --max-line-length=120 services/kdo_system_testing_engine.py services/kdo_system_testing_integrations.py services/kdo_system_testing_mcp_adapter.py routes/kdo_system_testing_routes.py
+python -m bandit -q -r services/kdo_system_testing_engine.py services/kdo_system_testing_integrations.py services/kdo_system_testing_mcp_adapter.py routes/kdo_system_testing_routes.py
 ```
+
+## Security review
+
+| Area | Finding | Resolution |
+|---|---|---|
+| MCP identity trust | HMAC authenticates the envelope, not the issuer. A caller holding the shared secret could assert a role or scope. | The adapter now requires a server-side actor registry (`KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES`). Unknown actors are rejected; requested roles are capped by the registry binding; requested scopes must fit the registered role. The docs and report state that the signing secret and bearer token must stay inside a trusted internal signer or gateway. This is a deployment boundary, not issuer authentication inside the adapter. |
+| Replay state | Nonce and rate-limit state is process-local. | Documented explicitly. Health and certification expose `replay_protection: in_process`. If `KDO_SYSTEM_TESTING_INSTANCE_COUNT > 1`, the adapter fails closed unless the operator sets `KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE=true`, which only acknowledges the limitation. |
+| SSRF | A hostname allowlist alone does not stop DNS rebinding or private/metadata resolution. | The adapter resolves the host, validates every returned address, rejects metadata/link-local/multicast/reserved/unspecified and IPv4-mapped unsafe addresses, gates private and loopback addresses behind explicit flags, then pins the connection to the validated IP while keeping hostname SNI and certificate checks. Redirects stay disabled and proxies are bypassed. |
+| Route authorization | Mutation and certification checks must be consistent. | Catalog, diagnostics, health, integrations, run reads and evidence reads require read scope. Enqueue, execute, cancel and recover require workspace operator plus mutate. Certification requires operator plus certify. Cancel and evidence routes now go through engine scope checks instead of calling stores directly. |
+| Catalog disclosure | `/catalog` must not expose target endpoints or tokens. | `/catalog` returns an integration summary only. Endpoint detail stays on `/integrations`; tokens are never rendered. A regression test asserts that neither the endpoint nor the token appears in `/catalog`. |
 
 ## Authorization boundaries
 
@@ -65,7 +80,7 @@ python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_t
 | Enqueue, execute, cancel, recover | workspace operator with `kdo.testing.mutate` |
 | Certification | `kdo.testing.certify` |
 | Staging mutation | non-production environment, `KDO_SYSTEM_TESTING_ALLOW_MUTATION=true`, and mutate scope |
-| MCP | service bearer token plus explicit tenant/workspace/actor envelope |
+| MCP | service bearer token plus mandatory signed tenant/workspace/actor envelope; effective role and scopes come from the server actor registry |
 
 Explicit scopes cannot exceed the role's authority. Cross-workspace queue and
 evidence reads return not found.
@@ -95,6 +110,30 @@ evidence reads return not found.
    `NOT_CONFIGURED` or `NOT_TESTED`; they do not certify a live KDO subsystem.
 8. Live subsystem probes are a separate read-only surface and are not part of
    the local certification pass count.
+9. The adapter authenticates the envelope, not the issuer. It relies on a
+   trusted internal signer or gateway that alone holds the bearer token and
+   signing secret. If that boundary is absent, the deployment must not expose
+   `/mcp` to untrusted clients.
+10. Nonce replay tracking and rate limiting are process-local. A multi-instance
+    deployment must fail closed or terminate MCP at a gateway that enforces
+    replay protection and rate limits.
+11. Address validation and connection pinning cover the probe transport, not
+    arbitrary outbound traffic elsewhere in the platform. Egress controls remain
+    a deployment responsibility.
+
+## CI baseline evidence
+
+The PR's focused workflows also run two suites outside this change:
+
+- `tests/engineering_vertical/test_worker_composition.py` (8 focused-test
+  failures in the Engineering Vertical workflow).
+- `tests/test_v71_19_agent_registry_postgres_repository.py` (Agent Registry
+  persistence/workload identity workflow).
+
+Both were reproduced on the untouched base SHA
+`30c43180372baaec9198778a7157e499403d1883` without this branch applied, so they
+are baseline failures rather than regressions from this PR. They are not
+modified here.
 
 ## Remaining work before production acceptance
 

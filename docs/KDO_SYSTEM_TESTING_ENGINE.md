@@ -26,8 +26,8 @@ provider adapter and does not start a worker process.
 | Isolated mutation | Mutation tests run only when the environment is non-production, `KDO_SYSTEM_TESTING_ALLOW_MUTATION` is on and the caller holds `kdo.testing.mutate`. Each run gets its own sandbox directory. |
 | Immutable evidence | A per-workspace SHA-256 hash chain. SQLite triggers reject `UPDATE` and `DELETE` on the evidence table. |
 | Durable queue and recovery | Leased runs, heartbeats, bounded retries, lease-expiry recovery and idempotency keys. |
-| Authentication | Human routes use the canonical FastAPI auth dependencies. MCP uses a service bearer token plus a tenant/workspace/actor envelope, optionally HMAC-signed. |
-| Live subsystem probes | A separate adapter performs bounded `GET`/`HEAD` requests only, against explicitly configured targets and an operator host allowlist. Missing configuration is `NOT_CONFIGURED`, never a pass. |
+| Authentication | Human routes use the canonical FastAPI auth dependencies. MCP uses a service bearer token plus a mandatory HMAC-signed tenant/workspace/actor envelope. HMAC proves envelope integrity only; roles and scopes are capped by a server-side actor registry, never trusted from the caller. |
+| Live subsystem probes | A separate adapter performs bounded `GET`/`HEAD` requests only, against explicitly configured targets and an operator host allowlist. It resolves and validates the destination address, then pins the connection to that address. Missing configuration is `NOT_CONFIGURED`, never a pass. |
 | No production action | No merge, deploy, release, provider call, secret change or production flag change exists in the engine. |
 
 ## Components
@@ -96,8 +96,16 @@ never records a response body, request header value or credential.
   non-production, `KDO_SYSTEM_TESTING_ALLOW_INSECURE_TARGETS` is on, and the host
   is loopback.
 - The target host must appear in `KDO_SYSTEM_TESTING_TARGET_ALLOWED_HOSTS`.
-- Redirects are rejected, proxies are disabled, the timeout is bounded and the
-  response body is capped and discarded.
+  Entries are normalized for case, trailing dots, IDNA and bracketed IPv6, and
+  may include an explicit port.
+- After allowlist validation the adapter resolves the host and checks every
+  returned address. Link-local, metadata, multicast, reserved, unspecified and
+  IPv4-mapped unsafe addresses are always rejected. Private and loopback
+  addresses require explicit operator opt-in. The connection is pinned to the
+  validated address, so a later DNS answer cannot redirect it; TLS SNI and
+  certificate checks still use the configured hostname.
+- Redirects are rejected, proxies are disabled, TLS 1.2 or newer is required,
+  the timeout is bounded and the response body is capped and discarded.
 - Only `User-Agent`, `Accept` and an operator-supplied `Authorization` bearer
   header are sent.
 - Probes do not append evidence and do not mutate the engine stores.
@@ -117,6 +125,13 @@ export KDO_SYSTEM_TESTING_TARGET_MAX_RESPONSE_BYTES=65536
 
 # Optional: enable plain-HTTP loopback targets for local/test mode only.
 export KDO_SYSTEM_TESTING_ALLOW_INSECURE_TARGETS=true
+
+# Optional: allow private (RFC1918/ULA) destinations. Loopback still needs the
+# insecure-target flag. Link-local and metadata addresses are never allowed.
+export KDO_SYSTEM_TESTING_TARGET_ALLOW_PRIVATE=true
+
+# MCP authority comes from this server-side registry, not from the signed header.
+export KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES='{"mcp-client":"operator"}'
 
 # Backend API target.
 export KDO_SYSTEM_TESTING_TARGET_BACKEND_API_URL="https://backend.internal.example"
@@ -218,6 +233,12 @@ Role mapping:
 Explicit scopes are validated as a subset of the role's authority. A viewer
 cannot elevate itself by supplying a mutation scope in the MCP envelope.
 
+For MCP calls the effective role is `min(requested_role, registered_role)` from
+`KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES`. An actor absent from the registry is
+rejected. A signed role or scope above the registry binding is rejected. The
+HMAC signature authenticates the envelope, not the issuer, so the signing secret
+must be held only by a trusted internal signer or gateway.
+
 Tenancy is enforced on every queue and evidence operation. A missing record in
 the caller's tenant/workspace returns not found rather than revealing that it
 exists elsewhere.
@@ -260,20 +281,20 @@ Base path: `/api/v1/kdo/system-testing`
 
 | Method | Path | Authority | Purpose |
 |---|---|---|---|
-| GET | `/catalog` | authenticated | Catalog and boundaries. |
-| POST | `/diagnostics` | authenticated | Safe read-only diagnostics. |
-| GET | `/health` | authenticated | Engine, queue and chain health. |
-| GET | `/integrations` | authenticated | Describe configured subsystem targets without contacting them. |
-| POST | `/integrations/probe` | authenticated | Run bounded read-only subsystem probes. |
-| POST | `/runs` | workspace operator | Enqueue a run. |
-| GET | `/runs` | authenticated | List workspace runs. |
-| GET | `/runs/{run_id}` | authenticated | Read one run. |
-| POST | `/runs/{run_id}/execute` | workspace operator | Claim and execute. |
-| POST | `/runs/{run_id}/cancel` | workspace operator | Cancel a non-terminal run. |
-| POST | `/recover` | workspace operator | Recover expired leases. |
-| GET | `/evidence` | authenticated | List evidence and verify the chain. |
-| GET | `/evidence/{evidence_id}` | authenticated | Read one evidence record. |
-| POST | `/certify` | workspace operator | Build a certification manifest. |
+| GET | `/catalog` | read scope | Catalog, boundaries and integration summary without endpoints. |
+| POST | `/diagnostics` | read scope | Safe read-only diagnostics. |
+| GET | `/health` | read scope | Engine, queue, chain and replay-posture health. |
+| GET | `/integrations` | read scope | Describe configured subsystem targets without contacting them. |
+| POST | `/integrations/probe` | read scope | Run bounded read-only subsystem probes. |
+| POST | `/runs` | workspace operator + mutate | Enqueue a run. |
+| GET | `/runs` | read scope | List workspace runs. |
+| GET | `/runs/{run_id}` | read scope | Read one run. |
+| POST | `/runs/{run_id}/execute` | workspace operator + mutate | Claim and execute. |
+| POST | `/runs/{run_id}/cancel` | workspace operator + mutate | Cancel a non-terminal run. |
+| POST | `/recover` | workspace operator + mutate | Recover expired leases. |
+| GET | `/evidence` | read scope | List evidence and verify the chain. |
+| GET | `/evidence/{evidence_id}` | read scope | Read one evidence record. |
+| POST | `/certify` | workspace operator + certify | Build a certification manifest. |
 | POST | `/mcp` | MCP service credential | JSON-RPC MCP endpoint. |
 
 Error mapping: 400 validation or sandbox, 403 authorization, 404 not found,
@@ -292,10 +313,14 @@ format, schemas and examples.
 | `KDO_SYSTEM_TESTING_DB_PATH` | temp directory | SQLite path. Use a durable path in a deployment. |
 | `KDO_SYSTEM_TESTING_SANDBOX_ROOT` | temp directory | Root for per-run sandbox directories. |
 | `KDO_SYSTEM_TESTING_ALLOW_MUTATION` | off | Explicit staging/sandbox mutation flag. |
-| `KDO_SYSTEM_TESTING_MCP_TOKEN` | unset | MCP service bearer token. Unset disables MCP calls. |
-| `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` | unset | Optional HMAC secret for the identity envelope. |
+| `KDO_SYSTEM_TESTING_MCP_TOKEN` | unset | MCP service bearer token. Unset disables MCP calls. Keep it inside the trusted caller. |
+| `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` | unset | Mandatory HMAC secret, at least 32 bytes. Unset or weak fails closed. |
+| `KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES` | `{}` | JSON actor-to-role registry. An actor absent from it is rejected. |
+| `KDO_SYSTEM_TESTING_INSTANCE_COUNT` | `1` | Process count used for replay-safety posture. |
+| `KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE` | off | Explicit acknowledgement that process-local nonce/rate-limit state is not shared across instances. |
 | `KDO_SYSTEM_TESTING_TARGET_ALLOWED_HOSTS` | unset | Comma-separated host allowlist for subsystem probes. Required for any probe. |
 | `KDO_SYSTEM_TESTING_ALLOW_INSECURE_TARGETS` | off | Allows plain-HTTP loopback probes in non-production only. |
+| `KDO_SYSTEM_TESTING_TARGET_ALLOW_PRIVATE` | off | Allows private (RFC1918/ULA) destinations. Link-local and metadata addresses remain blocked. |
 | `KDO_SYSTEM_TESTING_TARGET_TIMEOUT_SECONDS` | `3` | Per-probe timeout, capped at 10 seconds. |
 | `KDO_SYSTEM_TESTING_TARGET_MAX_RESPONSE_BYTES` | `65536` | Response body cap, capped at 1 MiB. |
 | `KDO_SYSTEM_TESTING_TARGET_BACKEND_API_URL` | unset | Backend API base URL. Probe path is fixed to `/health/live`. |
@@ -309,8 +334,23 @@ denied regardless of the flag.
 ## Runbook
 
 ```bash
-# Focused deterministic evidence.
-python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py -q
+# Focused deterministic evidence: engine, API, MCP and integration adapter.
+python -m pytest \
+  tests/test_kdo_system_testing_engine.py \
+  tests/test_kdo_system_testing_api.py \
+  tests/test_kdo_system_testing_integrations.py -q
+
+# Lint and security scan for the changed modules.
+python -m flake8 --max-line-length=120 \
+  services/kdo_system_testing_engine.py \
+  services/kdo_system_testing_integrations.py \
+  services/kdo_system_testing_mcp_adapter.py \
+  routes/kdo_system_testing_routes.py
+python -m bandit -q -r \
+  services/kdo_system_testing_engine.py \
+  services/kdo_system_testing_integrations.py \
+  services/kdo_system_testing_mcp_adapter.py \
+  routes/kdo_system_testing_routes.py
 
 # Local read-only certification through Python.
 python - <<'PY'

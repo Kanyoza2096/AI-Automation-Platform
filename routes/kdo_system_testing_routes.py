@@ -94,7 +94,12 @@ def _http_error(exc: SystemTestingError) -> HTTPException:
 
 @router.get("/catalog")
 async def catalog(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
-    return _engine(request).catalog()
+    engine = _engine(request)
+    principal = _principal_from_context(request)
+    try:
+        return engine.catalog(principal)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post("/diagnostics")
@@ -173,9 +178,8 @@ async def list_runs(
     engine = _engine(request)
     principal = _principal_from_context(request)
     try:
-        runs = engine.queue.list(
-            tenant_id=principal.tenant_id,
-            workspace_id=principal.workspace_id,
+        runs = engine.list_runs(
+            principal,
             status=status,
             limit=limit,
         )
@@ -193,11 +197,7 @@ async def get_run(
     engine = _engine(request)
     principal = _principal_from_context(request)
     try:
-        return engine.queue.get(
-            run_id,
-            tenant_id=principal.tenant_id,
-            workspace_id=principal.workspace_id,
-        )
+        return engine.get_run(principal, run_id)
     except SystemTestingError as exc:
         raise _http_error(exc) from exc
 
@@ -231,11 +231,7 @@ async def cancel_run(
     engine = _engine(request)
     principal = _principal_from_operator(ctx)
     try:
-        return engine.queue.cancel(
-            run_id,
-            tenant_id=principal.tenant_id,
-            workspace_id=principal.workspace_id,
-        )
+        return engine.cancel_run(principal, run_id)
     except SystemTestingError as exc:
         raise _http_error(exc) from exc
 
@@ -263,9 +259,8 @@ async def list_evidence(
     engine = _engine(request)
     principal = _principal_from_context(request)
     try:
-        records = engine.evidence.list(
-            tenant_id=principal.tenant_id,
-            workspace_id=principal.workspace_id,
+        records = engine.list_evidence(
+            principal,
             run_id=run_id,
             limit=limit,
         )
@@ -287,11 +282,7 @@ async def get_evidence(
     engine = _engine(request)
     principal = _principal_from_context(request)
     try:
-        return engine.evidence.get(
-            evidence_id,
-            tenant_id=principal.tenant_id,
-            workspace_id=principal.workspace_id,
-        )
+        return engine.get_evidence(principal, evidence_id)
     except SystemTestingError as exc:
         raise _http_error(exc) from exc
 

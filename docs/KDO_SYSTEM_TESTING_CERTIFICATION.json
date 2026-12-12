@@ -12,12 +12,16 @@
     "Read-only diagnostics perform no writes and no provider calls.",
     "Staging mutation requires a non-production environment and the explicit mutation flag.",
     "Sandbox mutation is filesystem-isolated per run, not a container or VM boundary.",
-    "The MCP adapter requires a service bearer token and a signed identity envelope.",
-    "Live subsystem probes use only bounded GET/HEAD against operator-configured targets and a host allowlist.",
+    "The MCP adapter requires a service bearer token and a mandatory HMAC-signed identity envelope.",
+    "MCP authority comes from the server-side actor registry; a signed role or scope is never trusted by itself.",
+    "The MCP signing secret and bearer token must stay inside a trusted internal signer or gateway.",
+    "Nonce replay tracking and rate limiting are process-local and fail closed when multiple instances are declared without acknowledgement.",
+    "Live subsystem probes use only bounded GET/HEAD against operator-configured targets and a normalized host allowlist.",
+    "Probe destinations are resolved, address-validated and pinned before connect; redirects and proxies are disabled.",
     "Missing target configuration is reported as NOT_CONFIGURED or NOT_TESTED, never as a pass.",
     "No merge, deploy, release, secret change or production flag change is performed."
   ],
-  "bundle_digest": "4a62bddd54ec41bca4d2ef40bafc96833051a8d5c1fd9da914421c2684235a0e",
+  "bundle_digest": "ee752ba6b64dafaeff091623d0a4547919642f35cae54f481329cd419b53c7a6",
   "catalog": {
     "by_category": {
       "api": 1,
@@ -74,7 +78,7 @@
   "certification_scope": "local_deterministic_contracts",
   "engine_certification": {
     "catalog_total": 25,
-    "certification_digest": "ad3d6911f3ff14bde5b15607e4df2b0fdadf86c759cef84652291b427efa33c2",
+    "certification_digest": "f1313824462182ab47dad67a8512a5fb7361250ab0c4cecec9aa66f6678ee8b6",
     "certified": true,
     "evidence_chain_valid": true,
     "failed": 0,
@@ -83,35 +87,54 @@
   },
   "engine_version": "1.0.0",
   "files": {
-    "docs/KDO_SYSTEM_TESTING_ENGINE.md": "c200f382895fde2f9d3733a558cb0672548ed4d1c551726b0c3135caf05a53b3",
-    "docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md": "cae1036b75872aa9675691597abf580aa181f3d66648e912727091b3a509dc75",
-    "routes/kdo_system_testing_routes.py": "f16318b1b0561548d7b55596af807d531495ac36f6548030f48e180d5e58cd67",
-    "services/kdo_system_testing_engine.py": "96ad7534247ae46a026f6923fe8bc6c71fae7bdf22a2d7d8edb14d6dda9a0ba7",
-    "services/kdo_system_testing_integrations.py": "25454025a02e0422a6c1c797b6953c96bef5c13e0ef864901ec673d09e610133",
-    "services/kdo_system_testing_mcp_adapter.py": "6391c8ddabdc89b977a7e8ef6ab0c02ddc7507014efc8ef484578673d9c918a8",
-    "tests/test_kdo_system_testing_api.py": "4db14e22b6a4ad6d439c671eb8a9febf6ee49e285a7d1268369d3ea196a8945c",
-    "tests/test_kdo_system_testing_engine.py": "fa5db07e46bf58923e82a842a8f4dd2474852d26dde86d56363d245f543bc916",
-    "tests/test_kdo_system_testing_integrations.py": "242a6532b179668797bbab021ede497e39b61edb85de03b170dbaabda1074837"
+    "docs/KDO_SYSTEM_TESTING_ENGINE.md": "8f3716bef9b2202ee07cb213b00016dbaa72f3281dff7919a1842cc95b2219ae",
+    "docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md": "7187dd9d611fe78674141af5439a5cfd5d10d1f3e61459023a337b998fde4353",
+    "routes/kdo_system_testing_routes.py": "141380d0b51ef39efe56d1d76925ec87d315dd686ac64e2718f279d90f1b3299",
+    "services/kdo_system_testing_engine.py": "61245cd65b992ddb729265827f8df44897b9f8e675a7460a7e6cdb6f86e92733",
+    "services/kdo_system_testing_integrations.py": "cd8f262052c22d68effc1cc9f04f531d34511ab5afc6ca0cc8ff1425c4f0ded8",
+    "services/kdo_system_testing_mcp_adapter.py": "2228f215a2cc10e9064cb468d8293c9df3e454890d8b14adeff226e0e1708bd7",
+    "tests/test_kdo_system_testing_api.py": "186c43e252eff4c2b770c37e8aae7d11c4d253e0524cf9a5db2476c6c7df5d61",
+    "tests/test_kdo_system_testing_engine.py": "c046d38b7683452226df5bbef551c3555a317f52d0b75a49aa9d373c7837fc90",
+    "tests/test_kdo_system_testing_integrations.py": "5ac10de5ad02d7fb3163e11a37cd970aa095ca9a2694a1f4a59524d5395d4020"
   },
   "focused_tests": {
-    "api_mcp_tests": 15,
+    "api_mcp_tests": 22,
     "command": "python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py tests/test_kdo_system_testing_integrations.py -q",
     "engine_contract_tests": 14,
-    "integration_adapter_tests": 22,
+    "integration_adapter_tests": 35,
     "result": "pass",
-    "total": 51
+    "total": 71
   },
-  "generated_at": "2026-12-12T00:00:00+00:00",
+  "generated_at": "2026-12-12T14:30:00+00:00",
   "integration_scope": "separate_live_read_only_probes_not_certified",
   "known_limitations": [
     "No live Supabase, Redis, provider or deployment was contacted.",
     "SQLite is a local durable store, not a multi-process production queue.",
     "Tenant isolation is proven for the testing engine's own stores, not for the platform database.",
     "MCP transport is supplied by the host HTTP route.",
-    "Live subsystem probes are separate from this manifest and were not run for this bundle."
+    "The adapter authenticates the envelope, not the issuer; it depends on a trusted internal signer or gateway.",
+    "Nonce replay tracking and rate limiting are in-process, not shared across instances.",
+    "Probe address validation and pinning cover the probe transport, not all platform egress.",
+    "Live subsystem probes are separate from this manifest and were not run for this bundle.",
+    "Engineering Vertical (8) and Agent Registry (2) failures reproduce on base 30c43180372baaec9198778a7157e499403d1883 and are baseline, not PR regressions."
   ],
   "live_integrations_verified": false,
   "phase": "KDO System Testing Engine",
+  "security_review": {
+    "catalog_disclosure": "Catalog returns integration summary only; endpoint detail stays on /integrations; tokens never rendered.",
+    "mcp_identity": "Actor registry caps signed role/scopes; unknown actors rejected; trusted signer/gateway boundary documented and required.",
+    "replay_state": "In-process; health exposes posture; multi-instance fails closed without explicit acknowledgement.",
+    "route_authorization": "Read scope for diagnostics/integration probes; operator+mutate for enqueue/execute/cancel/recover; operator+certify for certification.",
+    "ssrf": "Resolve, validate every address, reject metadata/link-local/multicast/reserved/unspecified and unsafe IPv4-mapped addresses, pin connect to validated IP, reject redirects, require TLS 1.2+."
+  },
+  "staging_mutation_certification": {
+    "catalog_total": 31,
+    "certification_digest": "ec21312b05a937c4d500f7515b2a9ac79f5a6c20abdf5a02336c4f985d65d5e6",
+    "certified": true,
+    "failed": 0,
+    "mode": "staging_mutation",
+    "passed": 31
+  },
   "status": "LOCAL_DETERMINISTIC_CERTIFIED",
   "subsystem_integrations": {
     "included_in_local_certification": false,

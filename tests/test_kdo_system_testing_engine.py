@@ -50,12 +50,20 @@ def mcp_headers(
     workspace="ws-1",
     actor="mcp@example.test",
     role="operator",
+    scopes=None,
     signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes",
 ):
-    scopes = "kdo.testing.read,kdo.testing.mutate,kdo.testing.certify"
+    if scopes is None:
+        scopes = {
+            "viewer": ("kdo.testing.read",),
+            "operator": ("kdo.testing.read", "kdo.testing.mutate", "kdo.testing.certify"),
+            "admin": ("kdo.testing.read", "kdo.testing.mutate", "kdo.testing.certify"),
+            "owner": ("kdo.testing.read", "kdo.testing.mutate", "kdo.testing.certify"),
+        }.get(role, ())
+    scopes_csv = ",".join(scopes)
     timestamp = str(int(time.time() * 1000))
     nonce = uuid.uuid4().hex
-    canonical = "|".join((tenant, workspace, actor, role, scopes, timestamp, nonce))
+    canonical = "|".join((tenant, workspace, actor, role, scopes_csv, timestamp, nonce))
     signature = hmac.new(signing_secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     return {
         "authorization": f"Bearer {token}",
@@ -63,7 +71,7 @@ def mcp_headers(
         "x-kdo-mcp-workspace-id": workspace,
         "x-kdo-mcp-actor-id": actor,
         "x-kdo-mcp-role": role,
-        "x-kdo-mcp-scopes": scopes,
+        "x-kdo-mcp-scopes": scopes_csv,
         "x-kdo-mcp-timestamp": timestamp,
         "x-kdo-mcp-nonce": nonce,
         "x-kdo-mcp-signature": signature,
@@ -334,6 +342,7 @@ def test_mcp_rejects_unauthenticated_and_unknown_tools(engine):
         engine=engine,
         token="token-0123456789abcdef",
         signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes",
+        actor_roles={"mcp@example.test": "operator"},
     )
     unauthenticated = adapter.handle(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kdo_testing_health"}},
@@ -358,6 +367,7 @@ def test_mcp_tool_call_is_audited_and_scoped(engine):
         engine=engine,
         token=token,
         signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes",
+        actor_roles={"mcp@example.test": "operator"},
     )
     response = adapter.handle(
         {
@@ -394,7 +404,12 @@ def test_mcp_tool_call_is_audited_and_scoped(engine):
 def test_mcp_signed_identity_envelope(engine):
     token = "token-0123456789abcdef"
     secret = "signing-secret-0123456789abcdef-01"
-    adapter = KdoSystemTestingMcpAdapter(engine=engine, token=token, signing_secret=secret)
+    adapter = KdoSystemTestingMcpAdapter(
+        engine=engine,
+        token=token,
+        signing_secret=secret,
+        actor_roles={"mcp@example.test": "operator"},
+    )
     headers = mcp_headers(token, signing_secret=secret)
     response = adapter.handle(
         {"jsonrpc": "2.0", "id": 5, "method": "tools/list"},

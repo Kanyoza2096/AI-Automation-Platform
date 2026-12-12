@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Mapping
 
-from core.authorization import normalize_role
+from core.authorization import normalize_role, role_level
 from services.kdo_system_testing_integrations import SubsystemIntegrationAdapter
 
 ENGINE_VERSION = "1.0.0"
@@ -111,6 +111,53 @@ def _nonempty(value: Any, name: str) -> str:
 
 def _env_flag(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+MCP_INSTANCE_ENV_KEYS = (
+    "KDO_SYSTEM_TESTING_INSTANCE_COUNT",
+    "WEB_CONCURRENCY",
+    "GUNICORN_WORKERS",
+    "UVICORN_WORKERS",
+)
+IN_PROCESS_REPLAY_ACK_ENV = "KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE"
+
+
+def resolve_instance_count() -> int:
+    """Largest process/instance count declared by the deployment environment."""
+    counts: list[int] = []
+    for key in MCP_INSTANCE_ENV_KEYS:
+        raw = os.getenv(key, "").strip()
+        if not raw:
+            continue
+        try:
+            counts.append(int(raw))
+        except ValueError:
+            continue
+    return max(counts) if counts else 1
+
+
+def replay_protection_posture() -> dict[str, Any]:
+    """Describe the nonce/rate-limit store. It is process-local by design.
+
+    Multi-instance deployments must acknowledge the gap explicitly. Without the
+    acknowledgement, the MCP adapter fails closed rather than implying
+    cross-process replay protection it cannot provide.
+    """
+    instance_count = resolve_instance_count()
+    acknowledged = _env_flag(IN_PROCESS_REPLAY_ACK_ENV)
+    return {
+        "replay_protection": "in_process",
+        "shared_store": False,
+        "instance_count": instance_count,
+        "multi_instance_safe": instance_count <= 1 or acknowledged,
+        "in_process_acknowledged": acknowledged,
+        "ingress_rate_limiting_required": True,
+        "note": (
+            "Nonce replay rejection and rate limiting are per process. With more "
+            "than one instance, ingress rate limiting and sticky routing are "
+            f"required; set {IN_PROCESS_REPLAY_ACK_ENV}=true to acknowledge."
+        ),
+    }
 
 
 def resolve_environment(explicit: str | None = None) -> str:
@@ -996,6 +1043,16 @@ def _role_scopes(role: str) -> set[str]:
     return {READ_SCOPE}
 
 
+def role_scopes(role: str) -> set[str]:
+    """Server-side scope grant for a canonical role. Never caller-supplied."""
+    return _role_scopes(normalize_role(role))
+
+
+def role_cap(role: str, ceiling: str) -> str:
+    """Return the lower-privilege of two roles."""
+    return role if role_level(role) <= role_level(ceiling) else ceiling
+
+
 class KdoSystemTestingEngine:
     """Independent KDO System Testing Engine runtime.
 
@@ -1166,7 +1223,9 @@ class KdoSystemTestingEngine:
         except OSError:
             return False
 
-    def catalog(self) -> dict[str, Any]:
+    def catalog(self, principal: TestingPrincipal | None = None) -> dict[str, Any]:
+        if principal is not None:
+            self._require_scope(principal, READ_SCOPE)
         by_mode: dict[str, int] = {mode: 0 for mode in VALID_MODES}
         by_category: dict[str, int] = {}
         for definition in self._catalog:
@@ -1180,7 +1239,11 @@ class KdoSystemTestingEngine:
             "by_mode": by_mode,
             "by_category": by_category,
             "tests": [definition.to_dict() for definition in self._catalog],
-            "integrations": self.integrations.describe_targets(),
+            "integrations": {
+                **self.integrations.configuration_summary(),
+                "included_in_local_certification": False,
+                "details_route": "/api/v1/kdo/system-testing/integrations",
+            },
             "boundaries": {
                 "read_only_diagnostics": True,
                 "production_mutations": False,
@@ -1252,6 +1315,8 @@ class KdoSystemTestingEngine:
                 ),
                 "database_configured": self._conn is not None,
                 "sandbox_root_accessible": os.access(self.sandbox_root, os.R_OK | os.W_OK),
+                "mcp_replay_protection": replay_protection_posture(),
+                "mcp_identity_trust_model": "server_resolved_actor_registry",
             },
         )
         record(
@@ -1328,6 +1393,8 @@ class KdoSystemTestingEngine:
                 "chain_valid": chain["valid"],
             },
             "integrations": self.integrations.configuration_summary(),
+            "mcp_replay_protection": replay_protection_posture(),
+            "mcp_identity_trust_model": "server_resolved_actor_registry",
             "read_only": True,
             "generated_at": _now_iso(),
         }
@@ -1346,6 +1413,48 @@ class KdoSystemTestingEngine:
         """
         self._require_scope(principal, READ_SCOPE)
         return self.integrations.probe_all()
+
+    def get_run(self, principal: TestingPrincipal, run_id: str) -> dict[str, Any]:
+        principal = self._require_scope(principal, READ_SCOPE)
+        return self.queue.get(
+            run_id, tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+        )
+
+    def list_runs(
+        self,
+        principal: TestingPrincipal,
+        *,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        principal = self._require_scope(principal, READ_SCOPE)
+        return self.queue.list(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            status=status,
+            limit=limit,
+        )
+
+    def get_evidence(self, principal: TestingPrincipal, evidence_id: str) -> dict[str, Any]:
+        principal = self._require_scope(principal, READ_SCOPE)
+        return self.evidence.get(
+            evidence_id, tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+        )
+
+    def list_evidence(
+        self,
+        principal: TestingPrincipal,
+        *,
+        run_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        principal = self._require_scope(principal, READ_SCOPE)
+        return self.evidence.list(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            run_id=run_id,
+            limit=limit,
+        )
 
     def enqueue_run(
         self,
@@ -1569,6 +1678,12 @@ class KdoSystemTestingEngine:
                 pass
             raise
 
+    def cancel_run(self, principal: TestingPrincipal, run_id: str) -> dict[str, Any]:
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        return self.queue.cancel(
+            run_id, tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+        )
+
     def recover(self, principal: TestingPrincipal) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
         recovered = self.queue.recover_expired(
@@ -1647,6 +1762,9 @@ class KdoSystemTestingEngine:
                 "can_call_provider": False,
                 "can_change_production_flags": False,
                 "live_integrations_verified": False,
+                "mcp_identity_trust_model": "server_resolved_actor_registry",
+                "client_asserted_authority": False,
+                "mcp_replay_protection": replay_protection_posture(),
                 "integration_scope": "not_verified_by_local_certification",
                 "subsystem_integrations": {
                     **self.integrations.configuration_summary(),
@@ -2150,7 +2268,9 @@ def _runner_mcp_auth_required(ctx: _ExecutionContext) -> dict[str, Any]:
     from services.kdo_system_testing_mcp_adapter import KdoSystemTestingMcpAdapter
 
     adapter = KdoSystemTestingMcpAdapter(
-        engine=ctx.engine, token="probe-token-0123456789", signing_secret=""
+        engine=ctx.engine,
+        token=uuid.uuid4().hex,
+        signing_secret="",  # nosec B106
     )
     response = adapter.handle(
         {
@@ -2171,9 +2291,14 @@ def _runner_mcp_auth_required(ctx: _ExecutionContext) -> dict[str, Any]:
 def _runner_mcp_unknown_tool_denied(ctx: _ExecutionContext) -> dict[str, Any]:
     from services.kdo_system_testing_mcp_adapter import KdoSystemTestingMcpAdapter
 
-    token = "probe-token-0123456789"
-    signing_secret = "probe-mcp-signing-secret-for-local-certification"
-    adapter = KdoSystemTestingMcpAdapter(engine=ctx.engine, token=token, signing_secret=signing_secret)
+    token = uuid.uuid4().hex
+    signing_secret = hashlib.sha256(b"kdo-local-certification-probe").hexdigest()
+    adapter = KdoSystemTestingMcpAdapter(
+        engine=ctx.engine,
+        token=token,
+        signing_secret=signing_secret,
+        actor_roles={"probe-mcp": "operator"},
+    )
     headers = _probe_mcp_headers(
         token,
         tenant_id=ctx.principal.tenant_id,
@@ -2198,9 +2323,14 @@ def _runner_mcp_unknown_tool_denied(ctx: _ExecutionContext) -> dict[str, Any]:
 def _runner_mcp_audit_evidence(ctx: _ExecutionContext) -> dict[str, Any]:
     from services.kdo_system_testing_mcp_adapter import KdoSystemTestingMcpAdapter
 
-    token = "probe-token-0123456789"
-    signing_secret = "probe-mcp-signing-secret-for-local-certification"
-    adapter = KdoSystemTestingMcpAdapter(engine=ctx.engine, token=token, signing_secret=signing_secret)
+    token = uuid.uuid4().hex
+    signing_secret = hashlib.sha256(b"kdo-local-certification-probe").hexdigest()
+    adapter = KdoSystemTestingMcpAdapter(
+        engine=ctx.engine,
+        token=token,
+        signing_secret=signing_secret,
+        actor_roles={"probe-mcp-audit": "operator"},
+    )
     headers = _probe_mcp_headers(
         token,
         tenant_id=ctx.principal.tenant_id,
