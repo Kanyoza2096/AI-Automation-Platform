@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import secrets
 import time
 from typing import Any
@@ -23,7 +24,7 @@ def _b64u(value: bytes) -> str:
 def load_runtime_director_proof_key() -> tuple[Ed25519PrivateKey, dict[str, str]]:
     """Load a raw 32-byte Ed25519 seed encoded as unpadded base64url."""
     encoded = os.getenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", "").strip()
-    if not encoded or len(encoded) > 128:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", encoded):
         raise RuntimeError("director_runtime_proof_key_missing_or_invalid")
     try:
         raw = base64.b64decode(
