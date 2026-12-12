@@ -27,7 +27,7 @@ from services.director.scheduled_mission_requests import (
     validate_director_mission_request,
 )
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("kanyoza.director.scheduled_mission_processor")
 
 PROPOSAL_SCHEMA = "kdo.director.scheduled-content-mission-proposal.v1"
 _STEP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
