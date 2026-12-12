@@ -2143,7 +2143,10 @@ def create_app(director: Director, *, redis_client=None):
             # Every assignment is revalidated against canonical task permissions
             # and the live workspace-scoped adapter registry before registration.
             if body.candidate_assignments:
-                from .orchestration.swarm_planning import SwarmCandidate
+                from .orchestration.swarm_planning import (
+                    SwarmCandidate,
+                    partition_existing_candidates,
+                )
                 task_scope = {
                     item["task_id"]: {
                         (str(pair.get("engine_id") or ""), str(pair.get("capability") or ""))
@@ -2190,33 +2193,70 @@ def create_app(director: Director, *, redis_client=None):
                     ))
                 if not candidates:
                     raise HTTPException(422, "Persisted specialist roster is empty")
-                plan, snapshot = await runtime.spawn_swarm(
-                    mission_id=mission_id,
-                    workspace_id=workspace_id,
-                    task_ids=body.task_ids,
-                    candidates=candidates,
-                    complexity_score=(
-                        body.complexity_score
-                        if body.complexity_score is not None else 0.4
-                    ),
-                    idempotency_prefix=body.idempotency_prefix,
-                    correlation_id=body.correlation_id,
-                    director_id=_trusted_actor(request),
+
+                # Assessment retries reuse exact existing assignments and add
+                # only missing specialists. A conflicting agent-ID reuse fails
+                # closed; an identical assignment is not spawned twice.
+                existing_agents = current.state_snapshot.get("agents", {})
+                new_candidates, reused_agent_ids = partition_existing_candidates(
+                    candidates,
+                    existing_agents if isinstance(existing_agents, Mapping) else {},
+                )
+                plan = None
+                snapshot = current
+                if new_candidates:
+                    plan, snapshot = await runtime.spawn_swarm(
+                        mission_id=mission_id,
+                        workspace_id=workspace_id,
+                        task_ids=body.task_ids,
+                        candidates=new_candidates,
+                        complexity_score=(
+                            body.complexity_score
+                            if body.complexity_score is not None else 0.4
+                        ),
+                        idempotency_prefix=body.idempotency_prefix,
+                        correlation_id=body.correlation_id,
+                        director_id=_trusted_actor(request),
+                    )
+
+                persisted_agents = snapshot.state_snapshot.get("agents", {})
+                persisted_agents = persisted_agents if isinstance(persisted_agents, Mapping) else {}
+                registered_agent_ids = [
+                    item.agent_id for item in candidates
+                    if item.agent_id in persisted_agents
+                ]
+                deferred_agent_ids = [
+                    item.agent_id for item in candidates
+                    if item.agent_id not in persisted_agents
+                ]
+                estimated_tokens = sum(
+                    int((persisted_agents.get(agent_id) or {}).get("estimated_tokens", 0) or 0)
+                    for agent_id in registered_agent_ids
                 )
                 return {
                     "accepted": True,
                     "mission_id": mission_id,
                     "mission_version": snapshot.version,
-                    "complexity_score": plan.complexity_score,
-                    "rationale": "Reused the persisted Director-approved advisory roster after canonical scope validation.",
-                    "spawn_recommended": True,
+                    "complexity_score": (
+                        plan.complexity_score if plan is not None
+                        else (body.complexity_score if body.complexity_score is not None else 0.4)
+                    ),
+                    "rationale": "Reused the persisted Director-approved advisory roster and registered only missing assignments after canonical scope validation.",
+                    "spawn_recommended": bool(registered_agent_ids),
                     "candidate_count": len(candidates),
-                    "target_agent_count": plan.target_agent_count,
-                    "spawned_agents": [item.agent_id for item in plan.selected],
-                    "deferred_agents": [item.agent_id for item in plan.deferred],
-                    "estimated_tokens": plan.estimated_tokens,
-                    "selection_rationale": list(plan.rationale),
-                    "agents": snapshot.state_snapshot.get("agents", {}),
+                    "target_agent_count": (
+                        plan.target_agent_count if plan is not None
+                        else len(registered_agent_ids)
+                    ),
+                    "spawned_agents": registered_agent_ids,
+                    "reused_existing_agents": reused_agent_ids,
+                    "deferred_agents": deferred_agent_ids,
+                    "estimated_tokens": estimated_tokens,
+                    "selection_rationale": (
+                        list(plan.rationale) if plan is not None
+                        else ["persisted_roster_reused"]
+                    ),
+                    "agents": persisted_agents,
                     "execution_started": False,
                     "external_action_authority_granted": False,
                     "canonical_task_state_changed": False,
