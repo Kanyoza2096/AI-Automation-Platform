@@ -73,7 +73,27 @@ def run() -> int:
     except (ValueError, EngineeringWorkloadAuthenticationError) as exc:
         # Error identifiers are intentionally sanitized; never print secrets,
         # access tokens, proofs, endpoint response bodies, or key material.
-        reason = str(exc).split(":", 1)[0]
+        # Preserve only a short, allowlisted diagnostic identifier. This
+        # includes the route and HTTP status or low-level network error class,
+        # never the hostname, response body, request data, or credentials.
+        raw_reason = str(exc)
+        parts = raw_reason.split(":")
+        safe_parts = [part for part in parts[:4] if part and (
+            part in {
+                "workload_endpoint_rejected",
+                "workload_endpoint_unavailable",
+                "workload_https_origin_required",
+                "registered_worker_identity_required",
+                "engineering_workload_private_key_invalid",
+                "untrusted_workload_token_endpoint",
+                "invalid_workload_token_response",
+            }
+            or part.startswith("/director/workload/")
+            or part.isdigit()
+            or part.startswith("errno_")
+            or part.endswith("Error")
+        )]
+        reason = ":".join(safe_parts) or type(exc).__name__
         print(json.dumps({
             "status": "failed",
             "stage": "configuration_or_workload_authentication",
