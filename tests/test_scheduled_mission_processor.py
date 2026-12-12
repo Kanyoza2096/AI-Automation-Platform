@@ -561,3 +561,93 @@ async def test_manual_request_replay_stays_review_only_without_auto_admission():
 
     assert await processor.process(request) is True
     assert client.rpc_calls == []
+
+
+@pytest.mark.asyncio
+async def test_auto_admitted_mission_uses_director_workload_client_when_explicitly_enabled(monkeypatch):
+    from services.director import workspace_mission_admission_store as admission_module
+    from services import director_workload_identity_client as client_module
+
+    admission_calls = []
+    dispatch_calls = []
+
+    class FakeAdmissionStore:
+        def __init__(self, _supabase):
+            pass
+
+        async def admit_if_pre_authorised(self, **kwargs):
+            admission_calls.append(kwargs)
+            return {
+                "decision": "auto_admit",
+                "persisted": True,
+                "mission_id": "mission-a",
+                "task_ids": ["task-a", "task-b"],
+            }
+
+    class FakeClient:
+        @classmethod
+        def from_environment(cls, *, workspace_id):
+            assert workspace_id == "workspace-a"
+            return cls()
+
+        def dispatch_mission(self, **kwargs):
+            dispatch_calls.append(kwargs)
+            return {"status": "dispatched", "worker_waves": [{"status": "completed"}]}
+
+    monkeypatch.setattr(admission_module, "WorkspaceMissionAdmissionStore", FakeAdmissionStore)
+    monkeypatch.setattr(client_module, "DirectorWorkloadClient", FakeClient)
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=object(),
+    )
+    proposal = {
+        "proposal_id": "proposal-a",
+        "request_id": "request-a",
+        "correlation_id": "correlation-a",
+        "tasks": [{"task_id": "task-a"}, {"task_id": "task-b"}],
+    }
+
+    assert await processor._try_auto_admit_proposal(
+        workspace_id="workspace-a",
+        proposal=proposal,
+        action_type="manual_content_research",
+    ) is True
+    assert admission_calls[0]["action_type"] == "manual_content_research"
+    assert dispatch_calls == [{
+        "mission_id": "mission-a",
+        "task_ids": ["task-a", "task-b"],
+        "correlation_id": "correlation-a",
+        "request_id": "request-a",
+    }]
+
+
+@pytest.mark.asyncio
+async def test_auto_admitted_mission_does_not_dispatch_when_feature_flag_is_off(monkeypatch):
+    from services.director import workspace_mission_admission_store as admission_module
+
+    class FakeAdmissionStore:
+        def __init__(self, _supabase):
+            pass
+
+        async def admit_if_pre_authorised(self, **kwargs):
+            return {
+                "decision": "auto_admit",
+                "persisted": True,
+                "mission_id": "mission-a",
+                "task_ids": ["task-a"],
+            }
+
+    monkeypatch.setattr(admission_module, "WorkspaceMissionAdmissionStore", FakeAdmissionStore)
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", raising=False)
+
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=object(),
+    )
+    assert await processor._try_auto_admit_proposal(
+        workspace_id="workspace-a",
+        proposal={"proposal_id": "proposal-a"},
+        action_type="manual_content_research",
+    ) is True
