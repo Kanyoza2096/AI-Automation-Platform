@@ -7,6 +7,7 @@ runtime permissions or release authority.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping
 
 from services.kdo_engineering_agent_registry import ROLE_BY_ID
@@ -175,13 +176,19 @@ def make_engineering_plan_generator(gateway: Any):
             + "\n\nTASK JSON:\n"
             + json.dumps(context, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         )
-        result = gateway.complete_structured(
-            prompt, schema_hint=json.dumps(PLAN_SCHEMA, sort_keys=True, separators=(",", ":")),
-            workspace_id=workspace_id, temperature=0.1, max_tokens=3000,
-            required_keys=["status", "summary", "evidence"], caller="code_intelligence",
-        )
+        try:
+            result = gateway.complete_structured(
+                prompt, schema_hint=json.dumps(PLAN_SCHEMA, sort_keys=True, separators=(",", ":")),
+                workspace_id=workspace_id, temperature=0.1, max_tokens=3000,
+                required_keys=["status", "summary", "evidence"], caller="code_intelligence",
+            )
+        except Exception as exc:
+            # Keep provider exceptions private; expose only a stable diagnostic code.
+            raise EngineeringPlannerError("llm_gateway_exception") from exc
         if not getattr(result, "ok", False):
-            raise EngineeringPlannerError("llm_planning_unavailable")
+            raw_reason = getattr(result, "reason", None)
+            safe_reason = re.sub(r"[^A-Za-z0-9_.:-]", "_", str(raw_reason or "provider_failure"))[:100]
+            raise EngineeringPlannerError(f"llm_planning_unavailable:{safe_reason}")
         data = getattr(result, "data", None)
         if not isinstance(data, dict) or data.get("status") != "succeeded":
             raise EngineeringPlannerError("llm_planning_not_successful")

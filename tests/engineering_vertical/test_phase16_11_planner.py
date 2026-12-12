@@ -71,6 +71,23 @@ def test_planner_rejects_failed_gateway_response():
         make_engineering_plan_generator(gw)(task=TASK, workspace_id="workspace-1")
 
 
+def test_planner_preserves_safe_gateway_failure_reason():
+    gw = Gateway({}, ok=False)
+    gw.result.reason = "provider_timeout: nvidia"
+    with pytest.raises(EngineeringPlannerError, match=r"llm_planning_unavailable:provider_timeout:_nvidia"):
+        make_engineering_plan_generator(gw)(task=TASK, workspace_id="workspace-1")
+
+
+def test_planner_does_not_expose_gateway_exception_text():
+    class ExplodingGateway:
+        def complete_structured(self, prompt, **kwargs):
+            raise RuntimeError("secret-token-and-provider-response")
+
+    with pytest.raises(EngineeringPlannerError, match="llm_gateway_exception") as error:
+        make_engineering_plan_generator(ExplodingGateway())(task=TASK, workspace_id="workspace-1")
+    assert "secret-token" not in str(error.value)
+
+
 def test_planner_rejects_too_few_or_invalid_steps():
     gw = Gateway({"status": "succeeded", "summary": "bad",
                   "evidence": {"steps": ["only one"], "assignments": assignments()}})

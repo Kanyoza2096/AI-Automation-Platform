@@ -140,7 +140,20 @@ def _raise_provider_error(exc: Exception) -> None:
         raise HTTPException(status_code=404, detail="engineering_task_not_found") from exc
     if isinstance(exc, EngineeringTaskScopeError):
         raise HTTPException(status_code=403, detail="engineering_task_scope_rejected") from exc
-    if isinstance(exc, (Phase165Error, PostgresEngineeringRepositoryError, EngineeringConsoleProviderError)):
+    if isinstance(exc, EngineeringConsoleProviderError):
+        reason = str(exc)
+        if reason.startswith("dynamic_planning_failed:"):
+            diagnostic = reason.split(":", 1)[1]
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "engineering_plan_generation_failed",
+                    "reason": diagnostic,
+                    "message": "The task and repository pin are saved, but AI plan generation failed. You can retry plan generation without creating another task.",
+                },
+            ) from exc
+        raise HTTPException(status_code=503, detail="engineering_persistence_or_provider_unavailable") from exc
+    if isinstance(exc, (Phase165Error, PostgresEngineeringRepositoryError)):
         raise HTTPException(status_code=503, detail="engineering_persistence_or_provider_unavailable") from exc
     raise exc
 
