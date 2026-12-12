@@ -90,12 +90,20 @@ class EngineeringWorkerWorkloadClient:
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 payload = json.loads(response.read(65536).decode("utf-8"))
         except HTTPError as exc:
-            # Never include response bodies or credential material in worker logs.
+            # The status and route are safe diagnostics; never include response
+            # bodies, query strings, credentials, or other request material.
             raise EngineeringWorkloadAuthenticationError(
-                f"workload_endpoint_rejected:{exc.code}"
+                f"workload_endpoint_rejected:{path}:{exc.code}"
             ) from exc
         except (URLError, TimeoutError, OSError, ValueError) as exc:
-            raise EngineeringWorkloadAuthenticationError("workload_endpoint_unavailable") from exc
+            reason = getattr(exc, "reason", exc)
+            detail = type(reason).__name__
+            errno = getattr(reason, "errno", None)
+            if isinstance(errno, int):
+                detail += f":errno_{errno}"
+            raise EngineeringWorkloadAuthenticationError(
+                f"workload_endpoint_unavailable:{path}:{detail}"
+            ) from exc
         if not isinstance(payload, dict):
             raise EngineeringWorkloadAuthenticationError("invalid_workload_endpoint_response")
         return payload
