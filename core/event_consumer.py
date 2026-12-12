@@ -439,10 +439,15 @@ class EventConsumer:
                     "payload": task_payload,
                 })
 
+            # The cohort's failed-job identities define the admission identity.
+            # Counts, category rankings, proposals, and other diagnostic details
+            # can legitimately change between deliveries for the same cohort;
+            # they must not turn a replay into an idempotency conflict. The first
+            # admitted task snapshot remains canonical in the database.
             canonical = json.dumps({
+                "contract": "platform-recovery-cohort-v1",
                 "mission_id": mission_id,
                 "cohort_job_ids": cohort_job_ids,
-                "tasks": tasks,
                 "automatic_retry": False,
                 "publication_replay_allowed": False,
             }, sort_keys=True, separators=(",", ":"))
@@ -472,6 +477,19 @@ class EventConsumer:
                 )
                 if not isinstance(admitted, dict) or admitted.get("error"):
                     return admitted
+
+                # On replay, the admission RPC returns the task IDs from the
+                # original durable snapshot. Do not dispatch newly observed
+                # categories that were not part of that admitted mission.
+                admitted_task_ids = admitted.get("task_ids")
+                if (
+                    not isinstance(admitted_task_ids, list)
+                    or not admitted_task_ids
+                    or any(not isinstance(value, str) or not value for value in admitted_task_ids)
+                ):
+                    return {"error": "platform_recovery_admission_task_ids_invalid"}
+                admitted_task_id_set = set(admitted_task_ids)
+                tasks = [task for task in tasks if task.get("id") in admitted_task_id_set]
 
                 # Platform-only runtime: no synthetic workspace and no
                 # workspace-bound adapters.
