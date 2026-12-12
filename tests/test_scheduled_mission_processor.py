@@ -311,7 +311,7 @@ def test_proposal_migration_enforces_review_only_authority_and_worker_claims():
 
 
 @pytest.mark.asyncio
-async def test_processor_persists_review_only_proposal_and_roster_preview_without_spawning():
+async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispatch_when_flag_off(monkeypatch):
     request = _request()
     research_id = "smtask_" + hashlib.sha256(
         f"workspace-a|{request['request_id']}|research".encode("utf-8")
@@ -493,10 +493,18 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
                         "proposal_id": params["p_proposal_id"],
                         "status": params["p_status"],
                     })
+                if name == "persist_director_workspace_mission_admission":
+                    return SimpleNamespace(data={
+                        "persisted": True,
+                        "replayed": False,
+                        "mission_id": "mission-test",
+                        "task_ids": ["task-research", "task-health"],
+                    })
                 pytest.fail(f"Unexpected RPC: {name}")
 
             return SimpleNamespace(execute=execute)
 
+    monkeypatch.delenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", raising=False)
     gateway = FakeGateway()
     client = FakeSupabase()
     processor = ScheduledMissionProposalProcessor(
@@ -512,6 +520,7 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
         "claim_director_scheduled_mission_request",
         "record_director_scheduled_mission_proposal",
         "get_director_workspace_admission_policy",
+        "persist_director_workspace_mission_admission",
     ]
 
     stored = next(params for name, params in client.rpc_calls if name == "record_director_scheduled_mission_proposal")
@@ -533,9 +542,21 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
 
 
 @pytest.mark.asyncio
-async def test_manual_request_replay_stays_review_only_without_auto_admission():
+async def test_manual_request_replay_stays_review_only_when_policy_does_not_authorise_it(monkeypatch):
     from uuid import uuid4
     from services.director.scheduled_mission_requests import build_manual_mission_request
+    from services.director import workspace_mission_admission_store as admission_module
+
+    class ReviewOnlyAdmissionStore:
+        def __init__(self, _supabase):
+            pass
+
+        async def admit_if_pre_authorised(self, **_kwargs):
+            return {"persisted": False, "decision": "review_required"}
+
+    monkeypatch.setattr(
+        admission_module, "WorkspaceMissionAdmissionStore", ReviewOnlyAdmissionStore
+    )
 
     request = build_manual_mission_request(
         workspace_id="workspace-a",
