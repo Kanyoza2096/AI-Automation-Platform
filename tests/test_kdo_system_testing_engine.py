@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
+import uuid
 
 import pytest
 
@@ -42,14 +43,30 @@ def operator(workspace_id="ws-1", tenant_id="tenant-1", role="operator"):
     )
 
 
-def mcp_headers(token, *, tenant="tenant-1", workspace="ws-1", actor="mcp@example.test", role="operator"):
+def mcp_headers(
+    token,
+    *,
+    tenant="tenant-1",
+    workspace="ws-1",
+    actor="mcp@example.test",
+    role="operator",
+    signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes",
+):
+    scopes = "kdo.testing.read,kdo.testing.mutate,kdo.testing.certify"
+    timestamp = str(int(time.time() * 1000))
+    nonce = uuid.uuid4().hex
+    canonical = "|".join((tenant, workspace, actor, role, scopes, timestamp, nonce))
+    signature = hmac.new(signing_secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     return {
         "authorization": f"Bearer {token}",
         "x-kdo-mcp-tenant-id": tenant,
         "x-kdo-mcp-workspace-id": workspace,
         "x-kdo-mcp-actor-id": actor,
         "x-kdo-mcp-role": role,
-        "x-kdo-mcp-scopes": "kdo.testing.read,kdo.testing.mutate,kdo.testing.certify",
+        "x-kdo-mcp-scopes": scopes,
+        "x-kdo-mcp-timestamp": timestamp,
+        "x-kdo-mcp-nonce": nonce,
+        "x-kdo-mcp-signature": signature,
     }
 
 
@@ -313,7 +330,7 @@ def test_certification_is_deterministic_and_bounded(engine):
 
 
 def test_mcp_rejects_unauthenticated_and_unknown_tools(engine):
-    adapter = KdoSystemTestingMcpAdapter(engine=engine, token="token-0123456789abcdef", signing_secret="")
+    adapter = KdoSystemTestingMcpAdapter(engine=engine, token="token-0123456789abcdef", signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes")
     unauthenticated = adapter.handle(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kdo_testing_health"}},
         headers={},
@@ -333,7 +350,7 @@ def test_mcp_rejects_unauthenticated_and_unknown_tools(engine):
 
 def test_mcp_tool_call_is_audited_and_scoped(engine):
     token = "token-0123456789abcdef"
-    adapter = KdoSystemTestingMcpAdapter(engine=engine, token=token, signing_secret="")
+    adapter = KdoSystemTestingMcpAdapter(engine=engine, token=token, signing_secret="unit-test-mcp-signing-secret-at-least-32-bytes")
     response = adapter.handle(
         {
             "jsonrpc": "2.0",
@@ -368,15 +385,9 @@ def test_mcp_tool_call_is_audited_and_scoped(engine):
 
 def test_mcp_signed_identity_envelope(engine):
     token = "token-0123456789abcdef"
-    secret = "signing-secret-0123456789abcdef"
+    secret = "signing-secret-0123456789abcdef-01"
     adapter = KdoSystemTestingMcpAdapter(engine=engine, token=token, signing_secret=secret)
-    timestamp = str(int(time.time() * 1000))
-    scopes = "kdo.testing.read,kdo.testing.mutate,kdo.testing.certify"
-    canonical = "|".join(("tenant-1", "ws-1", "mcp@example.test", "operator", scopes, timestamp))
-    signature = hmac.new(secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
-    headers = mcp_headers(token)
-    headers["x-kdo-mcp-timestamp"] = timestamp
-    headers["x-kdo-mcp-signature"] = signature
+    headers = mcp_headers(token, signing_secret=secret)
     response = adapter.handle(
         {"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
         headers=headers,
