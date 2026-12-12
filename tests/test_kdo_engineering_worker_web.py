@@ -114,3 +114,50 @@ def test_health_http_responses_are_generic_and_private(monkeypatch):
         server.server_close()
         thread.join(timeout=2)
         supervisor.stop()
+
+
+def test_disabled_supervisor_runs_only_opted_in_auth_diagnostic(monkeypatch):
+    calls = []
+
+    class Completed:
+        stdout = '{"status":"passed","queue_polled":false,"job_executed":false}'
+        returncode = 0
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return Completed()
+
+    monkeypatch.setattr(web.subprocess, "run", fake_run)
+    def forbidden_spawn(*args, **kwargs):
+        raise AssertionError("worker must remain disabled")
+    monkeypatch.setattr(web.subprocess, "Popen", forbidden_spawn)
+
+    supervisor = web.Supervisor({
+        "KDO_ENGINEERING_WORKER_ENABLED": "false",
+        "KDO_ENGINEERING_WORKLOAD_AUTH_DIAGNOSTIC": "true",
+    })
+    supervisor.start()
+    assert supervisor.live() is True
+    assert supervisor.child is None
+    assert supervisor.diagnostic_thread is not None
+    supervisor.diagnostic_thread.join(timeout=2)
+    assert len(calls) == 1
+    assert calls[0][0] == [
+        web.sys.executable, "-m", "scripts.engineering_workload_auth_diagnostic"
+    ]
+    assert calls[0][1]["timeout"] == 45
+    supervisor.stop()
+
+
+def test_disabled_supervisor_does_not_run_diagnostic_without_opt_in(monkeypatch):
+    def forbidden_run(*args, **kwargs):
+        raise AssertionError("diagnostic must require explicit opt-in")
+    monkeypatch.setattr(web.subprocess, "run", forbidden_run)
+    supervisor = web.Supervisor({
+        "KDO_ENGINEERING_WORKER_ENABLED": "false",
+        "KDO_ENGINEERING_WORKLOAD_AUTH_DIAGNOSTIC": "false",
+    })
+    supervisor.start()
+    assert supervisor.diagnostic_thread is None
+    assert supervisor.child is None
+    supervisor.stop()
