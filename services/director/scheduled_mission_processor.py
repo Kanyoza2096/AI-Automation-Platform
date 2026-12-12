@@ -724,13 +724,44 @@ class ScheduledMissionProposalProcessor:
                     request=request, processing_token=token, payload=payload
                 )
 
+            # Proposal generation is constrained by the current workspace admission
+            # policy, not merely by the broader adapter registry. Registry membership
+            # proves a capability exists; policy membership authorises its use here.
+            from .workspace_admission_policy_store import WorkspaceAdmissionPolicyStore
+            policy_record = await WorkspaceAdmissionPolicyStore(self.supabase).get(workspace_id)
+            if policy_record is None or not policy_record["policy"].get("enabled"):
+                payload = await self._proposal_payload(
+                    request=request,
+                    brand=brand,
+                    status="blocked",
+                    block_reasons=["workspace_admission_policy_missing_or_disabled"],
+                )
+                return await self._persist_proposal(
+                    request=request, processing_token=token, payload=payload
+                )
+            policy = policy_record["policy"]
+            policy_pairs = {
+                (item["engine_id"], item["capability"])
+                for item in policy.get("allowed_specialists", [])
+            }
             registry = self._registry()
             catalogue = registry.describe()
             workspace_adapters = [
-                item for item in catalogue
+                {
+                    **dict(item),
+                    "capabilities": [
+                        capability for capability in item.get("capabilities", [])
+                        if (str(item.get("engine_id") or ""), str(capability)) in policy_pairs
+                    ],
+                }
+                for item in catalogue
                 if isinstance(item, Mapping)
                 and item.get("scope_type") == "workspace"
                 and item.get("authority") == "none"
+                and any(
+                    (str(item.get("engine_id") or ""), str(capability)) in policy_pairs
+                    for capability in item.get("capabilities", [])
+                )
             ][:_MAX_ADAPTERS]
             if not workspace_adapters:
                 payload = await self._proposal_payload(
