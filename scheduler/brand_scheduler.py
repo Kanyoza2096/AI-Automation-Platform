@@ -1327,15 +1327,80 @@ class BrandScheduler:
                 # PUBLISHED slot and re-failing a terminal-FAILED slot.
                 source_kind = str(meta.get("source") or "scheduled").strip().lower()
                 manual_job_id = meta.get("automation_job_id")
-                if source_kind == "manual" and _director_delegation_enabled_for_brand(
-                    getattr(self.brand, "id", None)
-                ):
-                    self._dead_letter_queue.resolve(
-                        entry,
-                        "manual publishing is disabled for this Director-delegated brand; "
-                        "manual jobs are not replayed",
-                    )
-                    continue
+                if source_kind == "manual":
+                    if _director_delegation_enabled_for_brand(
+                        getattr(self.brand, "id", None)
+                    ):
+                        self._dead_letter_queue.resolve(
+                            entry,
+                            "manual publishing is disabled for this Director-delegated brand; "
+                            "manual jobs are not replayed",
+                        )
+                        continue
+                    if manual_job_id and self._job_service:
+                        manual_job = _job_call(
+                            self._job_service, "find_by_id", str(manual_job_id)
+                        )
+                        if not manual_job:
+                            archive_lookup = getattr(
+                                self._job_service, "find_archived_by_job_id", None
+                            )
+                            archived = (
+                                _job_call(
+                                    self._job_service,
+                                    "find_archived_by_job_id",
+                                    str(manual_job_id),
+                                    brand_id=str(self.brand.id),
+                                    workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
+                                )
+                                if callable(archive_lookup) else None
+                            )
+                            if archived:
+                                self._dead_letter_queue.ack(entry)
+                            else:
+                                self._dead_letter_queue.reschedule(
+                                    entry,
+                                    "manual automation job is absent from both the live table and recovery archive",
+                                )
+                            continue
+                        if (
+                            str(getattr(manual_job, "brand_id", "")) != str(self.brand.id)
+                            or str(getattr(manual_job, "workspace_id", ""))
+                            != str(getattr(self.brand, "workspace_id", ""))
+                        ):
+                            self._dead_letter_queue.resolve(
+                                entry, "manual job scope did not match this brand/workspace"
+                            )
+                            continue
+                        manual_status = getattr(
+                            getattr(manual_job, "status", None),
+                            "value",
+                            getattr(manual_job, "status", None),
+                        )
+                        if manual_status == JobStatus.RETRY_PENDING.value:
+                            manual_job = _job_call(
+                                self._job_service, "reset_to_pending", manual_job.job_id
+                            )
+                        elif manual_status != JobStatus.QUEUED.value:
+                            if manual_status in {
+                                JobStatus.PUBLISHED.value, JobStatus.FAILED.value,
+                            }:
+                                self._dead_letter_queue.ack(entry)
+                            else:
+                                self._dead_letter_queue.defer(
+                                    entry, f"manual job is currently {manual_status}", delay_seconds=300
+                                )
+                            continue
+                        accepted = bool(manual_job) and self._trigger_workflow(
+                            source="dead_letter_retry", existing_job=manual_job,
+                        )
+                        if accepted:
+                            self._dead_letter_queue.ack(entry)
+                        else:
+                            self._dead_letter_queue.reschedule(
+                                entry, "manual DLQ workflow was not accepted"
+                            )
+                        continue
 
                 if source_kind != "manual" and (
                     today_date is None or hour_int is None
