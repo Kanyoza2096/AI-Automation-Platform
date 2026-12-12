@@ -11,13 +11,16 @@ import pytest
 from services.kdo_system_testing_engine import (
     MODE_READ_ONLY,
     MODE_STAGING_MUTATION,
+    DURABLE_PERSISTENCE_ENV,
     KdoSystemTestingEngine,
     SystemTestingAuthorizationError,
     SystemTestingConflict,
     SystemTestingEnvironmentError,
     SystemTestingNotFound,
     SystemTestingSandboxError,
+    SystemTestingUnavailableError,
     TestingPrincipal,
+    create_engine_from_environment,
 )
 from services.kdo_system_testing_mcp_adapter import KdoSystemTestingMcpAdapter
 
@@ -29,6 +32,7 @@ def engine(tmp_path):
         environment="staging",
         allow_mutation=True,
         sandbox_root=str(tmp_path / "sandbox"),
+        durable_persistence=True,
     )
     yield instance
     instance.close()
@@ -249,6 +253,7 @@ def test_mutation_requires_staging_environment_and_explicit_flag(tmp_path):
         environment="production",
         allow_mutation=True,
         sandbox_root=str(tmp_path / "prod-sandbox"),
+        durable_persistence=True,
     )
     try:
         with pytest.raises(SystemTestingEnvironmentError):
@@ -261,6 +266,7 @@ def test_mutation_requires_staging_environment_and_explicit_flag(tmp_path):
         environment="staging",
         allow_mutation=False,
         sandbox_root=str(tmp_path / "staging-sandbox"),
+        durable_persistence=True,
     )
     try:
         with pytest.raises(SystemTestingEnvironmentError, match="flag"):
@@ -440,3 +446,152 @@ def test_mcp_signed_identity_envelope(engine):
         headers=headers,
     )
     assert rejected["error"]["code"] == -32001
+
+
+def test_ephemeral_mode_disables_queued_execution_and_certification(tmp_path):
+    engine = KdoSystemTestingEngine(
+        db_path=str(tmp_path / "ephemeral.db"),
+        environment="staging",
+        allow_mutation=True,
+        sandbox_root=str(tmp_path / "ephemeral-sandbox"),
+        durable_persistence=False,
+    )
+    principal = operator()
+    try:
+        readiness = engine.readiness(principal)
+        assert readiness["persistence"]["mode"] == "ephemeral"
+        assert readiness["persistence"]["durable"] is False
+        assert readiness["persistence"]["shared_across_processes"] is False
+        assert readiness["queued_execution_enabled"] is False
+        assert readiness["certification_enabled"] is False
+        assert readiness["deployment_ready"] is False
+        assert readiness["reasons"] == ["ephemeral_persistence"]
+        assert engine.health(principal)["status"] == "degraded"
+
+        with pytest.raises(SystemTestingUnavailableError, match="durable_persistence_required"):
+            engine.enqueue_run(principal, mode=MODE_READ_ONLY)
+        with pytest.raises(SystemTestingUnavailableError, match="durable_persistence_required"):
+            engine.execute_run(principal, "kdorun-missing")
+        with pytest.raises(SystemTestingUnavailableError, match="durable_persistence_required"):
+            engine.cancel_run(principal, "kdorun-missing")
+        with pytest.raises(SystemTestingUnavailableError, match="durable_persistence_required"):
+            engine.recover(principal)
+        with pytest.raises(SystemTestingUnavailableError, match="durable_persistence_required"):
+            engine.certify(principal)
+
+        diagnostics = engine.run_diagnostics(principal)
+        assert diagnostics["read_only"] is True
+        assert diagnostics["mutations_performed"] is False
+        persistence_check = next(
+            check for check in diagnostics["checks"] if check["check"] == "persistence"
+        )
+        assert persistence_check["queued_execution_enabled"] is False
+    finally:
+        engine.close()
+
+
+def test_durable_local_readiness_is_enabled_for_single_instance(engine):
+    principal = operator()
+    readiness = engine.readiness(principal)
+    assert readiness["status"] == "ready"
+    assert readiness["deployment_ready"] is True
+    assert readiness["persistence"]["mode"] == "durable_local"
+    assert readiness["persistence"]["adapter"] == "sqlite_local"
+    assert readiness["persistence"]["shared_across_processes"] is False
+    assert readiness["persistence"]["shared_db_adapter_available"] is False
+    assert readiness["persistence"]["multi_instance_safe"] is True
+    assert readiness["queued_execution_enabled"] is True
+    assert readiness["certification_enabled"] is True
+    assert readiness["reasons"] == []
+    assert engine.health(principal)["status"] == "ok"
+
+
+def test_multi_instance_disables_durable_queue_and_certification(engine, monkeypatch):
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_INSTANCE_COUNT", "2")
+    principal = operator()
+    readiness = engine.readiness(principal)
+    assert readiness["deployment_ready"] is False
+    assert readiness["persistence"]["instance_count"] == 2
+    assert readiness["persistence"]["multi_instance_safe"] is False
+    assert readiness["queued_execution_enabled"] is False
+    assert readiness["certification_enabled"] is False
+    assert readiness["reasons"] == ["shared_durable_adapter_required_for_multi_instance"]
+    with pytest.raises(SystemTestingUnavailableError, match="shared_durable_adapter"):
+        engine.enqueue_run(principal, mode=MODE_READ_ONLY)
+    with pytest.raises(SystemTestingUnavailableError, match="shared_durable_adapter"):
+        engine.certify(principal)
+
+
+def test_factory_defaults_to_ephemeral_without_explicit_path(monkeypatch):
+    for key in (
+        "KDO_SYSTEM_TESTING_ENABLED",
+        "KDO_SYSTEM_TESTING_DB_PATH",
+        "KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE",
+        "KDO_SYSTEM_TESTING_INSTANCE_COUNT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    engine = create_engine_from_environment()
+    assert engine is not None
+    try:
+        posture = engine.readiness()["persistence"]
+        assert posture["mode"] == "ephemeral"
+        assert posture["db_path_configured"] is False
+        assert posture["db_path_kind"] == "temporary"
+        assert posture["queued_execution_enabled"] is False
+        assert posture["reason"] == "ephemeral_persistence"
+    finally:
+        engine.close()
+
+
+def test_factory_durable_requires_flag_and_explicit_path(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "configured-engine.db")
+    for key in (
+        "KDO_SYSTEM_TESTING_ENABLED",
+        "KDO_SYSTEM_TESTING_DB_PATH",
+        "KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE",
+        "KDO_SYSTEM_TESTING_INSTANCE_COUNT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_DB_PATH", db_path)
+    without_flag = create_engine_from_environment()
+    assert without_flag is not None
+    try:
+        posture = without_flag.readiness()["persistence"]
+        assert posture["mode"] == "ephemeral"
+        assert posture["db_path_configured"] is True
+        assert posture["queued_execution_enabled"] is False
+    finally:
+        without_flag.close()
+
+    monkeypatch.setenv(DURABLE_PERSISTENCE_ENV, "true")
+    durable = create_engine_from_environment()
+    assert durable is not None
+    try:
+        readiness = durable.readiness()
+        assert readiness["deployment_ready"] is True
+        assert readiness["persistence"]["mode"] == "durable_local"
+        assert readiness["queued_execution_enabled"] is True
+        assert readiness["persistence"]["db_filename"] == "configured-engine.db"
+    finally:
+        durable.close()
+
+
+def test_factory_durable_flag_without_path_stays_ephemeral(monkeypatch):
+    for key in (
+        "KDO_SYSTEM_TESTING_ENABLED",
+        "KDO_SYSTEM_TESTING_DB_PATH",
+        "KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE",
+        "KDO_SYSTEM_TESTING_INSTANCE_COUNT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(DURABLE_PERSISTENCE_ENV, "true")
+    engine = create_engine_from_environment()
+    assert engine is not None
+    try:
+        posture = engine.readiness()["persistence"]
+        assert posture["mode"] == "ephemeral"
+        assert posture["reason"] == "durable_persistence_requires_explicit_db_path"
+        assert posture["queued_execution_enabled"] is False
+    finally:
+        engine.close()

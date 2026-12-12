@@ -233,7 +233,12 @@ failures (unknown tool, malformed params, bad auth) return a JSON-RPC `error`.
 | `-32003` | Not found in the caller's tenant/workspace. |
 | `-32004` | State conflict. |
 | `-32005` | Environment forbids the operation. |
+| `-32006` | A required durable persistence capability is disabled. |
 | `-32029` | Rate limit exceeded. |
+
+Queued execution and certification require explicit durable persistence. In
+ephemeral mode the adapter returns `-32006`; read-only tools and `health`
+remain available, and `health` reports `degraded` with the persistence reason.
 
 ## Rate limiting
 

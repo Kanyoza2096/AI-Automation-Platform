@@ -20,9 +20,12 @@
     "Live subsystem probes use only bounded GET/HEAD against operator-configured targets and a normalized host allowlist.",
     "Probe destinations are resolved, address-validated and pinned before connect; redirects and proxies are disabled.",
     "Missing target configuration is reported as NOT_CONFIGURED or NOT_TESTED, never as a pass.",
-    "No merge, deploy, release, secret change or production flag change is performed."
+    "No merge, deploy, release, secret change or production flag change is performed.",
+    "Queued execution and certification require an explicit durable SQLite path, the durable persistence flag, and a single instance.",
+    "No shared database adapter is configured; multi-instance deployments fail closed for queued execution and certification.",
+    "The testing engine applies no live migration."
   ],
-  "bundle_digest": "fbbca7b977d8af4408ea5137b17a8fba3612eedf2336b9ec78e5004ca3ad0588",
+  "bundle_digest": "febedb6d77f56214ec1208a4f398dfb2eb858c28f4d01e56c6715644ed2a07a0",
   "catalog": {
     "by_category": {
       "api": 1,
@@ -77,9 +80,19 @@
   },
   "catalog_version": "2026.12.12",
   "certification_scope": "local_deterministic_contracts",
+  "deployment_readiness": {
+    "certification_requires_durable_persistence": true,
+    "durable_mode": "explicit_sqlite_path_plus_flag_single_instance",
+    "ephemeral_mode": "queued_execution_and_certification_disabled",
+    "live_migrations_applied": false,
+    "multi_instance": "fails_closed_without_shared_adapter",
+    "queued_execution_requires_durable_persistence": true,
+    "shared_across_processes": false,
+    "shared_db_adapter_available": false
+  },
   "engine_certification": {
     "catalog_total": 25,
-    "certification_digest": "f34473c98cb78c90ea0d8780961018cf7dc1b569781c579ee0d39e263264460a",
+    "certification_digest": "7ad00423e6c9e8896a4e63b403cc1d6d2c1aa37b06f68e1092d015bcbb1d4674",
     "certified": true,
     "evidence_chain_valid": true,
     "failed": 0,
@@ -88,38 +101,40 @@
   },
   "engine_version": "1.0.0",
   "files": {
-    "docs/KDO_SYSTEM_TESTING_ENGINE.md": "0b357840c222aed02e130fbfd397b098f631072713ae09678ded3a47ae2ebf3d",
-    "docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md": "0f79eba8a94cb66cdafdfa01711594504a31dfed5399bd0af2a58891b3556205",
-    "routes/kdo_system_testing_routes.py": "141380d0b51ef39efe56d1d76925ec87d315dd686ac64e2718f279d90f1b3299",
-    "services/kdo_system_testing_engine.py": "36bae424e997b9f6864e9cd7edd522df31567ca26f722d84b2f01ee8173d2e8e",
+    "KDO_SYSTEM_TESTING_ENGINE_REPORT.md": "3e0312d88d30894b9a3636701ff4db90a3606dca7f1b6452587600494247b44e",
+    "docs/KDO_SYSTEM_TESTING_ENGINE.md": "24a947f2d6c4c12fbaeb7f985400e7ef894f45cfa8b98b1aed76ef268fb2f38a",
+    "docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md": "908b7555d50718a80bbf11b83c78b256db8c886091d39d70dcc182d1948d4e14",
+    "routes/kdo_system_testing_routes.py": "a73ca78aab10bdac88042a27e9c5e1d40ae19afa7ab9995204eab73508b7ffa7",
+    "services/kdo_system_testing_engine.py": "ca60e522d26c9d849a3a2234b017fe980e627e4b150304e1cfc74fa641e8ca07",
     "services/kdo_system_testing_integrations.py": "cd8f262052c22d68effc1cc9f04f531d34511ab5afc6ca0cc8ff1425c4f0ded8",
-    "services/kdo_system_testing_mcp_adapter.py": "3514df5f2606f14c66303523b7f8d7eabe12c6067f1d1d48b69fc3dd399eebde",
-    "tests/test_kdo_system_testing_api.py": "3c94a972a303e38642dc531caa6590b685abdce881ee162c57876f6f44bcea64",
-    "tests/test_kdo_system_testing_engine.py": "7aed0991bfdecc1cfb552121405072f68352dc181d04880067a06366c28744fa",
-    "tests/test_kdo_system_testing_integrations.py": "5ac10de5ad02d7fb3163e11a37cd970aa095ca9a2694a1f4a59524d5395d4020"
+    "services/kdo_system_testing_mcp_adapter.py": "6b0e0a22c8f16fcee3239cee626fc12fad36fa90b158aec2bd3debb307441687",
+    "tests/test_kdo_system_testing_api.py": "2c8243b93448545614a1933e7211216f8f79fe3057eb76f81e16abd876628c9d",
+    "tests/test_kdo_system_testing_engine.py": "06da2d5478271f8287edf22eff34747b4962c019106e7bdac695c0d39df0c26f",
+    "tests/test_kdo_system_testing_integrations.py": "df682b9ec54cd2445062b451d76b1868c288cd4a4902df09369303878bc65554"
   },
   "focused_tests": {
-    "api_mcp_tests": 25,
+    "api_mcp_tests": 28,
     "command": "python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_testing_api.py tests/test_kdo_system_testing_integrations.py -q",
-    "engine_contract_tests": 14,
+    "engine_contract_tests": 20,
     "integration_adapter_tests": 35,
     "result": "pass",
-    "total": 74
+    "total": 83
   },
-  "generated_at": "2026-12-12T15:10:00+00:00",
+  "generated_at": "2026-12-12T16:14:52+00:00",
   "integration_scope": "separate_live_read_only_probes_not_certified",
   "known_limitations": [
     "No live Supabase, Redis, provider or deployment was contacted.",
-    "SQLite is a local durable store, not a multi-process production queue.",
     "Tenant isolation is proven for the testing engine's own stores, not for the platform database.",
     "MCP transport is supplied by the host HTTP route.",
     "The adapter authenticates the envelope, not the issuer; it depends on a trusted internal signer or gateway.",
     "Nonce replay tracking and rate limiting are in-process, not shared across instances.",
     "Probe address validation and pinning cover the probe transport, not all platform egress.",
     "Live subsystem probes are separate from this manifest and were not run for this bundle.",
-    "Engineering Vertical (8) and Agent Registry (2) failures reproduce on base 30c43180372baaec9198778a7157e499403d1883 and are baseline, not PR regressions."
+    "Engineering Vertical (8) and Agent Registry (2) failures reproduce on base 30c43180372baaec9198778a7157e499403d1883 and are baseline, not PR regressions.",
+    "SQLite is a local durable store, not a multi-process production queue; multi-instance deployments fail closed because no shared adapter is configured."
   ],
   "live_integrations_verified": false,
+  "persistence_scope": "explicit_durable_local_single_instance_only",
   "phase": "KDO System Testing Engine",
   "security_review": {
     "catalog_disclosure": "Catalog returns integration summary only; endpoint detail stays on /integrations; tokens never rendered.",
@@ -130,8 +145,9 @@
   },
   "staging_mutation_certification": {
     "catalog_total": 31,
-    "certification_digest": "1d1626cf9af8e725f93adbae30f81c516b891a7c8c0b9b65b9b18dd1ef6645a9",
+    "certification_digest": "089d05c664281602161ea12cc85b4638de7df3564737db3e746f305f480693d7",
     "certified": true,
+    "evidence_chain_valid": true,
     "failed": 0,
     "mode": "staging_mutation",
     "passed": 31

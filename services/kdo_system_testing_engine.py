@@ -83,6 +83,10 @@ class SystemTestingEnvironmentError(SystemTestingError):
     """The requested operation is not permitted in the resolved environment."""
 
 
+class SystemTestingUnavailableError(SystemTestingError):
+    """A required deployment capability is not safely configured."""
+
+
 class SystemTestingNotFound(SystemTestingError):
     """The object is absent from the requested tenant/workspace scope."""
 
@@ -120,6 +124,7 @@ MCP_INSTANCE_ENV_KEYS = (
     "UVICORN_WORKERS",
 )
 IN_PROCESS_REPLAY_ACK_ENV = "KDO_SYSTEM_TESTING_MCP_ALLOW_IN_PROCESS_REPLAY_STATE"
+DURABLE_PERSISTENCE_ENV = "KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE"
 
 
 def resolve_instance_count() -> int:
@@ -1070,6 +1075,9 @@ class KdoSystemTestingEngine:
         sandbox_root: str | None = None,
         max_evidence_bytes: int = MAX_EVIDENCE_BYTES,
         integration_adapter: SubsystemIntegrationAdapter | None = None,
+        durable_persistence: bool | None = None,
+        db_path_explicit: bool | None = None,
+        probe_mode: bool = False,
     ) -> None:
         self.environment = resolve_environment(environment)
         self.allow_mutation = (
@@ -1083,6 +1091,21 @@ class KdoSystemTestingEngine:
         self._runners = _build_runners()
         self._validate_catalog()
         self._lock = threading.RLock()
+        self._db_path = str(db_path)
+        self._db_path_explicit = (
+            self._db_path != ":memory:" if db_path_explicit is None else bool(db_path_explicit)
+        )
+        self._durable_requested = (
+            _env_flag(DURABLE_PERSISTENCE_ENV)
+            if durable_persistence is None
+            else bool(durable_persistence)
+        )
+        if probe_mode:
+            self.persistence_mode = "probe"
+        elif self._durable_requested and self._db_path != ":memory:" and self._db_path_explicit:
+            self.persistence_mode = "durable_local"
+        else:
+            self.persistence_mode = "ephemeral"
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -1102,6 +1125,99 @@ class KdoSystemTestingEngine:
     @property
     def is_production(self) -> bool:
         return self.environment in PRODUCTION_ENVIRONMENTS
+
+    @property
+    def is_durable(self) -> bool:
+        return self.persistence_mode == "durable_local"
+
+    def persistence_posture(self) -> dict[str, Any]:
+        """Describe the persistence boundary without rendering a full path."""
+        instance_count = resolve_instance_count()
+        if self.persistence_mode == "probe":
+            queued = certification = True
+            deployment_ready = False
+            reason = "internal_probe_mode"
+        elif self.persistence_mode == "ephemeral":
+            queued = certification = False
+            deployment_ready = False
+            reason = (
+                "durable_persistence_requires_explicit_db_path"
+                if self._durable_requested
+                else "ephemeral_persistence"
+            )
+        elif instance_count > 1:
+            queued = certification = False
+            deployment_ready = False
+            reason = "shared_durable_adapter_required_for_multi_instance"
+        else:
+            queued = certification = True
+            deployment_ready = True
+            reason = "durable_local_single_instance"
+
+        if self._db_path == ":memory:":
+            db_path_kind = "memory"
+            db_filename = None
+        elif self._db_path_explicit:
+            db_path_kind = "explicit"
+            db_filename = Path(self._db_path).name
+        else:
+            db_path_kind = "temporary"
+            db_filename = Path(self._db_path).name
+
+        return {
+            "mode": self.persistence_mode,
+            "adapter": "sqlite_local",
+            "durable": self.persistence_mode == "durable_local",
+            "db_path_configured": self._db_path_explicit,
+            "db_path_kind": db_path_kind,
+            "db_filename": db_filename,
+            "shared_across_processes": False,
+            "shared_db_adapter_available": False,
+            "multi_instance_safe": bool(
+                self.persistence_mode == "durable_local" and instance_count <= 1
+            ),
+            "instance_count": instance_count,
+            "queued_execution_enabled": queued,
+            "certification_enabled": certification,
+            "deployment_ready": deployment_ready,
+            "reason": reason,
+            "live_migrations_applied": False,
+            "note": (
+                "No shared database adapter is configured for the testing engine. "
+                "Queued execution and certification require an explicit durable "
+                "SQLite path, the durable persistence flag, and a single instance. "
+                "Ephemeral mode fails closed for both capabilities."
+            ),
+        }
+
+    def readiness(self, principal: TestingPrincipal | None = None) -> dict[str, Any]:
+        """Fail-closed deployment readiness for queued execution and certification."""
+        if principal is not None:
+            self._require_scope(principal, READ_SCOPE)
+        posture = self.persistence_posture()
+        return {
+            "status": "ready" if posture["deployment_ready"] else "not_ready",
+            "deployment_ready": posture["deployment_ready"],
+            "fail_closed": True,
+            "persistence": posture,
+            "queued_execution_enabled": posture["queued_execution_enabled"],
+            "certification_enabled": posture["certification_enabled"],
+            "mutation_enabled": bool(self.allow_mutation and not self.is_production),
+            "mcp_replay_protection": replay_protection_posture(),
+            "integrations": self.integrations.configuration_summary(),
+            "reasons": [] if posture["deployment_ready"] else [posture["reason"]],
+            "generated_at": _now_iso(),
+        }
+
+    def _require_durable_capability(self, operation: str, *, certification: bool = False) -> None:
+        posture = self.persistence_posture()
+        enabled = (
+            posture["certification_enabled"] if certification else posture["queued_execution_enabled"]
+        )
+        if not enabled:
+            raise SystemTestingUnavailableError(
+                f"durable_persistence_required:{operation}:{posture['reason']}"
+            )
 
     @property
     def catalog_definitions(self) -> tuple[TestDefinition, ...]:
@@ -1244,12 +1360,15 @@ class KdoSystemTestingEngine:
                 "included_in_local_certification": False,
                 "details_route": "/api/v1/kdo/system-testing/integrations",
             },
+            "persistence": self.persistence_posture(),
             "boundaries": {
                 "read_only_diagnostics": True,
                 "production_mutations": False,
                 "requires_authentication": True,
                 "immutable_evidence": True,
                 "isolated_mutation_sandbox": True,
+                "queued_execution_requires_durable_persistence": True,
+                "certification_requires_durable_persistence": True,
             },
         }
 
@@ -1314,11 +1433,15 @@ class KdoSystemTestingEngine:
                     os.getenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", "").strip()
                 ),
                 "database_configured": self._conn is not None,
+                "persistence_mode": self.persistence_mode,
+                "durable_persistence_flag_env": _env_flag(DURABLE_PERSISTENCE_ENV),
                 "sandbox_root_accessible": os.access(self.sandbox_root, os.R_OK | os.W_OK),
                 "mcp_replay_protection": replay_protection_posture(),
                 "mcp_identity_trust_model": "server_resolved_actor_registry",
             },
         )
+        record("persistence", lambda: self.persistence_posture())
+        record("deployment_readiness", lambda: {"readiness": self.readiness()})
         record(
             "catalog",
             lambda: {
@@ -1372,8 +1495,9 @@ class KdoSystemTestingEngine:
         chain = self.evidence.verify_chain(
             tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
+        readiness = self.readiness()
         return {
-            "status": "ok" if chain["valid"] else "degraded",
+            "status": "ok" if chain["valid"] and readiness["deployment_ready"] else "degraded",
             "engine": "KDO System Testing Engine",
             "engine_version": ENGINE_VERSION,
             "environment": self.environment,
@@ -1387,6 +1511,8 @@ class KdoSystemTestingEngine:
             "queue": self.queue.counts(
                 tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
             ),
+            "persistence": self.persistence_posture(),
+            "deployment_readiness": readiness,
             "evidence": {
                 "records": chain["records"],
                 "head": chain["head"],
@@ -1466,6 +1592,7 @@ class KdoSystemTestingEngine:
         max_attempts: int = 3,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_capability("enqueue_run")
         if mode == MODE_STAGING_MUTATION:
             self._assert_mutation_allowed(principal)
         selected = self._select_tests(test_ids, mode)
@@ -1583,6 +1710,7 @@ class KdoSystemTestingEngine:
         lease_seconds: int = 60,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_capability("execute_run")
         run = self.queue.get(
             run_id, tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
@@ -1680,12 +1808,14 @@ class KdoSystemTestingEngine:
 
     def cancel_run(self, principal: TestingPrincipal, run_id: str) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_capability("cancel_run")
         return self.queue.cancel(
             run_id, tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
 
     def recover(self, principal: TestingPrincipal) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_capability("recover")
         recovered = self.queue.recover_expired(
             tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
         )
@@ -1716,6 +1846,7 @@ class KdoSystemTestingEngine:
         include_staging_mutation: bool = False,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, CERTIFY_SCOPE)
+        self._require_durable_capability("certify", certification=True)
         mode = MODE_STAGING_MUTATION if include_staging_mutation else MODE_READ_ONLY
         if include_staging_mutation:
             self._assert_mutation_allowed(principal)
@@ -1766,6 +1897,8 @@ class KdoSystemTestingEngine:
                 "client_asserted_authority": False,
                 "mcp_replay_protection": replay_protection_posture(),
                 "integration_scope": "not_verified_by_local_certification",
+                "persistence": self.persistence_posture(),
+                "deployment_readiness": self.readiness(),
                 "subsystem_integrations": {
                     **self.integrations.configuration_summary(),
                     "included_in_local_certification": False,
@@ -1793,6 +1926,10 @@ class KdoSystemTestingEngine:
                     "Live subsystem probes are separate and are not part of this certification.",
                     "Missing target configuration is reported as NOT_CONFIGURED, never as a pass.",
                     "Live integration verification remains an external operator step.",
+                    (
+                        "Queued execution and certification require explicit durable persistence; "
+                        "ephemeral mode fails closed."
+                    ),
                 ],
             }
             manifest["certification_digest"] = self.digest(
@@ -1828,20 +1965,30 @@ def create_engine_from_environment() -> KdoSystemTestingEngine | None:
     """Create the engine from environment configuration.
 
     ``KDO_SYSTEM_TESTING_ENABLED=false`` disables the runtime (routes then fail
-    closed with 503). A durable database path and sandbox root should be
-    supplied by the deployment; otherwise the engine uses a local temporary
-    directory that is not shared across processes.
+    closed with 503). Queued execution and certification are enabled only when
+    the operator supplies both an explicit database path and
+    ``KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE=true``. Without both, the engine
+    starts in ephemeral mode and refuses those capabilities while still serving
+    read-only diagnostics. No shared database adapter is configured.
     """
     enabled = os.getenv("KDO_SYSTEM_TESTING_ENABLED", "").strip().lower()
     if enabled in {"0", "false", "no", "off"}:
         return None
-    db_path = os.getenv("KDO_SYSTEM_TESTING_DB_PATH", "").strip()
-    if not db_path:
+    db_path_env = os.getenv("KDO_SYSTEM_TESTING_DB_PATH", "").strip()
+    db_path_explicit = bool(db_path_env)
+    if db_path_explicit:
+        db_path = db_path_env
+    else:
         root = Path(tempfile.gettempdir()) / "kdo-system-testing"
         root.mkdir(parents=True, exist_ok=True)
         db_path = str(root / "engine.db")
     sandbox_root = os.getenv("KDO_SYSTEM_TESTING_SANDBOX_ROOT", "").strip() or None
-    return KdoSystemTestingEngine(db_path=db_path, sandbox_root=sandbox_root)
+    return KdoSystemTestingEngine(
+        db_path=db_path,
+        sandbox_root=sandbox_root,
+        durable_persistence=_env_flag(DURABLE_PERSISTENCE_ENV),
+        db_path_explicit=db_path_explicit,
+    )
 
 
 def _with_temp_engine(
@@ -1855,6 +2002,7 @@ def _with_temp_engine(
         environment=environment,
         allow_mutation=allow_mutation,
         sandbox_root=str(root / "sandbox"),
+        probe_mode=True,
     )
     try:
         return probe(engine)

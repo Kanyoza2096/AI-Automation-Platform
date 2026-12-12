@@ -33,6 +33,7 @@ def engine(tmp_path):
         environment="staging",
         allow_mutation=True,
         sandbox_root=str(tmp_path / "sandbox"),
+        durable_persistence=True,
     )
     yield instance
     instance.close()
@@ -557,3 +558,79 @@ def test_health_reports_process_local_replay_protection(engine):
     assert posture["replay_protection"] == "in_process"
     assert posture["shared_store"] is False
     assert posture["ingress_rate_limiting_required"] is True
+
+
+def test_readiness_route_reports_durable_single_instance(engine):
+    client = make_client(engine)
+    response = client.get(f"{BASE}/readiness")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["deployment_ready"] is True
+    assert body["persistence"]["mode"] == "durable_local"
+    assert body["persistence"]["shared_across_processes"] is False
+    assert body["queued_execution_enabled"] is True
+    assert body["certification_enabled"] is True
+
+
+def test_ephemeral_engine_fails_closed_for_queue_and_certification(tmp_path):
+    ephemeral = KdoSystemTestingEngine(
+        db_path=str(tmp_path / "ephemeral-api.db"),
+        environment="staging",
+        allow_mutation=True,
+        sandbox_root=str(tmp_path / "ephemeral-api-sandbox"),
+        durable_persistence=False,
+    )
+    try:
+        client = make_client(ephemeral)
+
+        readiness = client.get(f"{BASE}/readiness")
+        assert readiness.status_code == 200
+        assert readiness.json()["status"] == "not_ready"
+        assert readiness.json()["persistence"]["mode"] == "ephemeral"
+
+        health = client.get(f"{BASE}/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "degraded"
+
+        enqueued = client.post(f"{BASE}/runs", json={"mode": "read_only"})
+        assert enqueued.status_code == 503
+        assert "durable_persistence_required" in enqueued.json()["detail"]["error"]
+
+        certified = client.post(f"{BASE}/certify", json={})
+        assert certified.status_code == 503
+        assert "durable_persistence_required" in certified.json()["detail"]["error"]
+
+        diagnostics = client.post(f"{BASE}/diagnostics")
+        assert diagnostics.status_code == 200
+        assert diagnostics.json()["read_only"] is True
+    finally:
+        ephemeral.close()
+
+
+def test_mcp_ephemeral_queue_call_returns_unavailable(tmp_path, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    ephemeral = KdoSystemTestingEngine(
+        db_path=str(tmp_path / "ephemeral-mcp.db"),
+        environment="staging",
+        allow_mutation=True,
+        sandbox_root=str(tmp_path / "ephemeral-mcp-sandbox"),
+        durable_persistence=False,
+    )
+    try:
+        client = make_client(ephemeral)
+        response = _mcp_request(
+            client,
+            mcp_headers(token),
+            name="kdo_testing_enqueue_run",
+            arguments={"mode": "read_only"},
+        )
+        assert response.status_code == 200
+        result = response.json()["result"]
+        assert result["isError"] is True
+        assert result["structuredContent"]["error"]["code"] == -32006
+        assert "durable_persistence_required" in result["structuredContent"]["error"]["message"]
+    finally:
+        ephemeral.close()

@@ -28,6 +28,7 @@ from services.kdo_system_testing_engine import (
     SystemTestingError,
     SystemTestingNotFound,
     SystemTestingSandboxError,
+    SystemTestingUnavailableError,
     SystemTestingValidationError,
     TestingPrincipal,
 )
@@ -83,6 +84,8 @@ def _principal_from_operator(ctx: RequestContext) -> TestingPrincipal:
 def _http_error(exc: SystemTestingError) -> HTTPException:
     if isinstance(exc, SystemTestingAuthorizationError):
         return HTTPException(status_code=403, detail={"error": str(exc)})
+    if isinstance(exc, SystemTestingUnavailableError):
+        return HTTPException(status_code=503, detail={"error": str(exc)})
     if isinstance(exc, SystemTestingNotFound):
         return HTTPException(status_code=404, detail={"error": str(exc)})
     if isinstance(exc, (SystemTestingEnvironmentError, SystemTestingConflict)):
@@ -118,6 +121,17 @@ async def health(request: Request, _: bool = Depends(require_auth)) -> dict[str,
     principal = _principal_from_context(request)
     try:
         return engine.health(principal)
+    except SystemTestingError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/readiness")
+async def readiness(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
+    """Fail-closed deployment readiness for queued execution and certification."""
+    engine = _engine(request)
+    principal = _principal_from_context(request)
+    try:
+        return engine.readiness(principal)
     except SystemTestingError as exc:
         raise _http_error(exc) from exc
 

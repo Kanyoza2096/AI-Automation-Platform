@@ -373,6 +373,7 @@ def test_engine_integration_probes_are_read_only_and_separate(tmp_path):
         allow_mutation=False,
         sandbox_root=str(tmp_path / "sandbox"),
         integration_adapter=adapter,
+        durable_persistence=True,
     )
     principal = TestingPrincipal("tenant-1", "ws-1", "operator@example.test", "operator")
     try:

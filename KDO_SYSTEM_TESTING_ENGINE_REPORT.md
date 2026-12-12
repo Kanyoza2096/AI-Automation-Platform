@@ -16,7 +16,9 @@ flag was contacted or changed.
   catalog, read-only production diagnostics, isolated staging/sandbox mutation,
   per-workspace SHA-256 evidence chain, SQLite-trigger immutability, leased queue
   with idempotency and bounded retry, recovery, scope/role/tenancy enforcement
-  and deterministic certification manifests.
+  and deterministic certification manifests. Queued execution and certification
+  are gated by an explicit durable-persistence contract and fail closed in
+  ephemeral or multi-instance mode.
 - `services/kdo_system_testing_mcp_adapter.py` — authenticated JSON-RPC 2.0 MCP
   adapter with eleven tool schemas, bearer-token authentication, mandatory
   HMAC-signed identity envelope, nonce replay rejection, rate limiting, audit
@@ -33,7 +35,7 @@ flag was contacted or changed.
   configuration. Mutation remains fail-closed.
 - `tests/test_kdo_system_testing_engine.py`,
   `tests/test_kdo_system_testing_api.py` and
-  `tests/test_kdo_system_testing_integrations.py` — 74 deterministic tests.
+  `tests/test_kdo_system_testing_integrations.py` — 83 deterministic tests.
 - `docs/KDO_SYSTEM_TESTING_ENGINE.md`,
   `docs/KDO_SYSTEM_TESTING_MCP_ADAPTER.md` and
   `docs/KDO_SYSTEM_TESTING_CERTIFICATION.json`.
@@ -42,15 +44,17 @@ flag was contacted or changed.
 
 | Check | Result |
 |---|---|
-| Pytest: `tests/test_kdo_system_testing_engine.py` | **14 passed** |
-| Pytest: `tests/test_kdo_system_testing_api.py` | **25 passed** |
+| Pytest: `tests/test_kdo_system_testing_engine.py` | **20 passed** |
+| Pytest: `tests/test_kdo_system_testing_api.py` | **28 passed** |
 | Pytest: `tests/test_kdo_system_testing_integrations.py` | **35 passed** (mock transport, no external network) |
-| Pytest total | **74 passed, 1 warning** |
+| Pytest total | **83 passed, 1 warning** |
+| Related existing KDO tests | **25 passed** (`test_kdo_engineering_worker_web.py`, `test_kdo_engineering_workload_identity_client.py`, `test_prompt_builder_kdo_contract.py`) |
 | Certification catalog tests executed | **31** (25 read-only, 6 staging mutation; not pytest tests) |
 | Read-only certification | **25/25 passed** |
 | Staging mutation certification | **31/31 passed** |
 | Flake8 (changed modules) | clean |
 | Bandit (changed modules) | no findings |
+| Route wiring/contract audits | clean; `/api/v1/kdo/system-testing/readiness` registered |
 | Evidence chain verification | valid after append, tamper attempt and staging run |
 | Sandbox cleanup | verified after every mutation run |
 | Python compilation | passed for all changed modules |
@@ -63,6 +67,33 @@ python -m pytest tests/test_kdo_system_testing_engine.py tests/test_kdo_system_t
 python -m flake8 --max-line-length=120 services/kdo_system_testing_engine.py services/kdo_system_testing_integrations.py services/kdo_system_testing_mcp_adapter.py routes/kdo_system_testing_routes.py
 python -m bandit -q -r services/kdo_system_testing_engine.py services/kdo_system_testing_integrations.py services/kdo_system_testing_mcp_adapter.py routes/kdo_system_testing_routes.py
 ```
+
+## Persistence and deployment readiness
+
+No shared database adapter is configured for this subsystem. The existing
+platform database abstractions are domain-specific Postgres repositories that
+require migration-managed schemas and injected connection factories; the testing
+engine does not reuse them and does not apply migrations. Its only store is
+SQLite.
+
+| Mode | Selection | Queued execution | Certification |
+|---|---|---|---|
+| `ephemeral` | No explicit `KDO_SYSTEM_TESTING_DB_PATH`, durable flag off, or `:memory:` | Disabled | Disabled |
+| `durable_local` | Explicit path plus `KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE=true`, one instance | Enabled | Enabled |
+| multi-instance durable | Instance count greater than one | Disabled | Disabled |
+| `probe` | Internal temporary engines used by catalog tests | Enabled | Enabled |
+
+`GET /readiness`, `GET /health`, `POST /diagnostics` and the certification
+manifest expose `persistence.mode`, `durable`, `adapter`, `db_path_kind`,
+`db_filename`, `shared_across_processes: false`,
+`shared_db_adapter_available: false`, `queued_execution_enabled`,
+`certification_enabled`, `deployment_ready`, `reason`, `instance_count` and
+`live_migrations_applied: false`.
+
+Disabled capabilities return HTTP 503 and MCP error `-32006`. Health reports
+`degraded` whenever queued execution or certification is disabled. Read-only
+diagnostics and subsystem probes remain available. This is a fail-closed
+deployment boundary, not a claim of shared or multi-instance durability.
 
 ## Security review
 
@@ -101,7 +132,9 @@ evidence reads return not found.
 ## Honest limitations
 
 1. No live Supabase, Redis, provider or deployment was contacted.
-2. SQLite is not a multi-process production queue.
+2. SQLite is not a multi-process production queue. Multi-instance deployments
+   fail closed for queued execution and certification because no shared adapter
+   is configured.
 3. The sandbox is a filesystem directory, not a container or VM.
 4. Tenant isolation is proven for the testing engine's own stores, not for the
    platform database.
@@ -172,7 +205,9 @@ production flag.
 
 ## Remaining work before production acceptance
 
-1. Provision a durable database path and dedicated staging sandbox root.
+1. Provision an explicit durable database path and set
+   `KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE=true` for a single-instance staging
+   runtime, or add a reviewed shared database adapter before multi-instance use.
 2. Run the staging mutation certification in an isolated staging deployment.
 3. Retain the certification manifest, evidence head and operator approval.
 4. Independently review the MCP token distribution and HMAC envelope.
