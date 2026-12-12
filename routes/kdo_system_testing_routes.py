@@ -301,7 +301,10 @@ async def mcp(request: Request) -> Response:
                 "error": {"code": -32700, "message": "parse_error"},
             },
         )
-    adapter = KdoSystemTestingMcpAdapter(engine=engine)
+    adapter = getattr(request.app.state, "kdo_system_testing_mcp_adapter", None)
+    if adapter is None or adapter.engine is not engine:
+        adapter = KdoSystemTestingMcpAdapter(engine=engine)
+        request.app.state.kdo_system_testing_mcp_adapter = adapter
     response = adapter.handle(payload, headers=dict(request.headers))
     if response is None:
         return Response(status_code=202)
