@@ -7,7 +7,7 @@ execution remain owned by the Director mission runtime.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Mapping, Protocol, Sequence
 
 
@@ -246,13 +246,36 @@ def partition_existing_candidates(
     new_candidates: list[SwarmCandidate] = []
     reused_agent_ids: list[str] = []
     reusable_statuses = {"spawned", "running", "completed", "outcome_unknown"}
-    for candidate in candidates:
+    for original_candidate in candidates:
+        candidate = original_candidate
         existing = existing_agents.get(candidate.agent_id)
         if existing is None:
             new_candidates.append(candidate)
             continue
         if not isinstance(existing, Mapping):
             raise ValueError("swarm_candidate_existing_agent_record_invalid")
+
+        # A completed research agent with no usable evidence gets one bounded,
+        # deterministic retry identity. The original record remains immutable.
+        contribution = existing.get("contribution")
+        contribution_status = (
+            str(contribution.get("status") or "")
+            if isinstance(contribution, Mapping) else ""
+        )
+        if (
+            candidate.capability == "research.analyze"
+            and str(existing.get("status") or "") == "completed"
+            and contribution_status in {"unavailable", "partial"}
+        ):
+            retry_agent_id = f"{candidate.agent_id[:112]}-retry1"
+            candidate = replace(candidate, agent_id=retry_agent_id)
+            existing = existing_agents.get(retry_agent_id)
+            if existing is None:
+                new_candidates.append(candidate)
+                continue
+            if not isinstance(existing, Mapping):
+                raise ValueError("swarm_candidate_existing_agent_record_invalid")
+
         if (
             str(existing.get("task_id") or "") != candidate.task_id
             or str(existing.get("engine_id") or "") != candidate.engine_id
