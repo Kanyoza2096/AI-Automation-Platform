@@ -60,7 +60,13 @@ def test_director_manual_trigger_enqueues_without_inline_proposal_processing():
     assert "ScheduledMissionProposalProcessor" not in names
     assert "publish_event" in attributes
     assert "event_id" in names
-    assert "status_code" in names
+    status_code_keywords = {
+        keyword.arg
+        for node in ast.walk(workflow_trigger)
+        if isinstance(node, ast.Call)
+        for keyword in node.keywords
+    }
+    assert "status_code" in status_code_keywords
     assert "proposal_ready" not in {
         node.value for node in ast.walk(workflow_trigger)
         if isinstance(node, ast.Constant) and isinstance(node.value, str)
