@@ -2221,18 +2221,33 @@ def create_app(director: Director, *, redis_client=None):
 
                 persisted_agents = snapshot.state_snapshot.get("agents", {})
                 persisted_agents = persisted_agents if isinstance(persisted_agents, Mapping) else {}
+                original_candidate_ids = [item.agent_id for item in candidates]
+                candidate_agent_ids = list(dict.fromkeys(
+                    original_candidate_ids
+                    + [item.agent_id for item in new_candidates]
+                    + reused_agent_ids
+                ))
                 registered_agent_ids = [
-                    item.agent_id for item in candidates
-                    if item.agent_id in persisted_agents
+                    agent_id for agent_id in candidate_agent_ids
+                    if agent_id in persisted_agents
+                ]
+                active_agent_ids = [
+                    agent_id for agent_id in registered_agent_ids
+                    if str((persisted_agents.get(agent_id) or {}).get("status") or "")
+                    in {"spawned", "running"}
                 ]
                 deferred_agent_ids = [
-                    item.agent_id for item in candidates
-                    if item.agent_id not in persisted_agents
+                    agent_id for agent_id in candidate_agent_ids
+                    if agent_id not in persisted_agents
                 ]
                 estimated_tokens = sum(
                     int((persisted_agents.get(agent_id) or {}).get("estimated_tokens", 0) or 0)
                     for agent_id in registered_agent_ids
                 )
+                retry_agent_ids = [
+                    agent_id for agent_id in candidate_agent_ids
+                    if agent_id not in set(original_candidate_ids)
+                ]
                 return {
                     "accepted": True,
                     "mission_id": mission_id,
@@ -2241,14 +2256,16 @@ def create_app(director: Director, *, redis_client=None):
                         plan.complexity_score if plan is not None
                         else (body.complexity_score if body.complexity_score is not None else 0.4)
                     ),
-                    "rationale": "Reused the persisted Director-approved advisory roster and registered only missing assignments after canonical scope validation.",
-                    "spawn_recommended": bool(registered_agent_ids),
-                    "candidate_count": len(candidates),
+                    "rationale": "Reused the persisted Director-approved advisory roster, registered missing assignments, and applied one bounded read-only research retry where a prior contribution was unavailable.",
+                    "spawn_recommended": bool(active_agent_ids),
+                    "candidate_count": len(candidate_agent_ids),
                     "target_agent_count": (
                         plan.target_agent_count + len(reused_agent_ids)
-                        if plan is not None else len(registered_agent_ids)
+                        if plan is not None else len(active_agent_ids)
                     ),
-                    "spawned_agents": registered_agent_ids,
+                    "spawned_agents": active_agent_ids,
+                    "registered_agents": registered_agent_ids,
+                    "retry_agents": retry_agent_ids,
                     "reused_existing_agents": reused_agent_ids,
                     "deferred_agents": deferred_agent_ids,
                     "estimated_tokens": estimated_tokens,

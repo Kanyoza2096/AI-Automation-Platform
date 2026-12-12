@@ -378,15 +378,41 @@ class DirectorWorkloadClient:
             f"/director/missions/{mission}/orchestration/swarm/assess",
             assess_body,
         )
+        agent_records = assessment.get("agents") or {}
+        completed_task_ids: set[str] = set()
+        if isinstance(agent_records, Mapping):
+            for record in agent_records.values():
+                if not isinstance(record, Mapping):
+                    continue
+                task_id = str(record.get("task_id") or "").strip()
+                contribution = record.get("contribution")
+                contribution_status = (
+                    str(contribution.get("status") or "")
+                    if isinstance(contribution, Mapping) else ""
+                )
+                if (
+                    task_id in ordered_tasks
+                    and str(record.get("status") or "") == "completed"
+                    and contribution_status == "completed"
+                ):
+                    completed_task_ids.add(task_id)
+
         agents = [
             str(item).strip()
             for item in (assessment.get("spawned_agents") or [])
             if isinstance(item, str) and item.strip()
         ]
+        if not agents and all(task in completed_task_ids for task in ordered_tasks):
+            return {
+                "mission_id": mission,
+                "assessment": assessment,
+                "worker_waves": [],
+                "status": "already_completed",
+                "external_actions_permitted": False,
+            }
         if not agents:
             raise DirectorWorkloadDispatchError("director_workload_assessment_spawned_no_specialists")
 
-        agent_records = assessment.get("agents") or {}
         agents_by_task: dict[str, list[str]] = {task: [] for task in ordered_tasks}
         for agent_id in agents:
             record = agent_records.get(agent_id) if isinstance(agent_records, Mapping) else None
@@ -396,24 +422,37 @@ class DirectorWorkloadClient:
             agents_by_task[task_id].append(agent_id)
 
         waves = []
-        wave_index = 0
         for task_id in ordered_tasks:
             task_agents = agents_by_task[task_id]
+            if not task_agents:
+                if task_id in completed_task_ids:
+                    continue
+                raise DirectorWorkloadDispatchError(
+                    "director_workload_task_without_active_specialist"
+                )
             for offset in range(0, len(task_agents), self.MAX_WAVE_AGENTS):
                 batch = task_agents[offset:offset + self.MAX_WAVE_AGENTS]
+                batch_identity = hashlib.sha256(
+                    f"{task_id}|{'|'.join(batch)}".encode("utf-8")
+                ).hexdigest()[:12]
                 wave = self._authorized_post(
                     f"/director/missions/{mission}/orchestration/worker-wave",
                     {
                         "agent_ids": batch,
-                        "idempotency_prefix": f"wvw_{digest[:10]}_{wave_index}",
+                        "idempotency_prefix": f"wvw_{digest[:10]}_{batch_identity}",
                         "correlation_id": correlation[:128],
                         "timeout_seconds": 120,
                     },
                 )
                 waves.append(wave)
-                wave_index += 1
         if not waves:
-            raise DirectorWorkloadDispatchError("director_workload_spawned_specialists_without_worker_wave")
+            return {
+                "mission_id": mission,
+                "assessment": assessment,
+                "worker_waves": [],
+                "status": "already_completed",
+                "external_actions_permitted": False,
+            }
         return {
             "mission_id": mission,
             "assessment": assessment,

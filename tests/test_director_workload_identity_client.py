@@ -379,3 +379,170 @@ def test_director_workload_client_reads_optional_loopback_transport_from_environ
 
     assert client.origin == "https://kdo.example"
     assert client.transport_origin == "http://127.0.0.1:10000"
+
+
+
+def test_director_workload_wave_idempotency_is_stable_per_task_and_agent_batch():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    current_agent = {"id": "agent-original"}
+    wave_prefixes = []
+
+    def fake_authorized_post(path, body):
+        if path.endswith("/swarm/assess"):
+            agent_id = current_agent["id"]
+            return {
+                "spawned_agents": [agent_id],
+                "agents": {agent_id: {"task_id": "task-a", "status": "spawned"}},
+            }
+        wave_prefixes.append(body["idempotency_prefix"])
+        return {"status": "completed"}
+
+    client._authorized_post = fake_authorized_post
+    args = {
+        "mission_id": "mission-a",
+        "task_ids": ["task-a"],
+        "correlation_id": "correlation-a",
+        "request_id": "request-a",
+        "task_dependencies": {"task-a": []},
+        "candidate_assignments": [],
+        "complexity_score": 0.4,
+    }
+
+    client.dispatch_mission(**args)
+    first = wave_prefixes[-1]
+    current_agent["id"] = "agent-retry"
+    client.dispatch_mission(**args)
+    second = wave_prefixes[-1]
+    client.dispatch_mission(**args)
+    third = wave_prefixes[-1]
+
+    assert first != second
+    assert second == third
+
+
+def test_director_workload_dispatch_skips_tasks_with_completed_contributions():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_authorized_post(path, body):
+        calls.append((path, body))
+        if path.endswith("/swarm/assess"):
+            return {
+                "spawned_agents": ["agent-task-b"],
+                "agents": {
+                    "agent-task-a": {
+                        "task_id": "task-a",
+                        "status": "completed",
+                        "contribution": {"status": "completed"},
+                    },
+                    "agent-task-b": {
+                        "task_id": "task-b",
+                        "status": "spawned",
+                    },
+                },
+            }
+        return {"status": "completed"}
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-a", "task-b"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-a": [], "task-b": ["task-a"]},
+        candidate_assignments=[],
+        complexity_score=0.4,
+    )
+
+    wave_calls = [body for path, body in calls if path.endswith("/worker-wave")]
+    assert len(wave_calls) == 1
+    assert wave_calls[0]["agent_ids"] == ["agent-task-b"]
+    assert result["status"] == "dispatched"
+
+
+def test_director_workload_dispatch_does_not_run_dependent_task_without_active_prerequisite():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def fake_authorized_post(path, body):
+        if path.endswith("/swarm/assess"):
+            return {
+                "spawned_agents": ["agent-task-b"],
+                "agents": {
+                    "agent-task-a": {
+                        "task_id": "task-a",
+                        "status": "completed",
+                        "contribution": {"status": "unavailable"},
+                    },
+                    "agent-task-b": {
+                        "task_id": "task-b",
+                        "status": "spawned",
+                    },
+                },
+            }
+        raise AssertionError("Dependent task must not be dispatched without its prerequisite")
+
+    client._authorized_post = fake_authorized_post
+    with pytest.raises(
+        DirectorWorkloadDispatchError,
+        match="task_without_active_specialist",
+    ):
+        client.dispatch_mission(
+            mission_id="mission-a",
+            task_ids=["task-a", "task-b"],
+            correlation_id="correlation-a",
+            request_id="request-a",
+            task_dependencies={"task-a": [], "task-b": ["task-a"]},
+            candidate_assignments=[],
+            complexity_score=0.4,
+        )
+
+
+def test_director_workload_dispatch_acknowledges_all_completed_mission_tasks():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def fake_authorized_post(path, body):
+        assert path.endswith("/swarm/assess")
+        return {
+            "spawned_agents": [],
+            "agents": {
+                "agent-task-a": {
+                    "task_id": "task-a",
+                    "status": "completed",
+                    "contribution": {"status": "completed"},
+                }
+            },
+        }
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-a"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={"task-a": []},
+        candidate_assignments=[],
+        complexity_score=0.4,
+    )
+
+    assert result["status"] == "already_completed"
+    assert result["worker_waves"] == []
