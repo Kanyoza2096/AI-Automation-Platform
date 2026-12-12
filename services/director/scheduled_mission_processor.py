@@ -610,10 +610,22 @@ class ScheduledMissionProposalProcessor:
         except Exception as dispatch_exc:
             # Admission remains durable. Return retryable so the existing
             # inbox/event lease can retry this idempotent dispatch handoff.
+            # The workload client emits deliberately sanitized, stable error
+            # codes (HTTP status + allowlisted rejection reason, never response
+            # bodies, credentials, tokens, or proof material). Preserve that
+            # diagnostic so route/auth failures can be fixed without leaking
+            # sensitive request data into application logs.
+            raw_reason = str(dispatch_exc).strip()
+            safe_reason = (
+                raw_reason[:180]
+                if raw_reason and re.fullmatch(r"[A-Za-z0-9_:./-]{1,180}", raw_reason)
+                else type(dispatch_exc).__name__
+            )
             log.warning(
-                "Director workload dispatch deferred mission_id=%s reason=%s",
+                "Director workload dispatch deferred mission_id=%s error_type=%s reason_code=%s",
                 mission,
                 type(dispatch_exc).__name__,
+                safe_reason,
             )
             return False
 
