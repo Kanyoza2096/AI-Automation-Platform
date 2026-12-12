@@ -18,6 +18,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse
+from starlette.concurrency import run_in_threadpool
 
 from api.dependencies import (
     auth_user_email_var,
@@ -31,7 +32,12 @@ _TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "kdo_engineering
 
 
 async def _call(value: Any, *args: Any, **kwargs: Any) -> Any:
-    result = value(*args, **kwargs)
+    # Provider methods are commonly synchronous (Postgres repositories and the
+    # structured LLM gateway). Calling them directly from an async route blocks
+    # the event loop for the full database/model latency, starving unrelated
+    # health, task, and realtime HTTP requests. Execute the call in Starlette's
+    # context-preserving worker pool; if it returns an awaitable, await it here.
+    result = await run_in_threadpool(value, *args, **kwargs)
     return await result if inspect.isawaitable(result) else result
 
 

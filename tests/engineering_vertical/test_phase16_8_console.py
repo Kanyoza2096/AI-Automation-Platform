@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import os
+import threading
 import time
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.dependencies import auth_user_email_var, auth_workspace_id_var, require_auth, require_workspace_operator
-from routes.kdo_engineering_console import router
+from routes.kdo_engineering_console import _call, router
 from services.kdo_engineering_console_provider import PostgresEngineeringConsoleProvider
 from services.kdo_engineering_vertical_contracts import EngineeringTaskStatus
 from types import SimpleNamespace
@@ -121,6 +123,22 @@ def make_client(provider=None):
             auth_user_email_var.reset(user)
 
     return TestClient(app)
+
+
+def test_sync_engineering_provider_runs_outside_the_async_event_loop():
+    main_thread = threading.get_ident()
+    observed = []
+
+    def blocking_provider():
+        observed.append(threading.get_ident())
+        return "completed"
+
+    async def invoke():
+        return await _call(blocking_provider)
+
+    assert asyncio.run(invoke()) == "completed"
+    assert len(observed) == 1
+    assert observed[0] != main_thread
 
 
 def test_console_html_is_served_and_uses_live_provider_not_mock_data():
