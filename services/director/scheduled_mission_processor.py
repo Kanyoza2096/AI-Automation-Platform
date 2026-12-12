@@ -907,13 +907,36 @@ class ScheduledMissionProposalProcessor:
                 workspace_id,
             )
             return False
-        if await self._read_existing_proposal(
-            workspace_id=workspace_id,
-            request_id=request_id,
-            request_fingerprint=fingerprint,
-        ):
+        log.info(
+            "Director proposal processor started request_id=%s workspace_id=%s",
+            request_id,
+            workspace_id,
+        )
+        try:
+            existing_ready = await self._read_existing_proposal(
+                workspace_id=workspace_id,
+                request_id=request_id,
+                request_fingerprint=fingerprint,
+            )
+        except Exception as exc:
+            log.exception(
+                "Director existing proposal lookup failed request_id=%s error_type=%s",
+                request_id,
+                type(exc).__name__,
+            )
+            return False
+        log.info(
+            "Director existing proposal lookup completed request_id=%s ready=%s",
+            request_id,
+            existing_ready,
+        )
+        if existing_ready:
             return True
 
+        log.warning(
+            "Director proposal lookup incomplete; attempting durable request claim request_id=%s",
+            request_id,
+        )
         claim = await self._execute_rpc(
             "claim_director_scheduled_mission_request",
             {
@@ -921,6 +944,12 @@ class ScheduledMissionProposalProcessor:
                 "p_request_id": request_id,
                 "p_lease_seconds": 300,
             },
+        )
+        log.info(
+            "Director proposal request claim result request_id=%s claimed=%s status=%s",
+            request_id,
+            bool(claim.get("claimed")) if isinstance(claim, Mapping) else False,
+            claim.get("status") if isinstance(claim, Mapping) else "invalid_receipt",
         )
         if not isinstance(claim, dict) or claim.get("claimed") is not True:
             # An admitted inbox request cannot be claimed again. If its proposal
