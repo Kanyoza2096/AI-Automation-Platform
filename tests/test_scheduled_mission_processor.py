@@ -620,6 +620,7 @@ async def test_auto_admitted_mission_uses_director_workload_client_when_explicit
         "task_ids": ["task-a", "task-b"],
         "correlation_id": "correlation-a",
         "request_id": "request-a",
+        "task_dependencies": {"task-a": [], "task-b": []},
     }]
 
 
