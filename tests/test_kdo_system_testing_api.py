@@ -14,10 +14,11 @@ from fastapi.testclient import TestClient
 from api.dependencies import (
     auth_user_email_var,
     auth_workspace_id_var,
-    require_auth_context,
+    require_workspace_operator,
     require_workspace_operator,
 )
 from core.request_context import RequestContext
+from core.security.deps import require_auth_context
 from routes.kdo_system_testing_routes import router
 from services.kdo_system_testing_engine import KdoSystemTestingEngine
 from services.kdo_system_testing_integrations import SubsystemIntegrationAdapter
