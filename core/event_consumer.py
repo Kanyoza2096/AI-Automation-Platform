@@ -489,7 +489,9 @@ class EventConsumer:
                 ):
                     return {"error": "platform_recovery_admission_task_ids_invalid"}
                 admitted_task_id_set = set(admitted_task_ids)
-                tasks = [task for task in tasks if task.get("id") in admitted_task_id_set]
+                admitted_tasks = [
+                    task for task in tasks if task.get("id") in admitted_task_id_set
+                ]
 
                 # Platform-only runtime: no synthetic workspace and no
                 # workspace-bound adapters.
@@ -535,7 +537,7 @@ class EventConsumer:
                 existing_agents = dict(current.state_snapshot.get("agents") or {})
                 candidates = []
                 task_inputs = {}
-                for index, task in enumerate(tasks):
+                for index, task in enumerate(admitted_tasks):
                     payload_data = task.get("payload") or {}
                     task_id = str(task.get("id") or "")
                     identity = hashlib.sha256(
@@ -651,7 +653,7 @@ class EventConsumer:
                 )
                 logger.warning(
                     "director_platform_recovery_specialists_dispatched mission_id=%s admitted_tasks=%d spawned_candidates=%d status=%s correlation_id=%s",
-                    mission_id, len(tasks), min(8, len(tasks)), finalized.status, correlation_id,
+                    mission_id, len(admitted_tasks), min(8, len(admitted_tasks)), finalized.status, correlation_id,
                 )
                 return admitted
 
