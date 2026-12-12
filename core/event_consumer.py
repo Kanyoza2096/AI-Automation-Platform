@@ -869,13 +869,15 @@ class EventConsumer:
             self._event_window_start = now
 
     def _claim_event(self, event_id: Any) -> bool:
-        """Atomically claim an event so multiple consumers do not execute it twice."""
+        """Atomically claim an unclaimed or expired-lease event."""
         try:
+            now = datetime.now(timezone.utc)
+            cutoff = (now - timedelta(minutes=5)).isoformat()
             result = self.supabase.table("events").update({
                 "claimed_by": self._consumer_id,
-                "claimed_at": datetime.now(timezone.utc).isoformat(),
+                "claimed_at": now.isoformat(),
             }).eq("id", event_id).eq("processed", False).or_(
-                "claimed_at.is.null"
+                f"claimed_at.is.null,claimed_at.lt.{cutoff}"
             ).select("id").execute()
             return bool(result.data)
         except Exception as exc:
