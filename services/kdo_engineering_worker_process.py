@@ -366,6 +366,19 @@ def main() -> None:
     )
     config = ProductionWorkerConfig.from_env()
     if not config.enabled:
+        # Optional one-shot workload-auth diagnostic runs before the inert wait.
+        # It exercises only nonce/token/DPoP/resource authorization; it never
+        # composes a host, opens the job queue, or executes work. The worker
+        # remains disabled regardless of the diagnostic result.
+        if os.environ.get("KDO_ENGINEERING_WORKLOAD_AUTH_DIAGNOSTIC", "").strip().lower() == "true":
+            from scripts.engineering_workload_auth_diagnostic import run as run_auth_diagnostic
+
+            diagnostic_exit_code = run_auth_diagnostic()
+            logger.info(
+                "Engineering workload authentication diagnostic completed: exit_code=%s",
+                diagnostic_exit_code,
+            )
+
         # Keep the Honcho-managed worker slot alive but completely inert. This
         # prevents a clean early exit from being interpreted as a failed
         # Procfile process while guaranteeing no DB poll or Docker launch.
