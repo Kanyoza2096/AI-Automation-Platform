@@ -1,6 +1,6 @@
 -- V71.37 — make the already-registered Engineering Worker key non-expiring.
 -- The key remains revocable/rotatable; workload sessions remain short-lived.
--- This targets only the known Engineering Worker identity in its workspace.
+-- This targets only the verified Engineering Worker identity in its workspace.
 SELECT
     set_config('app.actor_id', 'kdo-engineering-worker-key-lifecycle-migration', true),
     set_config(
@@ -13,7 +13,7 @@ WITH promoted AS (
     UPDATE public.agent_workload_key_bindings
        SET expires_at = NULL
      WHERE workspace_id = 'ws-e6eb6528d5b9'
-       AND agent_id = 'kdo-engineering-worker-91b6620baef460d54d'
+       AND agent_id = 'kdo-engineering-worker-91b6620baef460d54d3d'
        AND status = 'active'
        AND revoked_at IS NULL
        AND expires_at IS NOT NULL
