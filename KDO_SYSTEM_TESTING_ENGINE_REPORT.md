@@ -160,9 +160,13 @@ python -m pytest tests/test_v71_19_agent_registry_postgres_repository.py -q
 # head: 2 failed, 24 passed, 1 skipped
 ```
 
-The current head CI logs report Engineering Vertical `8 failed, 1287 passed,
-1 skipped` and Agent Registry `2 failed, 160 passed`. The failures are the same
-baseline tests, not regressions from this PR. This PR does not modify the
+The final head CI logs report Engineering Vertical `8 failed, 1290 passed,
+1 skipped` (https://github.com/Kanyoza2096/AI-Automation-Platform/actions/runs/48986624679)
+and Agent Registry `2 failed, 160 passed`
+(https://github.com/Kanyoza2096/AI-Automation-Platform/actions/runs/48986624465).
+The pass count rose from 1287 to 1290 because this review added three MCP
+identity-binding tests; the failing test set is unchanged. The failures are the
+same baseline tests, not regressions from this PR. This PR does not modify the
 Engineering Worker, its bootstrap, the Agent Registry repository, or any
 production flag.
 
