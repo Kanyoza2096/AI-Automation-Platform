@@ -4,6 +4,8 @@ import base64
 import json
 
 import pytest
+from urllib.error import HTTPError
+from io import BytesIO
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -126,3 +128,30 @@ def test_client_requires_exact_https_origin(origin):
             worker_id="kdo-engineering-worker-primary-01",
             private_key_b64=secret,
         )
+
+
+@pytest.mark.parametrize(("detail", "expected"), [
+    ("No active registered workload grant", "no_active_registered_workload_grant"),
+    ("Registered workload session belongs to a different environment", "workload_environment_mismatch"),
+    ("untrusted internal detail", ""),
+])
+def test_http_error_exposes_only_allowlisted_safe_detail(monkeypatch, detail, expected):
+    _, secret = _private_key_secret()
+    client = EngineeringWorkerWorkloadClient(
+        origin="https://kdo.example.test",
+        workspace_id="workspace-a",
+        agent_id="agent-worker-a",
+        worker_id="kdo-engineering-worker-primary-01",
+        private_key_b64=secret,
+    )
+    error = HTTPError(
+        "https://kdo.example.test/director/workload/nonce",
+        403, "Forbidden", {}, BytesIO(json.dumps({"detail": detail}).encode()),
+    )
+    monkeypatch.setattr(
+        "services.kdo_engineering_workload_identity_client.urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(error),
+    )
+    with pytest.raises(EngineeringWorkloadAuthenticationError) as caught:
+        client._post("/director/workload/nonce", {})
+    assert expected in str(caught.value) if expected else "untrusted internal detail" not in str(caught.value)
