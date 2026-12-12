@@ -40,7 +40,7 @@ class ContentIntelligenceMissionAdapter:
         except (TypeError, ValueError) as exc:
             raise ValueError("research_limits_must_be_integers") from exc
 
-        research_context = "\\n".join(
+        research_context = "\n".join(
             str(value).strip()
             for value in (
                 context.inputs.get("context"),
