@@ -63,7 +63,7 @@ class WorkloadNonceBody(BaseModel):
 
 
 class WorkloadTokenBody(WorkloadNonceBody):
-    requested_scopes: list[str] = Field(..., min_length=1, max_length=2)
+    requested_scopes: list[str] = Field(..., min_length=1, max_length=3)
     possession_proof: str = Field(..., min_length=1, max_length=16384)
 
 

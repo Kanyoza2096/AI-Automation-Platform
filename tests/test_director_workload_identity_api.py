@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from services.director.workload_identity_api import (
     _human_workspace_operator,
     _route_policy,
+    WorkloadTokenBody,
 )
 
 
@@ -862,4 +863,29 @@ def test_director_session_renewal_rejects_revoked_or_expired_key(key_status, key
             environment="production", session_id="ws-new-session",
             session_ttl_seconds=28800, created_by="human-owner",
             creation_reason="Renew expired Director session",
+        )
+
+
+
+def test_workload_token_body_accepts_exact_director_swarm_scope_set():
+    body = WorkloadTokenBody(
+        workspace_id="workspace-a",
+        agent_id="director-a",
+        public_jwk={"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
+        requested_scopes=["director:read", "director:dispatch", "director:swarm"],
+        possession_proof="proof",
+    )
+    assert body.requested_scopes == ["director:read", "director:dispatch", "director:swarm"]
+
+
+def test_workload_token_body_rejects_more_than_three_scopes():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        WorkloadTokenBody(
+            workspace_id="workspace-a",
+            agent_id="director-a",
+            public_jwk={"kty": "OKP", "crv": "Ed25519", "x": "A" * 43},
+            requested_scopes=["director:read", "director:dispatch", "director:swarm", "engineering:execute_build"],
+            possession_proof="proof",
         )
