@@ -121,23 +121,44 @@ class DirectorWorkloadClient:
             safe_code = "request_rejected"
             try:
                 body_data = json.loads(exc.read(2048).decode("utf-8"))
-                detail = body_data.get("detail") if isinstance(body_data, dict) else None
-                safe_code = {
-                    "No active registered workload grant": "no_active_registered_workload_grant",
-                    "Workload token rejected": "workload_token_rejected",
-                    "Workload token or DPoP proof rejected": "workload_token_or_dpop_proof_rejected",
-                    "This Director route is not available to workload principals": "workload_route_not_allowed",
-                    "Workload identity dependencies are unavailable": "workload_dependencies_unavailable",
-                    "A verified advisory swarm workload grant is required": "workload_scope_not_granted",
-                    "Restricted workload registry is unavailable": "workload_registry_unavailable",
-                    "Live workload grant verification is unavailable": "workload_grant_verification_unavailable",
-                    "Director workload identity is not configured or available": "workload_runtime_unavailable",
-                    "Workload proof nonce service is unavailable": "workload_nonce_service_unavailable",
-                    "Director workload issuer dependency is unavailable": "workload_issuer_dependency_unavailable",
-                    "Director workload issuer returned an unverifiable token": "workload_issuer_token_unverifiable",
-                    "Director workload token issuance failed closed": "workload_token_issuance_failed",
-                    "Workload credential or possession proof was rejected": "workload_credential_or_proof_rejected",
-                }.get(detail, safe_code)
+                if isinstance(body_data, dict):
+                    detail = body_data.get("detail")
+                    safe_code = {
+                        "No active registered workload grant": "no_active_registered_workload_grant",
+                        "Workload token rejected": "workload_token_rejected",
+                        "Workload token or DPoP proof rejected": "workload_token_or_dpop_proof_rejected",
+                        "This Director route is not available to workload principals": "workload_route_not_allowed",
+                        "Workload identity dependencies are unavailable": "workload_dependencies_unavailable",
+                        "A verified advisory swarm workload grant is required": "workload_scope_not_granted",
+                        "Restricted workload registry is unavailable": "workload_registry_unavailable",
+                        "Live workload grant verification is unavailable": "workload_grant_verification_unavailable",
+                        "Director workload identity is not configured or available": "workload_runtime_unavailable",
+                        "Workload proof nonce service is unavailable": "workload_nonce_service_unavailable",
+                        "Director workload issuer dependency is unavailable": "workload_issuer_dependency_unavailable",
+                        "Director workload issuer returned an unverifiable token": "workload_issuer_token_unverifiable",
+                        "Director workload token issuance failed closed": "workload_token_issuance_failed",
+                        "Workload credential or possession proof was rejected": "workload_credential_or_proof_rejected",
+                    }.get(detail, safe_code)
+
+                    # Some platform/middleware 503 responses use top-level
+                    # status/code fields rather than FastAPI detail.
+                    # Surface only a short machine-readable identifier;
+                    # never log arbitrary response text or response bodies.
+                    for field in ("error_code", "code", "status", "error"):
+                        candidate = body_data.get(field)
+                        if (
+                            safe_code == "request_rejected"
+                            and isinstance(candidate, str)
+                            and re.fullmatch(r"[a-z][a-z0-9_]{1,79}", candidate)
+                        ):
+                            safe_code = candidate
+                            break
+                    if (
+                        safe_code == "request_rejected"
+                        and isinstance(detail, str)
+                        and re.fullmatch(r"[a-z][a-z0-9_]{1,79}", detail)
+                    ):
+                        safe_code = detail
             except Exception:
                 pass
             raise DirectorWorkloadDispatchError(
