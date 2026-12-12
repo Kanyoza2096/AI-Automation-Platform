@@ -270,3 +270,38 @@ def test_director_workload_client_does_not_expose_untrusted_response_text(monkey
         client._post("/director/workload/nonce", {"workspace_id": "workspace-a"})
     assert str(caught.value).endswith(":request_rejected")
     assert "abc123" not in str(caught.value)
+
+
+
+@pytest.mark.parametrize(
+    ("response_body", "safe_code"),
+    [
+        (b"<!doctype html><html><body>503 unavailable</body></html>", "non_json_html_response"),
+        (b"upstream unavailable", "non_json_response"),
+        (b"", "empty_response_body"),
+    ],
+)
+def test_director_workload_client_classifies_non_json_http_errors_without_body_leak(
+    monkeypatch, response_body, safe_code
+):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def reject(request, timeout):
+        raise HTTPError(
+            request.full_url, 503, "Service Unavailable", {},
+            io.BytesIO(response_body),
+        )
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.urlopen", reject
+    )
+    with pytest.raises(DirectorWorkloadDispatchError) as caught:
+        client._post("/director/workload/nonce", {"workspace_id": "workspace-a"})
+    assert str(caught.value).endswith(":" + safe_code)
+    assert "upstream unavailable" not in str(caught.value)
+    assert "503 unavailable" not in str(caught.value)
