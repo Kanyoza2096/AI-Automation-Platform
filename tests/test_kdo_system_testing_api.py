@@ -262,3 +262,51 @@ def test_mcp_notification_returns_accepted(engine, monkeypatch):
         headers=mcp_headers(token),
     )
     assert response.status_code == 202
+
+
+
+def test_mcp_fails_closed_without_identity_signing_secret(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.delenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", raising=False)
+    client = make_client(engine)
+    response = client.post(
+        f"{BASE}/mcp",
+        json={"jsonrpc": "2.0", "id": 9, "method": "initialize"},
+        headers=mcp_headers(token),
+    )
+    assert response.status_code == 200
+    assert response.json()["error"]["message"] == "mcp_identity_signing_unconfigured"
+
+
+def test_mcp_rejects_replayed_signed_identity_envelope(engine, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    client = make_client(engine)
+    headers = mcp_headers(token)
+
+    first = client.post(
+        f"{BASE}/mcp",
+        json={"jsonrpc": "2.0", "id": 10, "method": "initialize"},
+        headers=headers,
+    )
+    replay = client.post(
+        f"{BASE}/mcp",
+        json={"jsonrpc": "2.0", "id": 11, "method": "initialize"},
+        headers=headers,
+    )
+    assert first.status_code == 200
+    assert "result" in first.json()
+    assert replay.status_code == 200
+    assert replay.json()["error"]["message"] == "replayed_identity_envelope"
+
+
+def test_mcp_rejects_unauthenticated_notifications(engine):
+    client = make_client(engine)
+    response = client.post(
+        f"{BASE}/mcp",
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+    )
+    assert response.status_code == 200
+    assert response.json()["error"]["code"] == -32001
