@@ -542,7 +542,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "nonce": nonce,
             "expires_in": 60,
             "purpose": "issuance",
-            "token_endpoint_uri": runtime["public_origin"] + "/workload/token",
+            "token_endpoint_uri": runtime["token_issuer"].token_endpoint_uri,
         }
 
     @router.post("/workload/token")
