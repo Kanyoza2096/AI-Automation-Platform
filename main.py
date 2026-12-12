@@ -843,6 +843,7 @@ def _mount_routes(app: FastAPI) -> None:
     route_modules = [
         ("API v1", "api.v1", "router"),
         ("KDO Engineering Console", "routes.kdo_engineering_console", "router"),
+        ("KDO System Testing", "routes.kdo_system_testing_routes", "router"),
         ("GrowthBridge Article Preview", "routes.growthbridge_article_console", "router"),
         ("Rule Engine", "routes.rule_routes", "router"),
         ("Meta Engine", "routes.meta_routes", "router"),
@@ -1551,6 +1552,26 @@ def create_app() -> FastAPI:
         # Do not prevent the entire platform from booting because an optional
         # vertical's provider configuration is invalid; never silently fall back.
         logger.error("KDO engineering console provider configuration failed: %s", str(exc)[:240])
+
+    # KDO System Testing Engine: independent local runtime. Read-only
+    # diagnostics are available immediately; staging mutation remains
+    # fail-closed unless the deployment is non-production and the explicit
+    # mutation flag is set. No worker process is started here.
+    app.state.kdo_system_testing_engine = None
+    try:
+        from services.kdo_system_testing_engine import create_engine_from_environment
+
+        app.state.kdo_system_testing_engine = create_engine_from_environment()
+        if app.state.kdo_system_testing_engine is not None:
+            logger.info(
+                "KDO System Testing Engine configured (read-only diagnostics available)."
+            )
+        else:
+            logger.info(
+                "KDO System Testing Engine disabled; testing routes fail closed with 503."
+            )
+    except Exception as exc:
+        logger.error("KDO System Testing Engine configuration failed: %s", str(exc)[:240])
 
     _configure_middleware(app)
     _configure_cors(app)
