@@ -529,10 +529,10 @@ class KdoSystemTestingMcpAdapter:
         method = payload.get("method")
         if not isinstance(method, str) or not method:
             return self._error_response(request_id, -32600, "invalid_method")
-        if method.startswith("notifications/"):
-            return None
         try:
             principal = self._authenticate(headers or {})
+            if method.startswith("notifications/"):
+                return None
             if method == "initialize":
                 result = {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
