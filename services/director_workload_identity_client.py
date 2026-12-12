@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -44,6 +45,7 @@ class DirectorWorkloadClient:
         workspace_id: str,
         agent_id: str,
         private_key_b64: str,
+        transport_origin: str | None = None,
         timeout_seconds: float = 135.0,
         clock=time.time,
     ) -> None:
@@ -55,6 +57,33 @@ class DirectorWorkloadClient:
         ):
             raise DirectorWorkloadDispatchError("director_workload_https_origin_required")
         self.origin = f"https://{parsed.netloc}"
+        # Keep the externally visible origin for DPoP htu binding. The
+        # optional transport origin only changes the socket destination and
+        # is restricted to loopback HTTP, for same-process service calls.
+        transport = str(transport_origin or "").strip()
+        if transport:
+            local = urlsplit(transport)
+            try:
+                is_loopback = (
+                    local.hostname == "localhost"
+                    or (
+                        local.hostname is not None
+                        and ipaddress.ip_address(local.hostname).is_loopback
+                    )
+                )
+            except ValueError:
+                is_loopback = False
+            if (
+                local.scheme != "http" or not is_loopback
+                or local.path not in ("", "/") or local.query or local.fragment
+                or local.username is not None or local.password is not None
+            ):
+                raise DirectorWorkloadDispatchError(
+                    "director_workload_loopback_transport_origin_required"
+                )
+            self.transport_origin = f"http://{local.netloc}"
+        else:
+            self.transport_origin = self.origin
         self.workspace_id = str(workspace_id or "").strip()
         self.agent_id = str(agent_id or "").strip()
         if not self.workspace_id or not self.agent_id:
@@ -92,6 +121,7 @@ class DirectorWorkloadClient:
             workspace_id=workspace_id,
             agent_id=os.getenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", ""),
             private_key_b64=os.getenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", ""),
+            transport_origin=os.getenv("KDO_DIRECTOR_WORKLOAD_TRANSPORT_ORIGIN", ""),
         )
 
     def _post(
@@ -108,7 +138,7 @@ class DirectorWorkloadClient:
         if proof:
             headers["DPoP"] = proof
         request = Request(
-            self.origin + path,
+            self.transport_origin + path,
             data=json.dumps(dict(body), separators=(",", ":")).encode("utf-8"),
             headers=headers,
             method="POST",
