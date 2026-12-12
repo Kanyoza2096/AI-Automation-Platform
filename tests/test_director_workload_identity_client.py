@@ -305,3 +305,76 @@ def test_director_workload_client_classifies_non_json_http_errors_without_body_l
     assert str(caught.value).endswith(":" + safe_code)
     assert "upstream unavailable" not in str(caught.value)
     assert "503 unavailable" not in str(caught.value)
+
+
+
+def test_director_workload_client_uses_loopback_transport_but_keeps_public_proof_origin(
+    monkeypatch,
+):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        transport_origin="http://127.0.0.1:10000",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    captured = {}
+
+    def accept(request, timeout):
+        captured["url"] = request.full_url
+        captured["timeout"] = timeout
+        return io.BytesIO(b'{"status":"ok"}')
+
+    monkeypatch.setattr(
+        "services.director_workload_identity_client.urlopen", accept
+    )
+    assert client._post("/director/workload/nonce", {"workspace_id": "workspace-a"}) == {
+        "status": "ok"
+    }
+    assert captured["url"] == "http://127.0.0.1:10000/director/workload/nonce"
+    assert client.origin == "https://kdo.example"
+    assert client.transport_origin == "http://127.0.0.1:10000"
+    proof = client._proof(
+        method="POST",
+        uri=client.origin + "/director/missions/mission-a/orchestration/worker-wave",
+        nonce="resource-nonce",
+        access_token="header.payload.signature",
+    )
+    _, claims, _ = proof.split(".")
+    decoded = base64.urlsafe_b64decode(claims + "=" * ((4 - len(claims) % 4) % 4))
+    assert json.loads(decoded)["htu"] == (
+        "https://kdo.example/director/missions/mission-a/orchestration/worker-wave"
+    )
+
+
+@pytest.mark.parametrize(
+    "transport_origin",
+    [
+        "http://example.com:10000",
+        "https://127.0.0.1:10000",
+        "http://127.0.0.1:10000/private",
+        "http://user:pass@127.0.0.1:10000",
+        "http://127.0.0.1:10000?token=unsafe",
+    ],
+)
+def test_director_workload_client_rejects_non_loopback_transport(transport_origin):
+    with pytest.raises(DirectorWorkloadDispatchError, match="loopback_transport_origin_required"):
+        DirectorWorkloadClient(
+            origin="https://kdo.example",
+            transport_origin=transport_origin,
+            workspace_id="workspace-a",
+            agent_id="director-agent-a",
+            private_key_b64=_seed_b64(),
+        )
+
+
+def test_director_workload_client_reads_optional_loopback_transport_from_environment(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", "https://kdo.example")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_TRANSPORT_ORIGIN", "http://127.0.0.1:10000")
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", "director-agent-a")
+    monkeypatch.setenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", _seed_b64())
+
+    client = DirectorWorkloadClient.from_environment(workspace_id="workspace-a")
+
+    assert client.origin == "https://kdo.example"
+    assert client.transport_origin == "http://127.0.0.1:10000"
