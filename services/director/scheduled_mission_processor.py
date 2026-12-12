@@ -373,8 +373,19 @@ class ScheduledMissionProposalProcessor:
         response = await asyncio.to_thread(lambda: query.execute())
         rows = list(getattr(response, "data", None) or [])
         if not rows:
+            log.warning(
+                "Director admitted-request replay lookup found no proposal row workspace_id=%s request_id=%s",
+                workspace_id,
+                request_id,
+            )
             return False
         row = rows[0]
+        log.info(
+            "Director admitted-request replay found proposal workspace_id=%s request_id=%s status=%s",
+            workspace_id,
+            request_id,
+            row.get("status"),
+        )
         if row.get("request_fingerprint") != request_fingerprint:
             raise ScheduledProposalValidationError("scheduled_proposal_request_fingerprint_conflict")
         if row.get("status") == "review_required" and isinstance(row.get("payload"), Mapping):
@@ -907,14 +918,25 @@ class ScheduledMissionProposalProcessor:
             },
         )
         if not isinstance(claim, dict) or claim.get("claimed") is not True:
-            # Another process may own a live lease. Keep this event retryable;
-            # a failed owner releases its lease or the lease expires.
+            # An admitted inbox request cannot be claimed again. If its proposal
+            # row is not visible to this client, report that exact state rather
+            # than silently retaining the source event with no diagnosis.
+            log.warning(
+                "Director mission request claim unavailable request_id=%s status=%s error=%s",
+                request_id,
+                claim.get("status") if isinstance(claim, Mapping) else "invalid_receipt",
+                claim.get("error") if isinstance(claim, Mapping) else "claim_receipt_invalid",
+            )
             if await self._read_existing_proposal(
                 workspace_id=workspace_id,
                 request_id=request_id,
                 request_fingerprint=fingerprint,
             ):
                 return True
+            log.error(
+                "Director mission request has no readable durable proposal after claim rejection request_id=%s",
+                request_id,
+            )
             return False
 
         token = str(claim.get("processing_token") or "").strip()
