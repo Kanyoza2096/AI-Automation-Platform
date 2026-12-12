@@ -533,3 +533,95 @@ def test_engineering_worker_session_renewal_audit_migration_preserves_existing_e
         "engineering_worker_workload_session_renewed",
     ):
         assert f"'{event_type}'" in migration
+
+
+@pytest.mark.parametrize("has_expired_session", [False, True])
+def test_engineering_worker_session_renewal_preserves_key_and_build_only_grant(has_expired_session):
+    from datetime import datetime, timedelta, timezone
+    from core.director_workload_identity import public_jwk_thumbprint
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    workspace = "workspace-a"
+    agent_id = "engineering-worker-a"
+    worker_id = "kdo-engineering-worker-primary-01"
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    thumbprint = public_jwk_thumbprint(jwk)
+    identity = AgentIdentity(
+        agent_id=agent_id, workspace_id=workspace, name="Engineering Worker",
+        purpose="Build execution", agent_class="engineering_worker", version="1",
+        status=AgentStatus.ACTIVE,
+        declared_capabilities=("engineering:execute_build",),
+        metadata={"worker_id": worker_id},
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+    key_expiry = datetime.now(timezone.utc) + timedelta(days=3)
+    class Cursor:
+        def __init__(self):
+            self.rowcount = 1
+            self.fetchone_calls = 0
+            self.fetchall_calls = 0
+            self.calls = []
+        def execute(self, query, params=None):
+            self.calls.append((query, params))
+        def fetchone(self):
+            self.fetchone_calls += 1
+            if self.fetchone_calls == 1:
+                return (False, True, False, True, True)
+            return (
+                workspace, agent_id, identity.name, identity.purpose,
+                identity.agent_class, identity.version, "active",
+                ["engineering:execute_build"], {"worker_id": worker_id},
+                identity.identity_fingerprint,
+            )
+        def fetchall(self):
+            self.fetchall_calls += 1
+            if self.fetchall_calls == 1:
+                return [("key-a", thumbprint, jwk, "active", key_expiry, None)]
+            if self.fetchall_calls == 2:
+                return [("engineering:execute_build", "allow", {"environment": "production"})]
+            if self.fetchall_calls == 3:
+                return []
+            if self.fetchall_calls == 4:
+                return [("expired-session-a",)] if has_expired_session else []
+            return []
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+    class Connection:
+        def __init__(self):
+            self.cursor_instance = Cursor()
+            self.committed = False
+        def cursor(self):
+            return self.cursor_instance
+        def __enter__(self):
+            return self
+        def __exit__(self, exc_type, *args):
+            self.committed = exc_type is None
+            return False
+        def close(self):
+            pass
+
+    connection = Connection()
+    repository = PostgresAgentRegistryRepository(connection_factory=lambda: connection)
+    result = repository.renew_engineering_worker_session(
+        workspace_id=workspace, agent_id=agent_id, worker_id=worker_id,
+        key_thumbprint=thumbprint, public_jwk=jwk, environment="production",
+        session_id="new-session", session_ttl_seconds=28800,
+    )
+    assert result["session_id"] == "new-session"
+    assert result["key_expires_at"] == key_expiry
+    assert result["reused"] is False
+    assert connection.committed is True
+    sql = "\n".join(query for query, _ in connection.cursor_instance.calls)
+    assert "UPDATE public.agent_workload_key_bindings" not in sql
+    assert "engineering:execute_build" in sql
+    assert "engineering_worker_workload_session_renewed" in sql
+    if has_expired_session:
+        assert "engineering_worker_workload_session_expired" in sql
+        assert "SET revoked_at = now()" in sql
+    else:
+        assert "engineering_worker_workload_session_expired" not in sql
+
