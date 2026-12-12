@@ -70,6 +70,8 @@ PUBLIC_EXACT: Set[str] = {
     "/director/workload/token",
     "/director/workload/resource-nonce",
     "/director/workload/engineering/authorize",
+    "/director/workload/engineering/session-renewal-nonce",
+    "/director/workload/engineering/session-renewal",
 }
 
 

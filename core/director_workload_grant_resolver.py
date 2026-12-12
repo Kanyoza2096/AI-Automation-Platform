@@ -106,6 +106,8 @@ class PostgresDirectorWorkloadGrantResolver:
                 return None
             if str(key_row["key_thumbprint"]) != thumbprint or str(key_row["status"]) != "active":
                 return None
+            if key_row.get("revoked_at") is not None:
+                return None
             if public_jwk_thumbprint(_json_mapping(key_row["public_jwk"])) != thumbprint:
                 return None
             now = datetime.fromtimestamp(float(self.clock()), tz=timezone.utc)
@@ -119,6 +121,7 @@ class PostgresDirectorWorkloadGrantResolver:
                     return None
                 if (str(row.get("workspace_id")) == workspace and str(row.get("agent_id")) == agent
                     and str(row.get("key_thumbprint")) == thumbprint and str(row.get("status")) == "active"
+                    and row.get("revoked_at") is None
                     and _as_datetime(row["valid_from"]) <= now and _as_datetime(row["expires_at"]) > now):
                     active_sessions.append(row)
             if len(active_sessions) != 1:

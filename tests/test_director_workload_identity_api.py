@@ -891,3 +891,132 @@ def test_workload_token_body_rejects_more_than_three_scopes():
             requested_scopes=["director:read", "director:dispatch", "director:swarm", "engineering:execute_build"],
             possession_proof="proof",
         )
+
+
+def test_engineering_session_renewal_challenge_is_machine_key_scoped_not_human_auth(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    thumbprint = module.public_jwk_thumbprint(jwk)
+    identity = AgentIdentity(
+        agent_id="engineering-worker-a", workspace_id="workspace-a",
+        name="Engineering Worker", purpose="Build execution",
+        agent_class="engineering_worker", version="1", status=AgentStatus.ACTIVE,
+        declared_capabilities=("engineering:execute_build",),
+        metadata={"worker_id": "kdo-engineering-worker-primary-01"},
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+
+    class Repository:
+        def get_workload_grant_records(self, **kwargs):
+            assert kwargs == {
+                "workspace_id": "workspace-a", "agent_id": "engineering-worker-a",
+                "key_thumbprint": thumbprint,
+            }
+            return {
+                "identity": {
+                    **identity.__dict__,
+                    "status": "active",
+                    "declared_capabilities": ["engineering:execute_build"],
+                },
+                "key": {
+                    "status": "active", "key_thumbprint": thumbprint,
+                    "public_jwk": jwk, "valid_from": datetime.now(timezone.utc) - timedelta(minutes=1),
+                    "expires_at": datetime.now(timezone.utc) + timedelta(days=2),
+                    "revoked_at": None,
+                },
+                "permissions": [{
+                    "capability": "engineering:execute_build", "effect": "allow",
+                    "scope_json": {"environment": "production"},
+                }],
+            }
+
+    monkeypatch.setattr(module, "_runtime_for_request", lambda _request: {
+        "environment": "production", "public_origin": "https://api.example",
+        "replay_store": object(),
+    })
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: Repository())
+    monkeypatch.setattr(module, "issue_dpop_nonce", lambda *args, **kwargs: "one-time-renewal-nonce")
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post(
+        "/workload/engineering/session-renewal-nonce",
+        json={
+            "workspace_id": "workspace-a",
+            "agent_id": "engineering-worker-a",
+            "worker_id": "kdo-engineering-worker-primary-01",
+            "public_jwk": jwk,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["purpose"] == "session_renewal"
+    assert response.json()["nonce"] == "one-time-renewal-nonce"
+    assert response.json()["renewal_endpoint_uri"] == (
+        "https://api.example/workload/engineering/session-renewal"
+    )
+
+
+def test_engineering_session_renewal_challenge_rejects_revoked_key(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.director import workload_identity_api as module
+    from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    thumbprint = module.public_jwk_thumbprint(jwk)
+    identity = AgentIdentity(
+        agent_id="engineering-worker-a", workspace_id="workspace-a",
+        name="Engineering Worker", purpose="Build execution",
+        agent_class="engineering_worker", version="1", status=AgentStatus.ACTIVE,
+        declared_capabilities=("engineering:execute_build",),
+        metadata={"worker_id": "kdo-engineering-worker-primary-01"},
+    )
+    identity = AgentIdentity(**{
+        **identity.__dict__, "identity_fingerprint": identity.fingerprint()
+    })
+
+    class Repository:
+        def get_workload_grant_records(self, **kwargs):
+            return {
+                "identity": {
+                    **identity.__dict__,
+                    "status": "active",
+                    "declared_capabilities": ["engineering:execute_build"],
+                },
+                "key": {
+                    "status": "active", "key_thumbprint": thumbprint,
+                    "public_jwk": jwk, "valid_from": datetime.now(timezone.utc) - timedelta(minutes=1),
+                    "expires_at": datetime.now(timezone.utc) + timedelta(days=2),
+                    "revoked_at": datetime.now(timezone.utc),
+                },
+                "permissions": [{
+                    "capability": "engineering:execute_build", "effect": "allow",
+                    "scope_json": {"environment": "production"},
+                }],
+            }
+
+    monkeypatch.setattr(module, "_runtime_for_request", lambda _request: {
+        "environment": "production", "public_origin": "https://api.example",
+        "replay_store": object(),
+    })
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: Repository())
+    app = FastAPI()
+    module.install_director_workload_identity(app, redis_client=object())
+    response = TestClient(app).post(
+        "/workload/engineering/session-renewal-nonce",
+        json={
+            "workspace_id": "workspace-a",
+            "agent_id": "engineering-worker-a",
+            "worker_id": "kdo-engineering-worker-primary-01",
+            "public_jwk": jwk,
+        },
+    )
+    assert response.status_code == 403
+

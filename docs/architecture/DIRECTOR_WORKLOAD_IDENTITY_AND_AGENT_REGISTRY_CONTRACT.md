@@ -674,3 +674,24 @@ Keep these existing tables as the identity and permission domain foundation, aft
 The database *table foundation exists*, so the assignment is not to build a second registry from scratch. The implementation target is to harden and extend V71 in place, add only missing credential/session/replay/audit structures, establish a safe data-access boundary, and connect the verified workload principal to the Director's narrow route allowlist.
 
 **Live inspection limitation:** role attributes, grants, table columns, constraints, and RLS policies were inspected through read-only catalog queries. This does not establish the exact Render connection credential currently used by every process, nor does it prove that no out-of-band role or secret exists beyond the inspected role query.
+
+
+## 12. Engineering Worker autonomous session renewal
+
+Engineering Workers use a separate session-renewal protocol; the Director browser-session renewal route is not reusable. The Engineering protocol has two exact machine-authenticated endpoints:
+
+- `POST /director/workload/engineering/session-renewal-nonce`
+- `POST /director/workload/engineering/session-renewal`
+
+The challenge endpoint is reachable after the prior session expires, but it must independently verify the active Engineering Worker identity, exact worker ID and workspace, the single `engineering:execute_build` allow grant scoped to the configured environment, and the active, unexpired registered public-key binding. The challenge is short-lived, one-time, bound to the registered key thumbprint and the distinct `session_renewal` replay purpose.
+
+The renewal endpoint requires an Ed25519 DPoP proof bound to its exact method and URI and the one-time challenge. The repository rechecks the identity, fingerprint, worker ID, key binding, key validity, and exact grant while holding transactional row locks. It retires expired active session rows, creates a fresh bounded session (default eight hours; hard maximum twelve hours), and writes an audit record with a machine actor marker. A live matching session is returned idempotently. Engineering Worker signing keys have no scheduled expiry: they remain valid until explicit owner-authorized revocation or rotation. Their public-key binding remains revocable, and every renewal still revalidates identity, key status, and the exact build-only grant.
+
+Renewal MUST NOT:
+- change key material, revoke/rotate the registered key, or change its no-scheduled-expiry policy;
+- alter identity status, declared capabilities, or permission records;
+- add publishing, Director, deployment, or other scopes;
+- use a human owner credential, Supabase service-role credential, or the Director-only session renewal route;
+- authorize job polling or execution as part of the renewal handshake.
+
+The worker client may initiate this handshake only after the allowlisted no-active-session rejection from the issuance nonce endpoint. It retries the normal issuance exchange once; any other failure or a repeated rejection fails closed. The exact protocol routes are individually listed in the outer request-context public-path allowlist; no broad workload prefix is public. This machine session renewal is credential maintenance, not a grant or governance approval.

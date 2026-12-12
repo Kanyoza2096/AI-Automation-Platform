@@ -669,3 +669,33 @@ def test_issuer_can_mint_only_the_separately_granted_advisory_swarm_scope(
     principal = verifier.verify(token)
     assert principal.scopes == frozenset({"director:read", "director:swarm"})
     assert "director:dispatch" not in principal.scopes
+
+
+def test_engineering_session_renewal_nonce_is_key_bound_and_one_time(dpop_key, clock):
+    private, jwk = dpop_key
+    thumbprint = public_jwk_thumbprint(jwk)
+    session_binding = "engineering-renewal:agent-engineering"
+    replay = MemoryReplayStore()
+    nonce = issue_dpop_nonce(
+        replay, key_thumbprint=thumbprint, session_id=session_binding,
+        purpose="session_renewal",
+    )
+    header = {"typ": "dpop+jwt", "alg": "EdDSA", "jwk": jwk}
+    claims = {
+        "htm": "POST",
+        "htu": "https://api.kdo.internal/director/workload/engineering/session-renewal",
+        "iat": clock[0], "jti": "engineering-renewal-proof-1", "nonce": nonce,
+    }
+    signing_input = _jws_signing_input(header, claims)
+    proof = signing_input.decode() + "." + _b64u_encode(private.sign(signing_input))
+    verifier = WorkloadKeyPossessionVerifier(replay, clock=lambda: clock[0])
+    kwargs = {
+        "proof": proof, "expected_thumbprint": thumbprint,
+        "session_id": session_binding, "method": "POST",
+        "target_uri": "https://api.kdo.internal/director/workload/engineering/session-renewal",
+        "purpose": "session_renewal",
+    }
+    verifier.verify(**kwargs)
+    with pytest.raises(WorkloadIdentityError, match="nonce_invalid_or_proof_replayed"):
+        verifier.verify(**kwargs)
+

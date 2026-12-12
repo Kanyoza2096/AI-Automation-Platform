@@ -339,3 +339,21 @@ def test_engineering_worker_rejects_director_capability(valid_state):
         workspace_id="workspace-a", agent_id="agent-a",
         key_thumbprint=valid_state["key"]["key_thumbprint"],
     ) is None
+
+
+def test_rejects_key_with_revocation_timestamp_even_if_status_remains_active(valid_state):
+    valid_state["key"]["revoked_at"] = datetime.fromtimestamp(NOW, tz=timezone.utc)
+    resolver, _ = _resolver(valid_state)
+    assert resolver.resolve_active_grant(
+        workspace_id="workspace-a", agent_id="agent-a",
+        key_thumbprint=valid_state["key"]["key_thumbprint"],
+    ) is None
+
+
+def test_rejects_session_with_revocation_timestamp_even_if_status_remains_active(valid_state):
+    valid_state["sessions"][0]["revoked_at"] = datetime.fromtimestamp(NOW, tz=timezone.utc)
+    resolver, _ = _resolver(valid_state)
+    assert resolver.resolve_active_grant(
+        workspace_id="workspace-a", agent_id="agent-a",
+        key_thumbprint=valid_state["key"]["key_thumbprint"],
+    ) is None

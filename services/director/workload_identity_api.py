@@ -130,6 +130,24 @@ class WorkloadSessionRenewalBody(BaseModel):
         extra = "forbid"
 
 
+class EngineeringWorkerSessionRenewalChallengeBody(BaseModel):
+    workspace_id: str = Field(..., min_length=1, max_length=128)
+    agent_id: str = Field(..., min_length=1, max_length=128)
+    worker_id: str = Field(..., min_length=1, max_length=96, pattern="^kdo-engineering-worker-[a-z0-9-]{1,64}$")
+    public_jwk: Ed25519PublicJWK
+
+    class Config:
+        extra = "forbid"
+
+
+class EngineeringWorkerSessionRenewalBody(EngineeringWorkerSessionRenewalChallengeBody):
+    possession_proof: str = Field(..., min_length=1, max_length=16384)
+    session_ttl_seconds: int = Field(default=28800, ge=60, le=43200)
+
+    class Config:
+        extra = "forbid"
+
+
 class WorkloadRevocationBody(BaseModel):
     reason: str = Field(..., min_length=8, max_length=500)
 
@@ -363,6 +381,143 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "expires_at": result["expires_at"].isoformat(),
             "renewed_by": actor,
             "authority_added": False,
+        }
+
+    @router.post("/workload/engineering/session-renewal-nonce")
+    async def engineering_session_renewal_nonce(
+        body: EngineeringWorkerSessionRenewalChallengeBody, request: Request,
+    ):
+        """Issue a one-time challenge for a registered Engineering Worker key, even after session expiry."""
+        runtime = _runtime_for_request(request)
+        environment = runtime["environment"]
+        try:
+            thumbprint = public_jwk_thumbprint(body.public_jwk.model_dump())
+            records = _registry_for_request(request).get_workload_grant_records(
+                workspace_id=body.workspace_id, agent_id=body.agent_id,
+                key_thumbprint=thumbprint,
+            )
+            identity = records.get("identity") or {}
+            key = records.get("key") or {}
+            permissions = records.get("permissions") or []
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            declared = identity.get("declared_capabilities") or []
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            metadata = identity.get("metadata") or {}
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            identity_model = AgentIdentity(
+                agent_id=str(identity.get("agent_id", "")),
+                workspace_id=str(identity.get("workspace_id", "")),
+                name=str(identity.get("name", "")),
+                purpose=str(identity.get("purpose", "")),
+                agent_class=str(identity.get("agent_class", "")),
+                version=str(identity.get("version", "")),
+                status=AgentStatus(str(identity.get("status", ""))),
+                declared_capabilities=tuple(declared),
+                metadata=metadata,
+                identity_fingerprint=str(identity.get("identity_fingerprint", "")),
+            )
+            grant_scope = permissions[0].get("scope_json") if len(permissions) == 1 else None
+            if isinstance(grant_scope, str):
+                grant_scope = json.loads(grant_scope)
+            grant_ok = (
+                len(permissions) == 1
+                and permissions[0].get("capability") == "engineering:execute_build"
+                and permissions[0].get("effect") == "allow"
+                and grant_scope == {"environment": environment}
+            )
+            now = datetime.now(timezone.utc)
+            key_expiry = key.get("expires_at")
+            key_valid_from = key.get("valid_from")
+            if (
+                identity_model.status != AgentStatus.ACTIVE
+                or identity_model.agent_class != "engineering_worker"
+                or identity_model.identity_fingerprint != identity_model.fingerprint()
+                or tuple(identity_model.declared_capabilities) != ("engineering:execute_build",)
+                or str(metadata.get("worker_id", "")) != body.worker_id
+                or identity_model.workspace_id != body.workspace_id
+                or not grant_ok
+                or key.get("status") != "active"
+                or key.get("revoked_at") is not None
+                or key.get("key_thumbprint") != thumbprint
+                or dict(key.get("public_jwk") or {}) != body.public_jwk.model_dump()
+                or (key_valid_from and key_valid_from > now)
+                or (key_expiry and key_expiry <= now)
+            ):
+                raise HTTPException(403, "Engineering Worker renewal contract rejected")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(403, "Engineering Worker renewal contract rejected") from exc
+        renewal_binding = "engineering-renewal:" + body.agent_id
+        try:
+            nonce = issue_dpop_nonce(
+                runtime["replay_store"], key_thumbprint=thumbprint,
+                session_id=renewal_binding, purpose="session_renewal",
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Engineering Worker renewal challenge unavailable") from exc
+        root_path = str(request.scope.get("root_path") or "").rstrip("/")
+        return {
+            "nonce": nonce,
+            "expires_in": 60,
+            "purpose": "session_renewal",
+            "renewal_endpoint_uri": runtime["public_origin"] + root_path + "/workload/engineering/session-renewal",
+            "session_ttl_seconds": 28800,
+        }
+
+    @router.post("/workload/engineering/session-renewal", status_code=201)
+    async def engineering_session_renewal(
+        body: EngineeringWorkerSessionRenewalBody, request: Request,
+    ):
+        """Rotate only the Engineering Worker session after key-possession proof."""
+        runtime = _runtime_for_request(request)
+        try:
+            thumbprint = public_jwk_thumbprint(body.public_jwk.model_dump())
+            renewal_binding = "engineering-renewal:" + body.agent_id
+            root_path = str(request.scope.get("root_path") or "").rstrip("/")
+            target_uri = runtime["public_origin"] + root_path + "/workload/engineering/session-renewal"
+            WorkloadKeyPossessionVerifier(runtime["replay_store"]).verify(
+                proof=body.possession_proof,
+                expected_thumbprint=thumbprint,
+                session_id=renewal_binding,
+                method="POST",
+                target_uri=target_uri,
+                purpose="session_renewal",
+            )
+            result = _registry_for_request(request).renew_engineering_worker_session(
+                workspace_id=body.workspace_id,
+                agent_id=body.agent_id,
+                worker_id=body.worker_id,
+                key_thumbprint=thumbprint,
+                public_jwk=body.public_jwk.model_dump(),
+                environment=runtime["environment"],
+                session_id="ews_" + secrets.token_urlsafe(18),
+                session_ttl_seconds=body.session_ttl_seconds,
+            )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(403, "Engineering Worker session renewal rejected") from exc
+        except (WorkloadIdentityError, WorkloadReplayStoreUnavailable) as exc:
+            raise HTTPException(401, "Engineering Worker key-possession proof rejected") from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Engineering Worker registry unavailable") from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, "Engineering Worker session renewal failed closed") from exc
+        return {
+            "status": "active",
+            "workspace_id": body.workspace_id,
+            "agent_id": body.agent_id,
+            "worker_id": body.worker_id,
+            "session_id": result["session_id"],
+            "environment": result["environment"],
+            "expires_at": result["expires_at"].isoformat(),
+            "key_expires_at": result["key_expires_at"].isoformat() if result["key_expires_at"] else None,
+            "session_reused": result["reused"],
+            "authority_added": False,
+            "scope": ["engineering:execute_build"],
         }
 
     @router.post("/workload/nonce")
@@ -701,8 +856,6 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
         if not environment or (body.environment is not None and body.environment != environment):
             raise HTTPException(409, "Requested workload environment does not match server policy")
-        if body.session_ttl_seconds > body.key_ttl_seconds:
-            raise HTTPException(422, "Session expiry cannot exceed key expiry")
         repository = _registry_for_request(request)
         try:
             row = repository.get_agent_identity(workspace_id=workspace, agent_id=agent_id)
@@ -760,7 +913,9 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         now = datetime.now(timezone.utc)
         key_id = "wk_" + secrets.token_urlsafe(12)
         session_id = "ws_" + secrets.token_urlsafe(18)
-        key_expires = now + timedelta(seconds=body.key_ttl_seconds)
+        # Engineering Worker keys are stable until explicit revocation/rotation.
+        # Only workload sessions receive a bounded expiry.
+        key_expires = None
         session_expires = now + timedelta(seconds=body.session_ttl_seconds)
         try:
             repository.activate_engineering_worker_identity(
@@ -781,7 +936,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "workspace_id": workspace, "status": "active",
             "granted_scopes": [capability], "key_id": key_id,
             "key_thumbprint": thumbprint, "session_id": session_id,
-            "environment": environment, "key_expires_at": key_expires.isoformat(),
+            "environment": environment, "key_expires_at": None,
             "session_expires_at": session_expires.isoformat(),
             "publishing_authority": False, "director_authority": False,
             "created_by": actor,
