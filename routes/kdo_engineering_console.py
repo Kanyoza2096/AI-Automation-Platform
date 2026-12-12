@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from api.dependencies import (
     auth_user_email_var,
     auth_workspace_id_var,
+    create_rate_limit_dependency,
     require_auth,
     require_workspace_operator,
 )
@@ -134,6 +135,23 @@ def _raise_provider_error(exc: Exception) -> None:
     from services.kdo_engineering_governed_actions import GovernedEngineeringActionError
     from services.kdo_engineering_console_admission import EngineeringBuildAdmissionConfigurationError
     from services.kdo_engineering_console_provider import EngineeringConsoleProviderError
+    from services.kdo_engineering_task_messages import (
+        EngineeringFollowUpInvalid,
+        EngineeringFollowUpRejected,
+    )
+    if isinstance(exc, EngineeringFollowUpInvalid):
+        raise HTTPException(status_code=422, detail=exc.reason) from exc
+    if isinstance(exc, EngineeringFollowUpRejected):
+        # A follow-up never approves, executes, or silently drops. Refusals are
+        # typed so the client can distinguish a state conflict from a transient error.
+        raise HTTPException(
+            status_code=429 if exc.reason == "engineering_follow_up_limit_reached" else 409,
+            detail={
+                "error": "engineering_follow_up_rejected",
+                "reason": exc.reason,
+                "retryable": False,
+            },
+        ) from exc
     if isinstance(exc, (Phase162Error, Phase163Error)) and str(exc).startswith("unauthorized_"):
         raise HTTPException(status_code=403, detail="engineering_build_admission_scope_rejected") from exc
     if isinstance(exc, GovernedEngineeringActionError):
@@ -227,6 +245,69 @@ async def engineering_console_submit_task(
         _raise_provider_error(exc)
     if not isinstance(result, dict) or not result.get("task_id"):
         raise HTTPException(status_code=502, detail="invalid_engineering_provider_response")
+    return result
+
+
+@router.post("/api/v1/engineering/console/tasks/{task_id}/messages", status_code=202)
+async def engineering_console_append_follow_up(
+    task_id: str,
+    request: Request,
+    body: dict = Body(...),
+    _auth: Any = Depends(require_workspace_operator),
+    _rate: Any = create_rate_limit_dependency(
+        "engineering_console_follow_up", max_per_minute=30
+    ),
+):
+    """Record an operator follow-up on an existing task.
+
+    The message is durably persisted and audited. This endpoint never approves a
+    plan, starts a build, writes code, merges, deploys, or grants privileges. A
+    follow-up reaches a task agent/planner only when a real consumer is wired;
+    otherwise the response truthfully reports ``recorded_pending_consumer``.
+    """
+    workspace_id = _workspace_id(request)
+    actor_id = _actor_id(request)
+    if not actor_id or actor_id == "authenticated_user":
+        raise HTTPException(status_code=403, detail="authenticated_operator_identity_required")
+    if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 256:
+        raise HTTPException(status_code=422, detail="invalid_engineering_task_id")
+    message = body.get("message")
+    if not isinstance(message, str) or "\x00" in message:
+        raise HTTPException(status_code=422, detail="message_required_max_4000_characters")
+    message = message.strip()
+    if not message or len(message) > 4000:
+        raise HTTPException(status_code=422, detail="message_required_max_4000_characters")
+    idempotency_key = body.get("idempotency_key")
+    if idempotency_key is not None:
+        if not isinstance(idempotency_key, str):
+            raise HTTPException(status_code=422, detail="idempotency_key_must_be_a_string")
+        if len(idempotency_key.strip()) > 200:
+            raise HTTPException(status_code=422, detail="idempotency_key_exceeds_max_length")
+    provider = _provider(request)
+    try:
+        result = await _call(
+            _require_method(provider, "append_follow_up"),
+            task_id=task_id.strip(),
+            workspace_id=workspace_id,
+            user_id=actor_id,
+            message=message,
+            idempotency_key=idempotency_key,
+        )
+    except Exception as exc:
+        _raise_provider_error(exc)
+    if (
+        not isinstance(result, dict)
+        or result.get("task_id") != task_id.strip()
+        or result.get("workspace_id") != workspace_id
+        or result.get("status") not in {"accepted", "queued"}
+        or not isinstance(result.get("message_id"), str)
+        or not result["message_id"].strip()
+        or not isinstance(result.get("correlation_id"), str)
+        or not result["correlation_id"].strip()
+        or result.get("approval_triggered") is not False
+        or result.get("execution_started") is not False
+    ):
+        raise HTTPException(status_code=502, detail="invalid_engineering_follow_up_response")
     return result
 
 
