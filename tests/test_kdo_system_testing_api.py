@@ -1,6 +1,11 @@
 """API-level tests for the KDO System Testing Engine routes and MCP endpoint."""
 from __future__ import annotations
 
+import hashlib
+import hmac
+import time
+import uuid
+
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
@@ -16,6 +21,7 @@ from routes.kdo_system_testing_routes import router
 from services.kdo_system_testing_engine import KdoSystemTestingEngine
 
 BASE = "/api/v1/kdo/system-testing"
+MCP_TEST_SECRET = "test-only-mcp-identity-secret-at-least-32-bytes"
 
 
 @pytest.fixture
@@ -68,13 +74,21 @@ def make_client(engine, *, operator=True):
 
 
 def mcp_headers(token, *, tenant="tenant-1", workspace="ws-1", actor="mcp@example.test", role="operator"):
+    scopes = "kdo.testing.read,kdo.testing.mutate,kdo.testing.certify"
+    timestamp = str(int(time.time() * 1000))
+    nonce = uuid.uuid4().hex
+    canonical = "|".join((tenant, workspace, actor, role, scopes, timestamp, nonce))
+    signature = hmac.new(MCP_TEST_SECRET.encode(), canonical.encode(), hashlib.sha256).hexdigest()
     return {
         "Authorization": f"Bearer {token}",
         "X-KDO-MCP-Tenant-Id": tenant,
         "X-KDO-MCP-Workspace-Id": workspace,
         "X-KDO-MCP-Actor-Id": actor,
         "X-KDO-MCP-Role": role,
-        "X-KDO-MCP-Scopes": "kdo.testing.read,kdo.testing.mutate,kdo.testing.certify",
+        "X-KDO-MCP-Scopes": scopes,
+        "X-KDO-MCP-Timestamp": timestamp,
+        "X-KDO-MCP-Nonce": nonce,
+        "X-KDO-MCP-Signature": signature,
     }
 
 
@@ -174,6 +188,7 @@ def test_missing_engine_fails_closed_with_503(engine):
 def test_mcp_endpoint_authentication_and_tools(engine, monkeypatch):
     token = "api-test-token-0123456789abcdef"
     monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
     client = make_client(engine)
 
     unauthenticated = client.post(
