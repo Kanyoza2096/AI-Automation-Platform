@@ -552,7 +552,10 @@ class MissionExecutionAuthority:
                     or str(native.get("decision") or "") != "auto_admit"
                     or str(native.get("approval_mode") or "") != "none"
                     or provenance.get("source") != "workspace_policy"
-                    or provenance.get("action_type") != "scheduled_content_research"
+                    or provenance.get("action_type") not in {
+                        "scheduled_content_research",
+                        "manual_content_research",
+                    }
                     or not valid_revision
                     or provenance.get("policy_revision") != revision
                 ):

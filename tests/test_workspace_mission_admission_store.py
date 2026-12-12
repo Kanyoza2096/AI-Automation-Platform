@@ -122,3 +122,44 @@ def test_explicit_policy_invokes_atomic_rpc_with_revision_and_non_executable_pla
     assert args["p_plan"]["status"] == "admitted_pending_runtime_authority"
     assert args["p_plan"]["execution_started"] is False
     assert args["p_plan"]["agents_spawned"] is False
+
+
+def test_manual_content_research_auto_admits_only_when_explicitly_pre_authorised():
+    policy = _policy()
+    policy["auto_admit_actions"].append("manual_content_research")
+    policy["approval_modes"]["manual_content_research"] = "none"
+    proposal = _proposal()
+    proposal["trigger_source"] = "manual"
+    db = _DB(
+        {"found": True, "policy": policy, "revision": 8},
+        {"persisted": True, "mission_id": "manual-mission", "task_ids": ["task-a"]},
+    )
+
+    result = asyncio.run(WorkspaceMissionAdmissionStore(db).admit_if_pre_authorised(
+        workspace_id="workspace-store-a",
+        proposal=proposal,
+        action_type="manual_content_research",
+    ))
+
+    assert result["decision"] == "auto_admit"
+    assert result["persisted"] is True
+    assert result["execution_authority_granted"] is False
+    assert result["external_action_authority_granted"] is False
+    assert db.calls[1][1]["p_policy_revision"] == 8
+
+
+def test_manual_content_research_stays_review_required_without_explicit_policy():
+    policy = _policy()
+    proposal = _proposal()
+    proposal["trigger_source"] = "manual"
+    db = _DB({"found": True, "policy": policy, "revision": 8})
+
+    result = asyncio.run(WorkspaceMissionAdmissionStore(db).admit_if_pre_authorised(
+        workspace_id="workspace-store-a",
+        proposal=proposal,
+        action_type="manual_content_research",
+    ))
+
+    assert result["decision"] == "approval_required"
+    assert result["persisted"] is False
+    assert [name for name, _ in db.calls] == ["get_director_workspace_admission_policy"]

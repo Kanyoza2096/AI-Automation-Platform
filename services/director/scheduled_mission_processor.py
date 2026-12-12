@@ -376,15 +376,21 @@ class ScheduledMissionProposalProcessor:
         if row.get("request_fingerprint") != request_fingerprint:
             raise ScheduledProposalValidationError("scheduled_proposal_request_fingerprint_conflict")
         if row.get("status") == "review_required" and isinstance(row.get("payload"), Mapping):
-            if row["payload"].get("trigger_source") == "manual":
-                return True
+            action_type = (
+                "manual_content_research"
+                if row["payload"].get("trigger_source") == "manual"
+                else "scheduled_content_research"
+            )
             return await self._try_auto_admit_proposal(
-                workspace_id=workspace_id, proposal=row["payload"]
+                workspace_id=workspace_id,
+                proposal=row["payload"],
+                action_type=action_type,
             )
         return True
 
     async def _try_auto_admit_proposal(
-        self, *, workspace_id: str, proposal: Mapping[str, Any]
+        self, *, workspace_id: str, proposal: Mapping[str, Any],
+        action_type: str = "scheduled_content_research",
     ) -> bool:
         """Auto-admit only when the current workspace policy explicitly pre-authorises it."""
         try:
@@ -392,6 +398,7 @@ class ScheduledMissionProposalProcessor:
             result = await WorkspaceMissionAdmissionStore(self.supabase).admit_if_pre_authorised(
                 workspace_id=workspace_id,
                 proposal=proposal,
+                action_type=action_type,
             )
             if result.get("decision") == "auto_admit" and result.get("persisted") is True:
                 log.info(
@@ -638,10 +645,16 @@ class ScheduledMissionProposalProcessor:
             response.get("status"),
             bool(response.get("replayed")),
         )
-        if payload.get("status") == "review_required" and request.get("trigger_source") != "manual":
+        if payload.get("status") == "review_required":
+            action_type = (
+                "manual_content_research"
+                if request.get("trigger_source") == "manual"
+                else "scheduled_content_research"
+            )
             return await self._try_auto_admit_proposal(
                 workspace_id=str(request["workspace_id"]),
                 proposal=payload,
+                action_type=action_type,
             )
         return True
 

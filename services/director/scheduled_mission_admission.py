@@ -218,6 +218,7 @@ def evaluate_scheduled_mission_admission(
         "reason": reason,
         "approval_mode": mode,
         "automatic_admission": automatic,
+        "action_type": action_type,
         "estimated_tokens": estimate,
         "execution_authority_granted": False,
         "external_action_authority_granted": False,
