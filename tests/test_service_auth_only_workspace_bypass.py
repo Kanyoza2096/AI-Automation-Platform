@@ -45,6 +45,8 @@ def test_registered_workload_exchange_routes_bypass_human_auth_exactly():
         '"/director/workload/token"',
         '"/director/workload/resource-nonce"',
         '"/director/workload/engineering/authorize"',
+        '"/director/workload/engineering/session-renewal-nonce"',
+        '"/director/workload/engineering/session-renewal"',
     ):
         assert path in middleware
 
