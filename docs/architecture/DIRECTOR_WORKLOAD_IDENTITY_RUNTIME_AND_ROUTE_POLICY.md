@@ -91,6 +91,9 @@ The workload token surface remains unavailable until the following are explicitl
 - `KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN`: HTTPS origin only, with no path; used to bind DPoP proofs to the exact token endpoint.
 - `KDO_DIRECTOR_WORKLOAD_ENVIRONMENT`: exact environment binding used for key/session enrollment and every grant check.
 - Existing canonical Redis client with shared, atomic EVAL support and no in-memory fallback.
+- `KDO_DIRECTOR_WORKLOAD_AGENT_ID`: the existing registered Director agent ID.
+- `KDO_DIRECTOR_AGENT_PROOF_KEY_B64`: the 32-byte Ed25519 agent proof-key seed, stored only as a secret on the existing KDO backend service; never the Vault issuer signing key.
+- `KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED=true`: explicit opt-in for the admitted-mission processor to hand work to the Director workload; leave unset until the proof key is enrolled and DPoP is verified.
 
 The private key remains in Supabase Vault. Do not configure `KDO_DIRECTOR_WORKLOAD_SIGNING_KEY_B64`, remote issuer URL/token, or public-key JSON map for this in-process path. The fixed key ID is `kdo-director-workload-v1`.
 
