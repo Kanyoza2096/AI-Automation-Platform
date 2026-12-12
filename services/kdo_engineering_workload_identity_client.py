@@ -90,10 +90,21 @@ class EngineeringWorkerWorkloadClient:
             with urlopen(request, timeout=self.timeout_seconds) as response:
                 payload = json.loads(response.read(65536).decode("utf-8"))
         except HTTPError as exc:
-            # The status and route are safe diagnostics; never include response
-            # bodies, query strings, credentials, or other request material.
+            # Extract only a tiny allowlist of server rejection reasons. Never
+            # surface arbitrary response bodies, identifiers, or request data.
+            safe_detail = ""
+            try:
+                payload = json.loads(exc.read(2048).decode("utf-8"))
+                detail = payload.get("detail") if isinstance(payload, dict) else None
+                safe_detail = {
+                    "No active registered workload grant": "no_active_registered_workload_grant",
+                    "Registered workload session belongs to a different environment": "workload_environment_mismatch",
+                }.get(detail, "")
+            except Exception:
+                pass
+            suffix = f":{safe_detail}" if safe_detail else ""
             raise EngineeringWorkloadAuthenticationError(
-                f"workload_endpoint_rejected:{path}:{exc.code}"
+                f"workload_endpoint_rejected:{path}:{exc.code}{suffix}"
             ) from exc
         except (URLError, TimeoutError, OSError, ValueError) as exc:
             reason = getattr(exc, "reason", exc)
