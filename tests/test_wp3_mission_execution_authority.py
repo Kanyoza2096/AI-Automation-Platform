@@ -831,3 +831,41 @@ async def test_adapter_registry_guard_accepts_native_workspace_policy_receipt():
     assert adapter.calls == 1
     assert contribution.task_id == "task-1"
     assert contribution.authority == "none"
+
+
+@pytest.mark.asyncio
+async def test_manual_content_admission_receipt_is_valid_for_execution_authority():
+    store = InMemoryMissionAuthorityStore()
+    store.register_v2_mission({
+        **_v2_mission(),
+        "workspace_plan_id": "workspace-plan-1",
+        "workspace_admission_idempotency_key": "workspace-admit-1",
+    })
+    class ReceiptStore(InMemoryMissionAuthorityStore):
+        async def get_workspace_admission(self, *, workspace_id, idempotency_key):
+            return {
+                "workspace_id": workspace_id,
+                "mission_id": "mission-1",
+                "plan_id": "workspace-plan-1",
+                "idempotency_key": idempotency_key,
+                "task_ids": ["task-1"],
+                "decision": "auto_admit",
+                "approval_mode": "none",
+                "policy_revision": 8,
+                "provenance": {
+                    "source": "workspace_policy",
+                    "policy_revision": 8,
+                    "action_type": "manual_content_research",
+                },
+            }
+    store = ReceiptStore()
+    store.register_v2_mission({
+        **_v2_mission(),
+        "workspace_plan_id": "workspace-plan-1",
+        "workspace_admission_idempotency_key": "workspace-admit-1",
+    })
+    decision = await MissionExecutionAuthority(store).require_mission(
+        mission_id="mission-1", workspace_id="ws-1", task_id="task-1"
+    )
+    assert decision.allowed is True
+    assert decision.reason == "workspace_policy_mission_admission_verified"
