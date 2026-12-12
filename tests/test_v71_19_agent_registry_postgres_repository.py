@@ -517,3 +517,19 @@ def test_director_swarm_authority_audit_migration_preserves_existing_events():
         "engineering_worker_identity_activated",
     ):
         assert f"'{event_type}'" in migration
+
+
+def test_engineering_worker_session_renewal_audit_migration_preserves_existing_events():
+    from pathlib import Path
+
+    migration = Path("migrations/226_engineering_worker_session_renewal_audit_events.sql").read_text()
+    assert "DROP CONSTRAINT IF EXISTS agent_workload_identity_audit_event_type_check" in migration
+    assert "ADD CONSTRAINT agent_workload_identity_audit_event_type_check" in migration
+    for event_type in (
+        "director_identity_provisioned",
+        "director_workload_session_renewed",
+        "engineering_worker_identity_activated",
+        "engineering_worker_workload_session_expired",
+        "engineering_worker_workload_session_renewed",
+    ):
+        assert f"'{event_type}'" in migration
