@@ -359,6 +359,19 @@ def run_worker(environ: Mapping[str, str] | None = None) -> int:
         clear_health_evidence(engineering_health_evidence_path(env))
 
 
+def run_disabled_startup_auth_diagnostic(
+    environ: Mapping[str, str] | None = None,
+    diagnostic_runner: Callable[[], int] | None = None,
+) -> int | None:
+    """Run the explicit one-shot auth check without enabling worker execution."""
+    env = os.environ if environ is None else environ
+    if env.get("KDO_ENGINEERING_WORKLOAD_AUTH_DIAGNOSTIC", "").strip().lower() != "true":
+        return None
+    if diagnostic_runner is None:
+        from scripts.engineering_workload_auth_diagnostic import run as diagnostic_runner
+    return int(diagnostic_runner())
+
+
 def main() -> None:
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO").upper(),
@@ -366,6 +379,17 @@ def main() -> None:
     )
     config = ProductionWorkerConfig.from_env()
     if not config.enabled:
+        # Optional one-shot workload-auth diagnostic runs before the inert wait.
+        # It exercises only nonce/token/DPoP/resource authorization; it never
+        # composes a host, opens the job queue, or executes work. The worker
+        # remains disabled regardless of the diagnostic result.
+        diagnostic_exit_code = run_disabled_startup_auth_diagnostic()
+        if diagnostic_exit_code is not None:
+            logger.info(
+                "Engineering workload authentication diagnostic completed: exit_code=%s",
+                diagnostic_exit_code,
+            )
+
         # Keep the Honcho-managed worker slot alive but completely inert. This
         # prevents a clean early exit from being interpreted as a failed
         # Procfile process while guaranteeing no DB poll or Docker launch.
