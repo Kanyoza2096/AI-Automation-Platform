@@ -1335,74 +1335,6 @@ class BrandScheduler:
                     )
                     continue
 
-                if source_kind == "manual" and manual_job_id and self._job_service:
-                    manual_job = _job_call(
-                        self._job_service, "find_by_id", str(manual_job_id)
-                    )
-                    if not manual_job:
-                        # A bounded sweep may have moved the terminal job out
-                        # of the live table. Consult its immutable archive before
-                        # deciding whether this DLQ item is still recoverable.
-                        archive_lookup = getattr(
-                            self._job_service, "find_archived_by_job_id", None
-                        )
-                        archived = (
-                            _job_call(
-                                self._job_service,
-                                "find_archived_by_job_id",
-                                str(manual_job_id),
-                                brand_id=str(self.brand.id),
-                                workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
-                            )
-                            if callable(archive_lookup) else None
-                        )
-                        if archived:
-                            self._dead_letter_queue.ack(entry)
-                        else:
-                            self._dead_letter_queue.reschedule(
-                                entry,
-                                "manual automation job is absent from both the live table and recovery archive",
-                            )
-                        continue
-                    if (
-                        str(getattr(manual_job, "brand_id", "")) != str(self.brand.id)
-                        or str(getattr(manual_job, "workspace_id", ""))
-                        != str(getattr(self.brand, "workspace_id", ""))
-                    ):
-                        self._dead_letter_queue.resolve(
-                            entry, "manual job scope did not match this brand/workspace"
-                        )
-                        continue
-                    manual_status = getattr(
-                        getattr(manual_job, "status", None),
-                        "value",
-                        getattr(manual_job, "status", None),
-                    )
-                    if manual_status == JobStatus.RETRY_PENDING.value:
-                        manual_job = _job_call(
-                            self._job_service, "reset_to_pending", manual_job.job_id
-                        )
-                    elif manual_status != JobStatus.QUEUED.value:
-                        if manual_status in {
-                            JobStatus.PUBLISHED.value, JobStatus.FAILED.value,
-                        }:
-                            self._dead_letter_queue.ack(entry)
-                        else:
-                            self._dead_letter_queue.defer(
-                                entry, f"manual job is currently {manual_status}", delay_seconds=300
-                            )
-                        continue
-                    accepted = bool(manual_job) and self._trigger_workflow(
-                        source="dead_letter_retry", existing_job=manual_job,
-                    )
-                    if accepted:
-                        self._dead_letter_queue.ack(entry)
-                    else:
-                        self._dead_letter_queue.reschedule(
-                            entry, "manual DLQ workflow was not accepted"
-                        )
-                    continue
-
                 if source_kind != "manual" and (
                     today_date is None or hour_int is None
                 ):
@@ -1611,50 +1543,13 @@ class BrandScheduler:
         return accepted
 
     def _process_queued_manual_jobs(self, limit: int = 25) -> int:
-        """Manual publishing is fenced during the Director-only cutover."""
+        """Hold queued manual jobs while content intake is Director-only."""
         logger.info(
-            "[%s] Manual publishing is disabled; queued manual jobs are held "
+            "[%s] Manual publishing is disabled; queued manual jobs remain held "
             "until Director scheduled-mission execution is accepted",
             self.brand.name,
         )
         return 0
-
-        if not self._job_service or not self.ai_profile:
-            return 0
-        workspace_id = str(getattr(self.brand, "workspace_id", "") or "")
-        try:
-            jobs = _job_call(
-                self._job_service, "find_by_brand", self.brand.id,
-                JobStatus.QUEUED, limit=limit, oldest_first=True,
-                workflow_type=WorkflowType.MANUAL_PUBLISH, source="manual",
-                workspace_id=workspace_id,
-            )
-        except Exception as exc:
-            logger.error("[%s] Could not load queued manual jobs: %s", self.brand.name, exc)
-            return 0
-
-        processed = 0
-        for job in jobs or []:
-            status = getattr(getattr(job, "status", None), "value", getattr(job, "status", None))
-            workflow_type = getattr(getattr(job, "workflow_type", None), "value", getattr(job, "workflow_type", None))
-            if status != JobStatus.QUEUED.value:
-                continue
-            if workflow_type != WorkflowType.MANUAL_PUBLISH.value or getattr(job, "source", None) != "manual":
-                continue
-            if getattr(job, "brand_id", None) != self.brand.id:
-                continue
-            if str(getattr(job, "workspace_id", "") or "") != workspace_id:
-                logger.warning("[%s] Skipping manual job %s: workspace scope mismatch", self.brand.name, getattr(job, "job_id", "?"))
-                continue
-            scheduled_for = getattr(job, "scheduled_for", None)
-            if isinstance(scheduled_for, datetime):
-                if scheduled_for.tzinfo is None:
-                    scheduled_for = scheduled_for.replace(tzinfo=timezone.utc)
-                if scheduled_for > datetime.now(timezone.utc):
-                    continue
-            if self._trigger_workflow(source="manual", existing_job=job):
-                processed += 1
-        return processed
 
     def _check_schedule(self) -> None:
         status = _brand_status_value(self.brand)
