@@ -1152,11 +1152,16 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 "environment": environment,
                 "key_expires_at": None,
                 "session_expires_at": (
-                    records.get("session", {}).get("expires_at").isoformat()
-                    if isinstance(records.get("session"), dict)
-                    and records.get("session", {}).get("expires_at") is not None
-                    and hasattr(records.get("session", {}).get("expires_at"), "isoformat")
-                    else None
+                    records.get("sessions", [{}])[0].get("expires_at").isoformat()
+                    if records.get("sessions")
+                    and isinstance(records.get("sessions")[0], dict)
+                    and hasattr(records.get("sessions")[0].get("expires_at"), "isoformat")
+                    else (
+                        records.get("sessions", [{}])[0].get("expires_at")
+                        if records.get("sessions")
+                        and isinstance(records.get("sessions")[0], dict)
+                        else None
+                    )
                 ),
                 "granted_scopes": sorted(principal.scopes),
                 "runtime_key_custody": "backend_secret",
