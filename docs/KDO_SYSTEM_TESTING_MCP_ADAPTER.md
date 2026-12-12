@@ -33,7 +33,7 @@ Authorization: Bearer <token>
 The token comparison is constant-time. If the token is not configured, every
 call fails with `-32001 mcp_not_configured`.
 
-The adapter also requires an explicit identity envelope:
+The adapter also requires a trusted identity envelope signed by an internal KDO identity issuer. The HMAC secret must be at least 32 bytes; unsigned identity is rejected even when a bearer token is valid.
 
 | Header | Required | Meaning |
 |---|---|---|
@@ -47,7 +47,7 @@ Roles grant scopes as follows: viewer `read`; operator `read`, `mutate`,
 `certify`; admin/owner all three. Supplying a scope outside the role's authority
 is rejected with `-32002`.
 
-### Optional HMAC signature
+### Mandatory HMAC signature
 
 When `KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET` is set, the envelope must also
 include:
@@ -56,15 +56,19 @@ include:
 |---|---|
 | `X-KDO-MCP-Timestamp` | Milliseconds since the Unix epoch. |
 | `X-KDO-MCP-Signature` | Lowercase hex HMAC-SHA256. |
+| `X-KDO-MCP-Nonce` | One-time random nonce, 16–128 characters; replay is rejected. |
 
 Canonical string:
 
 ```text
-tenant_id|workspace_id|actor_id|role|comma_separated_scopes|timestamp
+tenant_id|workspace_id|actor_id|role|comma_separated_scopes|timestamp|nonce
 ```
 
-The signature is valid for 300 seconds. Missing, expired or mismatched
-signatures return `-32001`.
+The signature is valid for 300 seconds. Missing, expired, replayed or mismatched
+signatures return `-32001`. A missing/weak signing secret fails closed. The adapter
+is cached per application so its in-memory replay and rate-limit windows persist
+across requests within that process; ingress-level rate limiting is still required
+across multiple processes.
 
 ## Tools
 
