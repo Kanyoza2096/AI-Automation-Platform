@@ -16,10 +16,10 @@ from fastapi.responses import JSONResponse, Response
 from api.dependencies import (
     auth_user_email_var,
     auth_workspace_id_var,
-    require_auth,
     require_workspace_operator,
 )
 from core.request_context import RequestContext
+from core.security.deps import require_auth_context
 from services.kdo_system_testing_engine import (
     MODE_READ_ONLY,
     SystemTestingAuthorizationError,
@@ -52,8 +52,14 @@ def _tenant_for(ctx: RequestContext | None, workspace_id: str) -> str:
     return str(tenant or workspace_id)
 
 
-def _principal_from_context(request: Request) -> TestingPrincipal:
-    ctx = getattr(request.state, "request_context", None)
+def _principal_from_context(
+    request: Request,
+    authenticated_context: RequestContext | None = None,
+) -> TestingPrincipal:
+    # require_auth_context verifies the KCPG HMAC envelope when the backend
+    # request is authenticated by the gateway's machine credential. Prefer
+    # that returned immutable context over middleware's initial machine context.
+    ctx = authenticated_context or getattr(request.state, "request_context", None)
     workspace_id = getattr(ctx, "workspace_id", None) or auth_workspace_id_var.get()
     actor_id = getattr(ctx, "principal_id", None) or auth_user_email_var.get()
     if not workspace_id or not actor_id:
@@ -93,9 +99,9 @@ def _http_error(exc: SystemTestingError) -> HTTPException:
 
 
 @router.get("/catalog")
-async def catalog(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
+async def catalog(request: Request, ctx: RequestContext = Depends(require_auth_context)) -> dict[str, Any]:
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         return engine.catalog(principal)
     except SystemTestingError as exc:
@@ -103,9 +109,9 @@ async def catalog(request: Request, _: bool = Depends(require_auth)) -> dict[str
 
 
 @router.post("/diagnostics")
-async def diagnostics(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
+async def diagnostics(request: Request, ctx: RequestContext = Depends(require_auth_context)) -> dict[str, Any]:
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         return engine.run_diagnostics(principal)
     except SystemTestingError as exc:
@@ -113,9 +119,9 @@ async def diagnostics(request: Request, _: bool = Depends(require_auth)) -> dict
 
 
 @router.get("/health")
-async def health(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
+async def health(request: Request, ctx: RequestContext = Depends(require_auth_context)) -> dict[str, Any]:
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         return engine.health(principal)
     except SystemTestingError as exc:
@@ -123,14 +129,14 @@ async def health(request: Request, _: bool = Depends(require_auth)) -> dict[str,
 
 
 @router.post("/integrations/probe")
-async def probe_integrations(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
+async def probe_integrations(request: Request, ctx: RequestContext = Depends(require_auth_context)) -> dict[str, Any]:
     """Run bounded read-only probes against operator-configured subsystems.
 
     Targets come only from deployment configuration. No request argument can
     supply a URL, host, path or header.
     """
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         return engine.run_integration_probes(principal)
     except SystemTestingError as exc:
@@ -138,10 +144,10 @@ async def probe_integrations(request: Request, _: bool = Depends(require_auth)) 
 
 
 @router.get("/integrations")
-async def integration_targets(request: Request, _: bool = Depends(require_auth)) -> dict[str, Any]:
+async def integration_targets(request: Request, ctx: RequestContext = Depends(require_auth_context)) -> dict[str, Any]:
     """Describe configured subsystem targets without contacting them."""
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         return engine.integration_targets(principal)
     except SystemTestingError as exc:
@@ -173,10 +179,10 @@ async def list_runs(
     request: Request,
     status: str | None = Query(default=None),
     limit: int = Query(default=100),
-    _: bool = Depends(require_auth),
+    ctx: RequestContext = Depends(require_auth_context),
 ) -> dict[str, Any]:
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         runs = engine.list_runs(
             principal,
@@ -192,10 +198,10 @@ async def list_runs(
 async def get_run(
     run_id: str,
     request: Request,
-    _: bool = Depends(require_auth),
+    ctx: RequestContext = Depends(require_auth_context),
 ) -> dict[str, Any]:
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         return engine.get_run(principal, run_id)
     except SystemTestingError as exc:
@@ -254,10 +260,10 @@ async def list_evidence(
     request: Request,
     run_id: str | None = Query(default=None),
     limit: int = Query(default=100),
-    _: bool = Depends(require_auth),
+    ctx: RequestContext = Depends(require_auth_context),
 ) -> dict[str, Any]:
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         records = engine.list_evidence(
             principal,
@@ -277,10 +283,10 @@ async def list_evidence(
 async def get_evidence(
     evidence_id: str,
     request: Request,
-    _: bool = Depends(require_auth),
+    ctx: RequestContext = Depends(require_auth_context),
 ) -> dict[str, Any]:
     engine = _engine(request)
-    principal = _principal_from_context(request)
+    principal = _principal_from_context(request, ctx)
     try:
         return engine.get_evidence(principal, evidence_id)
     except SystemTestingError as exc:
