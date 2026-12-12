@@ -2245,8 +2245,8 @@ def create_app(director: Director, *, redis_client=None):
                     "spawn_recommended": bool(registered_agent_ids),
                     "candidate_count": len(candidates),
                     "target_agent_count": (
-                        plan.target_agent_count if plan is not None
-                        else len(registered_agent_ids)
+                        plan.target_agent_count + len(reused_agent_ids)
+                        if plan is not None else len(registered_agent_ids)
                     ),
                     "spawned_agents": registered_agent_ids,
                     "reused_existing_agents": reused_agent_ids,
