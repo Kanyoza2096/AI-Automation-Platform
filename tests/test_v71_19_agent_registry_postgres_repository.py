@@ -500,3 +500,20 @@ def test_registry_repository_rejects_unsafe_database_login(role_state):
     assert len(connection.cursor_instance.calls) == 1
     assert connection.closed is True
     assert connection.committed is False
+
+def test_director_swarm_authority_audit_migration_preserves_existing_events():
+    from pathlib import Path
+
+    migration = Path("migrations/225_director_swarm_authority_audit_event.sql").read_text()
+    assert "DROP CONSTRAINT IF EXISTS agent_workload_identity_audit_event_type_check" in migration
+    assert "ADD CONSTRAINT agent_workload_identity_audit_event_type_check" in migration
+    for event_type in (
+        "director_identity_provisioned",
+        "director_workload_key_made_non_expiring",
+        "director_workload_session_expired_on_renewal",
+        "director_workload_session_renewed",
+        "director_swarm_authority_granted",
+        "engineering_worker_identity_proposed",
+        "engineering_worker_identity_activated",
+    ):
+        assert f"'{event_type}'" in migration
