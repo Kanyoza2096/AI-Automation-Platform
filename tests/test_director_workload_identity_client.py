@@ -84,3 +84,44 @@ def test_director_workload_proof_is_bound_to_token_and_exact_uri():
     assert payload["htu"] == "https://kdo.example/director/missions/mission-a/orchestration/worker-wave"
     assert payload["nonce"] == "one-time-resource-nonce"
     assert payload["ath"]
+
+
+def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_authorized_post(path, body):
+        calls.append((path, body))
+        if path.endswith("/swarm/assess"):
+            return {
+                "spawned_agents": ["agent-draft", "agent-research"],
+                "agents": {
+                    "agent-draft": {"task_id": "task-draft"},
+                    "agent-research": {"task_id": "task-research"},
+                },
+            }
+        return {"status": "completed", "results": [{"status": "completed"}]}
+
+    client._authorized_post = fake_authorized_post
+    result = client.dispatch_mission(
+        mission_id="mission-a",
+        task_ids=["task-draft", "task-research"],
+        correlation_id="correlation-a",
+        request_id="request-a",
+        task_dependencies={
+            "task-draft": ["task-research"],
+            "task-research": [],
+        },
+    )
+
+    wave_calls = [body for path, body in calls if path.endswith("/worker-wave")]
+    assert [body["agent_ids"] for body in wave_calls] == [
+        ["agent-research"],
+        ["agent-draft"],
+    ]
+    assert result["status"] == "dispatched"
