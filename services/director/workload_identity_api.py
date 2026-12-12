@@ -272,6 +272,10 @@ def _normalize_workload_route_path(path: str, root_path: str) -> str:
     value = str(path or "")
     if root and value.startswith(root + "/"):
         return value[len(root):]
+    # Some ASGI server/mount combinations expose the external prefix in
+    # request.url.path without reflecting it in scope.root_path.
+    if value.startswith("/director/"):
+        return value[len("/director"):]
     return value
 
 
@@ -1084,7 +1088,11 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         if scheme.lower() != "dpop" or token.count(".") != 2:
             return await call_next(request)
         root_path = str(request.scope.get("root_path") or "")
-        path = _normalize_workload_route_path(request.url.path, root_path)
+        original_path = request.url.path
+        path = _normalize_workload_route_path(original_path, root_path)
+        external_prefix = root_path.rstrip("/")
+        if not external_prefix and original_path.startswith("/director/"):
+            external_prefix = "/director"
         if path in {"/workload/nonce", "/workload/token", "/workload/keys"} or re.fullmatch(
             r"/workload/(?:keys/[^/]+/revoke|sessions/[^/]+/revoke)", path
         ):
@@ -1117,7 +1125,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 proof = request.headers.get("dpop", "")
                 if not proof:
                     return JSONResponse({"detail": "DPoP proof is required"}, status_code=401)
-                target_path = root_path.rstrip("/") + path
+                target_path = external_prefix + path
                 target = runtime["public_origin"] + (target_path if target_path.startswith("/") else "/" + target_path)
                 runtime["dpop_verifier"].verify(
                     access_token=token, principal=principal, proof=proof,
