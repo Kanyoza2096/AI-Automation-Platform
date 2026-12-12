@@ -80,4 +80,5 @@ def test_diagnostic_fails_closed_on_authentication_error(monkeypatch, capsys):
     assert payload["reason"] == "workload_endpoint_rejected"
     assert payload["queue_polled"] is False
     assert payload["job_executed"] is False
-    assert "403" not in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "403" not in output
