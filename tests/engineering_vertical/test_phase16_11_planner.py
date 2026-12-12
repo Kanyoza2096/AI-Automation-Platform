@@ -6,7 +6,9 @@ from services.kdo_engineering_phase16_11_planner import (
 )
 
 TASK = {"task_id": "task-1", "objective": "Add a secure API endpoint",
-        "acceptance_criteria": ["Reject unauthorized users", "Tests cover allowed and denied requests"]}
+        "acceptance_criteria": ["Reject unauthorized users", "Tests cover allowed and denied requests"],
+        "repository_ref": "https://github.com/example/service.git",
+        "base_revision": "a" * 40}
 
 
 def assignments():
@@ -76,11 +78,35 @@ def test_planner_rejects_too_few_or_invalid_steps():
         make_engineering_plan_generator(gw)(task=TASK, workspace_id="workspace-1")
 
 
-def test_planner_requires_acceptance_criteria():
+def test_planner_derives_proposed_criteria_when_user_did_not_supply_any():
+    gw = Gateway(good_data())
+    proposal = make_engineering_plan_generator(gw)(
+        task={**TASK, "acceptance_criteria": []}, workspace_id="workspace-1"
+    )
+    assert proposal["acceptance_criteria_source"] == "ai_proposed_unconfirmed"
+    assert proposal["acceptance_criteria"]
+    assert proposal["repository_scope"] == {
+        "repository_ref": TASK["repository_ref"],
+        "base_revision": TASK["base_revision"],
+    }
+    assert '"acceptance_criteria_source":"derive_from_objective"' in gw.calls[0][0]
+    assert "do not claim user confirmation" in gw.calls[0][0]
+
+
+def test_planner_preserves_user_criteria_as_user_supplied():
+    gw = Gateway(good_data())
+    proposal = make_engineering_plan_generator(gw)(task=TASK, workspace_id="workspace-1")
+    assert proposal["acceptance_criteria_source"] == "user_supplied"
+    assert proposal["acceptance_criteria"] == TASK["acceptance_criteria"]
+
+
+@pytest.mark.parametrize("missing", ["repository_ref", "base_revision"])
+def test_planner_requires_verified_repository_snapshot(missing):
     gw = Gateway({})
-    with pytest.raises(EngineeringPlannerError, match="acceptance_criteria_required"):
-        make_engineering_plan_generator(gw)(task={**TASK, "acceptance_criteria": []},
-                                             workspace_id="workspace-1")
+    task = dict(TASK)
+    task.pop(missing)
+    with pytest.raises(EngineeringPlannerError, match="verified_"):
+        make_engineering_plan_generator(gw)(task=task, workspace_id="workspace-1")
 
 
 @pytest.mark.parametrize("mutator,error", [
