@@ -244,6 +244,8 @@ class DirectorWorkloadClient:
         correlation_id: str,
         request_id: str,
         task_dependencies: Mapping[str, Sequence[str]] | None = None,
+        candidate_assignments: Sequence[Mapping[str, Any]] | None = None,
+        complexity_score: float | None = None,
     ) -> dict[str, Any]:
         """Assess, register and execute advisory specialists in dependency order."""
         mission = str(mission_id or "").strip()
@@ -286,13 +288,23 @@ class DirectorWorkloadClient:
             visit(task)
 
         digest = hashlib.sha256(f"{mission}:{request}".encode("utf-8")).hexdigest()
+        assess_body: dict[str, Any] = {
+            "task_ids": ordered_tasks,
+            "idempotency_prefix": "swp_" + digest[:12],
+            "correlation_id": correlation[:128],
+        }
+        if candidate_assignments is not None:
+            roster = [dict(item) for item in candidate_assignments if isinstance(item, Mapping)]
+            if not roster or len(roster) != len(candidate_assignments) or len(roster) > 24:
+                raise DirectorWorkloadDispatchError("director_workload_persisted_roster_invalid")
+            assess_body["candidate_assignments"] = roster
+            if complexity_score is not None:
+                if isinstance(complexity_score, bool) or not isinstance(complexity_score, (int, float)) or not 0 <= float(complexity_score) <= 1:
+                    raise DirectorWorkloadDispatchError("director_workload_complexity_score_invalid")
+                assess_body["complexity_score"] = float(complexity_score)
         assessment = self._authorized_post(
             f"/director/missions/{mission}/orchestration/swarm/assess",
-            {
-                "task_ids": ordered_tasks,
-                "idempotency_prefix": "swp_" + digest[:12],
-                "correlation_id": correlation[:128],
-            },
+            assess_body,
         )
         agents = [
             str(item).strip()
@@ -300,13 +312,7 @@ class DirectorWorkloadClient:
             if isinstance(item, str) and item.strip()
         ]
         if not agents:
-            return {
-                "mission_id": mission,
-                "assessment": assessment,
-                "worker_waves": [],
-                "status": "no_specialists_spawned",
-                "external_actions_permitted": False,
-            }
+            raise DirectorWorkloadDispatchError("director_workload_assessment_spawned_no_specialists")
 
         agent_records = assessment.get("agents") or {}
         agents_by_task: dict[str, list[str]] = {task: [] for task in ordered_tasks}
@@ -334,11 +340,13 @@ class DirectorWorkloadClient:
                 )
                 waves.append(wave)
                 wave_index += 1
+        if not waves:
+            raise DirectorWorkloadDispatchError("director_workload_spawned_specialists_without_worker_wave")
         return {
             "mission_id": mission,
             "assessment": assessment,
             "worker_waves": waves,
-            "status": "dispatched" if waves else "no_worker_wave",
+            "status": "dispatched",
             "external_actions_permitted": False,
         }
 
