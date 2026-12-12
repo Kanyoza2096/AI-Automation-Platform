@@ -673,3 +673,59 @@ async def test_auto_admitted_mission_does_not_dispatch_when_feature_flag_is_off(
         proposal={"proposal_id": "proposal-a"},
         action_type="manual_content_research",
     ) is True
+
+
+@pytest.mark.asyncio
+async def test_admitted_mission_replay_retries_idempotent_workload_dispatch(monkeypatch):
+    from services import director_workload_identity_client as client_module
+
+    request = _request()
+    dispatch_calls = []
+
+    class FakeClient:
+        @classmethod
+        def from_environment(cls, *, workspace_id):
+            assert workspace_id == "workspace-a"
+            return cls()
+
+        def dispatch_mission(self, **kwargs):
+            dispatch_calls.append(kwargs)
+            return {"status": "dispatched", "worker_waves": [{"status": "completed"}]}
+
+    monkeypatch.setattr(client_module, "DirectorWorkloadClient", FakeClient)
+    monkeypatch.setenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "true")
+    client = _FakeSupabase(proposals=[{
+        "proposal_id": "sched_prop_admitted",
+        "workspace_id": "workspace-a",
+        "request_id": request["request_id"],
+        "request_fingerprint": request["request_fingerprint"],
+        "status": "admitted",
+        "payload": {
+            "proposal_id": "sched_prop_admitted",
+            "request_id": request["request_id"],
+            "correlation_id": "correlation-a",
+            "mission_id": "mission-a",
+            "tasks": [
+                {"task_id": "task-research", "depends_on": []},
+                {"task_id": "task-draft", "depends_on": ["task-research"]},
+            ],
+        },
+    }])
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=client,
+        gateway=object(),
+    )
+
+    assert await processor.process(request) is True
+    assert client.rpc_calls == []
+    assert dispatch_calls == [{
+        "mission_id": "mission-a",
+        "task_ids": ["task-research", "task-draft"],
+        "correlation_id": "correlation-a",
+        "request_id": request["request_id"],
+        "task_dependencies": {
+            "task-research": [],
+            "task-draft": ["task-research"],
+        },
+    }]
