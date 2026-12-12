@@ -182,7 +182,7 @@ def _derive_research_query(objective: str, context: str = "") -> str:
     instruction = bool(
         len(text) > 100
         or re.search(
-            r"\\b(?:select|identify|choose|gather|collect|find|research|investigate)\\b",
+            r"\b(?:select|identify|choose|gather|collect|find|research|investigate)\b",
             text,
             re.IGNORECASE,
         )
@@ -191,15 +191,15 @@ def _derive_research_query(objective: str, context: str = "") -> str:
         return text[:240]
 
     selected = re.search(
-        r"(?:selected\\s+topic|chosen\\s+topic|topic)\\s*[:\\-]\\s*([^\\n.;]{3,180})",
+        r"(?:selected\s+topic|chosen\s+topic|topic)\s*[:\-]\s*([^\n.;]{3,180})",
         context_text,
         re.IGNORECASE,
     )
     if selected:
-        return selected.group(1).strip(" \\'\\\"")[:180]
+        return selected.group(1).strip(" \'\\"")[:180]
 
     examples = re.search(
-        r"\\((?:e\\.g\\.|for example)\\s*([^)]{3,300})\\)",
+        r"\((?:e\.g\.|for example)\s*([^)]{3,300})\)",
         text,
         re.IGNORECASE,
     )
@@ -208,16 +208,16 @@ def _derive_research_query(objective: str, context: str = "") -> str:
         return query[:240] or text[:240]
 
     cleaned = re.sub(
-        r"^(?:please\\s+)?(?:select|identify|choose|gather|collect|find|research|investigate)\\b",
+        r"^(?:please\s+)?(?:select|identify|choose|gather|collect|find|research|investigate)\b",
         "",
         text,
         flags=re.IGNORECASE,
     )
     cleaned = re.sub(
-        r"\\b(?:a|an|the|at least \\d+|credible|citable|evidence items?|that|illustrate|real|practical|lessons|for|chosen|topic|from|brand'?s|coverage areas?|resonates|with|target audience)\\b",
+        r"\b(?:a|an|the|at least \d+|credible|citable|evidence items?|that|illustrate|real|practical|lessons|for|chosen|topic|from|brand'?s|coverage areas?|resonates|with|target audience)\b",
         " ",
         cleaned,
         flags=re.IGNORECASE,
     )
-    cleaned = re.sub(r"\\s+", " ", cleaned).strip(" ,.;:-")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.;:-")
     return (cleaned or text)[:240]
