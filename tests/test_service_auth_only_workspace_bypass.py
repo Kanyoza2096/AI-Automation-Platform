@@ -35,3 +35,21 @@ def test_gateway_owned_auth_never_accepts_browser_supabase_tokens():
     assert '"apikey": settings.supabase_anon_key' in api
     assert "payload.access_token" not in api
     assert "gateway_password_auth" in api
+
+
+def test_registered_workload_exchange_routes_bypass_human_auth_exactly():
+    middleware = (ROOT / "middleware/request_context_middleware.py").read_text()
+
+    for path in (
+        '"/director/workload/nonce"',
+        '"/director/workload/token"',
+        '"/director/workload/resource-nonce"',
+        '"/director/workload/engineering/authorize"',
+    ):
+        assert path in middleware
+
+    # Key/session administration remains human-authenticated; no broad prefix
+    # is added to PUBLIC_EXACT.
+    assert '"/director/workload/keys"' not in middleware
+    assert '"/director/workload/sessions/renew"' not in middleware
+    assert '"/director/workload/"' not in middleware
