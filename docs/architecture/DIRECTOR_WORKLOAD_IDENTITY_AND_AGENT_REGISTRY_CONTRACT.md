@@ -685,10 +685,10 @@ Engineering Workers use a separate session-renewal protocol; the Director browse
 
 The challenge endpoint is reachable after the prior session expires, but it must independently verify the active Engineering Worker identity, exact worker ID and workspace, the single `engineering:execute_build` allow grant scoped to the configured environment, and the active, unexpired registered public-key binding. The challenge is short-lived, one-time, bound to the registered key thumbprint and the distinct `session_renewal` replay purpose.
 
-The renewal endpoint requires an Ed25519 DPoP proof bound to its exact method and URI and the one-time challenge. The repository rechecks the identity, fingerprint, worker ID, key binding, key validity, and exact grant while holding transactional row locks. It retires expired active session rows, creates a fresh bounded session (default eight hours; hard maximum twelve hours), and writes an audit record with a machine actor marker. A live matching session is returned idempotently.
+The renewal endpoint requires an Ed25519 DPoP proof bound to its exact method and URI and the one-time challenge. The repository rechecks the identity, fingerprint, worker ID, key binding, key validity, and exact grant while holding transactional row locks. It retires expired active session rows, creates a fresh bounded session (default eight hours; hard maximum twelve hours), and writes an audit record with a machine actor marker. A live matching session is returned idempotently. Engineering Worker signing keys have no scheduled expiry: they remain valid until explicit owner-authorized revocation or rotation. Their public-key binding remains revocable, and every renewal still revalidates identity, key status, and the exact build-only grant.
 
 Renewal MUST NOT:
-- extend or make the registered key non-expiring;
+- change key material, revoke/rotate the registered key, or change its no-scheduled-expiry policy;
 - alter identity status, declared capabilities, or permission records;
 - add publishing, Director, deployment, or other scopes;
 - use a human owner credential, Supabase service-role credential, or the Director-only session renewal route;
