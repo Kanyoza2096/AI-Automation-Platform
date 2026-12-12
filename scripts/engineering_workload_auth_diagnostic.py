@@ -92,6 +92,8 @@ def run() -> int:
                 "workload_token_scope_not_granted",
                 "workload_route_not_allowed",
                 "workload_token_rejected",
+                "workload_token_or_dpop_proof_rejected",
+                "dpop_proof_required",
             }
             or part.startswith("/director/workload/")
             or part.isdigit()
