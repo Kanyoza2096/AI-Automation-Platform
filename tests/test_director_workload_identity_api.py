@@ -1049,3 +1049,21 @@ def test_workload_rejection_log_code_is_bounded_and_never_accepts_arbitrary_text
     assert _safe_workload_rejection_code(
         WorkloadIdentityError("x" * 500)
     ) == "unclassified_workload_identity_error"
+
+
+def test_advisory_swarm_workload_guard_rejects_agent_context_without_verified_principal():
+    from services.director.api import _require_human_or_advisory_swarm_director_context
+
+    context = SimpleNamespace(
+        principal_type="agent",
+        auth_method="workload_token",
+        species_privileges=False,
+        workspace_id="workspace-a",
+        principal_id="director-agent-a",
+        role="operator",
+    )
+    with pytest.raises(HTTPException) as exc:
+        _require_human_or_advisory_swarm_director_context(
+            context, SimpleNamespace(valid=True), None, "workspace-a"
+        )
+    assert exc.value.status_code == 403
