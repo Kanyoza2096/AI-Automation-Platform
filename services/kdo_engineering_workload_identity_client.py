@@ -133,6 +133,48 @@ class EngineeringWorkerWorkloadClient:
         signing_input = f"{left}.{right}".encode("ascii")
         return f"{left}.{right}.{_b64u(self.private_key.sign(signing_input))}"
 
+    def _renew_session(self) -> None:
+        """Recover an expired session only after proving the existing registered key."""
+        identity = {
+            "workspace_id": self.workspace_id,
+            "agent_id": self.agent_id,
+            "worker_id": self.worker_id,
+            "public_jwk": self.public_jwk,
+        }
+        challenge = self._post(
+            "/director/workload/engineering/session-renewal-nonce", identity
+        )
+        renewal_uri = str(challenge.get("renewal_endpoint_uri") or "")
+        parsed = urlsplit(renewal_uri)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != urlsplit(self.origin).netloc
+            or parsed.path != "/director/workload/engineering/session-renewal"
+            or parsed.query or parsed.fragment
+            or challenge.get("purpose") != "session_renewal"
+        ):
+            raise EngineeringWorkloadAuthenticationError("untrusted_engineering_session_renewal_endpoint")
+        proof = self._proof(
+            method="POST", uri=renewal_uri, nonce=str(challenge.get("nonce") or "")
+        )
+        result = self._post(
+            "/director/workload/engineering/session-renewal",
+            {
+                **identity,
+                "possession_proof": proof,
+                "session_ttl_seconds": int(challenge.get("session_ttl_seconds") or 28800),
+            },
+        )
+        if (
+            result.get("status") != "active"
+            or result.get("agent_id") != self.agent_id
+            or result.get("worker_id") != self.worker_id
+            or result.get("workspace_id") != self.workspace_id
+            or result.get("scope") != ["engineering:execute_build"]
+            or result.get("authority_added") is not False
+        ):
+            raise EngineeringWorkloadAuthenticationError("invalid_engineering_session_renewal_response")
+
     def _access_token(self) -> str:
         with self._lock:
             if self._token and self._token_expires_at > int(self.clock()) + 15:
@@ -142,7 +184,14 @@ class EngineeringWorkerWorkloadClient:
                 "agent_id": self.agent_id,
                 "public_jwk": self.public_jwk,
             }
-            nonce = self._post("/director/workload/nonce", identity)
+            try:
+                nonce = self._post("/director/workload/nonce", identity)
+            except EngineeringWorkloadAuthenticationError as exc:
+                if not str(exc).endswith(":no_active_registered_workload_grant"):
+                    raise
+                self._renew_session()
+                # Exactly one retry: renewal failures or a second rejection fail closed.
+                nonce = self._post("/director/workload/nonce", identity)
             token_uri = str(nonce.get("token_endpoint_uri") or "")
             parsed = urlsplit(token_uri)
             if (
