@@ -241,6 +241,84 @@ async def workflow_trigger(
         if getattr(brand, "workspace_id", None) != workspace_id:
             return _err("Brand not found in the authenticated workspace", 404)
 
+        # Director-delegated brands receive a unique, durable advisory request.
+        # This path creates no automation job and never calls the publishing scheduler.
+        from scheduler.brand_scheduler import _director_delegation_enabled_for_brand
+        if _director_delegation_enabled_for_brand(brand_id):
+            from uuid import uuid4
+            from services.director import get_director
+            from services.director.scheduled_mission_requests import build_manual_mission_request
+            from services.director.scheduled_mission_processor import ScheduledMissionProposalProcessor
+
+            objective = body.get("objective") if isinstance(body, dict) else None
+            if objective is not None and (not isinstance(objective, str) or not objective.strip() or len(objective) > 4000):
+                return _err("objective must be a non-empty string of at most 4000 characters", 400)
+            platform = body.get("platform", "facebook") if isinstance(body, dict) else "facebook"
+            if not isinstance(platform, str) or not platform.strip() or len(platform) > 40:
+                return _err("platform must be a non-empty string of at most 40 characters", 400)
+
+            director = await get_director()
+            director_store = getattr(director, "store", None) if director else None
+            supabase = getattr(director_store, "supabase", None) if director_store else None
+            if supabase is None:
+                return _err("Director intake is unavailable; no publishing job was created", 503)
+
+            request_envelope = build_manual_mission_request(
+                workspace_id=workspace_id,
+                brand_id=brand_id,
+                platform=platform,
+                objective=objective or (
+                    "Create a fresh, evidence-grounded content proposal for this brand. "
+                    "Use the approved brand voice and audience context."
+                ),
+                expected_outcome=(
+                    "A reviewable content proposal with supporting evidence. "
+                    "No post is published by this request."
+                ),
+                request_nonce=str(uuid4()),
+            )
+            receipt_response = await _async_wrap(
+                lambda: supabase.rpc(
+                    "record_director_manual_mission_request",
+                    {"p_request": request_envelope},
+                ).execute()
+            )
+            receipt = getattr(receipt_response, "data", None)
+            if isinstance(receipt, list):
+                receipt = receipt[0] if receipt else None
+            if isinstance(receipt, str):
+                import json
+                try:
+                    receipt = json.loads(receipt)
+                except (TypeError, ValueError):
+                    receipt = None
+            if not isinstance(receipt, dict) or receipt.get("received") is not True:
+                logger.error(
+                    "Manual Director request persistence rejected workspace=%s brand=%s error=%s",
+                    workspace_id, brand_id,
+                    receipt.get("error") if isinstance(receipt, dict) else "receipt_missing",
+                )
+                return _err("Director could not durably accept this request; no publishing job was created", 503)
+
+            processor = ScheduledMissionProposalProcessor(
+                director_store=director_store,
+                supabase_client=supabase,
+            )
+            processed = await processor.process(request_envelope)
+            return _ok({
+                "ok": True,
+                "status": "proposal_ready" if processed else "received",
+                "brand": getattr(brand, "name", ""),
+                "request_id": request_envelope["request_id"],
+                "correlation_id": request_envelope["correlation_id"],
+                "replayed": bool(receipt.get("replayed")),
+                "director_intake": True,
+                "publishing_job_created": False,
+                "mission_admitted": False,
+                "agents_spawned": False,
+                "external_actions_authorized": False,
+            })
+
         # Manual publishing must use the manager-owned scheduler so the
         # durable JobService and distributed lock dependencies are retained.
         # Constructing a one-off scheduler here would bypass that composition.
