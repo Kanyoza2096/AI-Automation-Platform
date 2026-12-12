@@ -62,7 +62,14 @@ PUBLIC_EXACT: Set[str] = {
     "/api/v1/architecture/laws",
     "/api/v1/architecture/health-model",
     "/api/v1/status",
-    "/director/health", 
+    "/director/health",
+    # Agent workload exchanges use their own registered-key/DPoP trust chain.
+    # These four exact endpoints must reach the Director sub-app without a
+    # human API token; the workload API validates grants, proofs and scopes.
+    "/director/workload/nonce",
+    "/director/workload/token",
+    "/director/workload/resource-nonce",
+    "/director/workload/engineering/authorize",
 }
 
 
