@@ -33,7 +33,8 @@ class WorkspaceMissionAdmissionStore:
         self.supabase = supabase
 
     async def admit_if_pre_authorised(
-        self, *, workspace_id: str, proposal: Mapping[str, Any]
+        self, *, workspace_id: str, proposal: Mapping[str, Any],
+        action_type: str = "scheduled_content_research",
     ) -> dict[str, Any]:
         policy_record = await WorkspaceAdmissionPolicyStore(self.supabase).get(workspace_id)
         if policy_record is None:
@@ -48,6 +49,7 @@ class WorkspaceMissionAdmissionStore:
             workspace_id=workspace_id,
             proposal=proposal,
             policy=policy_record["policy"],
+            action_type=action_type,
         )
         if decision.get("decision") != "auto_admit":
             return {
