@@ -38,6 +38,12 @@ def test_environment_factory_marks_default_temp_store_ephemeral(monkeypatch, tmp
             "certification_enabled": False,
             "mode": "ephemeral_read_only",
         }
+        diagnostics = engine.run_diagnostics(_operator())
+        storage_check = next(
+            check for check in diagnostics["checks"] if check["check"] == "storage_posture"
+        )
+        assert storage_check["status"] == "blocked"
+        assert diagnostics["summary"]["blocked"] == 1
     finally:
         engine.close()
 
