@@ -1130,7 +1130,7 @@ def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_p
 
     class Repository:
         def get_agent_identity(self, *, workspace_id, agent_id):
-            assert workspace_id == workspace_id and agent_id == agent_id
+            assert workspace_id == 'workspace-a' and agent_id == 'director-runtime-test'
             return {
                 "workspace_id": identity.workspace_id, "agent_id": identity.agent_id,
                 "name": identity.name, "purpose": identity.purpose,
