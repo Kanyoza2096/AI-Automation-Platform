@@ -1327,10 +1327,12 @@ class BrandScheduler:
                 # PUBLISHED slot and re-failing a terminal-FAILED slot.
                 source_kind = str(meta.get("source") or "scheduled").strip().lower()
                 manual_job_id = meta.get("automation_job_id")
-                if source_kind == "manual":
+                if source_kind == "manual" and _director_delegation_enabled_for_brand(
+                    getattr(self.brand, "id", None)
+                ):
                     self._dead_letter_queue.resolve(
                         entry,
-                        "manual publishing is disabled during Director-only cutover; "
+                        "manual publishing is disabled for this Director-delegated brand; "
                         "manual jobs are not replayed",
                     )
                     continue
@@ -1543,13 +1545,50 @@ class BrandScheduler:
         return accepted
 
     def _process_queued_manual_jobs(self, limit: int = 25) -> int:
-        """Hold queued manual jobs while content intake is Director-only."""
-        logger.info(
-            "[%s] Manual publishing is disabled; queued manual jobs remain held "
-            "until Director scheduled-mission execution is accepted",
-            self.brand.name,
-        )
-        return 0
+        """Execute persisted manual jobs outside the HTTP request lifecycle."""
+        if _director_delegation_enabled_for_brand(getattr(self.brand, "id", None)):
+            logger.info(
+                "[%s] Manual publishing is disabled for the Director-delegated brand; "
+                "queued manual jobs remain held",
+                self.brand.name,
+            )
+            return 0
+        if not self._job_service or not self.ai_profile:
+            return 0
+        workspace_id = str(getattr(self.brand, "workspace_id", "") or "")
+        try:
+            jobs = _job_call(
+                self._job_service, "find_by_brand", self.brand.id,
+                JobStatus.QUEUED, limit=limit, oldest_first=True,
+                workflow_type=WorkflowType.MANUAL_PUBLISH, source="manual",
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            logger.error("[%s] Could not load queued manual jobs: %s", self.brand.name, exc)
+            return 0
+
+        processed = 0
+        for job in jobs or []:
+            status = getattr(getattr(job, "status", None), "value", getattr(job, "status", None))
+            workflow_type = getattr(getattr(job, "workflow_type", None), "value", getattr(job, "workflow_type", None))
+            if status != JobStatus.QUEUED.value:
+                continue
+            if workflow_type != WorkflowType.MANUAL_PUBLISH.value or getattr(job, "source", None) != "manual":
+                continue
+            if getattr(job, "brand_id", None) != self.brand.id:
+                continue
+            if str(getattr(job, "workspace_id", "") or "") != workspace_id:
+                logger.warning("[%s] Skipping manual job %s: workspace scope mismatch", self.brand.name, getattr(job, "job_id", "?"))
+                continue
+            scheduled_for = getattr(job, "scheduled_for", None)
+            if isinstance(scheduled_for, datetime):
+                if scheduled_for.tzinfo is None:
+                    scheduled_for = scheduled_for.replace(tzinfo=timezone.utc)
+                if scheduled_for > datetime.now(timezone.utc):
+                    continue
+            if self._trigger_workflow(source="manual", existing_job=job):
+                processed += 1
+        return processed
 
     def _check_schedule(self) -> None:
         status = _brand_status_value(self.brand)
@@ -2028,7 +2067,11 @@ class BrandScheduler:
         existing_job: Optional[AutomationJob] = None,
     ) -> bool:
         job_source = str(getattr(existing_job, "source", "") or "").strip().lower()
-        if str(source or "").strip().lower() == "manual" or job_source == "manual":
+        if (
+            str(source or "").strip().lower() == "manual" or job_source == "manual"
+        ) and _director_delegation_enabled_for_brand(
+            getattr(getattr(self, "brand", None), "id", None)
+        ):
             logger.warning(
                 "[%s] Manual publish request fenced; scheduled content must enter "
                 "through the Director mission-delegation path",
