@@ -1411,9 +1411,22 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 platform_role="",
                 species_privileges=False,
             )
-        except WorkloadIdentityError:
+        except WorkloadIdentityError as exc:
+            # The exception message is a bounded internal identity reason
+            # code. Log only that code and the normalized route; never log
+            # the bearer token, DPoP proof, nonce, JWK, or request body.
+            logger.warning(
+                "director_workload_authorization_rejected route=%s reason_code=%s",
+                path,
+                _safe_workload_rejection_code(exc),
+            )
             return JSONResponse({"detail": "Workload token or DPoP proof rejected"}, status_code=401)
-        except (WorkloadReplayStoreUnavailable, RegistryPersistenceUnavailable, WorkloadKeyUnavailable):
+        except (WorkloadReplayStoreUnavailable, RegistryPersistenceUnavailable, WorkloadKeyUnavailable) as exc:
+            logger.warning(
+                "director_workload_authorization_dependency_unavailable route=%s error_type=%s",
+                path,
+                type(exc).__name__,
+            )
             return JSONResponse({"detail": "Workload identity dependencies are unavailable"}, status_code=503)
         except HTTPException as exc:
             return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
