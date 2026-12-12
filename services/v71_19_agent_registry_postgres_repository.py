@@ -1023,7 +1023,7 @@ class PostgresAgentRegistryRepository:
             row = cursor.fetchone()
             if row is None:
                 raise RegistryRecordConflict("Engineering Worker identity is missing")
-            (identity_workspace, identity_agent, name, purpose, version, agent_class,
+            (identity_workspace, identity_agent, name, purpose, agent_class, version,
              status, declared, metadata, fingerprint) = row
             if isinstance(declared, str):
                 declared = json.loads(declared)
