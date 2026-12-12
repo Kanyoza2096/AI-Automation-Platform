@@ -193,7 +193,7 @@ class MissionSwarmPlanBody(BaseModel):
     candidates: list[MissionSwarmCandidateBody] = Field(..., min_length=1, max_length=64)
 
 
-class MissionSwarmCandidateBody(BaseModel):
+class MissionSwarmPersistedCandidateBody(BaseModel):
     agent_id: str = Field(..., min_length=1, max_length=128)
     task_id: str = Field(..., min_length=1, max_length=128)
     engine_id: str = Field(..., min_length=1, max_length=100)
@@ -209,7 +209,7 @@ class MissionSwarmAssessBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
     # Optional Director-approved proposal roster. The route revalidates every
     # assignment against canonical task scope and the live workspace registry.
-    candidate_assignments: list[MissionSwarmCandidateBody] = Field(default_factory=list, max_length=24)
+    candidate_assignments: list[MissionSwarmPersistedCandidateBody] = Field(default_factory=list, max_length=24)
     complexity_score: Optional[float] = Field(default=None, ge=0, le=1)
 
 
