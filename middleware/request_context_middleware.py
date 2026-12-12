@@ -97,6 +97,36 @@ def _is_service_auth_only(path: str) -> bool:
     """
     return path in SERVICE_AUTH_ONLY_EXACT
 
+
+def _is_director_dpop_workload_request(request: Request) -> bool:
+    """Let only exact DPoP swarm routes reach the Director's workload verifier.
+
+    This bypasses the outer human-token middleware only. The mounted Director
+    sub-app still verifies the short-lived token, live workspace grant, scope,
+    canonical DPoP target, signature, nonce and replay state before the route.
+    """
+    import re
+
+    if str(getattr(request, "method", "") or "").upper() != "POST":
+        return False
+    path = str(getattr(getattr(request, "url", None), "path", "") or "")
+    if not re.fullmatch(
+        r"/director/missions/[^/]{1,128}/orchestration/(?:swarm/assess|worker-wave)",
+        path,
+    ):
+        return False
+    headers = getattr(request, "headers", {}) or {}
+    authorization = str(headers.get("authorization", "") or "")
+    scheme, _, token = authorization.partition(" ")
+    token = token.strip()
+    proof = str(headers.get("dpop", "") or "").strip()
+    return (
+        scheme.lower() == "dpop"
+        and token.count(".") == 2
+        and not any(character.isspace() for character in token)
+        and bool(proof)
+    )
+
 def _is_website_connector_ingress(path: str) -> bool:
     """Only the integration event-ingress route uses connector-purpose auth.
 
@@ -151,7 +181,12 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         )
         request.state.correlation_id = correlation_id
 
-        if request.method == "OPTIONS" or _is_public(path) or _is_service_auth_only(path):
+        if (
+            request.method == "OPTIONS"
+            or _is_public(path)
+            or _is_service_auth_only(path)
+            or _is_director_dpop_workload_request(request)
+        ):
             response = await call_next(request)
             response.headers["X-Correlation-ID"] = correlation_id
             return response
