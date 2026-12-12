@@ -2128,6 +2128,8 @@ def create_app(director: Director, *, redis_client=None):
                     "status": str(task_row.get("status") or ""),
                     "depends_on": list(depends_value)[:20] if isinstance(depends_value, (list, tuple)) else [],
                     "success_criteria": list(criteria_value)[:20] if isinstance(criteria_value, (list, tuple)) else [],
+                    "allowed_specialists": list(task_payload.get("allowed_specialists") or [])[:16]
+                    if isinstance(task_payload.get("allowed_specialists"), (list, tuple)) else [],
                     "impact_score": task_payload.get("impact_score"),
                     "mission_priority": task_payload.get("mission_priority"),
                 })
