@@ -187,3 +187,40 @@ def test_tampered_workload_target_or_non_swarm_target_is_rejected(monkeypatch):
             "req-test-1",
         )
     assert exc.value.status_code == 403
+
+
+def gateway_service_context():
+    return RequestContext(
+        principal_id="gateway-service",
+        workspace_id="ws-test",
+        role="viewer",
+        species_privileges=False,
+        principal_type="machine",
+        auth_method="python_service",
+    )
+
+
+def test_valid_signed_context_binds_human_from_prebound_gateway_service(monkeypatch):
+    secret = "test-kcpg-context-secret-that-is-long-enough"
+    monkeypatch.setenv("KCPG_CONTEXT_SIGNING_SECRET", secret)
+    request = FakeRequest(signed_headers(secret, platform_role="super_admin"))
+    result = _bind_verified_gateway_human_context(request, gateway_service_context(), "req-test-1")
+    assert result is not None
+    assert result.principal_id == "owner-1"
+    assert result.workspace_id == "ws-test"
+    assert result.principal_type == "human"
+    assert result.platform_role == "super_admin"
+    assert result.metadata["authority_source"] == "verified_kcpg_hmac"
+
+
+def test_prebound_non_gateway_machine_cannot_be_overridden(monkeypatch):
+    secret = "test-kcpg-context-secret-that-is-long-enough"
+    monkeypatch.setenv("KCPG_CONTEXT_SIGNING_SECRET", secret)
+    context = RequestContext(
+        principal_id="worker-1", workspace_id="ws-test", role="operator",
+        principal_type="machine", auth_method="workspace_token",
+    )
+    result = _bind_verified_gateway_human_context(
+        FakeRequest(signed_headers(secret, platform_role="super_admin")), context, "req-test-1"
+    )
+    assert result is None
