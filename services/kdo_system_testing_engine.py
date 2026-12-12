@@ -2165,7 +2165,8 @@ def _runner_mcp_audit_evidence(ctx: _ExecutionContext) -> dict[str, Any]:
     from services.kdo_system_testing_mcp_adapter import KdoSystemTestingMcpAdapter
 
     token = "probe-token-0123456789"
-    adapter = KdoSystemTestingMcpAdapter(engine=ctx.engine, token=token, signing_secret="")
+    signing_secret = "probe-mcp-signing-secret-for-local-certification"
+    adapter = KdoSystemTestingMcpAdapter(engine=ctx.engine, token=token, signing_secret=signing_secret)
     headers = _probe_mcp_headers(
         token,
         tenant_id=ctx.principal.tenant_id,
