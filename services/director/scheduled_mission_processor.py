@@ -3,8 +3,9 @@
 A processed inbox request becomes a reviewable advisory proposal. The processor
 may atomically admit it only when the current workspace policy explicitly
 pre-authorises routine research with approval mode none. That conversion
-creates planned, non-executable task rows and never spawns agents, grants
-execution authority, or invokes content publication.
+creates planned task rows. When the separate workload-dispatch flag is enabled,
+the registered Director workload may spawn and run bounded advisory specialists;
+it never grants external-action authority or invokes content publication.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 from typing import Any, Mapping, Sequence
 
