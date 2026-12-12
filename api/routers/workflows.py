@@ -293,11 +293,6 @@ async def workflow_trigger(
                 except (TypeError, ValueError):
                     receipt = None
             if not isinstance(receipt, dict) or receipt.get("received") is not True:
-                logger.error(
-                    "Manual Director request persistence rejected workspace=%s brand=%s error=%s",
-                    workspace_id, brand_id,
-                    receipt.get("error") if isinstance(receipt, dict) else "receipt_missing",
-                )
                 return _err("Director could not durably accept this request; no publishing job was created", 503)
 
             processor = ScheduledMissionProposalProcessor(
