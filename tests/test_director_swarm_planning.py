@@ -84,10 +84,11 @@ def test_roster_is_bounded_by_concurrency_per_task_and_token_budget():
         complexity_score=1.0,
         task_ids=["t1", "t2"],
         candidates=[
-            candidate("a1", "t1", "research", "research.analyze", priority=10, tokens=4000),
-            candidate("a2", "t1", "condition", "brand.health", priority=9, tokens=4000),
-            candidate("a3", "t1", "meta", "platform.health", priority=8, tokens=4000),
-            candidate("a4", "t2", "research", "research.analyze", priority=7, tokens=4000),
+            candidate("a1", "t1", "research", "research.analyze", priority=10, tokens=2000),
+            candidate("a2", "t1", "condition", "brand.health", priority=9, tokens=2000),
+            candidate("a3", "t1", "meta", "platform.health", priority=8, tokens=2000),
+            candidate("a4", "t2", "research", "research.analyze", priority=7, tokens=2000),
+            candidate("a5", "t2", "condition", "brand.health", priority=6, tokens=4000),
         ],
         registry=Registry(),
         limits=SwarmLimits(
@@ -98,9 +99,9 @@ def test_roster_is_bounded_by_concurrency_per_task_and_token_budget():
         ),
     )
 
-    assert [item.agent_id for item in plan.selected] == ["a1", "a2"]
-    assert [item.agent_id for item in plan.deferred] == ["a3", "a4"]
-    assert plan.estimated_tokens == 8000
+    assert [item.agent_id for item in plan.selected] == ["a1", "a4", "a2"]
+    assert [item.agent_id for item in plan.deferred] == ["a3", "a5"]
+    assert plan.estimated_tokens == 6000
 
 
 def test_duplicate_agent_ids_and_assignments_are_rejected():
@@ -167,10 +168,11 @@ def test_plan_records_binding_caps_in_rationale():
         complexity_score=1.0,
         task_ids=["t1", "t2"],
         candidates=[
-            candidate("a1", "t1", "research", "research.analyze", priority=10, tokens=4000),
-            candidate("a2", "t1", "condition", "brand.health", priority=9, tokens=4000),
-            candidate("a3", "t1", "meta", "platform.health", priority=8, tokens=4000),
-            candidate("a4", "t2", "research", "research.analyze", priority=7, tokens=4000),
+            candidate("a1", "t1", "research", "research.analyze", priority=10, tokens=2000),
+            candidate("a2", "t1", "condition", "brand.health", priority=9, tokens=2000),
+            candidate("a3", "t1", "meta", "platform.health", priority=8, tokens=2000),
+            candidate("a4", "t2", "research", "research.analyze", priority=7, tokens=2000),
+            candidate("a5", "t2", "condition", "brand.health", priority=6, tokens=4000),
         ],
         registry=Registry(),
         limits=SwarmLimits(
@@ -207,3 +209,86 @@ def test_plan_rationale_is_stable_across_replays():
     assert first.rationale == second.rationale
     assert first.selected == second.selected
     assert first.deferred == second.deferred
+
+
+
+def test_swarm_plan_covers_dependency_ordered_tasks_before_extra_specialists():
+    plan = plan_swarm(
+        complexity_score=0.4,
+        task_ids=["task-root", "task-dependent", "task-final"],
+        candidates=[
+            candidate("agent-final", "task-final", "meta", "platform.health"),
+            candidate("agent-dependent", "task-dependent", "condition", "brand.health"),
+            candidate("agent-root", "task-root", "research", "research.analyze"),
+        ],
+        registry=Registry(),
+        limits=SwarmLimits(max_agents=4, max_parallel_agents=4),
+    )
+
+    assert plan.target_agent_count == 3
+    assert [item.agent_id for item in plan.selected] == [
+        "agent-root", "agent-dependent", "agent-final"
+    ]
+    assert "complexity_target:2" in plan.rationale
+    assert "task_coverage_floor:3" in plan.rationale
+
+
+def test_swarm_plan_selects_one_candidate_per_task_before_second_candidate():
+    plan = plan_swarm(
+        complexity_score=0.2,
+        task_ids=["task-a", "task-b"],
+        candidates=[
+            candidate("a1", "task-a", "research", "research.analyze"),
+            candidate("a2", "task-a", "condition", "brand.health"),
+            candidate("b1", "task-b", "meta", "platform.health"),
+        ],
+        registry=Registry(),
+        limits=SwarmLimits(max_agents=4, max_parallel_agents=4),
+    )
+
+    assert [item.agent_id for item in plan.selected] == ["a1", "b1"]
+    assert [item.agent_id for item in plan.deferred] == ["a2"]
+
+
+def test_partition_existing_swarm_assignments_reuses_exact_matches():
+    from services.director.orchestration.swarm_planning import partition_existing_candidates
+
+    existing_candidate = candidate("existing", "t1", "research", "research.analyze")
+    new_candidate = candidate("new", "t2", "meta", "platform.health")
+    existing_agents = {
+        "existing": {
+            "task_id": "t1",
+            "engine_id": "research",
+            "capability": "research.analyze",
+            "role": "research specialist",
+            "estimated_tokens": 1000,
+            "status": "spawned",
+        }
+    }
+
+    new_candidates, reused = partition_existing_candidates(
+        [existing_candidate, new_candidate],
+        existing_agents,
+    )
+
+    assert new_candidates == [new_candidate]
+    assert reused == ["existing"]
+
+
+def test_partition_existing_swarm_assignments_rejects_conflicting_agent_reuse():
+    from services.director.orchestration.swarm_planning import partition_existing_candidates
+
+    existing_candidate = candidate("existing", "t1", "research", "research.analyze")
+    existing_agents = {
+        "existing": {
+            "task_id": "different-task",
+            "engine_id": "research",
+            "capability": "research.analyze",
+            "role": "research specialist",
+            "estimated_tokens": 1000,
+            "status": "spawned",
+        }
+    }
+
+    with pytest.raises(ValueError, match="existing_agent_assignment_conflict"):
+        partition_existing_candidates([existing_candidate], existing_agents)
