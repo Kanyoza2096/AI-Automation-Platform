@@ -518,6 +518,7 @@ async def test_processor_persists_proposal_and_auto_admits_without_runtime_dispa
     assert len(gateway.calls) == 2
     assert [name for name, _ in client.rpc_calls] == [
         "claim_director_scheduled_mission_request",
+        "get_director_workspace_admission_policy",
         "record_director_scheduled_mission_proposal",
         "get_director_workspace_admission_policy",
         "persist_director_workspace_mission_admission",
