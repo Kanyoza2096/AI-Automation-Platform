@@ -160,3 +160,71 @@ def test_event_consumer_keeps_request_retryable_until_proposal_is_durable(monkey
 
     consumer = EventConsumer()
     assert consumer._handle_scheduled_content_mission_request(_request()) is False
+
+
+
+def test_event_consumer_persists_manual_request_without_automation_job(monkeypatch):
+    from uuid import uuid4
+    from services.director.scheduled_mission_requests import build_manual_mission_request
+
+    calls = []
+
+    class FakeRpc:
+        def execute(self):
+            return SimpleNamespace(data={
+                "received": True,
+                "replayed": False,
+                "request_id": request["request_id"],
+                "status": "received",
+            })
+
+    class FakeSupabase:
+        def rpc(self, name, args):
+            calls.append((name, args))
+            return FakeRpc()
+
+    director = SimpleNamespace(store=SimpleNamespace(supabase=FakeSupabase()))
+
+    async def fake_get_director():
+        return director
+
+    import services.director as director_package
+    monkeypatch.setattr(director_package, "get_director", fake_get_director)
+
+    processed = []
+
+    class FakeProposalProcessor:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def process(self, value):
+            processed.append(dict(value))
+            return True
+
+    import services.director.scheduled_mission_processor as processor_module
+    monkeypatch.setattr(
+        processor_module, "ScheduledMissionProposalProcessor", FakeProposalProcessor
+    )
+
+    request = build_manual_mission_request(
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        platform="facebook",
+        objective="Prepare a content proposal.",
+        expected_outcome="A reviewable draft; no publication.",
+        request_nonce=str(uuid4()),
+    )
+    request["_nerve"] = {
+        "workspace_id": request["workspace_id"],
+        "brand_id": request["brand_id"],
+        "correlation_id": request["correlation_id"],
+        "event_name": "director.scheduled_content_mission.requested",
+    }
+    consumer = EventConsumer()
+    assert consumer._handle_scheduled_content_mission_request(request) is True
+    assert calls[0][0] == "record_director_manual_mission_request"
+    persisted = calls[0][1]["p_request"]
+    assert "automation_job_id" not in persisted
+    assert "scheduled_slot" not in persisted
+    assert persisted["trigger_source"] == "manual"
+    assert processed[0]["request_id"] == request["request_id"]
