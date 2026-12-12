@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 from services.business_automation import BusinessAutomationEngine
 from services.content_intelligence import ContentIntelligenceEngine, _derive_research_query
 from services.web_intelligence.providers import HackerNewsProvider, build_default_providers
