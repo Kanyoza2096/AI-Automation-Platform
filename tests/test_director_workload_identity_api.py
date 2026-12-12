@@ -101,6 +101,46 @@ def test_human_enrollment_accepts_verified_kcpg_signed_admin_context():
     assert _human_workspace_operator(request) == ("workspace-a", "human-admin-1")
 
 
+def test_human_enrollment_accepts_verified_platform_super_admin_for_selected_workspace():
+    from core.request_context import RequestContext
+
+    context = RequestContext(
+        principal_id="platform-admin-1",
+        workspace_id="workspace-a",
+        role="viewer",
+        platform_role="super_admin",
+        principal_type="human",
+        auth_method="supabase_jwt",
+    )
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            request_context=context,
+            auth_identity=SimpleNamespace(valid=True),
+        )
+    )
+    assert _human_workspace_operator(request) == ("workspace-a", "platform-admin-1")
+
+
+def test_human_enrollment_rejects_unverified_platform_super_admin_claim():
+    context = SimpleNamespace(
+        principal_type="human",
+        auth_method="supabase_jwt",
+        species_privileges=False,
+        workspace_id="workspace-a",
+        principal_id="platform-admin-1",
+        role="viewer",
+        platform_role="super_admin",
+        has_permission=lambda _permission: True,
+        metadata={"authority_source": "client_supplied"},
+    )
+    request = SimpleNamespace(
+        state=SimpleNamespace(request_context=context, auth_identity=None)
+    )
+    with pytest.raises(HTTPException) as exc:
+        _human_workspace_operator(request)
+    assert exc.value.status_code == 403
+
+
 def test_human_enrollment_rejects_unverified_gateway_metadata():
     request = SimpleNamespace(
         state=SimpleNamespace(
