@@ -1,0 +1,295 @@
+"""In-process KDO Director workload client for bounded advisory swarm dispatch.
+
+The client runs inside the existing KDO backend process. Its Ed25519 proof
+private key is supplied as a restricted runtime secret; only the matching
+public JWK is registered in the Agent Registry. It never uses a human token,
+generic service bearer, or publishing capability.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import threading
+import time
+from typing import Any, Mapping, Sequence
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+
+class DirectorWorkloadDispatchError(RuntimeError):
+    """The Director could not authenticate or dispatch its bounded swarm work."""
+
+
+def _b64u(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+class DirectorWorkloadClient:
+    """Obtain short-lived DPoP tokens and invoke only the advisory swarm routes."""
+
+    MAX_WAVE_AGENTS = 4
+
+    def __init__(
+        self,
+        *,
+        origin: str,
+        workspace_id: str,
+        agent_id: str,
+        private_key_b64: str,
+        timeout_seconds: float = 135.0,
+        clock=time.time,
+    ) -> None:
+        parsed = urlsplit(str(origin or "").strip())
+        if (
+            parsed.scheme != "https" or not parsed.hostname
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+            or parsed.username is not None or parsed.password is not None
+        ):
+            raise DirectorWorkloadDispatchError("director_workload_https_origin_required")
+        self.origin = f"https://{parsed.netloc}"
+        self.workspace_id = str(workspace_id or "").strip()
+        self.agent_id = str(agent_id or "").strip()
+        if not self.workspace_id or not self.agent_id:
+            raise DirectorWorkloadDispatchError("director_workload_identity_configuration_required")
+        encoded = str(private_key_b64 or "").strip()
+        try:
+            raw = base64.urlsafe_b64decode(encoded + "=" * ((4 - len(encoded) % 4) % 4))
+            if len(raw) != 32:
+                raise ValueError("Ed25519 seed must be 32 bytes")
+            self.private_key = Ed25519PrivateKey.from_private_bytes(raw)
+        except Exception as exc:
+            raise DirectorWorkloadDispatchError("director_workload_proof_key_invalid") from exc
+        public_bytes = self.private_key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw
+        )
+        self.public_jwk = {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": _b64u(public_bytes),
+        }
+        self.timeout_seconds = max(2.0, min(float(timeout_seconds), 150.0))
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._token: str | None = None
+        self._token_expires_at = 0
+
+    @classmethod
+    def from_environment(cls, *, workspace_id: str) -> "DirectorWorkloadClient":
+        return cls(
+            origin=os.getenv("KDO_DIRECTOR_WORKLOAD_PUBLIC_ORIGIN", ""),
+            workspace_id=workspace_id,
+            agent_id=os.getenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", ""),
+            private_key_b64=os.getenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", ""),
+        )
+
+    def _post(
+        self,
+        path: str,
+        body: Mapping[str, Any],
+        *,
+        authorization: str | None = None,
+        proof: str | None = None,
+    ) -> dict[str, Any]:
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if authorization:
+            headers["Authorization"] = authorization
+        if proof:
+            headers["DPoP"] = proof
+        request = Request(
+            self.origin + path,
+            data=json.dumps(dict(body), separators=(",", ":")).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
+                payload = json.loads(response.read(65536).decode("utf-8"))
+        except HTTPError as exc:
+            status = int(exc.code)
+            safe_code = "request_rejected"
+            try:
+                body_data = json.loads(exc.read(2048).decode("utf-8"))
+                detail = body_data.get("detail") if isinstance(body_data, dict) else None
+                safe_code = {
+                    "No active registered workload grant": "no_active_registered_workload_grant",
+                    "Workload token rejected": "workload_token_rejected",
+                    "Workload token or DPoP proof rejected": "workload_token_or_dpop_proof_rejected",
+                    "This Director route is not available to workload principals": "workload_route_not_allowed",
+                    "Workload identity dependencies are unavailable": "workload_dependencies_unavailable",
+                    "A verified advisory swarm workload grant is required": "workload_scope_not_granted",
+                }.get(detail, safe_code)
+            except Exception:
+                pass
+            raise DirectorWorkloadDispatchError(
+                f"director_workload_http_rejected:{path}:{status}:{safe_code}"
+            ) from exc
+        except (URLError, TimeoutError, OSError, ValueError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise DirectorWorkloadDispatchError(
+                f"director_workload_endpoint_unavailable:{path}:{type(reason).__name__}"
+            ) from exc
+        if not isinstance(payload, dict):
+            raise DirectorWorkloadDispatchError("director_workload_invalid_endpoint_response")
+        return payload
+
+    def _proof(
+        self,
+        *,
+        method: str,
+        uri: str,
+        nonce: str,
+        access_token: str | None = None,
+    ) -> str:
+        header = {"typ": "dpop+jwt", "alg": "EdDSA", "jwk": self.public_jwk}
+        claims: dict[str, Any] = {
+            "htm": method.upper(),
+            "htu": uri,
+            "iat": int(self.clock()),
+            "jti": secrets.token_urlsafe(24),
+            "nonce": nonce,
+        }
+        if access_token is not None:
+            claims["ath"] = _b64u(hashlib.sha256(access_token.encode("ascii")).digest())
+        left = _b64u(json.dumps(header, sort_keys=True, separators=(",", ":")).encode())
+        right = _b64u(json.dumps(claims, sort_keys=True, separators=(",", ":")).encode())
+        signing_input = f"{left}.{right}".encode("ascii")
+        return f"{left}.{right}.{_b64u(self.private_key.sign(signing_input))}"
+
+    def _access_token(self) -> str:
+        with self._lock:
+            if self._token and self._token_expires_at > int(self.clock()) + 15:
+                return self._token
+            identity = {
+                "workspace_id": self.workspace_id,
+                "agent_id": self.agent_id,
+                "public_jwk": self.public_jwk,
+            }
+            challenge = self._post("/director/workload/nonce", identity)
+            token_uri = str(challenge.get("token_endpoint_uri") or "")
+            parsed = urlsplit(token_uri)
+            if (
+                parsed.scheme != "https"
+                or parsed.netloc != urlsplit(self.origin).netloc
+                or parsed.path != "/director/workload/token"
+                or parsed.query or parsed.fragment
+                or challenge.get("purpose") != "issuance"
+            ):
+                raise DirectorWorkloadDispatchError("director_workload_token_endpoint_untrusted")
+            proof = self._proof(
+                method="POST",
+                uri=token_uri,
+                nonce=str(challenge.get("nonce") or ""),
+            )
+            token_payload = self._post(
+                "/director/workload/token",
+                {
+                    **identity,
+                    "requested_scopes": ["director:read", "director:swarm"],
+                    "possession_proof": proof,
+                },
+            )
+            token = str(token_payload.get("access_token") or "")
+            expires = int(token_payload.get("expires_in") or 0)
+            scopes = set(token_payload.get("scope") or [])
+            if (
+                token_payload.get("token_type") != "DPoP"
+                or not token or expires < 1 or "director:swarm" not in scopes
+            ):
+                raise DirectorWorkloadDispatchError("director_workload_token_response_invalid")
+            self._token = token
+            self._token_expires_at = int(self.clock()) + expires
+            return token
+
+    def _authorized_post(self, path: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        token = self._access_token()
+        nonce_response = self._post(
+            "/director/workload/resource-nonce",
+            {},
+            authorization="DPoP " + token,
+        )
+        nonce = str(nonce_response.get("nonce") or "")
+        if not nonce or nonce_response.get("purpose") not in (None, "resource"):
+            raise DirectorWorkloadDispatchError("director_workload_resource_nonce_invalid")
+        target_uri = self.origin + path
+        proof = self._proof(
+            method="POST",
+            uri=target_uri,
+            nonce=nonce,
+            access_token=token,
+        )
+        return self._post(
+            path,
+            body,
+            authorization="DPoP " + token,
+            proof=proof,
+        )
+
+    def dispatch_mission(
+        self,
+        *,
+        mission_id: str,
+        task_ids: Sequence[str],
+        correlation_id: str,
+        request_id: str,
+    ) -> dict[str, Any]:
+        """Assess, register and execute a bounded advisory roster for one admitted mission."""
+        mission = str(mission_id or "").strip()
+        tasks = [str(item).strip() for item in task_ids if str(item).strip()]
+        correlation = str(correlation_id or "").strip()
+        request = str(request_id or "").strip()
+        if not mission or not tasks or len(tasks) > 12 or not correlation or not request:
+            raise DirectorWorkloadDispatchError("director_workload_mission_dispatch_input_invalid")
+
+        digest = hashlib.sha256(f"{mission}:{request}".encode("utf-8")).hexdigest()
+        assessment = self._authorized_post(
+            f"/director/missions/{mission}/orchestration/swarm/assess",
+            {
+                "task_ids": tasks,
+                "idempotency_prefix": "swp_" + digest[:12],
+                "correlation_id": correlation[:128],
+            },
+        )
+        agents = [
+            str(item).strip()
+            for item in (assessment.get("spawned_agents") or [])
+            if isinstance(item, str) and item.strip()
+        ]
+        if not agents:
+            return {
+                "mission_id": mission,
+                "assessment": assessment,
+                "worker_waves": [],
+                "status": "no_specialists_spawned",
+                "external_actions_permitted": False,
+            }
+
+        waves = []
+        for index in range(0, len(agents), self.MAX_WAVE_AGENTS):
+            batch = agents[index:index + self.MAX_WAVE_AGENTS]
+            wave = self._authorized_post(
+                f"/director/missions/{mission}/orchestration/worker-wave",
+                {
+                    "agent_ids": batch,
+                    "idempotency_prefix": f"wvw_{digest[:12]}_{index // self.MAX_WAVE_AGENTS}",
+                    "correlation_id": correlation[:128],
+                    "timeout_seconds": 120,
+                },
+            )
+            waves.append(wave)
+        return {
+            "mission_id": mission,
+            "assessment": assessment,
+            "worker_waves": waves,
+            "status": "executed" if waves else "no_worker_wave",
+            "external_actions_permitted": False,
+        }
+
+
+__all__ = ["DirectorWorkloadClient", "DirectorWorkloadDispatchError"]
