@@ -9,6 +9,7 @@ remain unavailable to autonomous workloads.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import secrets
@@ -45,6 +46,15 @@ from services.v71_19_agent_registry_postgres_repository import (
     RegistryPersistenceUnavailable,
     RegistryRecordConflict,
 )
+
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_workload_rejection_code(exc: WorkloadIdentityError) -> str:
+    """Return only a bounded machine-readable rejection code for server logs."""
+    candidate = str(exc).strip()
+    return candidate if re.fullmatch(r"[a-z0-9_]{1,96}", candidate) else "unclassified_workload_identity_error"
 
 
 class Ed25519PublicJWK(BaseModel):
@@ -578,6 +588,18 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 possession_proof=body.possession_proof,
             )
         except WorkloadIdentityError as exc:
+            # The exception text is a stable internal reason code. Restrict it
+            # to a conservative identifier alphabet and never log proof/JWK,
+            # nonce, token, or request-body material.
+            logger.warning(
+                "director_workload_token_rejected",
+                extra={
+                    "reason_code": _safe_workload_rejection_code(exc),
+                    "workspace_id": body.workspace_id,
+                    "agent_id": body.agent_id,
+                    "route": "workload_token",
+                },
+            )
             raise HTTPException(401, "Workload credential or possession proof was rejected") from exc
         except (WorkloadKeyUnavailable, WorkloadReplayStoreUnavailable, RegistryPersistenceUnavailable) as exc:
             raise HTTPException(503, "Director workload issuer dependency is unavailable") from exc
