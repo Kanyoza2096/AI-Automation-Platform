@@ -26,6 +26,20 @@ def test_workload_route_allowlist(method, path, expected):
 
 
 @pytest.mark.parametrize(
+    ("path", "root_path", "expected"),
+    [
+        ("/director/workload/resource-nonce", "/director", "/workload/resource-nonce"),
+        ("/workload/resource-nonce", "/director", "/workload/resource-nonce"),
+        ("/workload/resource-nonce", "", "/workload/resource-nonce"),
+    ],
+)
+def test_normalize_mounted_workload_route_path(path, root_path, expected):
+    from services.director.workload_identity_api import _normalize_workload_route_path
+
+    assert _normalize_workload_route_path(path, root_path) == expected
+
+
+@pytest.mark.parametrize(
     ("method", "path"),
     [
         ("POST", "/admission/approvals"),
