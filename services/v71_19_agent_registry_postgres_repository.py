@@ -992,6 +992,171 @@ class PostgresAgentRegistryRepository:
         columns = [item.name for item in cursor.description]
         return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
+
+    def renew_engineering_worker_session(
+        self, *, workspace_id: str, agent_id: str, worker_id: str,
+        key_thumbprint: str, public_jwk: Mapping[str, Any], environment: str,
+        session_id: str, session_ttl_seconds: int = 28800,
+    ) -> dict[str, Any]:
+        """Rotate only the bounded session for a key-proven Engineering Worker."""
+        from datetime import datetime, timedelta, timezone
+        from core.director_workload_identity import public_jwk_thumbprint
+        from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+
+        workspace, agent = str(workspace_id or "").strip(), str(agent_id or "").strip()
+        worker, env = str(worker_id or "").strip(), str(environment or "").strip()
+        thumbprint, sid = str(key_thumbprint or "").strip(), str(session_id or "").strip()
+        ttl = int(session_ttl_seconds)
+        if not all((workspace, agent, worker, env, thumbprint, sid)):
+            raise ValueError("Engineering Worker renewal identity, key, environment and session are required")
+        if ttl < 60 or ttl > 43200 or public_jwk_thumbprint(public_jwk) != thumbprint:
+            raise ValueError("Engineering Worker renewal TTL or key proof is invalid")
+
+        with self._transaction(workspace) as cursor:
+            cursor.execute(
+                """SELECT workspace_id, agent_id, name, purpose, agent_class, version,
+                          status, declared_capabilities, metadata, identity_fingerprint
+                     FROM public.agent_identities
+                    WHERE workspace_id = %s AND agent_id = %s FOR UPDATE""",
+                (workspace, agent),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise RegistryRecordConflict("Engineering Worker identity is missing")
+            (identity_workspace, identity_agent, name, purpose, version, agent_class,
+             status, declared, metadata, fingerprint) = row
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            identity = AgentIdentity(
+                agent_id=str(identity_agent), workspace_id=str(identity_workspace),
+                name=str(name), purpose=str(purpose), agent_class=str(agent_class),
+                version=str(version), status=AgentStatus(str(status)),
+                declared_capabilities=tuple(declared or ()), metadata=metadata or {},
+                identity_fingerprint=str(fingerprint),
+            )
+            if (
+                identity.status != AgentStatus.ACTIVE
+                or identity.agent_class != "engineering_worker"
+                or identity.identity_fingerprint != identity.fingerprint()
+                or tuple(identity.declared_capabilities) != ("engineering:execute_build",)
+                or str((metadata or {}).get("worker_id", "")) != worker
+            ):
+                raise RegistryRecordConflict("Engineering Worker identity is inactive or outside its build-only contract")
+
+            cursor.execute(
+                """SELECT key_id, key_thumbprint, public_jwk, status, expires_at, revoked_at
+                     FROM public.agent_workload_key_bindings
+                    WHERE workspace_id = %s AND agent_id = %s AND key_thumbprint = %s
+                    FOR UPDATE""",
+                (workspace, agent, thumbprint),
+            )
+            keys = cursor.fetchall()
+            if len(keys) != 1:
+                raise RegistryRecordConflict("registered Engineering Worker key is missing or ambiguous")
+            key_id, stored_thumbprint, stored_jwk, key_status, key_expiry, key_revoked = keys[0]
+            if isinstance(stored_jwk, str):
+                stored_jwk = json.loads(stored_jwk)
+            now = datetime.now(timezone.utc)
+            if (
+                key_status != "active" or key_revoked is not None
+                or (key_expiry is not None and key_expiry <= now)
+                or stored_thumbprint != thumbprint
+                or public_jwk_thumbprint(stored_jwk) != thumbprint
+                or dict(stored_jwk) != dict(public_jwk)
+            ):
+                raise RegistryRecordConflict("registered Engineering Worker key is revoked, expired or mismatched")
+
+            cursor.execute(
+                """SELECT capability, effect, scope_json
+                     FROM public.agent_capability_permissions
+                    WHERE workspace_id = %s AND agent_id = %s ORDER BY permission_id""",
+                (workspace, agent),
+            )
+            grants = cursor.fetchall()
+            normalized = []
+            for capability, effect, scope in grants:
+                if isinstance(scope, str):
+                    scope = json.loads(scope)
+                normalized.append((capability, effect, scope))
+            if normalized != [("engineering:execute_build", "allow", {"environment": env})]:
+                raise RegistryRecordConflict("Engineering Worker grants do not match the single build-only permission")
+
+            cursor.execute(
+                """SELECT session_id, expires_at, environment
+                     FROM public.agent_workload_sessions
+                    WHERE workspace_id = %s AND agent_id = %s AND key_thumbprint = %s
+                      AND status = 'active' AND revoked_at IS NULL AND expires_at > now()
+                    FOR UPDATE""",
+                (workspace, agent, thumbprint),
+            )
+            live = cursor.fetchall()
+            if live:
+                if len(live) != 1 or live[0][2] != env:
+                    raise RegistryRecordConflict("active Engineering Worker session is ambiguous or environment-mismatched")
+                return {"session_id": live[0][0], "key_id": key_id,
+                        "expires_at": live[0][1], "environment": env,
+                        "key_expires_at": key_expiry, "reused": True}
+
+            cursor.execute(
+                """SELECT session_id FROM public.agent_workload_sessions
+                    WHERE workspace_id = %s AND agent_id = %s AND key_thumbprint = %s
+                      AND status = 'active' AND revoked_at IS NULL AND expires_at <= now()
+                    FOR UPDATE""",
+                (workspace, agent, thumbprint),
+            )
+            expired = [r[0] for r in cursor.fetchall()]
+            if expired:
+                reason = "Expired Engineering Worker session retired after registered-key proof"
+                cursor.execute(
+                    "SELECT set_config('app.actor_id', %s, true), set_config('app.revocation_reason', %s, true)",
+                    ("machine:" + agent, reason),
+                )
+                for old_sid in expired:
+                    cursor.execute(
+                        """UPDATE public.agent_workload_sessions SET revoked_at = now()
+                            WHERE workspace_id = %s AND agent_id = %s AND session_id = %s
+                              AND status = 'active' AND revoked_at IS NULL AND expires_at <= now()""",
+                        (workspace, agent, old_sid),
+                    )
+                    if cursor.rowcount != 1:
+                        raise RegistryRecordConflict("expired Engineering Worker session could not be retired")
+                    cursor.execute(
+                        """INSERT INTO public.agent_workload_identity_audit
+                           (workspace_id, agent_id, actor_id, event_type, reason, details)
+                           VALUES (%s, %s, %s, 'engineering_worker_workload_session_expired', %s, %s::jsonb)""",
+                        (workspace, agent, "machine:" + agent, reason,
+                         self._json({"session_id": old_sid, "key_id": key_id,
+                                     "key_thumbprint": thumbprint, "authority_added": False})),
+                    )
+
+            expires_at = now + timedelta(seconds=ttl)
+            cursor.execute(
+                """INSERT INTO public.agent_workload_sessions
+                   (workspace_id, agent_id, session_id, key_thumbprint, environment,
+                    expires_at, created_by, creation_reason)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                (workspace, agent, sid, thumbprint, env, expires_at,
+                 "machine:" + agent, "Registered-key proof-of-possession session renewal"),
+            )
+            if cursor.rowcount != 1:
+                raise RegistryRecordConflict("Engineering Worker session creation conflicted")
+            cursor.execute(
+                """INSERT INTO public.agent_workload_identity_audit
+                   (workspace_id, agent_id, actor_id, event_type, reason, details)
+                   VALUES (%s, %s, %s, 'engineering_worker_workload_session_renewed', %s, %s::jsonb)""",
+                (workspace, agent, "machine:" + agent,
+                 "Registered-key proof-of-possession session renewal",
+                 self._json({"session_id": sid, "key_id": key_id,
+                             "key_thumbprint": thumbprint, "environment": env,
+                             "expires_at": expires_at.isoformat(),
+                             "session_ttl_seconds": ttl, "authority_added": False,
+                             "key_expiry_unchanged": True})),
+            )
+            return {"session_id": sid, "key_id": key_id, "expires_at": expires_at,
+                    "environment": env, "key_expires_at": key_expiry, "reused": False}
+
     def get_workload_grant_records(
         self, *, workspace_id: str, agent_id: str, key_thumbprint: str
     ) -> dict[str, Any]:
