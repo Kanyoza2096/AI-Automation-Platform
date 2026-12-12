@@ -1383,7 +1383,7 @@ class KdoSystemTestingEngine:
             "checks": checks,
             "summary": {
                 "total": len(checks),
-                "passed": len(checks) - len(failed),
+                "passed": len(checks) - len(failed) - len(blocked),
                 "failed": len(failed),
                 "blocked": len(blocked),
             },
