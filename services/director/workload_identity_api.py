@@ -1045,8 +1045,11 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 or identity.status != AgentStatus.ACTIVE
                 or identity.agent_class != "director"
                 or identity.identity_fingerprint != identity.fingerprint()
-                or not set(identity.declared_capabilities).issubset(allowed_director_scopes)
-                or not {"director:read", "director:dispatch"}.issubset(identity.declared_capabilities)
+                or set(identity.declared_capabilities) not in (
+                    {"director:read", "director:dispatch"},
+                    {"director:read", "director:dispatch", "director:swarm"},
+                )
+                or len(identity.declared_capabilities) not in (2, 3)
             ):
                 raise HTTPException(409, "Existing Director identity is outside the approved workload contract")
 
@@ -1096,13 +1099,23 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                     key_thumbprint=thumbprint,
                 )
             if (
-                grant is None or grant.environment != environment
+                grant is None
+                or grant.workspace_id != workspace
+                or grant.agent_id != configured_agent_id
+                or grant.key_thumbprint != thumbprint
+                or grant.environment != environment
                 or grant.agent_status != "active" or grant.session_status != "active"
-                or not grant.granted_scopes
+                or not {"director:read", "director:dispatch"}.issubset(grant.granted_scopes)
                 or not grant.granted_scopes.issubset(allowed_director_scopes)
             ):
                 raise HTTPException(403, "Runtime Director key has no matching active least-privilege grant")
             session_id = grant.session_id
+            records = repository.get_workload_grant_records(
+                workspace_id=workspace, agent_id=configured_agent_id,
+                key_thumbprint=thumbprint,
+            )
+            key_record = records.get("key") or {}
+            key_id = key_record.get("key_id") or key_id
 
             nonce = issue_dpop_nonce(
                 runtime["replay_store"], key_thumbprint=thumbprint,
@@ -1138,7 +1151,13 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 "session_id": session_id,
                 "environment": environment,
                 "key_expires_at": None,
-                "session_expires_at": None,
+                "session_expires_at": (
+                    records.get("session", {}).get("expires_at").isoformat()
+                    if isinstance(records.get("session"), dict)
+                    and records.get("session", {}).get("expires_at") is not None
+                    and hasattr(records.get("session", {}).get("expires_at"), "isoformat")
+                    else None
+                ),
                 "granted_scopes": sorted(principal.scopes),
                 "runtime_key_custody": "backend_secret",
                 "dpop_possession_verified": True,
