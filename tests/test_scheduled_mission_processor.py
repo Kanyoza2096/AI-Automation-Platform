@@ -529,3 +529,35 @@ async def test_processor_persists_review_only_proposal_and_roster_preview_withou
     assert proposal["tasks"][1]["inputs_preview"] == {"brand_id": "brand-a"}
     assert all(task["scope_type"] == "workspace" for task in proposal["tasks"])
     assert all("meta_engine" != item["engine_id"] for item in proposal["swarm_preview"]["candidates"])
+
+
+
+@pytest.mark.asyncio
+async def test_manual_request_replay_stays_review_only_without_auto_admission():
+    from uuid import uuid4
+    from services.director.scheduled_mission_requests import build_manual_mission_request
+
+    request = build_manual_mission_request(
+        workspace_id="workspace-a",
+        brand_id="brand-a",
+        platform="facebook",
+        objective="Prepare a content proposal.",
+        expected_outcome="A reviewable draft; no publication.",
+        request_nonce=str(uuid4()),
+    )
+    client = _FakeSupabase(proposals=[{
+        "proposal_id": "sched_prop_manual",
+        "workspace_id": "workspace-a",
+        "request_id": request["request_id"],
+        "request_fingerprint": request["request_fingerprint"],
+        "status": "review_required",
+        "payload": {"trigger_source": "manual"},
+    }])
+    processor = ScheduledMissionProposalProcessor(
+        director_store=SimpleNamespace(),
+        supabase_client=client,
+        gateway=object(),
+    )
+
+    assert await processor.process(request) is True
+    assert client.rpc_calls == []

@@ -209,10 +209,10 @@ class EventConsumer:
         """
         try:
             from services.director.scheduled_mission_requests import (
-                validate_scheduled_mission_request,
+                validate_director_mission_request,
             )
 
-            request = validate_scheduled_mission_request(payload)
+            request = validate_director_mission_request(payload)
 
             async def persist_request() -> bool:
                 from services.director import get_director
@@ -222,13 +222,17 @@ class EventConsumer:
                 supabase = getattr(store, "supabase", None) if store else None
                 if supabase is None:
                     logger.warning(
-                        "Scheduled Director inbox unavailable: Director service store is not ready"
+                        "Director inbox unavailable: Director service store is not ready"
                     )
                     return False
 
                 response = await asyncio.to_thread(
                     lambda: supabase.rpc(
-                        "record_director_scheduled_mission_request",
+                        (
+                            "record_director_manual_mission_request"
+                            if request.get("trigger_source") == "manual"
+                            else "record_director_scheduled_mission_request"
+                        ),
                         {"p_request": request},
                     ).execute()
                 )
@@ -246,15 +250,16 @@ class EventConsumer:
                     or receipt.get("request_id") != request.get("request_id")
                 ):
                     logger.error(
-                        "Scheduled Director inbox rejected request_id=%s error=%s",
+                        "Director inbox rejected request_id=%s error=%s",
                         request.get("request_id"),
                         (receipt or {}).get("error") if isinstance(receipt, dict) else "receipt_missing",
                     )
                     return False
 
                 logger.info(
-                    "Scheduled Director request persisted request_id=%s replayed=%s status=%s",
+                    "Director request persisted request_id=%s source=%s replayed=%s status=%s",
                     receipt.get("request_id"),
+                    request.get("trigger_source", "scheduled"),
                     bool(receipt.get("replayed")),
                     receipt.get("status"),
                 )
@@ -272,7 +277,7 @@ class EventConsumer:
                 processed = await processor.process(request)
                 if not processed:
                     logger.warning(
-                        "Scheduled Director proposal not yet durable; request remains retryable request_id=%s",
+                        "Director proposal not yet durable; request remains retryable request_id=%s",
                         request.get("request_id"),
                     )
                     return False
@@ -281,7 +286,7 @@ class EventConsumer:
             return asyncio.run(persist_request())
         except Exception as exc:
             logger.warning(
-                "Scheduled Director request intake failed; event will be retried: %s",
+                "Director request intake failed; event will be retried: %s",
                 str(exc)[:240],
             )
             return False

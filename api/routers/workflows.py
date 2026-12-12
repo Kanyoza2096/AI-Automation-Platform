@@ -241,6 +241,113 @@ async def workflow_trigger(
         if getattr(brand, "workspace_id", None) != workspace_id:
             return _err("Brand not found in the authenticated workspace", 404)
 
+        # Director-delegated brands receive a unique, durable advisory request.
+        # This path creates no automation job and never calls the publishing scheduler.
+        from scheduler.brand_scheduler import _director_delegation_enabled_for_brand
+        if _director_delegation_enabled_for_brand(brand_id):
+            from uuid import uuid4
+            from services.director import get_director
+            from services.director.scheduled_mission_requests import build_manual_mission_request
+            from services.director.scheduled_mission_processor import ScheduledMissionProposalProcessor
+
+            objective = body.get("objective") if isinstance(body, dict) else None
+            if objective is not None and (not isinstance(objective, str) or not objective.strip() or len(objective) > 4000):
+                return _err("objective must be a non-empty string of at most 4000 characters", 400)
+            platform = body.get("platform", "facebook") if isinstance(body, dict) else "facebook"
+            if not isinstance(platform, str) or not platform.strip() or len(platform) > 40:
+                return _err("platform must be a non-empty string of at most 40 characters", 400)
+
+            director = await get_director()
+            director_store = getattr(director, "store", None) if director else None
+            supabase = getattr(director_store, "supabase", None) if director_store else None
+            if supabase is None:
+                return _err("Director intake is unavailable; no publishing job was created", 503)
+
+            request_envelope = build_manual_mission_request(
+                workspace_id=workspace_id,
+                brand_id=brand_id,
+                platform=platform,
+                objective=objective or (
+                    "Create a fresh, evidence-grounded content proposal for this brand. "
+                    "Use the approved brand voice and audience context."
+                ),
+                expected_outcome=(
+                    "A reviewable content proposal with supporting evidence. "
+                    "No post is published by this request."
+                ),
+                request_nonce=str(uuid4()),
+            )
+            receipt_response = await _async_wrap(
+                lambda: supabase.rpc(
+                    "record_director_manual_mission_request",
+                    {"p_request": request_envelope},
+                ).execute()
+            )
+            receipt = getattr(receipt_response, "data", None)
+            if isinstance(receipt, list):
+                receipt = receipt[0] if receipt else None
+            if isinstance(receipt, str):
+                import json
+                try:
+                    receipt = json.loads(receipt)
+                except (TypeError, ValueError):
+                    receipt = None
+            if not isinstance(receipt, dict) or receipt.get("received") is not True:
+                return _err("Director could not durably accept this request; no publishing job was created", 503)
+
+            processor = ScheduledMissionProposalProcessor(
+                director_store=director_store,
+                supabase_client=supabase,
+            )
+            try:
+                processed = await processor.process(request_envelope)
+            except Exception:
+                # Preserve the durable request and hand transient failures to
+                # the same retryable event consumer used by scheduled intake.
+                processed = False
+            retry_event_id = None
+            if not processed:
+                # A durable inbox row alone is not a retry queue. Only report
+                # deferred processing when the canonical event bus accepts it.
+                try:
+                    from core.unified_bus import UnifiedEventBus
+                    event_bus = container.try_resolve(UnifiedEventBus)
+                    if event_bus is not None:
+                        retry_event_id = await event_bus.publish_event(
+                            "director.scheduled_content_mission.requested",
+                            request_envelope,
+                            source="api.manual_director_intake",
+                        )
+                except Exception:
+                    retry_event_id = None
+                if not retry_event_id:
+                    return _ok({
+                        "ok": False,
+                        "status": "received_retry_unavailable",
+                        "request_id": request_envelope["request_id"],
+                        "correlation_id": request_envelope["correlation_id"],
+                        "director_intake": True,
+                        "publishing_job_created": False,
+                        "mission_admitted": False,
+                        "agents_spawned": False,
+                        "external_actions_authorized": False,
+                        "error": "Request is durable, but Director retry dispatch was not accepted.",
+                    }, status_code=503)
+            return _ok({
+                "ok": True,
+                "status": "proposal_ready" if processed else "queued_for_retry",
+                "brand": getattr(brand, "name", ""),
+                "request_id": request_envelope["request_id"],
+                "correlation_id": request_envelope["correlation_id"],
+                "replayed": bool(receipt.get("replayed")),
+                "retry_event_id": retry_event_id,
+                "director_intake": True,
+                "publishing_job_created": False,
+                "mission_admitted": False,
+                "agents_spawned": False,
+                "external_actions_authorized": False,
+            })
+
         # Manual publishing must use the manager-owned scheduler so the
         # durable JobService and distributed lock dependencies are retained.
         # Constructing a one-off scheduler here would bypass that composition.

@@ -210,8 +210,124 @@ def validate_scheduled_mission_request(request: Mapping[str, Any]) -> dict[str, 
     return value
 
 
+def build_manual_mission_request(
+    *, workspace_id: str, brand_id: str, platform: str,
+    objective: str, expected_outcome: str, request_nonce: str,
+) -> dict[str, Any]:
+    """Build a unique manual Director intake envelope; no publishing job is created."""
+    workspace = str(workspace_id or "").strip()
+    brand = str(brand_id or "").strip()
+    target_platform = str(platform or "").strip().lower()
+    nonce = str(request_nonce or "").strip()
+    if not workspace or workspace.lower() in _INVALID_WORKSPACE_IDS:
+        raise ValueError("manual_mission_workspace_required")
+    if not brand or len(brand) > 128 or len(workspace) > 128:
+        raise ValueError("manual_mission_brand_invalid")
+    if not target_platform or len(target_platform) > 40:
+        raise ValueError("manual_mission_platform_invalid")
+    try:
+        nonce_uuid = uuid.UUID(nonce)
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("manual_mission_nonce_invalid") from exc
+    request_id = str(nonce_uuid)
+    correlation_id = str(uuid.uuid5(_REQUEST_NAMESPACE, f"manual-correlation|{workspace}|{request_id}"))
+    request = {
+        "schema_version": REQUEST_SCHEMA,
+        "request_id": request_id,
+        "workspace_id": workspace,
+        "brand_id": brand,
+        "idempotency_key": f"manual-content:{request_id}",
+        "correlation_id": correlation_id,
+        "trigger_source": "manual",
+        "platform": target_platform,
+        "objective": str(objective or "").strip()[:4000],
+        "expected_outcome": str(expected_outcome or "").strip()[:4000],
+        "governance": {
+            "advisory_only": True,
+            "mission_admission_required": True,
+            "external_actions_authorized": False,
+            "publishing_must_use_existing_action_kernel": True,
+        },
+    }
+    request["request_fingerprint"] = _canonical_sha256(request)
+    validate_manual_mission_request(request)
+    return request
+
+
+def validate_manual_mission_request(request: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate manual intake without scheduled-job or scheduled-slot identity."""
+    if not isinstance(request, Mapping):
+        raise ValueError("manual_mission_request_must_be_object")
+    value = dict(request)
+    if value.get("schema_version") != REQUEST_SCHEMA or value.get("trigger_source") != "manual":
+        raise ValueError("manual_mission_source_invalid")
+    for key in ("request_id", "workspace_id", "brand_id", "idempotency_key",
+                "correlation_id", "platform", "objective", "expected_outcome",
+                "request_fingerprint"):
+        item = value.get(key)
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"manual_mission_{key}_required")
+    workspace = value["workspace_id"].strip()
+    if workspace.lower() in _INVALID_WORKSPACE_IDS or len(workspace) > 128:
+        raise ValueError("manual_mission_workspace_invalid")
+    if len(value["brand_id"]) > 128 or len(value["platform"]) > 40:
+        raise ValueError("manual_mission_identity_too_long")
+    try:
+        request_uuid = uuid.UUID(value["request_id"])
+        correlation_uuid = uuid.UUID(value["correlation_id"])
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("manual_mission_uuid_invalid") from exc
+    if str(request_uuid) != value["request_id"]:
+        raise ValueError("manual_mission_request_id_invalid")
+    if value["idempotency_key"] != f"manual-content:{request_uuid}":
+        raise ValueError("manual_mission_idempotency_key_mismatch")
+    expected_correlation = str(uuid.uuid5(
+        _REQUEST_NAMESPACE, f"manual-correlation|{workspace}|{request_uuid}"
+    ))
+    if str(correlation_uuid) != expected_correlation:
+        raise ValueError("manual_mission_correlation_id_mismatch")
+    for key in ("objective", "expected_outcome"):
+        if not value[key].strip() or len(value[key]) > 4000:
+            raise ValueError(f"manual_mission_{key}_invalid")
+    governance = {
+        "advisory_only": True,
+        "mission_admission_required": True,
+        "external_actions_authorized": False,
+        "publishing_must_use_existing_action_kernel": True,
+    }
+    if value.get("governance") != governance:
+        raise ValueError("manual_mission_governance_contract_invalid")
+    nerve = value.pop("_nerve", None)
+    if nerve is not None:
+        if not isinstance(nerve, dict):
+            raise ValueError("manual_mission_nerve_envelope_invalid")
+        if nerve.get("event_name") not in (None, "director.scheduled_content_mission.requested"):
+            raise ValueError("manual_mission_nerve_event_name_mismatch")
+        for key, expected in (
+            ("workspace_id", value["workspace_id"]),
+            ("brand_id", value["brand_id"]),
+            ("correlation_id", value["correlation_id"]),
+        ):
+            if nerve.get(key) not in (None, expected):
+                raise ValueError(f"manual_mission_nerve_{key}_mismatch")
+    fingerprint = value.pop("request_fingerprint")
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or _canonical_sha256(value) != fingerprint:
+        raise ValueError("manual_mission_fingerprint_invalid")
+    value["request_fingerprint"] = fingerprint
+    return value
+
+
+def validate_director_mission_request(request: Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(request, Mapping) and request.get("trigger_source") == "manual":
+        return validate_manual_mission_request(request)
+    return validate_scheduled_mission_request(request)
+
+
 __all__ = [
     "REQUEST_SCHEMA",
     "build_scheduled_mission_request",
+    "build_manual_mission_request",
     "validate_scheduled_mission_request",
+    "validate_manual_mission_request",
+    "validate_director_mission_request",
 ]
