@@ -274,7 +274,19 @@ class EventConsumer:
                     director_store=store,
                     supabase_client=supabase,
                 )
+                logger.info(
+                    "Director processor handoff request_id=%s processor_module=%s store_present=%s supabase_present=%s",
+                    request.get("request_id"),
+                    type(processor).__module__,
+                    store is not None,
+                    supabase is not None,
+                )
                 processed = await processor.process(request)
+                logger.info(
+                    "Director processor handoff result request_id=%s processed=%s",
+                    request.get("request_id"),
+                    bool(processed),
+                )
                 if not processed:
                     logger.warning(
                         "Director proposal not yet durable; request remains retryable request_id=%s",
