@@ -41,6 +41,41 @@ jobs:
         run: python -m pytest -q tests/architecture/test_wp05_domain_onboarding.py
       - name: Validate plan contract and bounded replanning
         run: python -m pytest -q tests/architecture/test_wp06_plan_contract.py tests/test_director_swarm_planning.py
+      - name: Validate unified resource and model routing
+        run: |
+          python -m pytest -q \
+            tests/architecture/test_wp07_resource_controller.py \
+            tests/architecture/test_wp07_resource_governor.py
+      - name: Validate learning from verified outcomes
+        run: python -m pytest -q tests/architecture/test_wp08_learning.py
+      - name: Validate command-center truth
+        run: |
+          python -m pytest -q \
+            tests/architecture/test_wp09_command_center_truth.py \
+            tests/architecture/test_wp09_observability.py \
+            tests/architecture/test_wp09_scheduled_missions.py
+      - name: Validate cross-domain certification
+        run: python -m pytest -q tests/architecture/test_wp10_cross_domain_certification.py
+      - name: Validate OODA learning
+        run: python -m pytest -q tests/architecture/test_wp11_ooda_learning.py
+      - name: Validate controlled autonomy
+        run: |
+          python -m pytest -q \
+            tests/architecture/test_wp12_controlled_autonomy.py \
+            tests/architecture/test_wp12_governance.py \
+            tests/architecture/test_wp12_intervention.py
+      - name: Validate organisational intelligence
+        run: python -m pytest -q tests/architecture/test_wp13_organisational_intelligence.py
+      - name: Validate multi-organisation platform
+        run: |
+          python -m pytest -q \
+            tests/architecture/test_wp14_multi_organisation.py \
+            tests/architecture/test_wp14_tenant_boundary.py
+      - name: Validate ecosystem extension contracts
+        run: |
+          python -m pytest -q \
+            tests/architecture/test_wp15_extension_contract.py \
+            tests/architecture/test_wp15_connector_governance.py
       - name: WP4-WP15 acceptance scripts (deterministic local fakes)
         run: |
           for script in scripts/run_wp4_*.sh scripts/run_wp5_*.sh \
