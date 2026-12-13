@@ -114,14 +114,30 @@ class GmailClient:
             response.raise_for_status()
             payload = response.json()
         except httpx.HTTPStatusError as exc:
-            logger.error(
-                "personal_gmail_google_request_failed",
-                extra={
-                    "email_triage_operation": operation,
-                    "email_triage_error_type": type(exc).__name__,
-                    "email_triage_http_status": exc.response.status_code,
-                },
-            )
+            # OAuth token endpoint error codes are machine-readable and safe to
+            # log from a strict allowlist. Never log error_description or body.
+            oauth_error = None
+            try:
+                error_payload = exc.response.json()
+                raw_error = error_payload.get("error") if isinstance(error_payload, dict) else None
+                allowed_errors = {
+                    "invalid_request", "invalid_client", "invalid_grant",
+                    "unauthorized_client", "unsupported_grant_type",
+                    "invalid_scope", "access_denied", "temporarily_unavailable",
+                    "server_error",
+                }
+                if isinstance(raw_error, str) and raw_error in allowed_errors:
+                    oauth_error = raw_error
+            except (ValueError, TypeError):
+                pass
+            extra = {
+                "email_triage_operation": operation,
+                "email_triage_error_type": type(exc).__name__,
+                "email_triage_http_status": exc.response.status_code,
+            }
+            if oauth_error:
+                extra["email_triage_oauth_error"] = oauth_error
+            logger.error("personal_gmail_google_request_failed", extra=extra)
             raise GmailClientError("google_token_exchange_failed") from None
         except (httpx.HTTPError, ValueError) as exc:
             logger.error(
