@@ -135,6 +135,8 @@ def validate_specialist_manifest(
         errors.append("invalid_side_effect_class")
     if manifest.lifecycle not in MANIFEST_STATES:
         errors.append("invalid_manifest_lifecycle_state")
+    elif manifest.lifecycle not in {"DRAFT", "VALIDATED"}:
+        errors.append("manifest_not_validatable_in_current_state")
 
     try:
         isolation = manifest.isolation
