@@ -122,13 +122,39 @@ async def registry(
 
 @router.post("/discover")
 async def discover(
-    request: Request, ctx: RequestContext = Depends(require_workspace_operator)
+    request: Request,
+    ctx: RequestContext = Depends(require_workspace_operator),
+    include_live: bool = Query(False),
 ) -> dict[str, Any]:
-    """Run read-only adapter probes and return honest outcomes."""
-    _principal_from_operator(ctx)
+    """Run contract adapters, optionally adding configured live probes.
+
+    Contract adapters are in-process checks. Live probes require explicit
+    operator opt-in and configured targets; absent configuration is reported as
+    NOT_TESTED, never PASS.
+    """
+    principal = _principal_from_operator(ctx)
     from services.kdo_system_testing_registry import run_all_adapters
 
-    return run_all_adapters()
+    report = run_all_adapters(include_live=include_live)
+    if include_live:
+        engine = _engine(request)
+        try:
+            engine.evidence.append(
+                tenant_id=principal.tenant_id,
+                workspace_id=principal.workspace_id,
+                run_id="live-probe",
+                event_type="live_probe_executed",
+                payload={
+                    "actor_id": principal.actor_id,
+                    "summary": report["summary"],
+                    "adapters": report["adapters"],
+                },
+            )
+        except Exception as exc:
+            raise _http_error(
+                SystemTestingUnavailableError("live_probe_audit_unavailable")
+            ) from exc
+    return report
 
 
 @router.get("/catalog")

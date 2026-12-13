@@ -14,6 +14,8 @@ from services.kdo_system_testing_engine import (
 from services.kdo_system_testing_worker import (
     KdoSystemTestingWorker,
     WorkerConfig,
+    build_worker_from_environment,
+    main as worker_main,
 )
 
 
@@ -84,6 +86,51 @@ def test_schedule_dispatches_durable_run_and_notification(tmp_path):
         engine.close()
 
 
+def test_schedule_survives_worker_restart_and_dispatches_again(tmp_path):
+    principal = _principal()
+    engine = _engine(tmp_path)
+    schedule = engine.upsert_schedule(principal, interval_seconds=60, start_at=0)
+    worker = KdoSystemTestingWorker(
+        engine,
+        WorkerConfig(tenant_id="tenant-1", workspace_id="ws-1", concurrency=1),
+    )
+    try:
+        worker.tick()
+        _wait_for_idle(worker)
+        first_run_id = engine.list_schedules(principal)[0]["last_run_id"]
+        assert first_run_id
+        engine.store.defer_schedule(
+            schedule["schedule_id"],
+            tenant_id="tenant-1",
+            workspace_id="ws-1",
+            next_run_at=1.0,
+        )
+    finally:
+        engine.close()
+
+    restarted = _engine(tmp_path)
+    worker2 = KdoSystemTestingWorker(
+        restarted,
+        WorkerConfig(
+            tenant_id="tenant-1",
+            workspace_id="ws-1",
+            worker_id="worker-restarted",
+            concurrency=1,
+        ),
+    )
+    try:
+        schedules = restarted.list_schedules(principal)
+        assert schedules[0]["schedule_id"] == schedule["schedule_id"]
+        worker2.tick()
+        _wait_for_idle(worker2)
+        assert worker2.status()["stats"]["schedules_dispatched"] == 1
+        second_run_id = restarted.list_schedules(principal)[0]["last_run_id"]
+        assert second_run_id and second_run_id != first_run_id
+        assert restarted.get_run(principal, second_run_id)["status"] == "succeeded"
+    finally:
+        restarted.close()
+
+
 def test_paused_worker_does_not_claim_and_resume_does(tmp_path):
     engine = _engine(tmp_path)
     principal = _principal()
@@ -101,6 +148,27 @@ def test_paused_worker_does_not_claim_and_resume_does(tmp_path):
         worker.tick()
         _wait_for_idle(worker)
         assert worker.status()["stats"]["succeeded"] == 1
+    finally:
+        engine.close()
+
+
+def test_paused_worker_does_not_dispatch_schedules(tmp_path):
+    engine = _engine(tmp_path)
+    principal = _principal()
+    engine.upsert_schedule(principal, interval_seconds=60, start_at=0)
+    engine.pause_worker(principal, reason="maintenance")
+    worker = KdoSystemTestingWorker(
+        engine,
+        WorkerConfig(tenant_id="tenant-1", workspace_id="ws-1", concurrency=1),
+    )
+    try:
+        worker.tick()
+        assert worker.status()["stats"]["schedules_dispatched"] == 0
+        assert engine.queue.counts(tenant_id="tenant-1", workspace_id="ws-1")["pending"] == 0
+        engine.resume_worker(principal)
+        worker.tick()
+        _wait_for_idle(worker)
+        assert worker.status()["stats"]["schedules_dispatched"] == 1
     finally:
         engine.close()
 
@@ -230,5 +298,88 @@ def test_schedule_requires_durable_storage(tmp_path):
     try:
         with pytest.raises(SystemTestingUnavailableError):
             engine.upsert_schedule(_principal(), interval_seconds=60)
+    finally:
+        engine.close()
+
+
+def _worker_env(monkeypatch, **values):
+    for key in (
+        "KDO_SYSTEM_TESTING_WORKER_ENABLED",
+        "KDO_SYSTEM_TESTING_WORKER_TENANT_ID",
+        "KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID",
+        "KDO_SYSTEM_TESTING_WORKER_ACTOR_ID",
+        "KDO_SYSTEM_TESTING_WORKER_ID",
+        "KDO_SYSTEM_TESTING_WORKER_CONCURRENCY",
+        "KDO_SYSTEM_TESTING_WORKER_LEASE_SECONDS",
+        "KDO_SYSTEM_TESTING_WORKER_POLL_SECONDS",
+        "KDO_SYSTEM_TESTING_WORKER_RUN_TIMEOUT_SECONDS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in values.items():
+        monkeypatch.setenv(key, str(value))
+
+
+def test_worker_startup_is_disabled_without_explicit_opt_in(tmp_path, monkeypatch):
+    _worker_env(monkeypatch)
+    assert build_worker_from_environment(_engine(tmp_path)) is None
+    assert worker_main() == 2
+
+
+def test_worker_startup_requires_tenant_workspace_and_durable_store(tmp_path, monkeypatch):
+    _worker_env(monkeypatch, KDO_SYSTEM_TESTING_WORKER_ENABLED="true")
+    with pytest.raises(ValueError, match="worker_tenant_id_required"):
+        build_worker_from_environment(_engine(tmp_path))
+
+    _worker_env(
+        monkeypatch,
+        KDO_SYSTEM_TESTING_WORKER_ENABLED="true",
+        KDO_SYSTEM_TESTING_WORKER_TENANT_ID="tenant-1",
+        KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID="ws-1",
+    )
+    ephemeral = KdoSystemTestingEngine(
+        db_path=":memory:",
+        environment="staging",
+        durable_storage=False,
+        sandbox_root=str(tmp_path / "ephemeral-sandbox"),
+    )
+    try:
+        with pytest.raises(RuntimeError, match="worker_requires_durable_storage"):
+            build_worker_from_environment(ephemeral)
+    finally:
+        ephemeral.close()
+
+
+def test_worker_startup_rejects_invalid_limits(tmp_path, monkeypatch):
+    _worker_env(
+        monkeypatch,
+        KDO_SYSTEM_TESTING_WORKER_ENABLED="true",
+        KDO_SYSTEM_TESTING_WORKER_TENANT_ID="tenant-1",
+        KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID="ws-1",
+        KDO_SYSTEM_TESTING_WORKER_CONCURRENCY="0",
+    )
+    with pytest.raises(ValueError, match="worker_concurrency_out_of_range"):
+        build_worker_from_environment(_engine(tmp_path))
+
+
+def test_worker_startup_builds_scoped_worker_from_valid_env(tmp_path, monkeypatch):
+    _worker_env(
+        monkeypatch,
+        KDO_SYSTEM_TESTING_WORKER_ENABLED="true",
+        KDO_SYSTEM_TESTING_WORKER_TENANT_ID="tenant-1",
+        KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID="ws-1",
+        KDO_SYSTEM_TESTING_WORKER_ACTOR_ID="operator-1",
+        KDO_SYSTEM_TESTING_WORKER_ID="worker-1",
+        KDO_SYSTEM_TESTING_WORKER_CONCURRENCY="1",
+        KDO_SYSTEM_TESTING_WORKER_LEASE_SECONDS="30",
+        KDO_SYSTEM_TESTING_WORKER_POLL_SECONDS="0.02",
+    )
+    engine = _engine(tmp_path)
+    try:
+        worker = build_worker_from_environment(engine)
+        assert worker is not None
+        assert worker.config.tenant_id == "tenant-1"
+        assert worker.config.workspace_id == "ws-1"
+        assert worker.config.worker_id == "worker-1"
+        assert worker.config.concurrency == 1
     finally:
         engine.close()

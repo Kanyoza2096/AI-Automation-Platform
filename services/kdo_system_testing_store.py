@@ -845,7 +845,49 @@ class PostgresTestingStore:
             "reachable": False,
             "migrations_applied": False,
             "missing_tables": list(POSTGRES_TABLES),
+            "missing_schema": [],
+            "missing_triggers": [],
+            "missing_indexes": [],
+            "rls_disabled": [],
             "error": None,
+        }
+        required_columns = {
+            "kdo_system_testing_evidence": {
+                "evidence_id", "tenant_id", "workspace_id", "run_id", "scope_seq",
+                "event_type", "payload_json", "payload_sha256", "previous_hash",
+                "record_hash", "created_at",
+            },
+            "kdo_system_testing_runs": {
+                "run_id", "tenant_id", "workspace_id", "mode", "status",
+                "idempotency_key", "request_json", "result_json", "attempts",
+                "max_attempts", "lease_owner", "lease_expires_at",
+                "next_attempt_at", "created_at", "updated_at",
+            },
+            "kdo_system_testing_worker_control": {
+                "tenant_id", "workspace_id", "paused", "paused_by", "paused_at",
+                "reason", "updated_at",
+            },
+            "kdo_system_testing_notifications": {
+                "notification_id", "tenant_id", "workspace_id", "run_id",
+                "event_type", "severity", "message", "payload_json", "created_at",
+            },
+            "kdo_system_testing_schedules": {
+                "schedule_id", "tenant_id", "workspace_id", "suite", "mode",
+                "test_ids", "interval_seconds", "enabled", "next_run_at",
+                "last_run_at", "last_run_id", "created_by", "created_at", "updated_at",
+            },
+        }
+        required_triggers = {
+            "trg_kdo_st_evidence_no_update",
+            "trg_kdo_st_evidence_no_delete",
+        }
+        required_indexes = {
+            "idx_kdo_st_evidence_scope",
+            "idx_kdo_st_evidence_run",
+            "idx_kdo_st_runs_claim",
+            "idx_kdo_st_runs_lease",
+            "idx_kdo_st_notifications_scope",
+            "idx_kdo_st_schedules_due",
         }
         conn = None
         try:
@@ -853,10 +895,6 @@ class PostgresTestingStore:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1 AS ok")
                 cur.fetchone()
-                cur.execute(
-                    "SELECT to_regclass(%s) AS name",
-                    ("public.kdo_system_testing_evidence",),
-                )
                 present = []
                 for table in POSTGRES_TABLES:
                     cur.execute("SELECT to_regclass(%s) AS name", (f"public.{table}",))
@@ -865,7 +903,46 @@ class PostgresTestingStore:
                         present.append(table)
                 result["reachable"] = True
                 result["missing_tables"] = [t for t in POSTGRES_TABLES if t not in present]
-                result["migrations_applied"] = not result["missing_tables"]
+                cur.execute(
+                    """SELECT table_name, column_name FROM information_schema.columns
+                       WHERE table_schema = 'public' AND table_name = ANY(%s)""",
+                    (list(POSTGRES_TABLES),),
+                )
+                columns: dict[str, set[str]] = {table: set() for table in POSTGRES_TABLES}
+                for row in cur.fetchall():
+                    columns.setdefault(row["table_name"], set()).add(row["column_name"])
+                for table, required in required_columns.items():
+                    for column in sorted(required - columns.get(table, set())):
+                        result["missing_schema"].append(f"{table}.{column}")
+                cur.execute(
+                    "SELECT tgname FROM pg_trigger WHERE tgname = ANY(%s)",
+                    (sorted(required_triggers),),
+                )
+                triggers = {row["tgname"] for row in cur.fetchall()}
+                result["missing_triggers"] = sorted(required_triggers - triggers)
+                cur.execute(
+                    """SELECT indexname FROM pg_indexes
+                       WHERE schemaname = 'public' AND indexname = ANY(%s)""",
+                    (sorted(required_indexes),),
+                )
+                indexes = {row["indexname"] for row in cur.fetchall()}
+                result["missing_indexes"] = sorted(required_indexes - indexes)
+                cur.execute(
+                    """SELECT relname FROM pg_class
+                       WHERE relname = ANY(%s) AND relrowsecurity = TRUE""",
+                    (list(POSTGRES_TABLES),),
+                )
+                rls = {row["relname"] for row in cur.fetchall()}
+                result["rls_disabled"] = [table for table in POSTGRES_TABLES if table not in rls]
+                result["migrations_applied"] = not any(
+                    (
+                        result["missing_tables"],
+                        result["missing_schema"],
+                        result["missing_triggers"],
+                        result["missing_indexes"],
+                        result["rls_disabled"],
+                    )
+                )
         except Exception as exc:  # pragma: no cover - driver specific
             result["error"] = type(exc).__name__
         finally:
@@ -1114,7 +1191,7 @@ class PostgresTestingStore:
                 cur.execute(
                     """
                     WITH candidate AS (
-                        SELECT schedule_id FROM kdo_system_testing_schedules
+                        SELECT schedule_id, next_run_at FROM kdo_system_testing_schedules
                         WHERE tenant_id = %s AND workspace_id = %s AND enabled = TRUE
                           AND next_run_at <= %s
                         ORDER BY next_run_at ASC
@@ -1127,7 +1204,7 @@ class PostgresTestingStore:
                         updated_at = %s
                     FROM candidate c
                     WHERE s.schedule_id = c.schedule_id
-                    RETURNING s.*, (%s) AS claimed_for
+                    RETURNING s.*, c.next_run_at AS claimed_for
                     """,
                     (
                         tenant_id,
@@ -1137,7 +1214,6 @@ class PostgresTestingStore:
                         cutoff,
                         cutoff,
                         now_iso(),
-                        cutoff,
                     ),
                 )
                 rows = cur.fetchall()
@@ -1638,7 +1714,7 @@ class LocalTestingStore:
                     (row["schedule_id"],),
                 ).fetchone()
                 entry = self._schedule_row(updated) or {}
-                entry["claimed_for"] = cutoff
+                entry["claimed_for"] = row["next_run_at"]
                 claimed.append(entry)
         return claimed
 
@@ -1769,8 +1845,8 @@ def create_store_from_environment(
 
     * ``KDO_SYSTEM_TESTING_STORAGE_BACKEND=postgres`` selects PostgreSQL. The
       DSN is ``KDO_SYSTEM_TESTING_DATABASE_URL``, falling back to
-      ``DATABASE_URL``/``SUPABASE_DB_URL`` only because the backend was chosen
-      explicitly.
+      ``KDO_ST_DSN``/``DATABASE_URL``/``SUPABASE_DB_URL`` only because the
+      backend was chosen explicitly.
     * ``KDO_SYSTEM_TESTING_DB_PATH`` selects a local SQLite file. It is durable
       only on a single long-lived process and requires
       ``KDO_SYSTEM_TESTING_STORAGE_DURABLE=true``.
@@ -1787,6 +1863,7 @@ def create_store_from_environment(
     if backend in {"postgres", "postgresql", "supabase"}:
         dsn = (
             os.getenv("KDO_SYSTEM_TESTING_DATABASE_URL", "").strip()
+            or os.getenv("KDO_ST_DSN", "").strip()
             or os.getenv("DATABASE_URL", "").strip()
             or os.getenv("SUPABASE_DB_URL", "").strip()
         )

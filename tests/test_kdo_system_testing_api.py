@@ -680,6 +680,34 @@ def test_liveness_registry_and_worker_state(engine):
     assert "queue" in worker.json()
 
 
+def test_discover_labels_live_probes_and_audits_opt_in(engine, monkeypatch):
+    monkeypatch.delenv("KDO_SYSTEM_TESTING_LIVE_PROBES", raising=False)
+    client = make_client(engine)
+
+    contract_only = client.post(f"{BASE}/discover")
+    assert contract_only.status_code == 200
+    assert contract_only.json()["live_integration_included"] is False
+    assert contract_only.json()["whole_kdo_live_verified"] is False
+
+    with_live = client.post(f"{BASE}/discover?include_live=true")
+    assert with_live.status_code == 200
+    body = with_live.json()
+    assert body["live_integration_included"] is True
+    assert body["whole_kdo_live_verified"] is False
+    live = [item for item in body["results"] if item["scope"] == "integration"]
+    assert live and all(item["status"] == "not_tested" for item in live)
+    from services.kdo_system_testing_engine import TestingPrincipal
+
+    principal = TestingPrincipal(
+        tenant_id="ws-1",
+        workspace_id="ws-1",
+        actor_id="operator@example.test",
+        role="operator",
+    )
+    events = engine.list_evidence(principal, run_id="live-probe")
+    assert any(item["event_type"] == "live_probe_executed" for item in events)
+
+
 def test_schedule_lifecycle_and_authorization(engine):
     client = make_client(engine)
     created = client.post(

@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import inspect
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -71,6 +72,7 @@ class TestAdapterContract:
     cleanup: str
     evidence: tuple[str, ...]
     probe: Callable[[], dict[str, Any]] = field(repr=False, compare=False)
+    scope: str = "contract"
 
     def validate(self) -> None:
         if not self.adapter_id or not self.component_id or not self.name:
@@ -85,6 +87,8 @@ class TestAdapterContract:
             raise ValueError(f"adapter_cleanup_required:{self.adapter_id}")
         if not self.evidence:
             raise ValueError(f"adapter_evidence_required:{self.adapter_id}")
+        if self.scope not in {"contract", "integration"}:
+            raise ValueError(f"adapter_scope_invalid:{self.adapter_id}")
         if not callable(self.probe):
             raise ValueError(f"adapter_probe_required:{self.adapter_id}")
 
@@ -100,6 +104,7 @@ class TestAdapterContract:
             "timeout_seconds": self.timeout_seconds,
             "cleanup": self.cleanup,
             "evidence": list(self.evidence),
+            "scope": self.scope,
         }
 
 
@@ -246,7 +251,60 @@ def probe_director_mission_admission() -> dict[str, Any]:
         signature = inspect.signature(evaluate)
         if "policy" not in signature.parameters:
             return _outcome(FAILED, "scheduled_evaluation_missing_policy_parameter")
-        return _outcome(PASSED, "policy_validation_rejects_empty_policy")
+        policy = {
+            "schema_version": "kdo.director.workspace-admission-policy.v1",
+            "enabled": False,
+            "auto_admit_actions": [],
+            "approval_modes": {},
+            "max_estimated_tokens": 100,
+            "max_tasks": 1,
+            "allowed_specialists": [],
+        }
+        try:
+            normalized = module.validate_workspace_admission_policy(policy)
+        except Exception as exc:
+            return _outcome(
+                FAILED,
+                "valid_policy_rejected",
+                error=type(exc).__name__,
+            )
+        if normalized.get("enabled") is not False:
+            return _outcome(FAILED, "policy_normalization_changed_enabled_state")
+        proposal = {
+            "workspace_id": "probe-workspace",
+            "schema_version": "kdo.director.scheduled-content-mission-proposal.v1",
+            "status": "review_required",
+            "advisory_only": True,
+            "authority": "none",
+            "mission_admitted": False,
+            "execution_started": False,
+            "agents_spawned": False,
+            "external_actions_authorized": False,
+            "tasks": [],
+        }
+        decision = evaluate(
+            workspace_id="probe-workspace",
+            proposal=proposal,
+            policy=normalized,
+        )
+        if decision.get("decision") != "blocked":
+            return _outcome(FAILED, "disabled_policy_did_not_block_admission")
+        if decision.get("execution_authority_granted") is not False:
+            return _outcome(FAILED, "disabled_policy_granted_execution_authority")
+        try:
+            module.build_workspace_mission_plan(
+                workspace_id="probe-workspace",
+                proposal=proposal,
+                admission_decision=decision,
+            )
+        except error_type:
+            pass
+        else:
+            return _outcome(FAILED, "plan_built_without_auto_admission")
+        return _outcome(
+            PASSED,
+            "empty_policy_rejected_disabled_policy_blocks_and_plan_requires_auto_admission",
+        )
 
     result = _contract_probe(
         "services.director.scheduled_mission_admission",
@@ -430,7 +488,7 @@ def probe_gateway_apis() -> dict[str, Any]:
         )
     routes = _contract_probe(
         "routes.kdo_system_testing_routes",
-        ("router",),
+        ("router", "require_auth_context", "require_workspace_operator"),
     )
     if routes["status"] != PASSED:
         return _outcome(
@@ -441,12 +499,25 @@ def probe_gateway_apis() -> dict[str, Any]:
     route_module = _load("routes.kdo_system_testing_routes")
     router = getattr(route_module, "router")
     prefix = getattr(router, "prefix", "") or ""
-    paths = {getattr(route, "path", "") for route in getattr(router, "routes", ())}
+    route_map = {
+        getattr(route, "path", ""): route for route in getattr(router, "routes", ())
+    }
     required_paths = {f"{prefix}{suffix}" for suffix in ("/catalog", "/certify", "/runs", "/evidence")}
-    missing = sorted(path for path in required_paths if path not in paths)
+    missing = sorted(path for path in required_paths if path not in route_map)
     if missing:
         return _outcome(FAILED, "gateway_route_missing", missing=missing)
-    return _outcome(PASSED, "gateway_workflow_and_authenticated_routes_present")
+    unauthenticated = sorted(
+        path for path in required_paths
+        if not getattr(route_map[path], "dependant", None)
+        or not route_map[path].dependant.dependencies
+    )
+    if unauthenticated:
+        return _outcome(FAILED, "gateway_route_missing_auth_dependency", paths=unauthenticated)
+    return _outcome(
+        PASSED,
+        "gateway_workflow_and_authenticated_routes_present",
+        authenticated_paths=sorted(required_paths),
+    )
 
 
 def probe_database_persistence_recovery() -> dict[str, Any]:
@@ -633,6 +704,200 @@ def probe_native_engines_integrations() -> dict[str, Any]:
     )
 
 
+PRODUCTION_ENVIRONMENTS = {"production", "prod", "live"}
+
+
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _live_probes_enabled() -> bool:
+    return _truthy(os.getenv("KDO_SYSTEM_TESTING_LIVE_PROBES"))
+
+
+def _live_probe_environment_allowed() -> bool:
+    environment = (
+        os.getenv("KDO_ENVIRONMENT")
+        or os.getenv("APP_ENV")
+        or os.getenv("ENVIRONMENT")
+        or "production"
+    ).strip().lower()
+    if environment in PRODUCTION_ENVIRONMENTS:
+        return _truthy(os.getenv("KDO_SYSTEM_TESTING_ALLOW_PRODUCTION_READONLY"))
+    return True
+
+
+def _live_gate() -> dict[str, Any] | None:
+    if not _live_probes_enabled():
+        return _outcome(NOT_TESTED, "live_probes_disabled")
+    if not _live_probe_environment_allowed():
+        return _outcome(BLOCKED, "live_probe_blocked_in_production")
+    return None
+
+
+def _live_dsn() -> str:
+    return (
+        os.getenv("KDO_SYSTEM_TESTING_LIVE_DATABASE_URL", "").strip()
+        or os.getenv("KDO_ST_DSN", "").strip()
+    )
+
+
+def probe_postgres_live() -> dict[str, Any]:
+    """Read-only connectivity/schema/chain probe against a configured database.
+
+    This proves the configured PostgreSQL target is reachable, migrated and
+    readable. It does not prove recovery or schedule dispatch; those are covered
+    by integration tests and are not inferred from this probe.
+    """
+    gate = _live_gate()
+    if gate is not None:
+        return gate
+    dsn = _live_dsn()
+    if not dsn:
+        return _outcome(NOT_TESTED, "live_database_not_configured")
+    from services.kdo_system_testing_store import PostgresTestingStore
+
+    try:
+        store = PostgresTestingStore(dsn)
+        probe = store.probe()
+        chain = store.evidence.verify_chain(
+            tenant_id="__kdo_live_probe__", workspace_id="__kdo_live_probe__"
+        )
+        queue = store.queue.counts(
+            tenant_id="__kdo_live_probe__", workspace_id="__kdo_live_probe__"
+        )
+    except Exception as exc:
+        return _outcome(
+            BLOCKED,
+            "live_database_probe_unavailable",
+            error=type(exc).__name__,
+        )
+    if not probe.get("reachable") or not probe.get("migrations_applied"):
+        return _outcome(
+            BLOCKED,
+            "live_database_unreachable_or_unmigrated",
+            reachable=bool(probe.get("reachable")),
+            migrations_applied=bool(probe.get("migrations_applied")),
+            missing_tables=list(probe.get("missing_tables") or ()),
+        )
+    if not chain.get("valid"):
+        return _outcome(
+            FAILED,
+            "live_database_evidence_chain_invalid",
+            reason=chain.get("reason"),
+        )
+    return _outcome(
+        PASSED,
+        "live_postgres_readonly_probe_passed",
+        reachable=True,
+        migrations_applied=True,
+        missing_tables=[],
+        evidence_chain_valid=True,
+        queue_pending=int(queue.get("pending", 0)),
+    )
+
+
+def probe_workload_identity_live() -> dict[str, Any]:
+    """Read-only agent-registry role/RLS probe against a configured database."""
+    gate = _live_gate()
+    if gate is not None:
+        return gate
+    dsn = (
+        os.getenv("KDO_SYSTEM_TESTING_LIVE_DATABASE_URL", "").strip()
+        or os.getenv("KDO_AGENT_REGISTRY_DATABASE_URL", "").strip()
+    )
+    workspace_id = (
+        os.getenv("KDO_SYSTEM_TESTING_LIVE_WORKSPACE_ID", "").strip()
+        or os.getenv("KDO_AGENT_REGISTRY_WORKSPACE_ID", "").strip()
+    )
+    if not dsn:
+        return _outcome(NOT_TESTED, "live_agent_registry_database_not_configured")
+    if not workspace_id:
+        return _outcome(NOT_TESTED, "live_agent_registry_workspace_not_configured")
+    from services.v71_19_agent_registry_postgres_repository import (
+        PostgresAgentRegistryRepository,
+        RegistryPersistenceUnavailable,
+    )
+
+    try:
+        repository = PostgresAgentRegistryRepository(database_url=dsn)
+        repository.verify(workspace_id)
+        identities = repository.list_identities(workspace_id)
+        permissions = repository.list_permissions(workspace_id)
+    except RegistryPersistenceUnavailable as exc:
+        return _outcome(
+            BLOCKED,
+            "live_agent_registry_least_privilege_check_failed",
+            reason=str(exc)[:160],
+        )
+    except Exception as exc:
+        return _outcome(
+            INSUFFICIENT_EVIDENCE,
+            "live_agent_registry_probe_error",
+            error=type(exc).__name__,
+        )
+    return _outcome(
+        PASSED,
+        "live_agent_registry_readonly_probe_passed",
+        identity_count=len(identities),
+        permission_count=len(permissions),
+    )
+
+
+def probe_gateway_live() -> dict[str, Any]:
+    """Bounded read-only HTTP probe against explicitly configured targets."""
+    gate = _live_gate()
+    if gate is not None:
+        return gate
+    from services.kdo_system_testing_integrations import SubsystemIntegrationAdapter
+
+    environment = (
+        os.getenv("KDO_ENVIRONMENT")
+        or os.getenv("APP_ENV")
+        or os.getenv("ENVIRONMENT")
+        or "staging"
+    )
+    try:
+        adapter = SubsystemIntegrationAdapter.from_environment(environment=environment)
+        summary = adapter.configuration_summary()
+    except Exception as exc:
+        return _outcome(
+            INSUFFICIENT_EVIDENCE,
+            "live_gateway_configuration_error",
+            error=type(exc).__name__,
+        )
+    if not summary.get("configured"):
+        return _outcome(NOT_TESTED, "no_live_gateway_targets_configured")
+    report = adapter.probe_all()
+    statuses = {
+        str(item.get("target_id")): {
+            "status": item.get("status"),
+            "reason": item.get("reason"),
+        }
+        for item in report.get("targets", ())
+        if item.get("configured")
+    }
+    values = [item["status"] for item in statuses.values()]
+    if "FAIL" in values:
+        return _outcome(FAILED, "live_gateway_target_failed", targets=statuses)
+    if "BLOCKED" in values:
+        return _outcome(BLOCKED, "live_gateway_target_blocked", targets=statuses)
+    if any(value in {"INCONCLUSIVE", "NOT_TESTED"} for value in values):
+        return _outcome(
+            INSUFFICIENT_EVIDENCE,
+            "live_gateway_target_inconclusive",
+            targets=statuses,
+        )
+    if values and all(value == "PASS" for value in values):
+        return _outcome(
+            PASSED,
+            "live_gateway_readonly_probe_passed",
+            target_count=len(values),
+            targets=statuses,
+        )
+    return _outcome(INSUFFICIENT_EVIDENCE, "live_gateway_no_configured_result")
+
+
 ADAPTERS: tuple[TestAdapterContract, ...] = (
     TestAdapterContract(
         "director.mission_admission",
@@ -738,8 +1003,61 @@ ADAPTERS: tuple[TestAdapterContract, ...] = (
         evidence=("adapter_outcome", "catalog_total", "runner_total"),
         probe=probe_system_testing_engine_contract,
     ),
+    TestAdapterContract(
+        "database.postgres_live",
+        "platform_database",
+        "Configured PostgreSQL reachability, migration and chain probe",
+        prerequisites=(
+            "KDO_SYSTEM_TESTING_LIVE_PROBES=true",
+            "KDO_SYSTEM_TESTING_LIVE_DATABASE_URL configured",
+        ),
+        environment="non_production",
+        risk="low",
+        permissions=("read_only",),
+        timeout_seconds=30,
+        cleanup="none",
+        evidence=("adapter_outcome", "reachable", "migrations_applied", "chain_valid"),
+        scope="integration",
+        probe=probe_postgres_live,
+    ),
+    TestAdapterContract(
+        "identity.agent_registry_live",
+        "workload_identity",
+        "Configured Agent Registry least-privilege and workspace read probe",
+        prerequisites=(
+            "KDO_SYSTEM_TESTING_LIVE_PROBES=true",
+            "live registry database and workspace configured",
+        ),
+        environment="non_production",
+        risk="low",
+        permissions=("read_only",),
+        timeout_seconds=30,
+        cleanup="none",
+        evidence=("adapter_outcome", "identity_count", "permission_count"),
+        scope="integration",
+        probe=probe_workload_identity_live,
+    ),
+    TestAdapterContract(
+        "gateway.live_read_only",
+        "gateway",
+        "Configured gateway/backend bounded read-only HTTP probes",
+        prerequisites=(
+            "KDO_SYSTEM_TESTING_LIVE_PROBES=true",
+            "KDO_SYSTEM_TESTING_TARGET_*_URL configured",
+        ),
+        environment="non_production",
+        risk="low",
+        permissions=("read_only",),
+        timeout_seconds=30,
+        cleanup="none",
+        evidence=("adapter_outcome", "target_count", "targets"),
+        scope="integration",
+        probe=probe_gateway_live,
+    ),
 )
 
+CONTRACT_ADAPTERS = tuple(adapter for adapter in ADAPTERS if adapter.scope == "contract")
+LIVE_ADAPTERS = tuple(adapter for adapter in ADAPTERS if adapter.scope == "integration")
 ADAPTER_BY_ID = {adapter.adapter_id: adapter for adapter in ADAPTERS}
 COMPONENT_BY_ID = {component.component_id: component for component in COMPONENTS}
 
@@ -798,7 +1116,10 @@ def discover() -> dict[str, Any]:
         }
         components.append(entry)
     return {
-        "scope": "whole_kdo",
+        "scope": "whole_kdo_contract_registry",
+        "live_integration_scope": "not_verified_by_registry_discovery",
+        "live_probe_adapter_ids": [adapter.adapter_id for adapter in LIVE_ADAPTERS],
+        "whole_kdo_live_verified": False,
         "validation": validation,
         "components": components,
         "adapters": [adapter.to_dict() for adapter in ADAPTERS],
@@ -831,22 +1152,31 @@ def run_adapter(adapter_id: str) -> dict[str, Any]:
         )
     result["adapter_id"] = adapter_id
     result["component_id"] = adapter.component_id
+    result["scope"] = adapter.scope
     result["contract"] = adapter.to_dict()
     return result
 
 
-def run_all_adapters() -> dict[str, Any]:
-    results = [run_adapter(adapter.adapter_id) for adapter in ADAPTERS]
+def run_all_adapters(*, include_live: bool = False) -> dict[str, Any]:
+    selected = ADAPTERS if include_live else CONTRACT_ADAPTERS
+    results = [run_adapter(adapter.adapter_id) for adapter in selected]
     summary = {outcome: 0 for outcome in VALID_OUTCOMES}
     for result in results:
         summary[result["status"]] = summary.get(result["status"], 0) + 1
     return {
-        "scope": "whole_kdo_contract_adapters",
+        "scope": (
+            "whole_kdo_contract_and_live_adapters"
+            if include_live
+            else "whole_kdo_contract_adapters"
+        ),
+        "live_integration_included": include_live,
+        "live_probe_adapter_ids": [adapter.adapter_id for adapter in LIVE_ADAPTERS],
+        "whole_kdo_live_verified": False,
         "read_only": True,
         "mutation_performed": False,
         "results": results,
         "summary": summary,
         "components": len(COMPONENTS),
-        "adapters": len(ADAPTERS),
+        "adapters": len(selected),
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }

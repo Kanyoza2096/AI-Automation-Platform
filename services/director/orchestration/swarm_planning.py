@@ -144,6 +144,8 @@ def plan_swarm(
     # Cover the mission's earliest dependency-ordered tasks before spending
     # capacity on additional specialists for tasks already covered. Task IDs
     # are opaque identifiers and must never determine execution priority.
+    # Stable sort preserves caller order for equal priority; engine IDs are
+    # not a valid proxy for execution priority.
     validated.sort(
         key=lambda item: (
             task_order.get(item.task_id, len(task_order)),
@@ -181,6 +183,7 @@ def plan_swarm(
     }
     for candidate in ordered_candidates:
         task_count = per_task.get(candidate.task_id, 0)
+        # Report the most specific binding constraint first; selection is unchanged.
         if len(selected) >= target:
             reason = "target_reached"
         elif task_count >= limits.max_agents_per_task:

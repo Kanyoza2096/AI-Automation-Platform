@@ -176,10 +176,11 @@ class KdoSystemTestingWorker:
         """One bounded cycle: recover, dispatch schedules, drain queue."""
         self._collect_finished()
         self._recover()
+        if self._paused():
+            return self.status()
         if self.config.dispatch_schedules:
             self._dispatch_due_schedules()
-        if not self._paused():
-            self._claim_and_submit()
+        self._claim_and_submit()
         return self.status()
 
     def status(self) -> dict[str, Any]:
@@ -420,6 +421,12 @@ def build_worker_from_environment(
         engine = create_engine_from_environment()
     if engine is None:
         return None
+    posture = engine.persistence_posture()
+    if not posture.get("deployment_ready"):
+        raise RuntimeError(
+            "worker_requires_durable_storage:"
+            f"{posture.get('reason') or 'unknown'}"
+        )
     config = WorkerConfig(
         tenant_id=os.getenv("KDO_SYSTEM_TESTING_WORKER_TENANT_ID", "").strip(),
         workspace_id=os.getenv("KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID", "").strip(),
@@ -439,7 +446,11 @@ def main() -> int:  # pragma: no cover - process entrypoint
     import signal
 
     logging.basicConfig(level=logging.INFO)
-    worker = build_worker_from_environment()
+    try:
+        worker = build_worker_from_environment()
+    except (RuntimeError, ValueError) as exc:
+        logger.error("KDO System Testing worker configuration failed: %s", str(exc)[:240])
+        return 2
     if worker is None:
         logger.error("KDO_SYSTEM_TESTING_WORKER_ENABLED is not true; worker not started")
         return 2

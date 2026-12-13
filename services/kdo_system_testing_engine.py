@@ -49,6 +49,7 @@ from services.kdo_system_testing_contracts import (
 from services.kdo_system_testing_integrations import SubsystemIntegrationAdapter
 from services.kdo_system_testing_registry import (
     ADAPTERS as REGISTRY_ADAPTERS,
+    CONTRACT_ADAPTERS as REGISTRY_CONTRACT_ADAPTERS,
     INSUFFICIENT_EVIDENCE as OUTCOME_INSUFFICIENT_EVIDENCE,
     NOT_TESTED as OUTCOME_NOT_TESTED,
     PASSED as OUTCOME_PASSED,
@@ -3434,7 +3435,7 @@ def _runner_coverage_no_false_pass(ctx: _ExecutionContext) -> dict[str, Any]:
     report = run_all_adapters()
     summary = report["summary"]
     _assert(
-        sum(summary.values()) == len(REGISTRY_ADAPTERS),
+        sum(summary.values()) == len(REGISTRY_CONTRACT_ADAPTERS),
         "adapter_summary_total_mismatch",
     )
     for result in report["results"]:
