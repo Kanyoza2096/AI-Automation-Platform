@@ -103,9 +103,12 @@ def _normalize_intent_context(
         "security-sensitive", "customer-impact",
     }
     risk_flags = value.get("riskFlags")
-    if (not isinstance(risk_flags, list) or len(risk_flags) > len(allowed_risks)
-            or len(risk_flags) != len(set(risk_flags))
-            or any(item not in allowed_risks for item in risk_flags)):
+    if (
+        not isinstance(risk_flags, list)
+        or len(risk_flags) > len(allowed_risks)
+        or any(not isinstance(item, str) or item not in allowed_risks for item in risk_flags)
+        or len(risk_flags) != len(set(risk_flags))
+    ):
         raise StrategicPlanningError("intent_context_risk_flags_invalid")
     interpretation = value.get("interpretation")
     if not isinstance(interpretation, Mapping) or set(interpretation) != {
