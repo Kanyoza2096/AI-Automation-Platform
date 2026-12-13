@@ -25,6 +25,8 @@ from ..execution_authority import MissionExecutionAuthority
 from ..evidence_verification import (
     EvidenceContractError,
     EvidenceRegistry,
+    VERIFICATION_PROVENANCE_INDEPENDENT,
+    VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
     VerificationAuthority,
     VerificationContractError,
     VerificationRecord,
@@ -90,11 +92,22 @@ class MissionOrchestrationRuntime:
         attach_capacity_store = getattr(self.adapters, "set_capacity_store", None)
         if callable(attach_capacity_store):
             attach_capacity_store(store)
-        self.state_machine = state_machine or MissionStateMachine()
+        verification_authority_explicit = verification_authority is not None
+        if verification_authority is None:
+            try:
+                verification_authority = VerificationAuthority.from_environment()
+            except VerificationContractError:
+                verification_authority = VerificationAuthority()
+        self._verification_authority = verification_authority
+        self.verification_authority_explicit = verification_authority_explicit
+        self.state_machine = state_machine or MissionStateMachine(
+            verification_authority=self._verification_authority
+        )
+        if getattr(self.state_machine, "verification_authority", None) is None:
+            self.state_machine.verification_authority = self._verification_authority
         self.task_state_callback = task_state_callback
         self.default_timeout_seconds = float(default_timeout_seconds)
         self.advisory_capability_resolver = advisory_capability_resolver
-        self.verification_authority = verification_authority or VerificationAuthority()
         self.evidence_registry = evidence_registry
         self.resource_controller = resource_controller
         self.execution_authority = execution_authority
@@ -114,6 +127,16 @@ class MissionOrchestrationRuntime:
         set_workspace_guard = getattr(self.adapters, "set_workspace_authorization", None)
         if callable(set_workspace_guard):
             set_workspace_guard(self.workspace_authorization.require_context)
+
+    @property
+    def verification_authority(self) -> VerificationAuthority:
+        return self._verification_authority
+
+    @verification_authority.setter
+    def verification_authority(self, value: VerificationAuthority) -> None:
+        self._verification_authority = value
+        if getattr(self, "state_machine", None) is not None:
+            self.state_machine.verification_authority = value
 
     def _admit_resource_lease(
         self,
@@ -157,12 +180,24 @@ class MissionOrchestrationRuntime:
             )
 
     def _validate_evidence_refs(
-        self, refs: Sequence[str], *, workspace_id: str
+        self,
+        refs: Sequence[str],
+        *,
+        workspace_id: str,
+        mission_id: str | None = None,
+        task_id: str | None = None,
+        checked_evidence_hashes: tuple[str, ...] | None = None,
     ) -> None:
         if self.evidence_registry is None:
             return
         try:
-            self.evidence_registry.validate_refs(tuple(refs), workspace_id=workspace_id)
+            self.evidence_registry.validate_refs(
+                tuple(refs),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                checked_evidence_hashes=checked_evidence_hashes,
+            )
         except EvidenceContractError as exc:
             raise MissionTransitionRejected(
                 f"verification_evidence_invalid:{exc}"
@@ -2231,35 +2266,48 @@ class MissionOrchestrationRuntime:
             or task_result.get("agent_id")
             or ""
         ).strip()
-        self._validate_evidence_refs(evidence_refs, workspace_id=workspace_id)
-        if verification is not None:
-            try:
-                record = (
-                    verification
-                    if isinstance(verification, VerificationRecord)
-                    else VerificationRecord.from_mapping(verification)
-                )
-            except VerificationContractError as exc:
-                raise MissionTransitionRejected(
-                    f"verification_record_invalid:{exc}"
-                ) from exc
-            if (
-                record.workspace_id != workspace_id
-                or record.mission_id != mission_id
-                or record.task_id != task_id
-            ):
-                raise MissionTransitionRejected("verification_record_identity_mismatch")
-            if not verification_allows_completion(record):
-                raise MissionTransitionRejected("verification_result_blocks_completion")
-            if not self.verification_authority.is_issued(record):
-                raise MissionTransitionRejected("verification_not_independently_issued")
-        else:
+        if verification is None:
             if not evidence_refs:
                 raise MissionTransitionRejected("verification_evidence_insufficient")
             # Operator self-attestation can never complete a task: it does not
             # prove that a verifier independent of the producer checked the
-            # evidence. A genuine VerificationRecord is required.
+            # evidence. A trusted VerificationRecord is required.
             raise MissionTransitionRejected("verification_requires_independent_verifier")
+        try:
+            record = (
+                verification
+                if isinstance(verification, VerificationRecord)
+                else VerificationRecord.from_mapping(verification)
+            )
+        except VerificationContractError as exc:
+            raise MissionTransitionRejected(
+                f"verification_record_invalid:{exc}"
+            ) from exc
+        if (
+            record.workspace_id != workspace_id
+            or record.mission_id != mission_id
+            or record.task_id != task_id
+        ):
+            raise MissionTransitionRejected("verification_record_identity_mismatch")
+        if not verification_allows_completion(record):
+            raise MissionTransitionRejected("verification_result_blocks_completion")
+        if not self.verification_authority.is_issued(record):
+            raise MissionTransitionRejected("verification_not_independently_issued")
+        if not producer_id:
+            raise MissionTransitionRejected("verification_producer_identity_unavailable")
+        if record.producer_id != producer_id:
+            raise MissionTransitionRejected("verification_producer_mismatch")
+        if actor_id == producer_id:
+            raise MissionTransitionRejected(
+                "verification_producer_cannot_verify_own_output"
+            )
+        self._validate_evidence_refs(
+            evidence_refs,
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            checked_evidence_hashes=record.checked_evidence_hashes,
+        )
         commit_refs = [{"ref": ref} for ref in evidence_refs]
         snapshot = await self._commit(
             current,
@@ -2271,8 +2319,10 @@ class MissionOrchestrationRuntime:
             task_id=task_id,
             payload={
                 "verification_ref": verification_ref,
-                "verification_provenance": "operator_attested",
+                "verification_provenance": VERIFICATION_PROVENANCE_INDEPENDENT,
                 "verification_attested_by": actor_id,
+                "verification_verifier_id": record.verifier_id,
+                "verification_producer_id": record.producer_id,
                 "verification_record": record.to_dict(),
                 "verification_result": record.result,
                 "verification_independent": record.independent,
@@ -2303,7 +2353,7 @@ class MissionOrchestrationRuntime:
         auto_complete: bool = False,
         verification: Mapping[str, Any] | VerificationRecord | None = None,
     ) -> MissionRuntimeSnapshot:
-        """Verify a read-only task from an operator-attested swarm contribution.
+        """Verify a read-only task from a trusted independent advisory review.
 
         This never invokes an adapter or grants execution authority. It fails
         closed unless a capability governance resolver confirms the task's
@@ -2320,7 +2370,10 @@ class MissionOrchestrationRuntime:
         if not isinstance(task_result, Mapping):
             task_result = {}
         if task_status.get(task_id) == "verified":
-            if task_result.get("verification_provenance") == "operator_attested_advisory":
+            if (
+                task_result.get("verification_provenance")
+                == VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY
+            ):
                 return current
             raise MissionTransitionRejected("task_already_verified_by_canonical_evidence")
         if task_status.get(task_id) != "approved":
@@ -2358,7 +2411,6 @@ class MissionOrchestrationRuntime:
         if not evidence_refs:
             raise MissionTransitionRejected("advisory_contribution_evidence_required")
         evidence_values = tuple(item["ref"] for item in evidence_refs)
-        self._validate_evidence_refs(evidence_values, workspace_id=workspace_id)
         producer_id = str(
             contribution.get("engine_id") or contribution.get("agent_id") or ""
         ).strip()
@@ -2390,8 +2442,23 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected(
                 "advisory_verification_not_independently_issued"
             )
-        if producer_id and verification_record.producer_id != producer_id:
+        if not producer_id:
+            raise MissionTransitionRejected(
+                "advisory_verification_producer_identity_unavailable"
+            )
+        if verification_record.producer_id != producer_id:
             raise MissionTransitionRejected("advisory_verification_producer_mismatch")
+        if actor_id == producer_id:
+            raise MissionTransitionRejected(
+                "advisory_verification_producer_cannot_verify_own_output"
+            )
+        self._validate_evidence_refs(
+            evidence_values,
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            checked_evidence_hashes=verification_record.checked_evidence_hashes,
+        )
         snapshot = await self._commit(
             current,
             event_type="task.advisory.verified",
@@ -2402,8 +2469,10 @@ class MissionOrchestrationRuntime:
             task_id=task_id,
             payload={
                 "verification_ref": verification_ref,
-                "verification_provenance": "operator_attested_advisory",
+                "verification_provenance": VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
                 "verification_attested_by": actor_id,
+                "verification_verifier_id": verification_record.verifier_id,
+                "verification_producer_id": verification_record.producer_id,
                 "verification_record": verification_record.to_dict(),
                 "verification_result": verification_record.result,
                 "verification_independent": verification_record.independent,

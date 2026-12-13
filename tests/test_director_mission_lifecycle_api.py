@@ -9,6 +9,11 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 
 from services.director import Director, create_app
+from services.director.evidence_verification import (
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
+from services.director.orchestration.state_machine import MissionTransitionRejected
 
 
 HEADERS = {"Authorization": "Bearer valid-user-session"}
@@ -113,7 +118,10 @@ def test_verify_mission_task_records_evidence_without_dispatching(monkeypatch):
     payload = response.json()
     assert payload["verification_recorded"] is True
     assert payload["task_status"] == "verified"
-    assert payload["verification_provenance"] == "operator_attested"
+    # The mocked runtime returns no persisted independent-verification basis,
+    # so the API must not claim independent validation.
+    assert payload["verification_provenance"] == "unverified"
+    assert payload["verification_status"] == "unverified"
     assert payload["verification_actor_id"] == "trusted-operator"
     assert payload["verification_reference_independently_validated"] is False
     assert payload["adapter_invoked"] is False
@@ -129,6 +137,96 @@ def test_verify_mission_task_records_evidence_without_dispatching(monkeypatch):
         "auto_complete": False,
         "verification": None,
     }]
+
+
+def test_verify_mission_task_reports_blocked_when_runtime_rejects(monkeypatch):
+    app = _app(monkeypatch)
+
+    class Runtime:
+        store = _store("present", task_status="completed")
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return _snapshot(task_status={"task-a": "completed"})
+
+        async def verify_task(self, **kwargs):
+            raise MissionTransitionRejected("verification_requires_independent_verifier")
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/verify",
+        headers=HEADERS,
+        json={
+            "verification_ref": "receipt:verification-001",
+            "idempotency_key": "verify-task-api-001",
+            "correlation_id": "correlation-api-001",
+        },
+    )
+
+    assert response.status_code == 409, response.text
+    payload = response.json()
+    assert payload["accepted"] is False
+    assert payload["verification_status"] == "blocked"
+    assert payload["verification_provenance"] == "unverified"
+    assert payload["verification_reference_independently_validated"] is False
+    assert payload["verification_error"] == "verification_requires_independent_verifier"
+
+
+def test_verify_mission_task_reports_validated_only_from_persisted_independent_record(monkeypatch):
+    app = _app(monkeypatch)
+
+    class Runtime:
+        store = _store("present", task_status="completed")
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            return _snapshot(task_status={"task-a": "completed"})
+
+        async def verify_task(self, **kwargs):
+            evidence_refs = ("evidence-a",)
+            record = build_verification_record(
+                verification_id="verification-record-a",
+                workspace_id="ws-a",
+                mission_id="mission-a",
+                task_id="task-a",
+                verifier_id="independent-reviewer",
+                producer_id="content_intelligence",
+                method="independent_review",
+                independent=True,
+                evidence_refs=evidence_refs,
+                checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+                result="PASS",
+                reason="Independent review passed.",
+            )
+            return _snapshot(
+                version=5,
+                task_results={
+                    "task-a": {
+                        "verification_provenance": "independent_verifier",
+                        "verification_independent": True,
+                        "verification_verifier_id": "independent-reviewer",
+                        "verification_producer_id": "content_intelligence",
+                        "verification_result": "PASS",
+                        "verification_record": record.to_dict(),
+                    }
+                },
+            )
+
+    app.state.director_mission_runtime = Runtime()
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/verify",
+        headers=HEADERS,
+        json={
+            "verification_ref": "receipt:verification-001",
+            "idempotency_key": "verify-task-api-001",
+            "correlation_id": "correlation-api-001",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["verification_status"] == "validated"
+    assert payload["verification_provenance"] == "independent_verifier"
+    assert payload["verification_reference_independently_validated"] is True
+    assert payload["verification_verifier_id"] == "independent-reviewer"
 
 
 def test_verify_mission_task_hides_tasks_outside_workspace_or_mission(monkeypatch):

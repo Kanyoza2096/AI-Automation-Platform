@@ -987,13 +987,44 @@ def create_app(director: Director, *, redis_client=None):
                         SqliteResourceLedger(ledger_path), require_durable=True
                     )
                 )
+            from .evidence_verification import (
+                EvidenceRegistry,
+                VerificationAuthority,
+                VerificationContractError,
+            )
+
+            try:
+                verification_authority = VerificationAuthority.from_environment()
+            except VerificationContractError as exc:
+                # Misconfigured verifier keys must not become a permissive
+                # authority. Keep the empty authority so every verification
+                # fails closed and report the configuration error.
+                log.warning(
+                    "Director verification authority configuration invalid: %s", exc
+                )
+                verification_authority = VerificationAuthority()
+            if not verification_authority.has_trusted_verifiers:
+                log.warning(
+                    "Director trusted verifier keys are not configured; "
+                    "independent task verification will fail closed"
+                )
+            # Evidence must be registered by a trusted evidence source before a
+            # verification reference can satisfy completion. An empty registry
+            # is intentional fail-closed state, not a permissive default.
+            evidence_registry = EvidenceRegistry(
+                verification_authority=verification_authority
+            )
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
                 task_state_callback=_sync_task_state,
                 advisory_capability_resolver=_resolve_capability_mode,
                 resource_controller=resource_controller,
+                verification_authority=verification_authority,
+                evidence_registry=evidence_registry,
             )
+            app.state.director_verification_authority = verification_authority
+            app.state.director_evidence_registry = evidence_registry
             app.state.director_mission_runtime = runtime
             return runtime
         except Exception as exc:
@@ -1027,6 +1058,47 @@ def create_app(director: Director, *, redis_client=None):
         if not isinstance(task_result, Mapping):
             return ""
         return str(task_result.get("verification_attested_by") or "").strip()
+
+    def _persisted_verification_status(state_snapshot, task_id: str) -> dict:
+        """Report only the verification basis actually persisted for this task."""
+        from .evidence_verification import (
+            VERIFICATION_PROVENANCE_INDEPENDENT,
+            VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
+        )
+
+        state = state_snapshot if isinstance(state_snapshot, Mapping) else {}
+        task_results = state.get("task_results")
+        task_result = (
+            (task_results or {}).get(task_id)
+            if isinstance(task_results, Mapping)
+            else None
+        )
+        task_result = task_result if isinstance(task_result, Mapping) else {}
+        provenance = str(task_result.get("verification_provenance") or "").strip()
+        verifier_id = str(task_result.get("verification_verifier_id") or "").strip()
+        producer_id = str(task_result.get("verification_producer_id") or "").strip()
+        record_payload = task_result.get("verification_record")
+        validated = bool(
+            provenance
+            in {
+                VERIFICATION_PROVENANCE_INDEPENDENT,
+                VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY,
+            }
+            and task_result.get("verification_independent") is True
+            and task_result.get("verification_result") == "PASS"
+            and isinstance(record_payload, Mapping)
+            and verifier_id
+            and producer_id
+            and verifier_id != producer_id
+        )
+        return {
+            "verification_provenance": provenance or "unverified",
+            "verification_status": "validated" if validated else "unverified",
+            "verification_reference_independently_validated": validated,
+            "verification_verifier_id": verifier_id or None,
+            "verification_result": str(task_result.get("verification_result") or "")
+            or None,
+        }
 
     async def _require_workspace_mission(request):
         workspace_id = _workspace_id(request)
@@ -2764,6 +2836,7 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(403, "A trusted signed operator identity is required for task verification")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
         try:
             _, task_payload = await _get_workspace_mission_task(
                 runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
@@ -2787,6 +2860,7 @@ def create_app(director: Director, *, redis_client=None):
                     "verification_actor_id": (
                         _persisted_verification_attester(current.state_snapshot, task_id) or None
                     ),
+                    **_persisted_verification_status(current.state_snapshot, task_id),
                     "execution_authority_changed": False,
                     "adapter_invoked": False,
                 }
@@ -2819,10 +2893,8 @@ def create_app(director: Director, *, redis_client=None):
                 "mission_status": snapshot.status,
                 "task_status": task_status,
                 "verification_recorded": True,
-                "verification_provenance": "operator_attested",
                 "verification_actor_id": verification_actor,
-                "verification_reference_independently_validated": body.verification
-                is not None,
+                **_persisted_verification_status(snapshot.state_snapshot, task_id),
                 "completion_derived": bool(body.auto_complete and snapshot.status == "completed"),
                 "execution_authority_changed": False,
                 "adapter_invoked": False,
@@ -2831,6 +2903,25 @@ def create_app(director: Director, *, redis_client=None):
             raise
         except MissionRuntimeNotFound as exc:
             raise HTTPException(404, "Mission not found") from exc
+        except MissionTransitionRejected as exc:
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "accepted": False,
+                    "mission_id": mission_id,
+                    "task_id": task_id,
+                    "task_status": "unverified",
+                    "verification_recorded": False,
+                    "verification_provenance": "unverified",
+                    "verification_status": "blocked",
+                    "verification_reference_independently_validated": False,
+                    "verification_error": str(exc)[:200],
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                },
+            )
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -3063,10 +3154,11 @@ def create_app(director: Director, *, redis_client=None):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Verify a read-only task from an operator-attested swarm contribution.
+        """Verify a read-only task from a trusted independent advisory review.
 
         This never invokes an adapter or grants execution authority. It fails
-        closed unless the capability is classified read_only.
+        closed unless the capability is classified read_only and the supplied
+        verification record was issued by a trusted verifier.
         """
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
@@ -3076,11 +3168,43 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(403, "A trusted signed operator identity is required for advisory verification")
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionRuntimeNotFound
+        from .orchestration.state_machine import MissionTransitionRejected
         try:
-            await _get_workspace_mission_task(
+            _, task_payload = await _get_workspace_mission_task(
                 runtime, task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
             )
             current = await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+            current_task_status = (
+                current.state_snapshot.get("task_status") or {}
+            ).get(task_id)
+            if task_payload.get("status") == "verified" or current_task_status == "verified":
+                task_result = (
+                    (current.state_snapshot.get("task_results") or {}).get(task_id) or {}
+                )
+                return {
+                    "accepted": True,
+                    "mission_id": mission_id,
+                    "task_id": task_id,
+                    "mission_version": current.version,
+                    "mission_status": current.status,
+                    "task_status": "verified",
+                    "verification_recorded": False,
+                    "replayed": True,
+                    "verification_actor_id": (
+                        _persisted_verification_attester(
+                            current.state_snapshot, task_id
+                        )
+                        or None
+                    ),
+                    **_persisted_verification_status(
+                        current.state_snapshot, task_id
+                    ),
+                    "advisory": True,
+                    "authority": "none",
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                    "task_result": task_result,
+                }
             if current.status in {"completed", "partial", "failed", "cancelled"}:
                 raise HTTPException(409, "Mission is not accepting advisory verification")
             snapshot = await runtime.promote_advisory_task(
@@ -3105,10 +3229,10 @@ def create_app(director: Director, *, redis_client=None):
                 "mission_status": snapshot.status,
                 "task_status": task_status,
                 "verification_recorded": True,
-                "verification_provenance": "operator_attested_advisory",
                 "verification_actor_id": (
                     _persisted_verification_attester(snapshot.state_snapshot, task_id) or actor_id
                 ),
+                **_persisted_verification_status(snapshot.state_snapshot, task_id),
                 "advisory": True,
                 "authority": "none",
                 "completion_derived": bool(body.auto_complete and snapshot.status == "completed"),
@@ -3120,6 +3244,27 @@ def create_app(director: Director, *, redis_client=None):
             raise
         except MissionRuntimeNotFound as exc:
             raise HTTPException(404, "Mission not found") from exc
+        except MissionTransitionRejected as exc:
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "accepted": False,
+                    "mission_id": mission_id,
+                    "task_id": task_id,
+                    "task_status": "unverified",
+                    "verification_recorded": False,
+                    "verification_provenance": "unverified",
+                    "verification_status": "blocked",
+                    "verification_reference_independently_validated": False,
+                    "verification_error": str(exc)[:200],
+                    "advisory": True,
+                    "authority": "none",
+                    "execution_authority_changed": False,
+                    "adapter_invoked": False,
+                },
+            )
         except (ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:

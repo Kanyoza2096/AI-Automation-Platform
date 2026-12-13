@@ -9,10 +9,12 @@ and INSUFFICIENT_EVIDENCE are first-class results and never become success.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+import base64
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from typing import Any, Mapping
 
 
@@ -24,6 +26,10 @@ VERIFICATION_RESULTS = frozenset(
 TRUST_CLASSES = frozenset(
     {"authoritative", "verified_primary", "secondary", "operator_attested", "unverified"}
 )
+VERIFICATION_PROVENANCE_INDEPENDENT = "independent_verifier"
+VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY = "independent_verifier_advisory"
+VERIFICATION_SIGNATURE_PREFIX = "ed25519:"
+TRUSTED_VERIFIER_KEYS_ENV = "KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS"
 
 
 class EvidenceContractError(ValueError):
@@ -32,6 +38,10 @@ class EvidenceContractError(ValueError):
 
 class VerificationContractError(ValueError):
     pass
+
+
+class VerificationAuthorityUnavailable(RuntimeError):
+    """No trusted verifier credential is configured; verification fails closed."""
 
 
 def _now() -> str:
@@ -137,6 +147,8 @@ class VerificationRecord:
     result: str
     reason: str
     verified_at: str
+    signature: str = ""
+    signer_key_id: str = ""
     schema_version: str = VERIFICATION_SCHEMA
 
     def __post_init__(self) -> None:
@@ -165,6 +177,12 @@ class VerificationRecord:
             raise VerificationContractError("independent_verifier_matches_producer")
         if self.result in {"PASS", "FAIL"} and not self.evidence_refs:
             raise VerificationContractError("verification_requires_checked_evidence")
+        if bool(self.signature) != bool(self.signer_key_id):
+            raise VerificationContractError("verification_signature_and_key_id_must_pair")
+        if self.signature and not self.signature.startswith(
+            VERIFICATION_SIGNATURE_PREFIX
+        ):
+            raise VerificationContractError("verification_signature_algorithm_unsupported")
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
@@ -193,6 +211,8 @@ class VerificationRecord:
                 result=str(value["result"]).upper(),
                 reason=str(value["reason"]),
                 verified_at=str(value["verified_at"]),
+                signature=str(value.get("signature") or ""),
+                signer_key_id=str(value.get("signer_key_id") or ""),
             )
         except KeyError as exc:
             raise VerificationContractError(
@@ -248,6 +268,8 @@ def build_verification_record(
     result: str,
     reason: str,
     verified_at: str | None = None,
+    signature: str = "",
+    signer_key_id: str = "",
 ) -> VerificationRecord:
     return VerificationRecord(
         verification_id=verification_id,
@@ -263,6 +285,8 @@ def build_verification_record(
         result=str(result).upper(),
         reason=reason,
         verified_at=verified_at or _now(),
+        signature=signature,
+        signer_key_id=signer_key_id,
     )
 
 
@@ -281,16 +305,195 @@ def verification_allows_completion(record: VerificationRecord) -> bool:
     )
 
 
-class VerificationAuthority:
-    """Registry of verification records issued by trusted verifiers.
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
-    Only records recorded through :meth:`issue` can satisfy completion. This
-    prevents a caller from constructing a PASS record locally and presenting it
-    as an independent verification.
+
+def _b64url_decode(value: str) -> bytes:
+    raw = str(value or "").encode("ascii")
+    return base64.b64decode(
+        raw + b"=" * ((4 - len(raw) % 4) % 4), altchars=b"-_", validate=True
+    )
+
+
+def verification_signing_payload(record: VerificationRecord) -> bytes:
+    """Canonical bytes a trusted verifier signs; signature fields are excluded."""
+    value = record.to_dict()
+    value.pop("signature", None)
+    value.pop("signer_key_id", None)
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    ).encode("utf-8")
+
+
+def _public_key_from_config(value: Any):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    if isinstance(value, Ed25519PublicKey):
+        return value
+    if isinstance(value, (bytes, bytearray)):
+        raw = bytes(value)
+        if len(raw) == 32:
+            return Ed25519PublicKey.from_public_bytes(raw)
+        raise VerificationContractError("verification_authority_public_key_invalid")
+    text = str(value or "").strip()
+    if not text:
+        raise VerificationContractError("verification_authority_public_key_missing")
+    if text.startswith("-----BEGIN"):
+        key = load_pem_public_key(text.encode("utf-8"))
+        if not isinstance(key, Ed25519PublicKey):
+            raise VerificationContractError(
+                "verification_authority_public_key_not_ed25519"
+            )
+        return key
+    raw = _b64url_decode(text)
+    if len(raw) != 32:
+        raise VerificationContractError("verification_authority_public_key_invalid")
+    return Ed25519PublicKey.from_public_bytes(raw)
+
+
+def _normalize_trusted_verifiers(values: Mapping[str, Any] | None) -> dict[str, Any]:
+    if values is None:
+        return {}
+    if not isinstance(values, Mapping):
+        raise VerificationContractError(
+            "verification_authority_keys_must_be_mapping"
+        )
+    normalized: dict[str, Any] = {}
+    for raw_id, value in values.items():
+        verifier_id = str(raw_id or "").strip()
+        if not verifier_id:
+            raise VerificationContractError(
+                "verification_authority_verifier_id_required"
+            )
+        try:
+            normalized[verifier_id] = _public_key_from_config(value)
+        except VerificationContractError:
+            raise
+        except Exception as exc:
+            raise VerificationContractError(
+                f"verification_authority_public_key_invalid:{verifier_id}"
+            ) from exc
+    return normalized
+
+
+def sign_verification_record(
+    record: VerificationRecord,
+    private_key: Any,
+    *,
+    signer_key_id: str | None = None,
+) -> VerificationRecord:
+    """Sign a record with a trusted verifier's Ed25519 private key.
+
+    This helper is for the trusted verifier boundary and deterministic tests.
+    The Director API never accepts a caller-supplied private key.
+    """
+    if not isinstance(record, VerificationRecord):
+        raise VerificationContractError("verification_record_required")
+    key_id = str(signer_key_id or record.verifier_id or "").strip()
+    if not key_id:
+        raise VerificationContractError("verification_signer_key_id_required")
+    signature = private_key.sign(verification_signing_payload(record))
+    return replace(
+        record,
+        signature=VERIFICATION_SIGNATURE_PREFIX + _b64url_encode(signature),
+        signer_key_id=key_id,
+    )
+
+
+def verify_verification_signature(
+    record: VerificationRecord, trusted_verifiers: Mapping[str, Any]
+) -> bool:
+    """True only for an Ed25519 signature from the record's trusted verifier."""
+    if not isinstance(record, VerificationRecord):
+        return False
+    if not record.signature or not record.signer_key_id:
+        return False
+    if record.verifier_id != record.signer_key_id:
+        return False
+    key = trusted_verifiers.get(record.signer_key_id)
+    if key is None:
+        return False
+    try:
+        from cryptography.exceptions import InvalidSignature
+
+        signature = _b64url_decode(
+            record.signature.removeprefix(VERIFICATION_SIGNATURE_PREFIX)
+        )
+        key.verify(signature, verification_signing_payload(record))
+        return True
+    except (InvalidSignature, ValueError, TypeError, KeyError):
+        return False
+    except Exception:
+        return False
+
+
+class VerificationAuthority:
+    """Trust boundary for independent verification records.
+
+    Two trust routes exist:
+
+    * ``issue`` records a record inside this process (used by trusted internal
+      code and deterministic tests only). No HTTP route forwards caller input
+      into this method.
+    * ``is_issued`` also accepts a record carrying a valid Ed25519 signature
+      from a verifier configured in ``trusted_verifiers``. Signature validation
+      is stateless, so a trusted verifier's issuance works across processes and
+      restarts without shared mutable authority state.
+
+    An authority built without trusted verifier keys rejects every signed record
+    from an unknown verifier. Production must configure
+    ``KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS`` (JSON ``verifier_id -> Ed25519
+    public key``); otherwise independent verification fails closed.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, *, trusted_verifiers: Mapping[str, Any] | None = None
+    ) -> None:
         self._issued: dict[str, VerificationRecord] = {}
+        self._trusted_verifiers = _normalize_trusted_verifiers(trusted_verifiers)
+
+    @classmethod
+    def from_environment(cls) -> "VerificationAuthority":
+        raw = str(os.getenv(TRUSTED_VERIFIER_KEYS_ENV, "") or "").strip()
+        if not raw:
+            return cls()
+        try:
+            values = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise VerificationContractError(
+                "verification_authority_config_invalid"
+            ) from exc
+        if not isinstance(values, Mapping):
+            raise VerificationContractError(
+                "verification_authority_config_must_be_object"
+            )
+        return cls(trusted_verifiers=values)
+
+    @property
+    def has_trusted_verifiers(self) -> bool:
+        return bool(self._trusted_verifiers)
+
+    @property
+    def trusted_verifier_ids(self) -> tuple[str, ...]:
+        return tuple(sorted(self._trusted_verifiers))
+
+    @property
+    def trust_boundary(self) -> str:
+        return (
+            "signed_trusted_verifier"
+            if self.has_trusted_verifiers
+            else "unconfigured_local_only"
+        )
+
+    @property
+    def is_durable(self) -> bool:
+        """Signature validation is process-independent; local issue is not."""
+        return self.has_trusted_verifiers
+
+    def verify_signature(self, record: VerificationRecord) -> bool:
+        return verify_verification_signature(record, self._trusted_verifiers)
 
     def issue(self, record: VerificationRecord) -> VerificationRecord:
         if not isinstance(record, VerificationRecord):
@@ -299,6 +502,8 @@ class VerificationAuthority:
             raise VerificationContractError(
                 "verification_authority_requires_independent_pass"
             )
+        if record.signature and not self.verify_signature(record):
+            raise VerificationContractError("verification_signature_invalid")
         existing = self._issued.get(record.verification_id)
         if existing is not None:
             if existing != record:
@@ -307,10 +512,22 @@ class VerificationAuthority:
         self._issued[record.verification_id] = record
         return record
 
+    def issue_signed(self, record: VerificationRecord) -> VerificationRecord:
+        """Accept a record only when a configured trusted verifier signed it."""
+        if not self.has_trusted_verifiers:
+            raise VerificationAuthorityUnavailable(
+                "verification_authority_unconfigured"
+            )
+        if not self.verify_signature(record):
+            raise VerificationContractError("verification_signature_invalid")
+        return self.issue(record)
+
     def is_issued(self, record: VerificationRecord) -> bool:
         if not isinstance(record, VerificationRecord):
             return False
-        return self._issued.get(record.verification_id) == record
+        if self._issued.get(record.verification_id) == record:
+            return True
+        return self.verify_signature(record)
 
     def completion_allowed(self, record: VerificationRecord) -> bool:
         return self.is_issued(record) and verification_allows_completion(record)
@@ -375,17 +592,35 @@ class EvidenceRegistry:
     def get_evidence(self, evidence_id: str) -> EvidenceRecord | None:
         return self._evidence.get(str(evidence_id or "").strip())
 
+    @staticmethod
+    def _verification_checked(record: EvidenceRecord, verification: VerificationRecord) -> bool:
+        hashes = set(verification.checked_evidence_hashes)
+        return (
+            _sha256(record.evidence_id) in hashes
+            or record.content_hash in hashes
+        )
+
     def validate_refs(
         self,
         refs: tuple[str, ...],
         *,
         workspace_id: str,
+        mission_id: str | None = None,
+        task_id: str | None = None,
+        checked_evidence_hashes: tuple[str, ...] | None = None,
     ) -> VerifiedEvidenceSet:
         workspace = str(workspace_id or "").strip()
         if not workspace:
             raise EvidenceContractError("evidence_workspace_required")
+        mission = str(mission_id).strip() if mission_id is not None else None
+        task = str(task_id).strip() if task_id is not None else None
         if not refs:
             raise EvidenceContractError("evidence_refs_required")
+        supplied_hashes = (
+            set(checked_evidence_hashes)
+            if checked_evidence_hashes is not None
+            else None
+        )
         evidence: list[EvidenceRecord] = []
         verifications: list[VerificationRecord] = []
         seen: set[str] = set()
@@ -399,6 +634,10 @@ class EvidenceRegistry:
                 raise EvidenceContractError(f"evidence_ref_unknown:{ref}")
             if record.workspace_id != workspace:
                 raise EvidenceContractError(f"evidence_ref_workspace_mismatch:{ref}")
+            if mission is not None and record.mission_id != mission:
+                raise EvidenceContractError(f"evidence_ref_mission_mismatch:{ref}")
+            if task is not None and record.task_id != task:
+                raise EvidenceContractError(f"evidence_ref_task_mismatch:{ref}")
             if record.trust_class not in self.TRUSTED_CLASSES:
                 raise EvidenceContractError(
                     f"evidence_ref_trust_class_insufficient:{ref}"
@@ -407,12 +646,28 @@ class EvidenceRegistry:
                 item
                 for item in self._verifications
                 if item.workspace_id == workspace
+                and (mission is None or item.mission_id == mission)
+                and (task is None or item.task_id == task)
                 and ref in item.evidence_refs
                 and verification_allows_completion(item)
             ]
             if not matching:
                 raise EvidenceContractError(
                     f"evidence_ref_not_independently_verified:{ref}"
+                )
+            if supplied_hashes is not None:
+                if (
+                    _sha256(record.evidence_id) not in supplied_hashes
+                    and record.content_hash not in supplied_hashes
+                ):
+                    raise EvidenceContractError(
+                        f"evidence_ref_hash_not_checked:{ref}"
+                    )
+            elif not any(
+                self._verification_checked(record, item) for item in matching
+            ):
+                raise EvidenceContractError(
+                    f"evidence_ref_hash_not_checked:{ref}"
                 )
             evidence.append(record)
             verifications.extend(matching)
@@ -429,8 +684,12 @@ def evidence_hashes_for_refs(refs: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(_sha256(ref) for ref in refs)
 
 
-def enforce_knowledge_evidence_contract(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Strip unverified claims; require an independent PASS to keep a verified claim."""
+def enforce_knowledge_evidence_contract(
+    metadata: Mapping[str, Any] | None,
+    *,
+    verification_authority: VerificationAuthority | None = None,
+) -> dict[str, Any]:
+    """Strip unverified claims; require a trusted independent PASS to stay verified."""
     sanitized = dict(metadata or {})
     claim = (
         sanitized.get("verified") is True
@@ -453,6 +712,11 @@ def enforce_knowledge_evidence_contract(metadata: Mapping[str, Any] | None) -> d
         raise VerificationContractError("knowledge_verified_claim_requires_independent_verifier")
     if not verification_allows_completion(record):
         raise VerificationContractError("knowledge_verified_claim_requires_independent_verifier")
+    authority = verification_authority or VerificationAuthority.from_environment()
+    if not authority.completion_allowed(record):
+        raise VerificationContractError(
+            "knowledge_verified_claim_requires_trusted_verification_authority"
+        )
     sanitized["verification_status"] = "verified"
     sanitized["verification"] = record.to_dict()
     return sanitized
@@ -465,14 +729,21 @@ __all__ = [
     "EvidenceRegistry",
     "VerifiedEvidenceSet",
     "TRUST_CLASSES",
+    "TRUSTED_VERIFIER_KEYS_ENV",
+    "VERIFICATION_PROVENANCE_INDEPENDENT",
+    "VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY",
     "VERIFICATION_RESULTS",
     "VERIFICATION_SCHEMA",
     "VerificationAuthority",
+    "VerificationAuthorityUnavailable",
     "VerificationContractError",
     "VerificationRecord",
     "build_evidence_record",
     "build_verification_record",
     "enforce_knowledge_evidence_contract",
     "evidence_hashes_for_refs",
+    "sign_verification_record",
     "verification_allows_completion",
+    "verification_signing_payload",
+    "verify_verification_signature",
 ]

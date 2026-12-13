@@ -135,7 +135,9 @@ async def test_promote_advisory_task_verifies_without_execution():
     assert snapshot.state_snapshot["task_status"][store.task_id] == "verified"
     assert result["advisory"] is True
     assert result["authority"] == "none"
-    assert result["verification_provenance"] == "operator_attested_advisory"
+    assert result["verification_provenance"] == "independent_verifier_advisory"
+    assert result["verification_independent"] is True
+    assert result["verification_verifier_id"] == "independent-reviewer"
     assert result["summary"] == "Advisory research summary."
     assert len(adapter.calls) == calls_before
     assert store.task["status"] == "verified"
@@ -252,7 +254,9 @@ async def test_promote_advisory_task_endpoint(monkeypatch):
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["task_status"] == "verified"
-    assert payload["verification_provenance"] == "operator_attested_advisory"
+    assert payload["verification_provenance"] == "independent_verifier_advisory"
+    assert payload["verification_status"] == "validated"
+    assert payload["verification_reference_independently_validated"] is True
     assert payload["advisory"] is True
     assert payload["authority"] == "none"
     assert payload["execution_authority_changed"] is False
@@ -301,3 +305,57 @@ async def test_promote_advisory_task_auto_complete_derives_mission_completion():
     event_types = [event["event_type"] for event in store.events]
     assert event_types.count("mission.completed") == 1
     assert event_types.index("task.advisory.verified") < event_types.index("mission.completed")
+
+
+@pytest.mark.asyncio
+async def test_advisory_producer_cannot_verify_own_output():
+    store = MemoryMissionStore()
+    runtime, _ = _runtime(store, resolver=lambda name: "read_only")
+    await _assign_and_approve(runtime, store)
+    await _record_contribution(runtime, store)
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="advisory_verification_producer_cannot_verify_own_output",
+    ):
+        await _promote(runtime, store, actor_id="content_intelligence")
+
+
+@pytest.mark.asyncio
+async def test_advisory_unissued_or_untrusted_verification_is_rejected():
+    store = MemoryMissionStore()
+    runtime, _ = _runtime(store, resolver=lambda name: "read_only")
+    await _assign_and_approve(runtime, store)
+    await _record_contribution(runtime, store)
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    contribution = next(
+        item
+        for item in task_result["agent_contributions"]
+        if item.get("status") == "completed" and item.get("evidence_refs")
+    )
+    evidence_refs = tuple(contribution["evidence_refs"])
+    unissued = build_verification_record(
+        verification_id="advisory-unissued-verification",
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        verifier_id="independent-reviewer",
+        producer_id=contribution["engine_id"],
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="not issued by the runtime authority",
+    )
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="advisory_verification_not_independently_issued",
+    ):
+        await _promote(
+            runtime,
+            store,
+            verification=unissued,
+            idempotency_key="advisory-unissued-1",
+        )
