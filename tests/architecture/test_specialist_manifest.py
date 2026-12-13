@@ -95,9 +95,16 @@ def test_external_action_requires_existing_action_kernel_contract() -> None:
     with pytest.raises(ManifestValidationError, match="action_kernel_contract_not_found"):
         validate_specialist_manifest(unknown)
 
+    class ActionContract:
+        action_type = "publish.content"
+
+        @staticmethod
+        def validate(intent):
+            return None
+
     accepted = validate_specialist_manifest(
         unknown,
-        action_contracts={"publish.content": object()},
+        action_contracts={"publish.content": ActionContract()},
     )
     assert accepted.lifecycle == "VALIDATED"
 
