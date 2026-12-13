@@ -35,6 +35,7 @@ from services.kdo_system_testing_engine import (
     SystemTestingError,
     SystemTestingNotFound,
     SystemTestingSandboxError,
+    SystemTestingUnavailableError,
     SystemTestingValidationError,
     TestingPrincipal,
     replay_protection_posture,
@@ -95,7 +96,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "kdo_testing_health",
-        "description": "Return engine health, queue depth and evidence-chain integrity for the caller workspace.",
+        "description": (
+            "Return engine health, persistence readiness, queue depth and "
+            "evidence-chain integrity for the caller workspace."
+        ),
         "inputSchema": _schema({}),
         "annotations": {
             "readOnlyHint": True,
@@ -122,7 +126,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "kdo_testing_enqueue_run",
         "description": (
-            "Enqueue a bounded test run. Staging mutation runs require a staging/sandbox "
+            "Enqueue a bounded test run. Requires explicit durable storage; "
+            "ephemeral and multi-instance modes fail closed. Staging mutation runs "
+            "require a staging/sandbox "
             "environment and the mutation flag."
         ),
         "inputSchema": _schema(
@@ -224,7 +230,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "kdo_testing_certify",
         "description": (
-            "Generate a deterministic certification manifest. Staging mutation inclusion "
+            "Generate a deterministic certification manifest. Requires explicit "
+            "durable storage; ephemeral and multi-instance modes fail closed. "
+            "Staging mutation inclusion "
             "requires explicit authorization."
         ),
         "inputSchema": _schema(
@@ -549,6 +557,9 @@ class KdoSystemTestingMcpAdapter:
         except SystemTestingAuthorizationError as exc:
             self._audit(principal, name, "error", arguments, -32002)
             return self._tool_error(-32002, str(exc))
+        except SystemTestingUnavailableError as exc:
+            self._audit(principal, name, "error", arguments, -32006)
+            return self._tool_error(-32006, str(exc))
         except SystemTestingEnvironmentError as exc:
             self._audit(principal, name, "error", arguments, -32005)
             return self._tool_error(-32005, str(exc))

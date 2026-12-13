@@ -63,7 +63,7 @@ def test_explicit_durable_store_acknowledgement_enables_queue(monkeypatch, tmp_p
             test_ids=["catalog.uniqueness"],
             idempotency_key="durable-storage-test",
         )
-        assert queued["run_id"]
+        assert queued["run"]["run_id"]
     finally:
         engine.close()
 

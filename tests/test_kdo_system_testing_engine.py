@@ -17,7 +17,9 @@ from services.kdo_system_testing_engine import (
     SystemTestingEnvironmentError,
     SystemTestingNotFound,
     SystemTestingSandboxError,
+    SystemTestingUnavailableError,
     TestingPrincipal,
+    create_engine_from_environment,
 )
 from services.kdo_system_testing_mcp_adapter import KdoSystemTestingMcpAdapter
 
@@ -440,3 +442,117 @@ def test_mcp_signed_identity_envelope(engine):
         headers=headers,
     )
     assert rejected["error"]["code"] == -32001
+
+
+def test_readiness_reports_durable_single_instance(engine):
+    readiness = engine.readiness(operator())
+    assert readiness["status"] == "ready"
+    assert readiness["deployment_ready"] is True
+    assert readiness["fail_closed"] is True
+    assert readiness["reasons"] == []
+    posture = readiness["persistence"]
+    assert posture["mode"] == "durable_local"
+    assert posture["adapter"] == "sqlite_local"
+    assert posture["durable"] is True
+    assert posture["db_path_kind"] == "explicit"
+    assert posture["shared_across_processes"] is False
+    assert posture["shared_db_adapter_available"] is False
+    assert posture["instance_count"] == 1
+    assert posture["live_migrations_applied"] is False
+    assert engine.health(operator())["status"] == "ok"
+
+
+def test_ephemeral_readiness_fails_closed_for_queue_and_certification(tmp_path):
+    ephemeral = KdoSystemTestingEngine(
+        db_path=str(tmp_path / "ephemeral.db"),
+        environment="staging",
+        allow_mutation=True,
+        sandbox_root=str(tmp_path / "ephemeral-sandbox"),
+        durable_storage=False,
+    )
+    try:
+        readiness = ephemeral.readiness(operator())
+        assert readiness["status"] == "not_ready"
+        assert readiness["deployment_ready"] is False
+        assert readiness["persistence"]["mode"] == "ephemeral"
+        assert readiness["persistence"]["reason"] == "ephemeral_persistence"
+        assert readiness["queued_execution_enabled"] is False
+        assert readiness["certification_enabled"] is False
+        assert ephemeral.health(operator())["status"] == "degraded"
+
+        for call in (
+            lambda: ephemeral.enqueue_run(operator(), mode=MODE_READ_ONLY),
+            lambda: ephemeral.execute_run(operator(), "kdorun-missing"),
+            lambda: ephemeral.cancel_run(operator(), "kdorun-missing"),
+            lambda: ephemeral.recover(operator()),
+            lambda: ephemeral.certify(operator()),
+        ):
+            with pytest.raises(SystemTestingUnavailableError, match="ephemeral_storage"):
+                call()
+
+        diagnostics = ephemeral.run_diagnostics(operator())
+        storage_check = next(
+            check for check in diagnostics["checks"] if check["check"] == "storage_posture"
+        )
+        assert storage_check["status"] == "blocked"
+        assert storage_check["deployment_ready"] is False
+        assert diagnostics["summary"]["blocked"] == 1
+    finally:
+        ephemeral.close()
+
+
+def test_multi_instance_fails_closed_without_shared_adapter(engine, monkeypatch):
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_INSTANCE_COUNT", "2")
+    readiness = engine.readiness(operator())
+    assert readiness["status"] == "not_ready"
+    assert readiness["deployment_ready"] is False
+    assert readiness["persistence"]["instance_count"] == 2
+    assert readiness["persistence"]["multi_instance_safe"] is False
+    assert readiness["persistence"]["reason"] == "shared_durable_adapter_required_for_multi_instance"
+    assert engine.health(operator())["status"] == "degraded"
+    with pytest.raises(SystemTestingUnavailableError, match="shared_durable_adapter"):
+        engine.enqueue_run(operator(), mode=MODE_READ_ONLY)
+    with pytest.raises(SystemTestingUnavailableError, match="shared_durable_adapter"):
+        engine.certify(operator())
+
+
+def test_factory_honours_storage_durable_env_only(tmp_path, monkeypatch):
+    for key in (
+        "KDO_SYSTEM_TESTING_ENABLED",
+        "KDO_SYSTEM_TESTING_DB_PATH",
+        "KDO_SYSTEM_TESTING_STORAGE_DURABLE",
+        "KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE",
+        "KDO_SYSTEM_TESTING_INSTANCE_COUNT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_DB_PATH", str(tmp_path / "configured.db"))
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_STORAGE_DURABLE", "true")
+    engine = create_engine_from_environment()
+    assert engine is not None
+    try:
+        assert engine.durable_storage is True
+        readiness = engine.readiness()
+        assert readiness["deployment_ready"] is True
+        assert readiness["persistence"]["db_filename"] == "configured.db"
+    finally:
+        engine.close()
+
+
+def test_legacy_durable_persistence_flag_is_not_honoured(tmp_path, monkeypatch):
+    for key in (
+        "KDO_SYSTEM_TESTING_ENABLED",
+        "KDO_SYSTEM_TESTING_DB_PATH",
+        "KDO_SYSTEM_TESTING_STORAGE_DURABLE",
+        "KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE",
+        "KDO_SYSTEM_TESTING_INSTANCE_COUNT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_DB_PATH", str(tmp_path / "configured.db"))
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_DURABLE_PERSISTENCE", "true")
+    engine = create_engine_from_environment()
+    assert engine is not None
+    try:
+        assert engine.durable_storage is False
+        assert engine.readiness()["status"] == "not_ready"
+    finally:
+        engine.close()

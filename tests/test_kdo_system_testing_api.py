@@ -42,6 +42,7 @@ def make_client(engine, *, operator=True):
     app = FastAPI()
     app.include_router(router)
     app.state.kdo_system_testing_engine = engine
+
     async def fake_auth_context(request: Request) -> RequestContext:
         return RequestContext(
             principal_id=request.headers.get("x-test-user", "operator@example.test"),
@@ -124,7 +125,6 @@ def mcp_headers(token, *, tenant="tenant-1", workspace="ws-1", actor="mcp@exampl
         "X-KDO-MCP-Nonce": nonce,
         "X-KDO-MCP-Signature": signature,
     }
-
 
 
 def test_read_routes_use_verified_gateway_actor_context(engine):
@@ -595,3 +595,70 @@ def test_health_reports_process_local_replay_protection(engine):
     assert posture["replay_protection"] == "in_process"
     assert posture["shared_store"] is False
     assert posture["ingress_rate_limiting_required"] is True
+
+
+def test_readiness_route_reports_durable_single_instance(engine):
+    client = make_client(engine)
+    response = client.get(f"{BASE}/readiness")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "ready"
+    assert body["deployment_ready"] is True
+    assert body["persistence"]["mode"] == "durable_local"
+    assert body["persistence"]["shared_across_processes"] is False
+    assert body["queued_execution_enabled"] is True
+    assert body["certification_enabled"] is True
+
+
+def test_ephemeral_engine_returns_503_and_mcp_unavailable(tmp_path, monkeypatch):
+    token = "api-test-token-0123456789abcdef"
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_TOKEN", token)
+    monkeypatch.setenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", MCP_TEST_SECRET)
+    ephemeral = KdoSystemTestingEngine(
+        db_path=str(tmp_path / "ephemeral-api.db"),
+        environment="staging",
+        allow_mutation=True,
+        sandbox_root=str(tmp_path / "ephemeral-api-sandbox"),
+        durable_storage=False,
+    )
+    try:
+        client = make_client(ephemeral)
+
+        readiness = client.get(f"{BASE}/readiness")
+        assert readiness.status_code == 200
+        assert readiness.json()["status"] == "not_ready"
+        assert readiness.json()["persistence"]["mode"] == "ephemeral"
+
+        health = client.get(f"{BASE}/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "degraded"
+
+        enqueued = client.post(f"{BASE}/runs", json={"mode": "read_only"})
+        assert enqueued.status_code == 503
+        assert "ephemeral_storage" in enqueued.json()["detail"]["error"]
+
+        certified = client.post(f"{BASE}/certify", json={})
+        assert certified.status_code == 503
+        assert "ephemeral_storage" in certified.json()["detail"]["error"]
+
+        diagnostics = client.post(f"{BASE}/diagnostics")
+        assert diagnostics.status_code == 200
+        assert diagnostics.json()["read_only"] is True
+
+        mcp = client.post(
+            f"{BASE}/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {"name": "kdo_testing_enqueue_run", "arguments": {"mode": "read_only"}},
+            },
+            headers=mcp_headers(token),
+        )
+        assert mcp.status_code == 200
+        result = mcp.json()["result"]
+        assert result["isError"] is True
+        assert result["structuredContent"]["error"]["code"] == -32006
+        assert "ephemeral_storage" in result["structuredContent"]["error"]["message"]
+    finally:
+        ephemeral.close()
