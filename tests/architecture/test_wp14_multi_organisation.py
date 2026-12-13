@@ -177,3 +177,15 @@ def test_cross_tenant_grant_requires_registered_scopes():
             granted_by="operator",
             reason="shared",
         )
+
+
+def test_workspace_cannot_be_bound_to_two_tenants():
+    subject = platform()
+    with pytest.raises(
+        MultiOrganisationError, match="workspace_already_bound_to_another_tenant"
+    ):
+        subject.register(
+            tenant_id="tenant-c",
+            workspace_id="ws-a",
+            policy_version="v1",
+        )

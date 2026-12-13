@@ -55,6 +55,8 @@ class TenantWorkspace:
     def __post_init__(self) -> None:
         for name in ("tenant_id", "workspace_id", "policy_version"):
             _text(getattr(self, name), f"organisation_{name}")
+        if not isinstance(self.enabled, bool):
+            raise MultiOrganisationError("organisation_enabled_flag_invalid")
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,11 @@ class MultiOrganisationPlatform:
         key = (entry.tenant_id, entry.workspace_id)
         if key in self._tenants:
             raise MultiOrganisationError("tenant_workspace_already_registered")
+        if any(
+            existing.workspace_id == entry.workspace_id
+            for existing in self._tenants.values()
+        ):
+            raise MultiOrganisationError("workspace_already_bound_to_another_tenant")
         self._tenants[key] = entry
         self._governor.configure(
             limits
