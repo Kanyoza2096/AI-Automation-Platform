@@ -62,8 +62,9 @@ def register_personal_gmail_actions(kernel: Any, *, store: Any, gmail: GmailClie
         if not owner_id or not account_id or not message_id:
             raise RuntimeError("personal_gmail_trash_parameters_invalid")
         workspace_id = str(getattr(_intent, "workspace_id", "") or "")
+        manual_authorized = parameters.get("manual_authorized") is True
         _, access_token = await _access_token(
-            owner_id, account_id, require_cleanup=True,
+            owner_id, account_id, require_cleanup=not manual_authorized,
             expected_workspace_id=workspace_id,
         )
         audit = store.get_cleanup_action(owner_id, account_id, message_id)
