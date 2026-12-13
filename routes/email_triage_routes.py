@@ -225,6 +225,39 @@ async def list_cleanup_history(
         raise HTTPException(status_code=503, detail="Cleanup history is unavailable") from None
 
 
+@router.post("/accounts/{account_id}/manual-empty-inbox")
+async def manual_empty_personal_inbox(
+    account_id: str,
+    page_token: str | None = Query(default=None, max_length=4096),
+    context: RequestContext = Depends(require_auth_context),
+):
+    """Owner-triggered full-Inbox move to Trash; deliberately bypasses classification."""
+    identity = _owner_identity(context)
+    try:
+        engine = EmailTriageEngine()
+    except (EmailTriageError, GmailClientError):
+        raise HTTPException(status_code=503, detail="Personal Email Triage is not configured") from None
+    try:
+        result = await engine.manual_empty_inbox(
+            owner_id=str(identity.principal_id),
+            workspace_id=str(identity.workspace_id),
+            account_id=account_id,
+            page_token=page_token,
+            max_messages=100,
+        )
+        return {"ok": True, "account_id": account_id, "mode": "manual_no_classifier", "stats": result}
+    except EmailTriageError as exc:
+        code = str(exc)
+        status_code = 404 if code in {"email_account_not_found", "email_account_workspace_mismatch"} else 409 if code in {
+            "email_account_not_connected", "email_account_requires_cleanup_scope", "email_account_requires_reauthentication"
+        } else 503
+        raise HTTPException(status_code=status_code, detail=code) from None
+    except GmailClientError:
+        raise HTTPException(status_code=503, detail="Gmail could not complete the manual Inbox operation") from None
+    finally:
+        await engine.aclose()
+
+
 @router.post("/accounts/{account_id}/cleanup/{message_id}/restore")
 async def restore_trashed_email(
     account_id: str,
