@@ -13,6 +13,7 @@ from services.director.evidence_verification import (
     VerificationContractError,
     enforce_knowledge_evidence_contract,
 )
+from services.lightweight_knowledge_checks import check_knowledge_entry
 
 router = APIRouter()
 _review_sweep_task: asyncio.Task | None = None
@@ -233,6 +234,7 @@ async def create_knowledge_entry(
             metadata = enforce_knowledge_evidence_contract(metadata)
         except VerificationContractError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        metadata["kdo_lightweight_review"] = check_knowledge_entry(body.content, metadata)
         entry = await kb.add_document(
             content=body.content,
             doc_type=body.doc_type,
@@ -430,6 +432,7 @@ async def bulk_create_knowledge(
                 item_metadata = item.get("metadata", {})
                 item_metadata = dict(item_metadata) if isinstance(item_metadata, dict) else {}
                 item_metadata = enforce_knowledge_evidence_contract(item_metadata)
+                item_metadata["kdo_lightweight_review"] = check_knowledge_entry(content, item_metadata)
                 entry = await kb.add_document(
                     content=content,
                     doc_type=item.get("doc_type", "text"),
