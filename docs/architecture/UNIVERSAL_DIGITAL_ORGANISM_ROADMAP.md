@@ -83,7 +83,10 @@ flowchart LR
 - `docs/architecture/UNIVERSAL_DIGITAL_ORGANISM_READINESS.md`
 - `docs/architecture/UNIVERSAL_DIGITAL_ORGANISM_TARGET_ARCHITECTURE.md`
 - `docs/architecture/UNIVERSAL_DIGITAL_ORGANISM_ROADMAP.md`
-- A future `docs/architecture/` validation script.
+- `docs/architecture/udo_readiness_baseline.json` — machine-readable area, sub-capability, evidence and regression register.
+- `scripts/validate_udo_readiness_baseline.py` — standard-library validator for statuses, roll-ups, evidence paths and exact test identifiers.
+- `tests/architecture/test_udo_readiness_baseline.py` — validator regression tests.
+- `.github/workflows/architect-remediation.yml` — runs the validator and its focused tests on pull requests.
 
 **Dependencies:** None.
 
@@ -114,8 +117,9 @@ flowchart LR
 
 **Proof required**
 
-- Path checker output.
-- Test-command transcript.
+- `python scripts/validate_udo_readiness_baseline.py` output.
+- `python -m pytest -q tests/architecture/test_udo_readiness_baseline.py` transcript.
+- CI evidence showing the validator runs before the broader remediation suites.
 - Reviewer sign-off that no claim exceeds evidence.
 
 ---
