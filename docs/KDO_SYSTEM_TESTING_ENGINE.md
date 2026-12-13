@@ -35,18 +35,29 @@ provider adapter and does not start a worker process.
 | Component | Location |
 |---|---|
 | Engine runtime, catalog, ledger, queue | `services/kdo_system_testing_engine.py` |
+| Durable stores (PostgreSQL and SQLite) | `services/kdo_system_testing_store.py` |
+| Whole-KDO component registry and adapters | `services/kdo_system_testing_registry.py` |
+| Independent evidence verifier | `services/kdo_system_testing_verifier.py` |
+| Unattended durable worker | `services/kdo_system_testing_worker.py` |
 | Read-only subsystem probes | `services/kdo_system_testing_integrations.py` |
 | Authenticated MCP adapter | `services/kdo_system_testing_mcp_adapter.py` |
 | HTTP and MCP routes | `routes/kdo_system_testing_routes.py` |
 | Route mount and engine initialization | `main.py` |
-| Focused tests | `tests/test_kdo_system_testing_engine.py`, `tests/test_kdo_system_testing_api.py`, `tests/test_kdo_system_testing_integrations.py` |
+| Migrations | `migrations/229_kdo_system_testing_durable_engine.sql`, `migrations/230_kdo_system_testing_schedules.sql` |
+| Focused tests | `tests/test_kdo_system_testing_*.py` |
 
 ## Execution modes
 
 | Mode | Scope | Preconditions |
 |---|---|---|
-| `read_only` | 25 deterministic diagnostics and contract tests | `kdo.testing.mutate` to enqueue or execute; no environment restriction because no external system is touched. |
-| `staging_mutation` | 31 tests: all read-only tests plus 6 sandbox/staging mutation tests | Non-production environment, `KDO_SYSTEM_TESTING_ALLOW_MUTATION=true`, and `kdo.testing.mutate`. |
+| `read_only` | 35 deterministic diagnostics, queue, authorization, evidence, subsystem-contract and coverage tests | `kdo.testing.mutate` to enqueue or execute; no environment restriction because no external system is touched. |
+| `staging_mutation` | 41 tests: all read-only tests plus 6 sandbox/staging mutation tests | Non-production environment, `KDO_SYSTEM_TESTING_ALLOW_MUTATION=true`, and `kdo.testing.mutate`. |
+
+Suites: `local_contract` selects the 28 engine-owned tests; `whole_kdo` selects
+all 35 read-only tests including Director, workload identity, Swarm Runtime,
+Action Kernel, Gateway, database recovery, native integration and coverage
+contracts. Missing adapters or dependencies are reported as `not_tested` or
+`insufficient_evidence`, never `passed`.
 
 `run_diagnostics` is separate from both modes: it executes immediately, in
 process, and is the only path intentionally available in production.
@@ -427,17 +438,78 @@ The manifest certifies local deterministic contracts only. It does not certify
 production readiness, live provider behaviour, database integration, deployment
 or operator authorization.
 
+## Durable PostgreSQL storage
+
+Set `KDO_ST_DSN` to a PostgreSQL/Supabase connection string and apply
+migrations `229_kdo_system_testing_durable_engine.sql` and
+`230_kdo_system_testing_schedules.sql`. `PostgresTestingStore` is selected
+automatically and is the only shared-across-processes backend. SQLite remains a
+single-process local backend and fails closed for multi-instance deployment.
+
+`GET /readiness` distinguishes liveness, persistence readiness and
+certification readiness. It returns `not_ready` when the store is unreachable,
+migrations are missing, the adapter is not shared, or instance count exceeds
+one for SQLite. `GET /liveness` is the only unauthenticated probe and carries no
+readiness or secret data.
+
+## Unattended worker and recurring schedules
+
+`services/kdo_system_testing_worker.py` runs without user presence:
+
+- recovers expired leases on start and every cycle;
+- dispatches due durable schedules with slot-based idempotency keys;
+- claims runs with `FOR UPDATE SKIP LOCKED` (PostgreSQL) or a locked
+  transaction (SQLite);
+- executes bounded concurrency with per-run lease heartbeats;
+- cancels runs that exceed `KDO_SYSTEM_TESTING_WORKER_RUN_TIMEOUT_SECONDS`;
+- retries transient failures through bounded backoff and records terminal
+  `dead_letter` states;
+- writes notification records and audit evidence on terminal outcomes;
+- honours the audited pause flag and drains active runs on graceful shutdown.
+
+Start it with `python -m services.kdo_system_testing_worker`. Required
+environment:
+
+| Variable | Meaning |
+|---|---|
+| `KDO_SYSTEM_TESTING_WORKER_ENABLED=true` | Explicit opt-in; otherwise the process exits without work. |
+| `KDO_SYSTEM_TESTING_WORKER_TENANT_ID` | Tenant scope. No implicit global scope. |
+| `KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID` | Workspace scope. |
+| `KDO_ST_DSN` | Durable PostgreSQL DSN. |
+| `KDO_SYSTEM_TESTING_WORKER_CONCURRENCY` | Bounded parallelism, 1–32. |
+| `KDO_SYSTEM_TESTING_WORKER_LEASE_SECONDS` | Lease duration, 5–3600. |
+| `KDO_SYSTEM_TESTING_WORKER_RUN_TIMEOUT_SECONDS` | Per-run timeout. |
+| `KDO_SYSTEM_TESTING_NOTIFY_EXTERNAL` | Optional `true` to forward failed/critical outcomes through the existing `NotifierService`. Off by default. |
+
+Operator routes: `GET /worker`, `POST /worker/pause`, `POST /worker/resume`,
+`GET /notifications`, and `GET|POST|PATCH|DELETE /schedules`.
+
+## Independent verification and certification gate
+
+`services/kdo_system_testing_verifier.py` re-reads persisted evidence instead
+of trusting a run summary. It checks chain integrity, run/test/component/
+environment/identity/version/time binding, required-test coverage, duplicate
+results, freshness and runner/verifier agreement. Outcomes are exactly `passed`,
+`failed`, `uncertain`, `not_tested`, `insufficient_evidence` and `blocked`.
+Certification `allowed` is true only for `passed`.
+
+Routes: `GET /runs/{run_id}/verify`, `POST /certify/verify` with
+`{"manifest": ...}`. `verify_manifest_without_engine` can check digest and
+authority claims offline. A manifest that claims execution authority
+(`authority != "none"`) fails closed.
+
 ## Honest limitations
 
 1. No live Supabase, Redis, provider or deployment is contacted.
-2. SQLite is a local durable store, not a multi-process production queue. No
-   shared database adapter is configured, so multi-instance deployments fail
-   closed for queued execution and certification.
+2. SQLite is a local durable store, not a multi-process production queue.
+   PostgreSQL (`KDO_ST_DSN`) is required for shared deployment; without it
+   multi-instance deployments fail closed for queued execution and
+   certification.
 3. The sandbox is a filesystem directory, not a container or VM boundary.
 4. The MCP adapter is an in-process JSON-RPC handler; transport is the host's
    responsibility.
-5. The engine does not prove tenant row isolation in the platform's own
-   database. It proves the testing engine's own scoping.
+5. The engine proves isolation of its own evidence and queue rows. It does not
+   prove row-level security in every platform table.
 6. Live staging acceptance still requires an operator-run deployment with
    isolated credentials and retained evidence.
 7. No subsystem target is configured by default. A local run reports
