@@ -11,13 +11,34 @@ from services.director.multi_organisation import (
     MultiOrganisationPlatform,
 )
 from services.director.resource_governor import ResourceLimits, ResourceRequest
+from services.v83_identity_access_hardening import IdentityAccessHardening
 
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+SESSION_EXPIRY = "2099-01-01T00:00:00+00:00"
+
+
+def _identity_authority():
+    authority = IdentityAccessHardening(":memory:")
+    for principal_id, tenant_id, workspace_id in (
+        ("principal-a", "tenant-a", "ws-a"),
+        ("principal-b", "tenant-b", "ws-b"),
+    ):
+        authority.register_identity(principal_id, tenant_id, workspace_id)
+        authority.open_session(
+            f"session-{principal_id[-1]}",
+            principal_id,
+            tenant_id,
+            workspace_id,
+            SESSION_EXPIRY,
+        )
+    return authority
 
 
 def platform(**overrides):
-    subject = MultiOrganisationPlatform(now=lambda: NOW)
+    subject = MultiOrganisationPlatform(
+        now=lambda: NOW, identity_authority=_identity_authority()
+    )
     for tenant_id, workspace_id in (("tenant-a", "ws-a"), ("tenant-b", "ws-b")):
         subject.register(
             tenant_id=tenant_id,
@@ -40,7 +61,8 @@ def test_resource_access_is_tenant_fenced():
         tenant_id="tenant-a",
         workspace_id="ws-a",
         actor_id="actor-a",
-        identity_verified=True,
+        principal_id="principal-a",
+        session_id="session-a",
         resource_type="mission",
         resource_id="mission-1",
     )
@@ -49,7 +71,8 @@ def test_resource_access_is_tenant_fenced():
         tenant_id="tenant-a",
         workspace_id="ws-a",
         actor_id="actor-a",
-        identity_verified=True,
+        principal_id="principal-a",
+        session_id="session-a",
         resource_type="mission",
         resource_id="mission-1",
     ) is True
@@ -58,7 +81,8 @@ def test_resource_access_is_tenant_fenced():
             tenant_id="tenant-b",
             workspace_id="ws-b",
             actor_id="actor-b",
-            identity_verified=True,
+            principal_id="principal-b",
+            session_id="session-b",
             resource_type="mission",
             resource_id="mission-1",
         )
@@ -66,12 +90,16 @@ def test_resource_access_is_tenant_fenced():
 
 def test_unverified_identity_is_denied():
     subject = platform()
-    with pytest.raises(CrossTenantAccessDenied, match="tenant_identity_not_verified"):
+    with pytest.raises(
+        CrossTenantAccessDenied,
+        match="tenant_identity_verification_failed:session_unknown",
+    ):
         subject.authorize_resource(
             tenant_id="tenant-a",
             workspace_id="ws-a",
             actor_id="actor-a",
-            identity_verified=False,
+            principal_id="principal-a",
+            session_id="forged-session",
             resource_type="mission",
             resource_id="mission-1",
         )
@@ -98,7 +126,9 @@ def test_cross_tenant_access_requires_explicit_grant():
 
 def test_expired_cross_tenant_grant_is_denied():
     clock = [NOW]
-    subject = MultiOrganisationPlatform(now=lambda: clock[0])
+    subject = MultiOrganisationPlatform(
+        now=lambda: clock[0], identity_authority=_identity_authority()
+    )
     subject.register(tenant_id="tenant-a", workspace_id="ws-a", policy_version="v1")
     subject.register(tenant_id="tenant-b", workspace_id="ws-b", policy_version="v1")
     grant = subject.grant_cross_tenant(

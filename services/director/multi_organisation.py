@@ -19,9 +19,11 @@ from .resource_governor import (
 )
 from .tenant_boundary import (
     DirectorTenantBoundary,
+    IdentityAccessVerifier,
     TenantBoundaryError,
     TenantContext,
 )
+from services.v83_identity_access_hardening import IdentityAccessHardening
 
 
 class MultiOrganisationError(ValueError):
@@ -98,10 +100,22 @@ class MultiOrganisationPlatform:
         boundary: DirectorTenantBoundary | None = None,
         governor: ResourceGovernor | None = None,
         now: Any = None,
+        identity_authority: IdentityAccessHardening | None = None,
+        require_durable: bool = False,
+        resource_ledger: Any = None,
     ) -> None:
-        self._boundary = boundary or DirectorTenantBoundary()
-        self._governor = governor or ResourceGovernor()
         self._now = now or _now
+        if boundary is None:
+            boundary = DirectorTenantBoundary(
+                identity_verifier=IdentityAccessVerifier(
+                    identity_authority or IdentityAccessHardening()
+                ),
+                now=self._now,
+            )
+        self._boundary = boundary
+        self._governor = governor or ResourceGovernor(
+            resource_ledger, require_durable=require_durable
+        )
         self._tenants: dict[tuple[str, str], TenantWorkspace] = {}
         self._grants: dict[str, CrossTenantGrant] = {}
         self._audit: list[dict[str, Any]] = []
@@ -148,11 +162,14 @@ class MultiOrganisationPlatform:
         tenant_id: str,
         workspace_id: str,
         actor_id: str,
-        identity_verified: bool,
+        principal_id: str,
+        session_id: str,
         resource_type: str,
         resource_id: str,
     ) -> None:
-        context = self._context(tenant_id, workspace_id, actor_id, identity_verified)
+        context = self._context(
+            tenant_id, workspace_id, actor_id, principal_id, session_id
+        )
         try:
             self._boundary.bind(
                 context, resource_type=resource_type, resource_id=resource_id
@@ -166,11 +183,14 @@ class MultiOrganisationPlatform:
         tenant_id: str,
         workspace_id: str,
         actor_id: str,
-        identity_verified: bool,
+        principal_id: str,
+        session_id: str,
         resource_type: str,
         resource_id: str,
     ) -> bool:
-        context = self._context(tenant_id, workspace_id, actor_id, identity_verified)
+        context = self._context(
+            tenant_id, workspace_id, actor_id, principal_id, session_id
+        )
         try:
             self._boundary.authorize(
                 context, resource_type=resource_type, resource_id=resource_id
@@ -289,7 +309,8 @@ class MultiOrganisationPlatform:
         tenant_id: str,
         workspace_id: str,
         actor_id: str,
-        identity_verified: bool,
+        principal_id: str,
+        session_id: str,
     ) -> TenantContext:
         if (tenant_id, workspace_id) not in self._tenants:
             raise MultiOrganisationError("tenant_workspace_not_registered")
@@ -297,7 +318,8 @@ class MultiOrganisationPlatform:
             tenant_id=tenant_id,
             workspace_id=workspace_id,
             actor_id=actor_id,
-            identity_verified=identity_verified,
+            principal_id=principal_id,
+            session_id=session_id,
         )
 
     @property

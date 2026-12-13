@@ -3,6 +3,13 @@ from __future__ import annotations
 
 import pytest
 
+from services.director.evidence_verification import (
+    EvidenceRegistry,
+    VerificationAuthority,
+    build_evidence_record,
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from services.director.organisational_intelligence import (
     GoalOutcome,
     MemoryAccessDenied,
@@ -11,6 +18,50 @@ from services.director.organisational_intelligence import (
     OrganisationalIntelligenceError,
     build_memory_record,
 )
+
+
+def _registry():
+    authority = VerificationAuthority()
+    registry = EvidenceRegistry(verification_authority=authority)
+    for ref, workspace_id, trust_class in (
+        ("evidence:1", "ws-a", "authoritative"),
+        ("evidence:goal", "ws-a", "verified_primary"),
+        ("evidence:ws-b", "ws-b", "authoritative"),
+        ("evidence:secondary", "ws-a", "secondary"),
+    ):
+        registry.add_evidence(
+            build_evidence_record(
+                evidence_id=ref,
+                workspace_id=workspace_id,
+                mission_id="mission-memory",
+                task_id="task-memory",
+                source="warehouse",
+                source_type="system",
+                content=f"content:{ref}",
+                trust_class=trust_class,
+            )
+        )
+        verification = build_verification_record(
+            verification_id=f"verification:{ref}",
+            workspace_id=workspace_id,
+            mission_id="mission-memory",
+            task_id="task-memory",
+            verifier_id="independent-verifier",
+            producer_id="producer",
+            method="independent_review",
+            independent=True,
+            evidence_refs=(ref,),
+            checked_evidence_hashes=evidence_hashes_for_refs((ref,)),
+            result="PASS",
+            reason="reviewed",
+        )
+        authority.issue(verification)
+        registry.add_verification(verification)
+    return registry
+
+
+def _subject():
+    return OrganisationalIntelligence(evidence_registry=_registry())
 
 
 def record(**overrides):
@@ -43,7 +94,7 @@ def goal(**overrides):
 
 
 def test_verified_memory_is_workspace_scoped():
-    subject = OrganisationalIntelligence()
+    subject = _subject()
     written = subject.write(record())
 
     assert subject.read(
@@ -56,11 +107,11 @@ def test_unverified_memory_is_rejected():
     with pytest.raises(
         OrganisationalIntelligenceError, match="memory_write_requires_verified_evidence"
     ):
-        OrganisationalIntelligence().write(record(verified=False))
+        _subject().write(record(verified=False))
 
 
 def test_cross_workspace_read_is_denied():
-    subject = OrganisationalIntelligence()
+    subject = _subject()
     written = subject.write(record())
 
     with pytest.raises(MemoryAccessDenied, match="memory_cross_workspace_denied"):
@@ -70,7 +121,7 @@ def test_cross_workspace_read_is_denied():
 
 
 def test_cross_tenant_read_is_denied():
-    subject = OrganisationalIntelligence()
+    subject = _subject()
     written = subject.write(record())
 
     with pytest.raises(MemoryAccessDenied, match="memory_cross_workspace_denied"):
@@ -80,7 +131,7 @@ def test_cross_tenant_read_is_denied():
 
 
 def test_replay_does_not_duplicate_memory():
-    subject = OrganisationalIntelligence()
+    subject = _subject()
     first = subject.write(record())
     second = subject.write(record())
 
@@ -89,15 +140,21 @@ def test_replay_does_not_duplicate_memory():
 
 
 def test_query_is_workspace_scoped():
-    subject = OrganisationalIntelligence()
+    subject = _subject()
     subject.write(record())
-    subject.write(record(record_id="memory-2", workspace_id="ws-b"))
+    subject.write(
+        record(
+            record_id="memory-2",
+            workspace_id="ws-b",
+            evidence_refs=("evidence:ws-b",),
+        )
+    )
 
     assert [item.record_id for item in subject.query(tenant_id="tenant-a", workspace_id="ws-a")] == ["memory-1"]
 
 
 def test_goal_outcome_is_measurable_and_verified():
-    subject = OrganisationalIntelligence()
+    subject = _subject()
     outcome = subject.record_goal(goal())
 
     assert outcome.achieved is True
@@ -109,7 +166,7 @@ def test_unverified_goal_is_rejected():
     with pytest.raises(
         OrganisationalIntelligenceError, match="goal_write_requires_verified_evidence"
     ):
-        OrganisationalIntelligence().record_goal(goal(verified=False))
+        _subject().record_goal(goal(verified=False))
 
 
 def test_content_hash_is_required():
@@ -124,3 +181,138 @@ def test_content_hash_is_required():
             evidence_refs=("e",),
             verified=True,
         )
+
+
+def test_verified_memory_fails_closed_without_evidence_authority():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_verification_authority_unavailable",
+    ):
+        OrganisationalIntelligence().write(record())
+
+
+def test_verified_memory_rejects_unknown_evidence_ref():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid:evidence_ref_unknown:missing",
+    ):
+        _subject().write(record(evidence_refs=("missing",)))
+
+
+def test_verified_memory_rejects_cross_workspace_evidence():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid:evidence_ref_workspace_mismatch:evidence:ws-b",
+    ):
+        _subject().write(record(evidence_refs=("evidence:ws-b",)))
+
+
+def test_verified_memory_rejects_untrusted_evidence():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid:evidence_ref_trust_class_insufficient:evidence:secondary",
+    ):
+        _subject().write(record(evidence_refs=("evidence:secondary",)))
+
+
+def test_verified_memory_rejects_unverified_evidence():
+    registry = _registry()
+    registry.add_evidence(
+        build_evidence_record(
+            evidence_id="evidence:unverified",
+            workspace_id="ws-a",
+            mission_id="mission-memory",
+            task_id="task-memory",
+            source="manual",
+            source_type="operator",
+            content="unchecked",
+            trust_class="authoritative",
+        )
+    )
+
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid:evidence_ref_not_independently_verified:evidence:unverified",
+    ):
+        OrganisationalIntelligence(evidence_registry=registry).write(
+            record(evidence_refs=("evidence:unverified",))
+        )
+
+
+def test_verified_goal_requires_validated_evidence():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="goal_evidence_invalid:evidence_ref_unknown:missing",
+    ):
+        _subject().record_goal(goal(evidence_refs=("missing",)))
+
+
+def test_evidence_registry_rejects_unissued_verification_when_authority_is_configured():
+    from services.director.evidence_verification import (
+        VerificationAuthority,
+        VerificationContractError,
+    )
+
+    authority = VerificationAuthority()
+    registry = EvidenceRegistry(verification_authority=authority)
+    registry.add_evidence(
+        build_evidence_record(
+            evidence_id="evidence:unissued",
+            workspace_id="ws-a",
+            mission_id="mission-memory",
+            task_id="task-memory",
+            source="warehouse",
+            source_type="system",
+            content="content:unissued",
+            trust_class="authoritative",
+        )
+    )
+    record = build_verification_record(
+        verification_id="verification:unissued",
+        workspace_id="ws-a",
+        mission_id="mission-memory",
+        task_id="task-memory",
+        verifier_id="reviewer",
+        producer_id="producer",
+        method="independent_review",
+        independent=True,
+        evidence_refs=("evidence:unissued",),
+        checked_evidence_hashes=evidence_hashes_for_refs(("evidence:unissued",)),
+        result="PASS",
+        reason="reviewed",
+    )
+
+    with pytest.raises(
+        VerificationContractError, match="evidence_registry_verification_not_issued"
+    ):
+        registry.add_verification(record)
+
+    authority.issue(record)
+    registry.add_verification(record)
+    assert registry.validate_refs(("evidence:unissued",), workspace_id="ws-a")
+
+
+def test_evidence_registry_without_authority_fails_closed():
+    from services.director.evidence_verification import VerificationContractError
+
+    registry = EvidenceRegistry()
+    record = build_verification_record(
+        verification_id="verification:no-authority",
+        workspace_id="ws-a",
+        mission_id="mission-memory",
+        task_id="task-memory",
+        verifier_id="reviewer",
+        producer_id="producer",
+        method="independent_review",
+        independent=True,
+        evidence_refs=("evidence:1",),
+        checked_evidence_hashes=evidence_hashes_for_refs(("evidence:1",)),
+        result="PASS",
+        reason="reviewed",
+    )
+
+    with pytest.raises(
+        VerificationContractError,
+        match="evidence_registry_verification_authority_unavailable",
+    ):
+        registry.add_verification(record)

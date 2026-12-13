@@ -2,7 +2,11 @@ name: architect-remediation
 
 on:
   pull_request:
-    branches: [staging, main]
+    branches:
+      - staging
+      - main
+      - udo/wp03-universal-workspace-authorization
+      - udo/wp04-wp15-udo-series
   workflow_dispatch:
 
 permissions:
@@ -36,7 +40,10 @@ jobs:
             tests/architecture/test_wp03_workspace_authorization_no_bypass.py \
             tests/reliability/test_wp03_workspace_authorization_boundaries.py
       - name: Validate evidence and independent verification
-        run: python -m pytest -q tests/architecture/test_wp04_evidence_verification.py
+        run: |
+          python -m pytest -q \
+            tests/architecture/test_wp04_evidence_verification.py \
+            tests/test_director_advisory_verification.py
       - name: Validate domain onboarding and shadow certification
         run: python -m pytest -q tests/architecture/test_wp05_domain_onboarding.py
       - name: Validate plan contract and bounded replanning
@@ -45,7 +52,9 @@ jobs:
         run: |
           python -m pytest -q \
             tests/architecture/test_wp07_resource_controller.py \
-            tests/architecture/test_wp07_resource_governor.py
+            tests/architecture/test_wp07_resource_governor.py \
+            tests/architecture/test_wp07_resource_ledger.py \
+            tests/architecture/test_wp_runtime_integration.py
       - name: Validate learning from verified outcomes
         run: python -m pytest -q tests/architecture/test_wp08_learning.py
       - name: Validate command-center truth
@@ -94,6 +103,9 @@ jobs:
             tests/reliability/test_wp12_controlled_autonomy.py \
             tests/reliability/test_wp13_organisational_intelligence.py \
             tests/reliability/test_wp14_multi_organisation_platform.py \
+            tests/test_director_mission_runtime.py \
+            tests/test_director_phase1_exit_proof.py \
+            tests/test_director_swarm_mission_integration.py \
             tests/test_action_kernel_inline_decision_gate.py \
             tests/test_v71_9_bounded_autonomous_operations.py \
             tests/test_v71_18_workforce_control_plane_persistence.py \

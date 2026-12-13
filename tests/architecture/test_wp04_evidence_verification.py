@@ -7,6 +7,7 @@ import pytest
 
 from services.director.evidence_verification import (
     EvidenceContractError,
+    VerificationAuthority,
     VerificationContractError,
     VerificationRecord,
     build_evidence_record,
@@ -310,6 +311,7 @@ async def test_independent_pass_verification_is_persisted():
         evidence_refs=evidence_refs,
         checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
     )
+    runtime.verification_authority.issue(record)
 
     snapshot = await runtime.verify_task(
         mission_id=store.mission_id,
@@ -328,3 +330,138 @@ async def test_independent_pass_verification_is_persisted():
     assert event["payload"]["verification_independent"] is True
     assert event["payload"]["verification_record"]["method"] == "independent_review"
     assert store.task["status"] == "verified"
+
+
+def test_operator_attestation_cannot_allow_completion():
+    record = _verification(independent=False)
+
+    assert verification_allows_completion(record) is False
+
+
+def test_verification_without_producer_cannot_prove_independence():
+    record = _verification(producer_id="")
+
+    assert verification_allows_completion(record) is False
+
+
+def test_verification_authority_rejects_forged_record():
+    authority = VerificationAuthority()
+    forged = _verification()
+
+    assert authority.completion_allowed(forged) is False
+    with pytest.raises(
+        VerificationContractError, match="verification_authority_requires_independent_pass"
+    ):
+        authority.issue(_verification(independent=False))
+
+
+@pytest.mark.asyncio
+async def test_operator_fallback_cannot_complete_task():
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    await _run_to_completed(store, runtime)
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="verification_requires_independent_verifier",
+    ):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="operator-fallback-1",
+            actor_id="operator-1",
+            idempotency_key="verify-operator-fallback-1",
+            correlation_id="corr-1",
+        )
+
+    assert not any(event["event_type"] == "task.verified" for event in store.events)
+
+
+@pytest.mark.asyncio
+async def test_non_independent_pass_record_blocks_completion():
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    await _run_to_completed(store, runtime)
+    evidence_refs = tuple(
+        store.row["state_snapshot"]["task_results"][store.task_id]["evidence_refs"]
+    )
+    record = _verification(
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        independent=False,
+    )
+
+    with pytest.raises(
+        MissionTransitionRejected, match="verification_result_blocks_completion"
+    ):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="non-independent-1",
+            actor_id="operator-1",
+            idempotency_key="verify-non-independent-1",
+            correlation_id="corr-1",
+            verification=record,
+        )
+
+    assert store.task["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_runtime_with_authority_rejects_unissued_record():
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    runtime.verification_authority = VerificationAuthority()
+    await _run_to_completed(store, runtime)
+    evidence_refs = tuple(
+        store.row["state_snapshot"]["task_results"][store.task_id]["evidence_refs"]
+    )
+    record = _verification(
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+    )
+
+    with pytest.raises(
+        MissionTransitionRejected, match="verification_not_independently_issued"
+    ):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="unissued-1",
+            actor_id="operator-1",
+            idempotency_key="verify-unissued-1",
+            correlation_id="corr-1",
+            verification=record,
+        )
+
+
+def test_tampered_verification_record_is_not_issued():
+    authority = VerificationAuthority()
+    record = build_verification_record(
+        verification_id="verification:1",
+        workspace_id="ws-1",
+        mission_id="mission-1",
+        task_id="task-1",
+        verifier_id="verifier-1",
+        producer_id="producer-1",
+        method="independent_review",
+        independent=True,
+        evidence_refs=("evidence:1",),
+        checked_evidence_hashes=evidence_hashes_for_refs(("evidence:1",)),
+        result="PASS",
+        reason="reviewed",
+    )
+    authority.issue(record)
+    tampered = type(record)(**{**record.__dict__, "result": "FAIL"})
+
+    assert authority.is_issued(tampered) is False
+    assert authority.completion_allowed(tampered) is False

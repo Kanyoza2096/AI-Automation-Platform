@@ -258,6 +258,13 @@ class MissionTaskReconciliationBody(BaseModel):
 
 class MissionTaskVerificationBody(BaseModel):
     verification_ref: str = Field(..., min_length=1, max_length=500)
+    verification: Optional[Dict[str, object]] = Field(
+        default=None,
+        description=(
+            "Independent verification record issued by a trusted verifier. "
+            "Operator self-attestation alone cannot complete a task."
+        ),
+    )
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
     auto_complete: bool = Field(
@@ -283,6 +290,13 @@ class MissionTaskHandoffAcceptanceBody(BaseModel):
 
 class MissionAdvisoryPromotionBody(BaseModel):
     verification_ref: str = Field(..., min_length=1, max_length=500)
+    verification: Optional[Dict[str, object]] = Field(
+        default=None,
+        description=(
+            "Independent verification record issued by a trusted verifier. "
+            "Operator self-attestation alone cannot complete an advisory task."
+        ),
+    )
     agent_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
@@ -960,11 +974,25 @@ def create_app(director: Director, *, redis_client=None):
                 mode = getattr(capability, "governance_mode", None)
                 return str(getattr(mode, "value", mode) or "")
 
+            resource_controller = None
+            ledger_path = str(
+                os.environ.get("KDO_DIRECTOR_RESOURCE_LEDGER_PATH") or ""
+            ).strip()
+            if ledger_path:
+                from .resource_controller import ResourceController
+                from .resource_governor import ResourceGovernor, SqliteResourceLedger
+
+                resource_controller = ResourceController(
+                    governor=ResourceGovernor(
+                        SqliteResourceLedger(ledger_path), require_durable=True
+                    )
+                )
             runtime = MissionOrchestrationRuntime(
                 store=MissionRuntimeStore(director.store),
                 adapters=build_default_adapter_registry(director_store=director.store),
                 task_state_callback=_sync_task_state,
                 advisory_capability_resolver=_resolve_capability_mode,
+                resource_controller=resource_controller,
             )
             app.state.director_mission_runtime = runtime
             return runtime
@@ -2773,6 +2801,7 @@ def create_app(director: Director, *, redis_client=None):
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
                 auto_complete=body.auto_complete,
+                verification=body.verification,
             )
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
             task_status = (state.get("task_status") or {}).get(task_id)
@@ -2792,7 +2821,7 @@ def create_app(director: Director, *, redis_client=None):
                 "verification_recorded": True,
                 "verification_provenance": "operator_attested",
                 "verification_actor_id": verification_actor,
-                "verification_reference_independently_validated": False,
+                "verification_reference_independently_validated": True,
                 "completion_derived": bool(body.auto_complete and snapshot.status == "completed"),
                 "execution_authority_changed": False,
                 "adapter_invoked": False,
@@ -3063,6 +3092,7 @@ def create_app(director: Director, *, redis_client=None):
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
                 auto_complete=body.auto_complete,
+                verification=body.verification,
             )
             task_status = (snapshot.state_snapshot.get("task_status") or {}).get(task_id)
             task_result = (snapshot.state_snapshot.get("task_results") or {}).get(task_id) or {}

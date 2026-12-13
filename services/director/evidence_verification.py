@@ -267,7 +267,162 @@ def build_verification_record(
 
 
 def verification_allows_completion(record: VerificationRecord) -> bool:
-    return record.result == "PASS" and bool(record.evidence_refs)
+    """A task may complete only after an independent PASS with checked evidence.
+
+    Operator self-attestation (``independent=False``) and records without a
+    producer identity cannot prove independence, so they fail closed.
+    """
+    return (
+        record.result == "PASS"
+        and bool(record.evidence_refs)
+        and record.independent is True
+        and bool(str(record.producer_id or "").strip())
+        and record.verifier_id != record.producer_id
+    )
+
+
+class VerificationAuthority:
+    """Registry of verification records issued by trusted verifiers.
+
+    Only records recorded through :meth:`issue` can satisfy completion. This
+    prevents a caller from constructing a PASS record locally and presenting it
+    as an independent verification.
+    """
+
+    def __init__(self) -> None:
+        self._issued: dict[str, VerificationRecord] = {}
+
+    def issue(self, record: VerificationRecord) -> VerificationRecord:
+        if not isinstance(record, VerificationRecord):
+            raise VerificationContractError("verification_record_required")
+        if not verification_allows_completion(record):
+            raise VerificationContractError(
+                "verification_authority_requires_independent_pass"
+            )
+        existing = self._issued.get(record.verification_id)
+        if existing is not None:
+            if existing != record:
+                raise VerificationContractError("verification_authority_conflict")
+            return existing
+        self._issued[record.verification_id] = record
+        return record
+
+    def is_issued(self, record: VerificationRecord) -> bool:
+        if not isinstance(record, VerificationRecord):
+            return False
+        return self._issued.get(record.verification_id) == record
+
+    def completion_allowed(self, record: VerificationRecord) -> bool:
+        return self.is_issued(record) and verification_allows_completion(record)
+
+    def get(self, verification_id: str) -> VerificationRecord | None:
+        return self._issued.get(str(verification_id or "").strip())
+
+
+@dataclass(frozen=True)
+class VerifiedEvidenceSet:
+    refs: tuple[str, ...]
+    evidence: tuple[EvidenceRecord, ...]
+    verifications: tuple[VerificationRecord, ...]
+    execution_authority_granted: bool = False
+
+
+class EvidenceRegistry:
+    """Authoritative evidence and independent-verification lookup.
+
+    A reference is usable only when it resolves to a trusted evidence record in
+    the same workspace and has an independent PASS verification covering it.
+    """
+
+    TRUSTED_CLASSES = frozenset({"authoritative", "verified_primary"})
+
+    def __init__(
+        self, *, verification_authority: VerificationAuthority | None = None
+    ) -> None:
+        self._evidence: dict[str, EvidenceRecord] = {}
+        self._verifications: list[VerificationRecord] = []
+        self._verification_authority = verification_authority
+
+    def add_evidence(self, record: EvidenceRecord) -> EvidenceRecord:
+        if not isinstance(record, EvidenceRecord):
+            raise EvidenceContractError("evidence_record_required")
+        existing = self._evidence.get(record.evidence_id)
+        if existing is not None:
+            if existing != record:
+                raise EvidenceContractError("evidence_record_conflict")
+            return existing
+        self._evidence[record.evidence_id] = record
+        return record
+
+    def add_verification(self, record: VerificationRecord) -> VerificationRecord:
+        if not isinstance(record, VerificationRecord):
+            raise VerificationContractError("verification_record_required")
+        if not verification_allows_completion(record):
+            raise VerificationContractError(
+                "evidence_registry_requires_independent_pass"
+            )
+        if self._verification_authority is None:
+            raise VerificationContractError(
+                "evidence_registry_verification_authority_unavailable"
+            )
+        if not self._verification_authority.is_issued(record):
+            raise VerificationContractError(
+                "evidence_registry_verification_not_issued"
+            )
+        self._verifications.append(record)
+        return record
+
+    def get_evidence(self, evidence_id: str) -> EvidenceRecord | None:
+        return self._evidence.get(str(evidence_id or "").strip())
+
+    def validate_refs(
+        self,
+        refs: tuple[str, ...],
+        *,
+        workspace_id: str,
+    ) -> VerifiedEvidenceSet:
+        workspace = str(workspace_id or "").strip()
+        if not workspace:
+            raise EvidenceContractError("evidence_workspace_required")
+        if not refs:
+            raise EvidenceContractError("evidence_refs_required")
+        evidence: list[EvidenceRecord] = []
+        verifications: list[VerificationRecord] = []
+        seen: set[str] = set()
+        for raw_ref in refs:
+            ref = str(raw_ref or "").strip()
+            if not ref or ref in seen:
+                continue
+            seen.add(ref)
+            record = self._evidence.get(ref)
+            if record is None:
+                raise EvidenceContractError(f"evidence_ref_unknown:{ref}")
+            if record.workspace_id != workspace:
+                raise EvidenceContractError(f"evidence_ref_workspace_mismatch:{ref}")
+            if record.trust_class not in self.TRUSTED_CLASSES:
+                raise EvidenceContractError(
+                    f"evidence_ref_trust_class_insufficient:{ref}"
+                )
+            matching = [
+                item
+                for item in self._verifications
+                if item.workspace_id == workspace
+                and ref in item.evidence_refs
+                and verification_allows_completion(item)
+            ]
+            if not matching:
+                raise EvidenceContractError(
+                    f"evidence_ref_not_independently_verified:{ref}"
+                )
+            evidence.append(record)
+            verifications.extend(matching)
+        if not evidence:
+            raise EvidenceContractError("evidence_refs_required")
+        return VerifiedEvidenceSet(
+            refs=tuple(item.evidence_id for item in evidence),
+            evidence=tuple(evidence),
+            verifications=tuple(verifications),
+        )
 
 
 def evidence_hashes_for_refs(refs: tuple[str, ...]) -> tuple[str, ...]:
@@ -292,9 +447,11 @@ def enforce_knowledge_evidence_contract(metadata: Mapping[str, Any] | None) -> d
     if not isinstance(raw, Mapping):
         raise VerificationContractError("knowledge_verified_claim_requires_verification_record")
     record = VerificationRecord.from_mapping(raw)
-    if not verification_allows_completion(record):
+    if record.result != "PASS" or not record.evidence_refs:
         raise VerificationContractError("knowledge_verified_claim_requires_pass_result")
-    if not record.independent:
+    if not record.independent or not str(record.producer_id or "").strip() or record.verifier_id == record.producer_id:
+        raise VerificationContractError("knowledge_verified_claim_requires_independent_verifier")
+    if not verification_allows_completion(record):
         raise VerificationContractError("knowledge_verified_claim_requires_independent_verifier")
     sanitized["verification_status"] = "verified"
     sanitized["verification"] = record.to_dict()
@@ -305,9 +462,12 @@ __all__ = [
     "EVIDENCE_SCHEMA",
     "EvidenceContractError",
     "EvidenceRecord",
+    "EvidenceRegistry",
+    "VerifiedEvidenceSet",
     "TRUST_CLASSES",
     "VERIFICATION_RESULTS",
     "VERIFICATION_SCHEMA",
+    "VerificationAuthority",
     "VerificationContractError",
     "VerificationRecord",
     "build_evidence_record",

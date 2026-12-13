@@ -142,3 +142,15 @@ def test_policy_configuration_requires_valid_governance_policy():
     assert controller.decide(request(), now=NOW).allowed is True
     with pytest.raises(Exception):
         controller.configure(policy(workspace_id="ws-b"), allowed_actions=())
+
+
+def test_high_risk_rejects_approvals_issued_by_another_authority():
+    controller, _ = subject(level="L3", ceiling="high")
+    other_authority = GovernanceAuthority()
+    high = request(risk="high")
+    forged = approvals(other_authority, high)
+
+    decision = controller.decide(high, approvals=forged, now=NOW)
+
+    assert decision.allowed is False
+    assert decision.reason == "governance_insufficient_approvals"

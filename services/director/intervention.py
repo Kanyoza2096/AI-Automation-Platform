@@ -8,7 +8,8 @@ must honour.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Sequence
+from datetime import datetime, timezone
+from typing import Any, Protocol, Sequence
 
 
 INTERVENTION_SCHEMA = "kdo.intervention.v1"
@@ -27,6 +28,45 @@ _TRANSITIONS = {
 
 class InterventionError(ValueError):
     pass
+
+
+class InterventionApprovalAuthority(Protocol):
+    def get(self, approval_id: str) -> Any | None: ...
+
+
+def _approval_is_valid(
+    approval: Any,
+    *,
+    workspace_id: str,
+    mission_id: str,
+    actor_id: str,
+    now: datetime,
+) -> bool:
+    """Validate a scoped, unexpired, non-revoked approval for this mission."""
+    if approval is None:
+        return False
+    if str(getattr(approval, "workspace_id", "") or "").strip() != workspace_id:
+        return False
+    if str(getattr(approval, "scope", "") or "").strip() != "sensitive_action":
+        return False
+    subject = str(
+        getattr(approval, "subject_id", None)
+        or getattr(approval, "request_id", "")
+        or ""
+    ).strip()
+    if subject != mission_id:
+        return False
+    approved_by = str(getattr(approval, "approved_by", "") or "").strip()
+    if not approved_by or approved_by == actor_id:
+        return False
+    if getattr(approval, "revoked_at", None) is not None:
+        return False
+    expires_at = getattr(approval, "expires_at", None)
+    if not isinstance(expires_at, datetime):
+        return False
+    if expires_at.tzinfo is None:
+        return False
+    return now < expires_at.astimezone(timezone.utc)
 
 
 def _text(value: Any, name: str, *, limit: int = 128) -> str:
@@ -93,9 +133,41 @@ class InterventionDecision:
 
 
 class InterventionController:
-    def __init__(self) -> None:
+    def __init__(
+        self, *, approval_authority: InterventionApprovalAuthority | None = None
+    ) -> None:
         self._decisions: dict[str, InterventionDecision] = {}
         self._audit: list[dict[str, Any]] = []
+        self.approval_authority = approval_authority
+
+    def _valid_approvals(
+        self,
+        approvals: Sequence[Any],
+        *,
+        request: InterventionRequest,
+        now: datetime,
+    ) -> tuple[str, ...]:
+        if self.approval_authority is None:
+            return ()
+        valid: list[str] = []
+        for item in approvals:
+            approval = item
+            if isinstance(item, str):
+                approval = self.approval_authority.get(item)
+            elif hasattr(self.approval_authority, "is_issued"):
+                if not self.approval_authority.is_issued(item):
+                    continue
+            if _approval_is_valid(
+                approval,
+                workspace_id=request.workspace_id,
+                mission_id=request.mission_id,
+                actor_id=request.actor_id,
+                now=now,
+            ):
+                approval_id = str(getattr(approval, "approval_id", "") or "").strip()
+                if approval_id and approval_id not in valid:
+                    valid.append(approval_id)
+        return tuple(valid)
 
     def apply(
         self,
@@ -103,7 +175,8 @@ class InterventionController:
         *,
         current_state: str,
         workspace_id: str,
-        approvals: Sequence[str] = (),
+        approvals: Sequence[Any] = (),
+        now: datetime | None = None,
     ) -> InterventionDecision:
         existing = self._decisions.get(request.idempotency_key)
         if existing is not None:
@@ -111,14 +184,25 @@ class InterventionController:
         state = str(current_state or "").strip()
         if state not in STATES:
             raise InterventionError("intervention_current_state_invalid")
+        current_time = now or datetime.now(timezone.utc)
+        if current_time.tzinfo is None:
+            raise InterventionError("intervention_now_must_be_timezone_aware")
+        valid_approvals = self._valid_approvals(
+            approvals, request=request, now=current_time
+        )
         if request.workspace_id != str(workspace_id or "").strip():
             decision = InterventionDecision(
                 False, "intervention_workspace_mismatch", request.request_id, state, state
             )
-        elif request.action in _APPROVAL_REQUIRED and len(set(approvals)) < 1:
+        elif request.action in _APPROVAL_REQUIRED and not valid_approvals:
+            reason = (
+                "intervention_approval_authority_unavailable"
+                if self.approval_authority is None
+                else "intervention_requires_approval"
+            )
             decision = InterventionDecision(
                 False,
-                "intervention_requires_approval",
+                reason,
                 request.request_id,
                 state,
                 state,

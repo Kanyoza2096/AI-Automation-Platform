@@ -23,12 +23,14 @@ from .contracts import (
 )
 from ..execution_authority import MissionExecutionAuthority
 from ..evidence_verification import (
+    EvidenceContractError,
+    EvidenceRegistry,
+    VerificationAuthority,
     VerificationContractError,
     VerificationRecord,
-    build_verification_record,
-    evidence_hashes_for_refs,
     verification_allows_completion,
 )
+from ..resource_controller import ResourceController, ResourceControllerError
 from .mission_health import (
     HEALTHY,
     MissionHealthAssessment,
@@ -77,6 +79,9 @@ class MissionOrchestrationRuntime:
         execution_authority: MissionExecutionAuthority | None = None,
         workspace_authorization: WorkspaceAuthorizationGate | None = None,
         authorization_audit: Callable[[WorkspaceAuthorizationDecision], None] | None = None,
+        verification_authority: VerificationAuthority | None = None,
+        evidence_registry: EvidenceRegistry | None = None,
+        resource_controller: ResourceController | None = None,
     ) -> None:
         if default_timeout_seconds <= 0:
             raise ValueError("default_timeout_seconds_must_be_positive")
@@ -89,6 +94,9 @@ class MissionOrchestrationRuntime:
         self.task_state_callback = task_state_callback
         self.default_timeout_seconds = float(default_timeout_seconds)
         self.advisory_capability_resolver = advisory_capability_resolver
+        self.verification_authority = verification_authority or VerificationAuthority()
+        self.evidence_registry = evidence_registry
+        self.resource_controller = resource_controller
         self.execution_authority = execution_authority
         if self.execution_authority is None:
             build_authority = getattr(store, "authority_store", None)
@@ -106,6 +114,59 @@ class MissionOrchestrationRuntime:
         set_workspace_guard = getattr(self.adapters, "set_workspace_authorization", None)
         if callable(set_workspace_guard):
             set_workspace_guard(self.workspace_authorization.require_context)
+
+    def _admit_resource_lease(
+        self,
+        *,
+        workspace_id: str,
+        mission_id: str,
+        task_id: str,
+        estimated_tokens: int,
+    ):
+        if (
+            self.resource_controller is None
+            or not workspace_id
+            or not mission_id
+            or not task_id
+        ):
+            return None
+        try:
+            admission = self.resource_controller.admit(
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                tokens=max(0, int(estimated_tokens)),
+                provider_calls=1,
+                cost_usd=0.0,
+                concurrency=1,
+            )
+        except ResourceControllerError as exc:
+            raise MissionTransitionRejected(str(exc)) from exc
+        if not admission.allowed:
+            raise MissionTransitionRejected(admission.reason)
+        return admission.lease
+
+    def _release_resource_lease(self, lease: Any) -> None:
+        if lease is None or self.resource_controller is None:
+            return
+        try:
+            self.resource_controller.release(lease.lease_id)
+        except Exception as exc:
+            logger.warning(
+                "Director resource lease release failed: %s", type(exc).__name__
+            )
+
+    def _validate_evidence_refs(
+        self, refs: Sequence[str], *, workspace_id: str
+    ) -> None:
+        if self.evidence_registry is None:
+            return
+        try:
+            self.evidence_registry.validate_refs(tuple(refs), workspace_id=workspace_id)
+        except EvidenceContractError as exc:
+            raise MissionTransitionRejected(
+                f"verification_evidence_invalid:{exc}"
+            ) from exc
 
     async def load_snapshot(
         self, *, mission_id: str, workspace_id: str | None = None
@@ -954,6 +1015,12 @@ class MissionOrchestrationRuntime:
         self.state_machine.ensure_budget_available(
             current, estimated_tokens=0, estimated_provider_calls=1
         )
+        resource_lease = self._admit_resource_lease(
+            workspace_id=workspace_id or "",
+            mission_id=mission_id,
+            task_id=task_id,
+            estimated_tokens=int(agent.get("estimated_tokens", 0) or 0),
+        )
 
         context = MissionTaskContext(
             task_id=task_id,
@@ -971,7 +1038,11 @@ class MissionOrchestrationRuntime:
             ),
         )
         # Reserve shared capacity before the durable agent.running transition.
-        capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        try:
+            capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        except Exception:
+            self._release_resource_lease(resource_lease)
+            raise
         try:
             current = await self.update_agent_status(
                 mission_id=mission_id,
@@ -985,6 +1056,7 @@ class MissionOrchestrationRuntime:
             )
         except Exception:
             await self.adapters.release_capacity(capacity_lease)
+            self._release_resource_lease(resource_lease)
             raise
         try:
             contribution = await self.adapters.invoke(
@@ -1005,6 +1077,8 @@ class MissionOrchestrationRuntime:
                     director_id=director_id,
                 )
             raise
+        finally:
+            self._release_resource_lease(resource_lease)
 
         usage = self._usage_metadata(contribution)
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
@@ -1814,6 +1888,12 @@ class MissionOrchestrationRuntime:
             estimated_tokens=estimated_tokens,
             estimated_provider_calls=1,
         )
+        resource_lease = self._admit_resource_lease(
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            estimated_tokens=estimated_tokens,
+        )
 
         # Refuse a previously used attempt identity before task state can be reconsidered.
         # This read is not the concurrency lock; the atomic event append + task sync below
@@ -1859,7 +1939,11 @@ class MissionOrchestrationRuntime:
             timeout_seconds=effective_timeout,
         )
         # Reserve engine-wide capacity before the atomic task.started claim.
-        capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        try:
+            capacity_lease = await self.adapters.reserve_capacity(engine_id, context)
+        except Exception:
+            self._release_resource_lease(resource_lease)
+            raise
         try:
             current = await self._commit(
                 current,
@@ -1878,6 +1962,7 @@ class MissionOrchestrationRuntime:
             )
         except Exception:
             await self.adapters.release_capacity(capacity_lease)
+            self._release_resource_lease(resource_lease)
             raise
 
         try:
@@ -1893,6 +1978,8 @@ class MissionOrchestrationRuntime:
             # recovery assessment classifies the attempt as outcome_unknown.
             # Never turn transport/process failure into a retryable task.failed.
             raise
+        finally:
+            self._release_resource_lease(resource_lease)
 
         if contribution.status != "completed":
             latest = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
@@ -2144,6 +2231,7 @@ class MissionOrchestrationRuntime:
             or task_result.get("agent_id")
             or ""
         ).strip()
+        self._validate_evidence_refs(evidence_refs, workspace_id=workspace_id)
         if verification is not None:
             try:
                 record = (
@@ -2163,29 +2251,15 @@ class MissionOrchestrationRuntime:
                 raise MissionTransitionRejected("verification_record_identity_mismatch")
             if not verification_allows_completion(record):
                 raise MissionTransitionRejected("verification_result_blocks_completion")
+            if not self.verification_authority.is_issued(record):
+                raise MissionTransitionRejected("verification_not_independently_issued")
         else:
-            result = "PASS" if evidence_refs else "INSUFFICIENT_EVIDENCE"
-            try:
-                record = build_verification_record(
-                    verification_id=f"verification:{idempotency_key}"[:128],
-                    workspace_id=workspace_id,
-                    mission_id=mission_id,
-                    task_id=task_id,
-                    verifier_id=actor_id,
-                    producer_id=producer_id,
-                    method="operator_attestation",
-                    independent=False,
-                    evidence_refs=evidence_refs,
-                    checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
-                    result=result,
-                    reason=verification_ref,
-                )
-            except VerificationContractError as exc:
-                raise MissionTransitionRejected(
-                    f"verification_record_invalid:{exc}"
-                ) from exc
-            if not verification_allows_completion(record):
+            if not evidence_refs:
                 raise MissionTransitionRejected("verification_evidence_insufficient")
+            # Operator self-attestation can never complete a task: it does not
+            # prove that a verifier independent of the producer checked the
+            # evidence. A genuine VerificationRecord is required.
+            raise MissionTransitionRejected("verification_requires_independent_verifier")
         commit_refs = [{"ref": ref} for ref in evidence_refs]
         snapshot = await self._commit(
             current,
@@ -2227,6 +2301,7 @@ class MissionOrchestrationRuntime:
         idempotency_key: str,
         correlation_id: str,
         auto_complete: bool = False,
+        verification: Mapping[str, Any] | VerificationRecord | None = None,
     ) -> MissionRuntimeSnapshot:
         """Verify a read-only task from an operator-attested swarm contribution.
 
@@ -2282,29 +2357,41 @@ class MissionOrchestrationRuntime:
         ][:12]
         if not evidence_refs:
             raise MissionTransitionRejected("advisory_contribution_evidence_required")
+        evidence_values = tuple(item["ref"] for item in evidence_refs)
+        self._validate_evidence_refs(evidence_values, workspace_id=workspace_id)
         producer_id = str(
             contribution.get("engine_id") or contribution.get("agent_id") or ""
         ).strip()
-        evidence_values = tuple(item["ref"] for item in evidence_refs)
+        if verification is None:
+            raise MissionTransitionRejected(
+                "advisory_verification_requires_independent_verifier"
+            )
         try:
-            verification_record = build_verification_record(
-                verification_id=f"advisory-verification:{idempotency_key}"[:128],
-                workspace_id=workspace_id,
-                mission_id=mission_id,
-                task_id=task_id,
-                verifier_id=actor_id,
-                producer_id=producer_id,
-                method="operator_attested_advisory",
-                independent=bool(producer_id and actor_id != producer_id),
-                evidence_refs=evidence_values,
-                checked_evidence_hashes=evidence_hashes_for_refs(evidence_values),
-                result="PASS",
-                reason=verification_ref,
+            verification_record = (
+                verification
+                if isinstance(verification, VerificationRecord)
+                else VerificationRecord.from_mapping(verification)
             )
         except VerificationContractError as exc:
             raise MissionTransitionRejected(
                 f"advisory_verification_record_invalid:{exc}"
             ) from exc
+        if (
+            verification_record.workspace_id != workspace_id
+            or verification_record.mission_id != mission_id
+            or verification_record.task_id != task_id
+        ):
+            raise MissionTransitionRejected("advisory_verification_identity_mismatch")
+        if not verification_allows_completion(verification_record):
+            raise MissionTransitionRejected(
+                "advisory_verification_requires_independent_verifier"
+            )
+        if not self.verification_authority.is_issued(verification_record):
+            raise MissionTransitionRejected(
+                "advisory_verification_not_independently_issued"
+            )
+        if producer_id and verification_record.producer_id != producer_id:
+            raise MissionTransitionRejected("advisory_verification_producer_mismatch")
         snapshot = await self._commit(
             current,
             event_type="task.advisory.verified",

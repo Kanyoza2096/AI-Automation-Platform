@@ -7,10 +7,32 @@ import pytest
 
 from services.director.tenant_boundary import (
     DirectorTenantBoundary,
+    IdentityAccessVerifier,
     TenantBoundaryError,
     TenantContext,
 )
 from services.v82_tenant_workspace_isolation import TenantWorkspaceIsolation
+from services.v83_identity_access_hardening import IdentityAccessHardening
+
+SESSION_EXPIRY = "2099-01-01T00:00:00+00:00"
+
+
+def _authority():
+    authority = IdentityAccessHardening(":memory:")
+    for principal_id, tenant_id, workspace_id in (
+        ("principal-1", "tenant-1", "ws-1"),
+        ("principal-2", "tenant-2", "ws-2"),
+        ("principal-3", "tenant-1", "ws-2"),
+    ):
+        authority.register_identity(principal_id, tenant_id, workspace_id)
+        authority.open_session(
+            f"session-{principal_id[-1]}",
+            principal_id,
+            tenant_id,
+            workspace_id,
+            SESSION_EXPIRY,
+        )
+    return authority
 
 
 def _context(**overrides):
@@ -18,23 +40,51 @@ def _context(**overrides):
         "tenant_id": "tenant-1",
         "workspace_id": "ws-1",
         "actor_id": "operator-1",
-        "identity_verified": True,
+        "principal_id": "principal-1",
+        "session_id": "session-1",
     }
     values.update(overrides)
     return TenantContext(**values)
 
 
-def _boundary():
-    return DirectorTenantBoundary(TenantWorkspaceIsolation(":memory:"))
+def _boundary(authority=None):
+    return DirectorTenantBoundary(
+        TenantWorkspaceIsolation(":memory:"),
+        identity_verifier=IdentityAccessVerifier(authority or _authority()),
+    )
 
 
-def test_missing_identity_is_rejected():
+def test_caller_boolean_identity_claim_is_not_accepted():
+    with pytest.raises(TypeError):
+        TenantContext(
+            tenant_id="tenant-1",
+            workspace_id="ws-1",
+            actor_id="operator-1",
+            identity_verified=True,
+        )
+
+
+def test_missing_verifier_fails_closed():
+    boundary = DirectorTenantBoundary(TenantWorkspaceIsolation(":memory:"))
+
+    with pytest.raises(
+        TenantBoundaryError, match="tenant_identity_verifier_unavailable"
+    ):
+        boundary.bind(_context(), resource_type="mission", resource_id="mission-1")
+
+
+def test_unknown_or_expired_session_is_rejected():
     boundary = _boundary()
-    context = _context(identity_verified=False)
     boundary.bind(_context(), resource_type="mission", resource_id="mission-1")
 
-    with pytest.raises(TenantBoundaryError, match="tenant_identity_not_verified"):
-        boundary.authorize(context, resource_type="mission", resource_id="mission-1")
+    with pytest.raises(
+        TenantBoundaryError, match="tenant_identity_verification_failed:session_unknown"
+    ):
+        boundary.authorize(
+            _context(session_id="forged-session"),
+            resource_type="mission",
+            resource_id="mission-1",
+        )
 
 
 def test_unbound_or_platform_workspace_is_rejected():
@@ -67,13 +117,41 @@ def test_wrong_tenant_and_workspace_are_denied():
 
     with pytest.raises(TenantBoundaryError, match="tenant_mismatch"):
         boundary.authorize(
-            _context(tenant_id="tenant-2"),
+            _context(
+                tenant_id="tenant-2",
+                workspace_id="ws-2",
+                principal_id="principal-2",
+                session_id="session-2",
+            ),
             resource_type="mission",
             resource_id="mission-1",
         )
     with pytest.raises(TenantBoundaryError, match="workspace_mismatch"):
         boundary.authorize(
-            _context(workspace_id="ws-2"),
+            _context(
+                workspace_id="ws-2",
+                principal_id="principal-3",
+                session_id="session-3",
+            ),
+            resource_type="mission",
+            resource_id="mission-1",
+        )
+
+
+def test_identity_scope_mismatch_is_denied():
+    boundary = _boundary()
+
+    with pytest.raises(
+        TenantBoundaryError,
+        match="tenant_identity_verification_failed:session_tenant_mismatch",
+    ):
+        boundary.bind(
+            _context(
+                tenant_id="tenant-2",
+                workspace_id="ws-2",
+                principal_id="principal-1",
+                session_id="session-1",
+            ),
             resource_type="mission",
             resource_id="mission-1",
         )
@@ -96,7 +174,12 @@ def test_resource_scope_rebinding_is_denied():
 
     with pytest.raises(TenantBoundaryError, match="resource_scope_rebinding_denied"):
         boundary.bind(
-            _context(tenant_id="tenant-2"),
+            _context(
+                tenant_id="tenant-2",
+                workspace_id="ws-2",
+                principal_id="principal-2",
+                session_id="session-2",
+            ),
             resource_type="mission",
             resource_id="mission-1",
         )
@@ -106,7 +189,12 @@ def test_visible_resources_filters_other_tenants():
     boundary = _boundary()
     boundary.bind(_context(), resource_type="mission", resource_id="mission-1")
     boundary.bind(
-        _context(tenant_id="tenant-2"),
+        _context(
+            tenant_id="tenant-2",
+            workspace_id="ws-2",
+            principal_id="principal-2",
+            session_id="session-2",
+        ),
         resource_type="mission",
         resource_id="mission-2",
     )

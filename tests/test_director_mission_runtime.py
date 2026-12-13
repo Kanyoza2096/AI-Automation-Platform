@@ -4,6 +4,10 @@ from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import pytest
 
+from services.director.evidence_verification import (
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from services.director.orchestration.state_machine import MissionTransitionRejected
 from services.director.orchestration.swarm_planning import SwarmCandidate, SwarmLimits
 
@@ -23,6 +27,30 @@ from services.director.orchestration import (
     MetaEngineMissionAdapter,
     assess_execution_recovery,
 )
+
+
+def independent_verification(
+    store, *, verification_id, verifier_id="independent-reviewer", authority=None
+):
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    evidence_refs = tuple(task_result.get("evidence_refs") or ())
+    record = build_verification_record(
+        verification_id=verification_id,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        verifier_id=verifier_id,
+        producer_id=str(task_result.get("engine_id") or ""),
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="independent review of task evidence",
+    )
+    if authority is not None:
+        authority.issue(record)
+    return record
 
 
 class MemoryMissionStore:
@@ -924,6 +952,11 @@ async def test_native_engine_execution_requires_persisted_approval_and_records_f
         actor_id="operator-runtime-test",
         idempotency_key="verify-1",
         correlation_id="corr-runtime-1",
+        verification=independent_verification(
+            store,
+            verification_id="verification-record-1",
+            authority=runtime.verification_authority,
+        ),
     )
     assert store.task["status"] == "verified"
     verification_event = next(event for event in store.events if event["event_type"] == "task.verified")
@@ -3709,6 +3742,11 @@ async def _verified_single_task_runtime(store):
         actor_id="operator-1",
         idempotency_key="history-verify-1",
         correlation_id="corr-history",
+        verification=independent_verification(
+            store,
+            verification_id="history-verification-record-1",
+            authority=runtime.verification_authority,
+        ),
     )
     return runtime
 
@@ -3963,6 +4001,11 @@ async def _run_task_to_verified(runtime, store, researcher, *, verify_key, auto_
         idempotency_key=verify_key,
         correlation_id="corr-auto-complete",
         auto_complete=auto_complete,
+        verification=independent_verification(
+            store,
+            verification_id=f"verification-record-{verify_key}",
+            authority=runtime.verification_authority,
+        ),
     )
 
 

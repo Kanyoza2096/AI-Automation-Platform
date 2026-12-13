@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from .evidence_verification import EvidenceContractError, EvidenceRegistry
+
 
 MEMORY_SCHEMA = "kdo.organisational-memory.v1"
 GOAL_SCHEMA = "kdo.organisational-goal.v1"
@@ -127,15 +129,33 @@ class GoalOutcome:
 
 
 class OrganisationalIntelligence:
-    def __init__(self) -> None:
+    def __init__(self, *, evidence_registry: EvidenceRegistry | None = None) -> None:
         self._records: dict[str, MemoryRecord] = {}
         self._goals: dict[str, GoalOutcome] = {}
+        self._evidence_registry = evidence_registry
+
+    def _validate_evidence(
+        self, refs: tuple[str, ...], *, workspace_id: str, kind: str
+    ) -> None:
+        if self._evidence_registry is None:
+            raise OrganisationalIntelligenceError(
+                f"{kind}_verification_authority_unavailable"
+            )
+        try:
+            self._evidence_registry.validate_refs(refs, workspace_id=workspace_id)
+        except EvidenceContractError as exc:
+            raise OrganisationalIntelligenceError(
+                f"{kind}_evidence_invalid:{exc}"
+            ) from exc
 
     def write(self, record: MemoryRecord) -> MemoryRecord:
         if not isinstance(record, MemoryRecord):
             raise OrganisationalIntelligenceError("memory_record_required")
         if not record.verified:
             raise OrganisationalIntelligenceError("memory_write_requires_verified_evidence")
+        self._validate_evidence(
+            record.evidence_refs, workspace_id=record.workspace_id, kind="memory"
+        )
         existing = self._records.get(record.record_id)
         if existing is not None:
             return existing
@@ -176,6 +196,9 @@ class OrganisationalIntelligence:
     def record_goal(self, outcome: GoalOutcome) -> GoalOutcome:
         if not outcome.verified:
             raise OrganisationalIntelligenceError("goal_write_requires_verified_evidence")
+        self._validate_evidence(
+            outcome.evidence_refs, workspace_id=outcome.workspace_id, kind="goal"
+        )
         existing = self._goals.get(outcome.goal_id)
         if existing is not None:
             return existing

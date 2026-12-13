@@ -17,6 +17,7 @@ from .resource_governor import (
     ResourceGovernorError,
     ResourceLimits,
     ResourceRequest,
+    ResourceReservation,
 )
 
 
@@ -168,19 +169,41 @@ class ResourceController:
         lease_ttl_seconds: int = 300,
         governor: ResourceGovernor | None = None,
         now: Any = None,
+        require_durable: bool = False,
     ) -> None:
         if isinstance(lease_ttl_seconds, bool) or not isinstance(lease_ttl_seconds, int):
             raise ResourceControllerError("lease_ttl_invalid")
         if not 1 <= lease_ttl_seconds <= 3600:
             raise ResourceControllerError("lease_ttl_invalid")
         self._ttl = timedelta(seconds=lease_ttl_seconds)
-        self._governor = governor or ResourceGovernor()
+        try:
+            self._governor = governor or ResourceGovernor(
+                require_durable=require_durable
+            )
+        except ResourceGovernorError as exc:
+            raise ResourceControllerError(str(exc)) from exc
+        self.durable = self._governor.durable
         self._now = now or _now
-        self._leases: dict[str, ResourceLease] = {}
         self._routes: list[ModelRoute] = []
 
+    @staticmethod
+    def _lease_from_reservation(reservation: ResourceReservation) -> ResourceLease:
+        return ResourceLease(
+            lease_id=reservation.request_id,
+            workspace_id=reservation.workspace_id,
+            mission_id=reservation.mission_id,
+            task_id=reservation.task_id,
+            tokens=reservation.tokens,
+            provider_calls=reservation.provider_calls,
+            cost_usd=reservation.cost_usd,
+            concurrency=reservation.concurrency,
+            issued_at=reservation.reserved_at,
+            expires_at=reservation.expires_at,
+            released=reservation.released_at is not None,
+        )
+
     def configure(self, limits: ResourceLimits) -> None:
-        self._governor.configure(limits)
+        self._governor.configure(limits, now=self._now())
 
     def admit(
         self,
@@ -206,12 +229,14 @@ class ResourceController:
                     request_id=lease_id,
                     workspace_id=workspace_id,
                     mission_id=mission_id,
+                    task_id=task_id,
                     tokens=tokens,
                     provider_calls=provider_calls,
                     cost_usd=cost_usd,
                     concurrency=concurrency,
                 ),
                 now=issued_at,
+                reservation_ttl_seconds=int(self._ttl.total_seconds()),
             )
         except ResourceGovernorError as exc:
             return ResourceAdmission(False, str(exc), None)
@@ -237,7 +262,6 @@ class ResourceController:
             issued_at=issued_at,
             expires_at=issued_at + self._ttl,
         )
-        self._leases[lease_id] = lease
         return ResourceAdmission(
             True,
             "resource_lease_issued",
@@ -249,24 +273,24 @@ class ResourceController:
         )
 
     def validate(self, lease_id: str) -> ResourceLease:
-        lease = self._leases.get(_text(lease_id, "lease_id"))
-        if lease is None:
+        reservation = self._governor.reservation(_text(lease_id, "lease_id"))
+        if reservation is None:
             raise ResourceControllerError("resource_lease_not_found")
-        if lease.released:
+        if reservation.released_at is not None:
             raise ResourceControllerError("resource_lease_released")
-        if not lease.active(self._now()):
+        if not reservation.active(self._now()):
             raise ResourceControllerError("resource_lease_expired")
-        return lease
+        return self._lease_from_reservation(reservation)
 
     def release(self, lease_id: str) -> ResourceLease:
         lease = self.validate(lease_id)
         try:
-            self._governor.release(lease.lease_id)
+            reservation = self._governor.release(
+                lease.lease_id, now=self._now()
+            )
         except ResourceGovernorError as exc:
             raise ResourceControllerError(str(exc)) from exc
-        released = ResourceLease(**{**lease.__dict__, "released": True})
-        self._leases[lease.lease_id] = released
-        return released
+        return self._lease_from_reservation(reservation)
 
     def record_route(
         self,

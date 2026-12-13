@@ -137,6 +137,8 @@ class GovernanceApproval:
     reason: str
 
     def active(self, now: datetime) -> bool:
+        if now.tzinfo is None or self.expires_at.tzinfo is None:
+            return False
         return now < self.expires_at
 
 
@@ -208,6 +210,33 @@ class GovernanceAuthority:
         )
         return approval
 
+    def get(self, approval_id: str) -> GovernanceApproval | None:
+        return self._approvals.get(str(approval_id or "").strip())
+
+    def is_issued(self, approval: GovernanceApproval) -> bool:
+        """True only when this exact approval was issued by this authority."""
+        if not isinstance(approval, GovernanceApproval):
+            return False
+        return self._approvals.get(approval.approval_id) == approval
+
+    def revoke(self, approval_id: str, *, revoked_by: str, reason: str) -> None:
+        """Remove an issued approval so it can no longer satisfy a decision."""
+        actor = _text(revoked_by, "revoked_by")
+        reason_text = _text(reason, "governance_reason", limit=500)
+        approval = self._approvals.pop(str(approval_id or "").strip(), None)
+        if approval is None:
+            raise GovernanceError("governance_approval_not_found")
+        self._audit.append(
+            {
+                "event": "governance.approval_revoked",
+                "approval_id": approval.approval_id,
+                "request_id": approval.request_id,
+                "workspace_id": approval.workspace_id,
+                "revoked_by": actor,
+                "reason": reason_text,
+            }
+        )
+
     def decide(
         self,
         *,
@@ -237,7 +266,8 @@ class GovernanceAuthority:
         valid = [
             approval
             for approval in approvals
-            if approval.request_id == request.request_id
+            if self.is_issued(approval)
+            and approval.request_id == request.request_id
             and approval.workspace_id == request.workspace_id
             and approval.active(current)
             and approval.approved_by != request.requested_by

@@ -5,6 +5,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from services.director.evidence_verification import (
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from services.director.orchestration import AdapterRegistry, MissionOrchestrationRuntime
 from services.director.orchestration.state_machine import MissionTransitionRejected
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
@@ -68,6 +72,38 @@ async def _record_contribution(runtime, store):
     )
 
 
+def _advisory_verification(
+    runtime, store, *, verification_id="advisory-independent-verification-1"
+):
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    contributions = [
+        item
+        for item in (task_result.get("agent_contributions") or [])
+        if item.get("status") == "completed" and item.get("evidence_refs")
+    ]
+    contribution = contributions[-1]
+    evidence_refs = tuple(contribution.get("evidence_refs") or ())
+    producer_id = str(
+        contribution.get("engine_id") or contribution.get("agent_id") or ""
+    )
+    record = build_verification_record(
+        verification_id=verification_id,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        verifier_id="independent-reviewer",
+        producer_id=producer_id,
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="independent review of advisory evidence",
+    )
+    runtime.verification_authority.issue(record)
+    return record
+
+
 async def _promote(runtime, store, **overrides):
     kwargs = dict(
         mission_id=store.mission_id,
@@ -79,6 +115,8 @@ async def _promote(runtime, store, **overrides):
         idempotency_key="advisory-promote-1",
         correlation_id="advisory-corr-1",
     )
+    if "verification" not in overrides:
+        kwargs["verification"] = _advisory_verification(runtime, store)
     kwargs.update(overrides)
     return await runtime.promote_advisory_task(**kwargs)
 
@@ -120,6 +158,36 @@ async def test_promote_advisory_task_rejects_action_capability():
         match="advisory_promotion_requires_read_only_capability",
     ):
         await _promote(runtime, store)
+
+
+@pytest.mark.asyncio
+async def test_promote_advisory_task_requires_independent_verification():
+    store = MemoryMissionStore()
+    runtime, _ = _runtime(store, resolver=lambda name: "read_only")
+    await _assign_and_approve(runtime, store)
+    await _record_contribution(runtime, store)
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="advisory_verification_requires_independent_verifier",
+    ):
+        await _promote(runtime, store, verification=None)
+
+
+@pytest.mark.asyncio
+async def test_promote_advisory_task_rejects_unissued_verification():
+    store = MemoryMissionStore()
+    runtime, _ = _runtime(store, resolver=lambda name: "read_only")
+    await _assign_and_approve(runtime, store)
+    await _record_contribution(runtime, store)
+    record = _advisory_verification(runtime, store)
+    forged = type(record)(**{**record.__dict__, "reason": "forged"})
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="advisory_verification_not_independently_issued",
+    ):
+        await _promote(runtime, store, verification=forged)
 
 
 @pytest.mark.asyncio
@@ -174,6 +242,7 @@ async def test_promote_advisory_task_endpoint(monkeypatch):
         headers={"Authorization": "Bearer valid-user-session"},
         json={
             "verification_ref": "advisory-verification-1",
+            "verification": _advisory_verification(runtime, store).to_dict(),
             "agent_id": "swarm-researcher-1",
             "idempotency_key": "advisory-promote-1",
             "correlation_id": "advisory-corr-1",
@@ -200,6 +269,9 @@ async def test_promote_advisory_task_endpoint(monkeypatch):
         },
         json={
             "verification_ref": "different-retry-reference",
+            "verification": _advisory_verification(
+                runtime, store, verification_id="advisory-independent-verification-2"
+            ).to_dict(),
             "agent_id": "swarm-researcher-1",
             "idempotency_key": "advisory-promote-retry-2",
             "correlation_id": "advisory-corr-1",

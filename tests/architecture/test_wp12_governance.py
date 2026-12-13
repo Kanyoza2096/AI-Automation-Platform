@@ -175,3 +175,78 @@ def test_critical_risk_requires_two_approvers():
 
     assert decision.allowed is False
     assert decision.required_approvals == 2
+
+
+def test_caller_constructed_approval_is_rejected():
+    authority = GovernanceAuthority()
+    request = _request()
+    issued = authority.approve(
+        request=request, approved_by="approver-1", reason="reviewed", now=NOW
+    )
+    forged = type(issued)(
+        approval_id="forged-approval",
+        request_id=request.request_id,
+        workspace_id=request.workspace_id,
+        approved_by="attacker",
+        approved_at=NOW,
+        expires_at=NOW + timedelta(minutes=5),
+        reason="forged",
+    )
+
+    assert authority.is_issued(forged) is False
+    decision = authority.decide(
+        request=request, policy=_policy(), approvals=(forged,), now=NOW
+    )
+
+    assert decision.allowed is False
+    assert decision.reason == "governance_insufficient_approvals"
+    assert decision.approvals == ()
+
+
+def test_approval_from_another_authority_is_rejected():
+    issuer = GovernanceAuthority()
+    verifier = GovernanceAuthority()
+    request = _request()
+    approval = issuer.approve(
+        request=request, approved_by="approver-1", reason="reviewed", now=NOW
+    )
+
+    decision = verifier.decide(
+        request=request, policy=_policy(), approvals=(approval,), now=NOW
+    )
+
+    assert decision.allowed is False
+    assert decision.reason == "governance_insufficient_approvals"
+
+
+def test_revoked_approval_no_longer_counts():
+    authority = GovernanceAuthority()
+    request = _request()
+    approval = authority.approve(
+        request=request, approved_by="approver-1", reason="reviewed", now=NOW
+    )
+    authority.revoke(approval.approval_id, revoked_by="security", reason="policy change")
+
+    decision = authority.decide(
+        request=request, policy=_policy(), approvals=(approval,), now=NOW
+    )
+
+    assert decision.allowed is False
+    assert decision.reason == "governance_insufficient_approvals"
+
+
+def test_tampered_approval_is_rejected():
+    authority = GovernanceAuthority()
+    request = _request()
+    issued = authority.approve(
+        request=request, approved_by="approver-1", reason="reviewed", now=NOW
+    )
+    tampered = type(issued)(**{**issued.__dict__, "approved_by": "attacker"})
+
+    assert authority.is_issued(tampered) is False
+    decision = authority.decide(
+        request=request, policy=_policy(), approvals=(tampered,), now=NOW
+    )
+
+    assert decision.allowed is False
+    assert decision.reason == "governance_insufficient_approvals"

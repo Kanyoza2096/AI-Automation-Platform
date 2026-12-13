@@ -9,8 +9,36 @@ from datetime import datetime, timezone
 
 import pytest
 
+from services.director.evidence_verification import (
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
 from services.director.orchestration import AdapterRegistry, MissionOrchestrationRuntime
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
+
+
+def _independent_verification(
+    store, *, verification_id, verifier_id="independent-reviewer", authority=None
+):
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    evidence_refs = tuple(task_result.get("evidence_refs") or ())
+    record = build_verification_record(
+        verification_id=verification_id,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        verifier_id=verifier_id,
+        producer_id=str(task_result.get("engine_id") or ""),
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="independent review of task evidence",
+    )
+    if authority is not None:
+        authority.issue(record)
+    return record
 
 
 async def _spawn_and_execute(store, runtime, *, agent_id="swarm-researcher-1"):
@@ -153,6 +181,11 @@ async def test_swarm_contribution_survives_canonical_completion_and_verification
         actor_id="operator-phase2",
         idempotency_key="phase2-verify-1",
         correlation_id="phase2-corr-1",
+        verification=_independent_verification(
+            store,
+            verification_id="phase2-verification-record-1",
+            authority=runtime.verification_authority,
+        ),
     )
 
     task_result = store.row["state_snapshot"]["task_results"][store.task_id]
