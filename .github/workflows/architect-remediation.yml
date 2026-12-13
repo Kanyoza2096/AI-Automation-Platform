@@ -37,6 +37,8 @@ jobs:
             tests/reliability/test_wp03_workspace_authorization_boundaries.py
       - name: Validate evidence and independent verification
         run: python -m pytest -q tests/architecture/test_wp04_evidence_verification.py
+      - name: Validate domain onboarding and shadow certification
+        run: python -m pytest -q tests/architecture/test_wp05_domain_onboarding.py
       - name: WP4-WP15 acceptance scripts (deterministic local fakes)
         run: |
           for script in scripts/run_wp4_*.sh scripts/run_wp5_*.sh \
