@@ -2613,16 +2613,22 @@ class MissionOrchestrationRuntime:
         # Review depth is derived exclusively from the canonical persisted task.
         # Request/caller values must never be able to lower server-side scrutiny.
         payload_complexity = task_payload.get("complexity_score")
+        if payload_complexity is not None and (
+            not isinstance(payload_complexity, (int, float))
+            or isinstance(payload_complexity, bool)
+            or not math.isfinite(float(payload_complexity))
+            or not 0.0 <= float(payload_complexity) <= 1.0
+        ):
+            raise ValueError("review_complexity_score_invalid")
         effective_complexity = (
-            float(payload_complexity)
-            if isinstance(payload_complexity, (int, float))
-            and not isinstance(payload_complexity, bool)
-            else None
+            float(payload_complexity) if payload_complexity is not None else None
         )
         canonical_risk = str(task_payload.get("risk") or "low").strip().lower()
         depends_on = task_payload.get("depends_on")
         dependency_count = len(depends_on) if isinstance(depends_on, (list, tuple)) else 0
-        estimated_tokens = max(100, min(3000, int(reviewer_estimated_tokens)))
+        # The request may raise its estimate, but cannot understate the minimum
+        # budget reserved for an independent reviewer.
+        estimated_tokens = max(1500, min(3000, int(reviewer_estimated_tokens)))
         policy = derive_review_policy(
             complexity_score=effective_complexity,
             risk_level=canonical_risk,
