@@ -1,0 +1,60 @@
+name: KDO System Testing Engine
+
+on:
+  pull_request:
+    paths:
+      - "services/kdo_system_testing_*.py"
+      - "routes/kdo_system_testing_routes.py"
+      - "migrations/229_kdo_system_testing_durable_engine.sql"
+      - "migrations/230_kdo_system_testing_schedules.sql"
+      - "tests/test_kdo_system_testing*.py"
+      - ".github/workflows/kdo-system-testing-tests.yml"
+      - "requirements.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  kdo-system-testing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: kdo_test
+          POSTGRES_PASSWORD: kdo_test
+          POSTGRES_DB: kdo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kdo_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pytest-asyncio httpx
+      - name: Apply durable migrations
+        env:
+          PGPASSWORD: kdo_test
+        run: |
+          psql -h localhost -U kdo_test -d kdo_test -v ON_ERROR_STOP=1 \
+            -f migrations/229_kdo_system_testing_durable_engine.sql \
+            -f migrations/230_kdo_system_testing_schedules.sql
+      - name: Run KDO system testing suite
+        env:
+          KDO_ST_DSN: postgresql://kdo_test:kdo_test@localhost:5432/kdo_test
+        run: |
+          python -m pytest tests/test_kdo_system_testing*.py -q -rs
