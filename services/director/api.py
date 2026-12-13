@@ -80,6 +80,7 @@ from .orchestration.mission_control_projection import (
     summarize_mission_admission,
     summarize_recommendation,
     summarize_recovery_history,
+    summarize_review_lifecycle,
     summarize_task_graph,
 )
 from .orchestration.recovery_summary import summarize_recovery
@@ -256,10 +257,17 @@ class MissionTaskReconciliationBody(BaseModel):
     correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
+class MissionAcceptanceCriterionBody(BaseModel):
+    criterion: str = Field(..., min_length=1, max_length=500)
+    met: bool = Field(default=True)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=5)
+
+
 class MissionTaskVerificationBody(BaseModel):
     verification_ref: str = Field(..., min_length=1, max_length=500)
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
+    acceptance_evidence: list[MissionAcceptanceCriterionBody] = Field(default_factory=list, max_length=20)
     auto_complete: bool = Field(
         default=False,
         description=(
@@ -267,6 +275,31 @@ class MissionTaskVerificationBody(BaseModel):
             "verification leaves the mission HEALTHY. Never executes work."
         ),
     )
+
+
+class MissionTaskReviewRequestBody(BaseModel):
+    complexity_score: Optional[float] = Field(default=None, ge=0, le=1)
+    risk_level: Optional[str] = Field(default=None, pattern="^(low|medium|high|critical)$")
+    explicit_required: bool = Field(default=False)
+    reviewer_estimated_tokens: int = Field(default=1500, ge=100, le=3000)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionTaskReviewRecordBody(BaseModel):
+    reviewer_agent_id: str = Field(..., min_length=1, max_length=128)
+    verdict: str = Field(..., pattern="^(passed|challenged)$")
+    reason_codes: list[str] = Field(..., min_length=1, max_length=8)
+    findings: list[str] = Field(default_factory=list, max_length=5)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=5)
+    challenge_id: Optional[str] = Field(default=None, min_length=8, max_length=128)
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
+
+
+class MissionTaskRevisionRequestBody(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    correlation_id: str = Field(..., min_length=8, max_length=128)
 
 
 class MissionTaskHandoffBody(BaseModel):
@@ -1477,6 +1510,7 @@ def create_app(director: Director, *, redis_client=None):
                 "agents": state.get("agents", {}),
                 "task_results": state.get("task_results", {}),
                 "swarm": summarize_swarm(state),
+                "review": summarize_review_lifecycle(state),
                 "consultations": summarize_consultations(state),
                 "collaboration": summarize_collaboration(state),
                 "recommendation": summarize_recommendation(state),
@@ -2764,16 +2798,26 @@ def create_app(director: Director, *, redis_client=None):
                 }
             if current.status in {"completed", "partial", "failed", "cancelled"}:
                 raise HTTPException(409, "Mission is not accepting task verification")
-            snapshot = await runtime.verify_task(
-                mission_id=mission_id,
-                workspace_id=workspace_id,
-                task_id=task_id,
-                verification_ref=body.verification_ref,
-                actor_id=actor_id,
-                idempotency_key=body.idempotency_key,
-                correlation_id=body.correlation_id,
-                auto_complete=body.auto_complete,
-            )
+            verify_kwargs = {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "task_id": task_id,
+                "verification_ref": body.verification_ref,
+                "actor_id": actor_id,
+                "idempotency_key": body.idempotency_key,
+                "correlation_id": body.correlation_id,
+                "auto_complete": body.auto_complete,
+            }
+            if body.acceptance_evidence:
+                verify_kwargs["acceptance_evidence"] = [
+                    {
+                        "criterion": item.criterion,
+                        "met": item.met,
+                        "evidence_refs": list(item.evidence_refs),
+                    }
+                    for item in body.acceptance_evidence
+                ]
+            snapshot = await runtime.verify_task(**verify_kwargs)
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
             task_status = (state.get("task_status") or {}).get(task_id)
             # The state machine rejects operator verification unless the committed
@@ -2806,6 +2850,168 @@ def create_app(director: Director, *, redis_client=None):
         except Exception as exc:
             log.warning("Director mission task verification failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task verification could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/review/request")
+    async def request_mission_task_review(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskReviewRequestBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Derive review depth and register an independent reviewer specialist."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionTaskNotReady
+        try:
+            snapshot = await runtime.request_task_review(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                complexity_score=body.complexity_score,
+                risk_level=body.risk_level,
+                explicit_required=body.explicit_required,
+                reviewer_estimated_tokens=body.reviewer_estimated_tokens,
+                director_id=_trusted_actor(request),
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            records = (state.get("task_reviews") or {}).get(task_id) or []
+            latest = records[-1] if records else {}
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "review_required": bool(latest),
+                "review": latest,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (MissionTaskNotReady, ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task review request failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task review request could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/review/record")
+    async def record_mission_task_review(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskReviewRecordBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record an operator-attested verdict backed by reviewer execution evidence."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to record a review")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.record_task_review(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                reviewer_agent_id=body.reviewer_agent_id,
+                verdict=body.verdict,
+                reason_codes=body.reason_codes,
+                findings=body.findings,
+                evidence_refs=body.evidence_refs,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                challenge_id=body.challenge_id,
+                actor_type="operator",
+                actor_id=actor_id,
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            records = (state.get("task_reviews") or {}).get(task_id) or []
+            latest = records[-1] if records else {}
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "review": latest,
+                "review_provenance": "operator_attested_review",
+                "review_attested_by": actor_id,
+                "authority": "none",
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task review record failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task review could not be confirmed") from exc
+
+    @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/revision/request")
+    async def request_mission_task_revision(
+        mission_id: str,
+        task_id: str,
+        body: MissionTaskRevisionRequestBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Route a challenged review back for one bounded, recorded revision."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        task = await _load_visible_task(task_id, request, mission_id=mission_id)
+        _require_workspace_task_operator(task, request)
+        actor_id = _trusted_actor(request, fallback="")
+        if not actor_id:
+            raise HTTPException(403, "A trusted human operator identity is required to request a revision")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.request_task_revision(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                idempotency_key=body.idempotency_key,
+                correlation_id=body.correlation_id,
+                actor_id=actor_id,
+                actor_type="operator",
+            )
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            revisions = (state.get("task_revisions") or {}).get(task_id) or []
+            latest = revisions[-1] if revisions else {}
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "mission_version": snapshot.version,
+                "mission_status": snapshot.status,
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "revision_rounds_used": int((state.get("task_revision_rounds") or {}).get(task_id) or 0),
+                "revision": latest,
+                "execution_authority_changed": False,
+                "adapter_invoked": False,
+            }
+        except HTTPException:
+            raise
+        except (ValueError, LookupError, PermissionError) as exc:
+            raise HTTPException(409, str(exc)[:200]) from exc
+        except Exception as exc:
+            log.warning("Director mission task revision request failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission task revision could not be confirmed") from exc
 
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/handoff")
     async def request_mission_task_handoff(

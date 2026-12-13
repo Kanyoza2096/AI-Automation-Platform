@@ -28,6 +28,14 @@ from .mission_health import (
     assess_mission_health as project_mission_health,
 )
 from .recovery import RecoveryAssessment, assess_execution_recovery
+from .review_policy import (
+    REVIEW_DEPTH_BLOCKED,
+    REVIEW_DEPTH_INDEPENDENT,
+    REVIEW_DEPTH_NONE,
+    acceptance_criteria_from_task_payload,
+    derive_review_policy,
+    normalize_review_policy,
+)
 from .state_machine import (
     MissionEventCommand,
     MissionRuntimeSnapshot,
@@ -167,6 +175,7 @@ class MissionOrchestrationRuntime:
             "task.blocked": ("blocked", {"approval_required", "approved", "executing"}),
             "task.verified": ("verified", {"completed"}),
             "task.advisory.verified": ("verified", {"approved"}),
+            "task.revision.requested": ("approval_required", {"completed"}),
             "task.cancelled": ("cancelled", {"approval_required", "approved"}),
             "task.reassigned": ("approval_required", {"approval_required", "approved"}),
             "task.handoff.accepted": ("approval_required", {"executing"}),
@@ -1038,6 +1047,43 @@ class MissionOrchestrationRuntime:
         return await self._commit(
             current,
             event_type="task.assigned",
+            idempotency_key=idempotency_key,
+            actor_type="director",
+            actor_id=director_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            payload={"engine_id": engine_id, "capability": capability},
+        )
+
+    async def reassign_task(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        engine_id: str,
+        capability: str,
+        idempotency_key: str,
+        correlation_id: str,
+        director_id: str = "director",
+    ) -> MissionRuntimeSnapshot:
+        """Reassign a task after a Director-requested revision.
+
+        Only an approval_required canonical task may be reassigned. Failed or
+        blocked tasks still require authoritative recovery first.
+        """
+        adapter = self.adapters.get(engine_id)
+        if capability not in adapter.capabilities:
+            raise MissionTransitionRejected("engine_capability_not_registered")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        task_row = await self.store.get_workspace_task(
+            task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+        )
+        if not task_row or task_row.get("status") != "approval_required":
+            raise MissionTaskNotReady("canonical_task_not_awaiting_approval")
+        return await self._commit(
+            current,
+            event_type="task.reassigned",
             idempotency_key=idempotency_key,
             actor_type="director",
             actor_id=director_id,
@@ -2035,12 +2081,89 @@ class MissionOrchestrationRuntime:
         idempotency_key: str,
         correlation_id: str,
         auto_complete: bool = False,
+        acceptance_evidence: Sequence[Mapping[str, Any]] | None = None,
     ) -> MissionRuntimeSnapshot:
         actor_id = str(actor_id or "").strip()
         if not actor_id:
             raise MissionTransitionRejected("task_verification_operator_identity_required")
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         state = dict(current.state_snapshot or {})
+        task_row = await self.store.get_workspace_task(
+            task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+        )
+        task_payload = (
+            task_row.get("payload") if isinstance(task_row, Mapping) else None
+        )
+        task_payload = task_payload if isinstance(task_payload, Mapping) else {}
+        criteria = acceptance_criteria_from_task_payload(task_payload)
+        latest_review = self.state_machine._latest_review_record(state, task_id)
+        if latest_review and isinstance(latest_review.get("policy"), Mapping):
+            policy = normalize_review_policy(latest_review["policy"])
+        else:
+            task_result = (state.get("task_results") or {}).get(task_id)
+            task_result = task_result if isinstance(task_result, Mapping) else {}
+            confidence = task_result.get("confidence")
+            uncertainty = (
+                max(0.0, min(1.0, 1.0 - float(confidence)))
+                if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
+                else 0.25
+            )
+            payload_complexity = task_payload.get("complexity_score")
+            depends_on = task_payload.get("depends_on")
+            policy = derive_review_policy(
+                complexity_score=(
+                    float(payload_complexity)
+                    if isinstance(payload_complexity, (int, float))
+                    and not isinstance(payload_complexity, bool)
+                    else None
+                ),
+                risk_level=str(task_payload.get("risk") or "low"),
+                uncertainty=uncertainty,
+                task_count=max(1, len(current.task_ids)),
+                dependency_count=len(depends_on) if isinstance(depends_on, (list, tuple)) else 0,
+                budget_exhausted=False,
+                explicit_required=task_payload.get("requires_independent_review") is True,
+            )
+        if policy.require_independent_reviewer:
+            if latest_review is None:
+                raise MissionTransitionRejected("task_independent_review_required")
+            review_error = self.state_machine._review_verification_error(
+                state,
+                task_id,
+                (state.get("task_assignments") or {}).get(task_id) or {},
+            )
+            if review_error:
+                raise MissionTransitionRejected(review_error)
+        acceptance_required = bool(criteria)
+        acceptance_payload: dict[str, Any] | None = None
+        if criteria:
+            supplied: dict[str, Mapping[str, Any]] = {}
+            for item in acceptance_evidence or ():
+                if isinstance(item, Mapping):
+                    criterion = str(item.get("criterion") or "").strip()
+                    if criterion:
+                        supplied[criterion] = item
+            criteria_payload: list[dict[str, Any]] = []
+            for criterion in criteria:
+                record = supplied.get(criterion)
+                if record is None or record.get("met") is not True:
+                    raise MissionTransitionRejected("task_acceptance_evidence_required")
+                refs = [
+                    str(ref).strip()[:200]
+                    for ref in (record.get("evidence_refs") or [])
+                    if str(ref).strip()
+                ][:5]
+                if not refs:
+                    raise MissionTransitionRejected("task_acceptance_evidence_required")
+                criteria_payload.append({
+                    "criterion": criterion[:500],
+                    "met": True,
+                    "evidence_refs": refs,
+                })
+            acceptance_payload = {
+                "criteria": criteria_payload,
+                "source": "canonical_task_success_criteria",
+            }
         refs = [
             {"ref": str(item.get("ref"))}
             for item in (state.get("evidence_refs") or [])
@@ -2058,6 +2181,8 @@ class MissionOrchestrationRuntime:
                 "verification_ref": verification_ref,
                 "verification_provenance": "operator_attested",
                 "verification_attested_by": actor_id,
+                "acceptance_required": acceptance_required,
+                "acceptance": acceptance_payload,
             },
             evidence_refs=refs,
         )
@@ -2171,6 +2296,325 @@ class MissionOrchestrationRuntime:
             )
         return snapshot
 
+    @staticmethod
+    def _mission_budget_exhausted(state: Mapping[str, Any], estimated_tokens: int) -> bool:
+        budget = state.get("budget")
+        budget = budget if isinstance(budget, Mapping) else {}
+        if budget.get("exhausted"):
+            return True
+        max_tokens = budget.get("max_tokens")
+        if max_tokens is None:
+            return False
+        try:
+            remaining = int(max_tokens) - int(budget.get("tokens_used", 0))
+        except (TypeError, ValueError):
+            return True
+        return remaining < max(0, int(estimated_tokens))
+
+    def _compose_reviewer(
+        self,
+        *,
+        mission_id: str,
+        task_id: str,
+        task_payload: Mapping[str, Any],
+        assignment: Mapping[str, Any],
+        review_round: int,
+        estimated_tokens: int,
+    ) -> dict[str, Any]:
+        """Select one registered, independent reviewer pair for the task.
+
+        The reviewer must be a registered adapter pair, must not be the
+        canonical executor, and must satisfy the task's persisted specialist
+        allowlist when one exists. No capability is invented or registered.
+        """
+        executor_engine = str(assignment.get("engine_id") or "").strip()
+        if not executor_engine:
+            raise MissionTransitionRejected("task_review_requires_canonical_assignment")
+        allowed_raw = task_payload.get("allowed_specialists")
+        allowed_pairs: set[tuple[str, str]] | None = None
+        if isinstance(allowed_raw, (list, tuple)) and allowed_raw:
+            allowed_pairs = {
+                (str(item.get("engine_id") or "").strip(), str(item.get("capability") or "").strip())
+                for item in allowed_raw
+                if isinstance(item, Mapping)
+            }
+        eligible: list[tuple[str, str]] = []
+        for adapter in self.adapters.describe():
+            if not isinstance(adapter, Mapping):
+                continue
+            engine_id = str(adapter.get("engine_id") or "").strip()
+            if not engine_id or engine_id == executor_engine:
+                continue
+            for capability in adapter.get("capabilities") or []:
+                pair = (engine_id, str(capability).strip())
+                if not pair[1]:
+                    continue
+                if allowed_pairs is not None and pair not in allowed_pairs:
+                    continue
+                eligible.append(pair)
+        if not eligible:
+            raise MissionTransitionRejected("independent_reviewer_unavailable")
+        # Prefer capabilities whose names declare review/audit/verify work, then
+        # fall back to a stable ordering over every registered eligible pair.
+        engine_id, capability = sorted(
+            set(eligible),
+            key=lambda pair: (
+                0
+                if any(token in pair[1].lower() for token in ("review", "audit", "verify"))
+                else 1,
+                pair,
+            ),
+        )[0]
+        identity = f"{mission_id}|{task_id}|{engine_id}|{capability}|{review_round}"
+        agent_id = "review-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+        return {
+            "agent_id": agent_id,
+            "engine_id": engine_id,
+            "capability": capability,
+            "role": "reviewer",
+            "estimated_tokens": max(100, min(3000, int(estimated_tokens))),
+        }
+
+    async def request_task_review(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+        complexity_score: float | None = None,
+        risk_level: str | None = None,
+        explicit_required: bool = False,
+        reviewer_estimated_tokens: int = 1500,
+        director_id: str = "director",
+    ) -> MissionRuntimeSnapshot:
+        """Derive review depth and durably request an independent review.
+
+        The task must have completed execution. When the derived policy needs no
+        independent review this is a no-op: the existing operator-attested
+        verification path remains the acceptance gate. When review is required
+        but cannot be funded or composed, this fails closed.
+        """
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        state = dict(current.state_snapshot or {})
+        task_status = dict(state.get("task_status") or {})
+        if task_status.get(task_id) == "review_required":
+            return current
+        if task_status.get(task_id) != "completed":
+            raise MissionTransitionRejected("task_must_complete_before_review")
+        task_row = await self.store.get_workspace_task(
+            task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+        )
+        if not task_row:
+            raise MissionTaskNotReady("canonical_workspace_task_not_found")
+        task_payload = task_row.get("payload")
+        task_payload = task_payload if isinstance(task_payload, Mapping) else {}
+        task_results = state.get("task_results")
+        task_result = (
+            task_results.get(task_id) if isinstance(task_results, Mapping) else None
+        )
+        task_result = task_result if isinstance(task_result, Mapping) else {}
+        confidence = task_result.get("confidence")
+        uncertainty = (
+            max(0.0, min(1.0, 1.0 - float(confidence)))
+            if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
+            else 0.25
+        )
+        payload_complexity = task_payload.get("complexity_score")
+        effective_complexity = complexity_score
+        if effective_complexity is None and isinstance(payload_complexity, (int, float)):
+            effective_complexity = float(payload_complexity)
+        depends_on = task_payload.get("depends_on")
+        dependency_count = len(depends_on) if isinstance(depends_on, (list, tuple)) else 0
+        estimated_tokens = max(100, min(3000, int(reviewer_estimated_tokens)))
+        policy = derive_review_policy(
+            complexity_score=effective_complexity,
+            risk_level=str(risk_level or task_payload.get("risk") or "low"),
+            uncertainty=uncertainty,
+            task_count=max(1, len(current.task_ids)),
+            dependency_count=dependency_count,
+            budget_exhausted=self._mission_budget_exhausted(state, estimated_tokens),
+            explicit_required=(
+                explicit_required or task_payload.get("requires_independent_review") is True
+            ),
+        )
+        if policy.depth == REVIEW_DEPTH_NONE:
+            return current
+        if policy.depth == REVIEW_DEPTH_BLOCKED:
+            raise MissionTransitionRejected("review_budget_insufficient")
+        if policy.depth != REVIEW_DEPTH_INDEPENDENT:
+            raise MissionTransitionRejected("review_policy_invalid")
+        rounds = state.get("task_revision_rounds")
+        revision_round = (
+            self.state_machine._safe_int(rounds.get(task_id, 0))
+            if isinstance(rounds, Mapping)
+            else 0
+        )
+        review_round = revision_round + 1
+        candidate = self._compose_reviewer(
+            mission_id=mission_id,
+            task_id=task_id,
+            task_payload=task_payload,
+            assignment=(state.get("task_assignments") or {}).get(task_id) or {},
+            review_round=review_round,
+            estimated_tokens=estimated_tokens,
+        )
+        latest = current
+        existing_agent = (state.get("agents") or {}).get(candidate["agent_id"])
+        if existing_agent is None:
+            latest = await self.spawn_agent(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                agent_id=candidate["agent_id"],
+                engine_id=candidate["engine_id"],
+                capability=candidate["capability"],
+                role=candidate["role"],
+                estimated_tokens=candidate["estimated_tokens"],
+                idempotency_key=f"{idempotency_key}:reviewer-spawn",
+                correlation_id=correlation_id,
+                director_id=director_id,
+            )
+        elif (
+            str(existing_agent.get("role") or "").lower() != "reviewer"
+            or str(existing_agent.get("task_id") or "") != task_id
+            or str(existing_agent.get("engine_id") or "") != candidate["engine_id"]
+            or str(existing_agent.get("capability") or "") != candidate["capability"]
+        ):
+            raise MissionRuntimeConflict("reviewer_agent_identity_conflict")
+        criteria = acceptance_criteria_from_task_payload(task_payload)
+        return await self._commit(
+            latest,
+            event_type="task.review.required",
+            idempotency_key=idempotency_key,
+            actor_type="director",
+            actor_id=director_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            payload={
+                "review_policy": policy.to_dict(),
+                "reviewer_agent_ids": [candidate["agent_id"]],
+                "review_round": review_round,
+                "requested_at": datetime.now(timezone.utc).isoformat(),
+                "acceptance_criteria_count": len(criteria),
+            },
+        )
+
+    async def record_task_review(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        reviewer_agent_id: str,
+        verdict: str,
+        reason_codes: Sequence[str],
+        findings: Sequence[str],
+        evidence_refs: Sequence[str],
+        idempotency_key: str,
+        correlation_id: str,
+        challenge_id: str | None = None,
+        actor_type: str = "operator",
+        actor_id: str = "director",
+    ) -> MissionRuntimeSnapshot:
+        """Record a review verdict backed by persisted reviewer execution evidence."""
+        verdict = str(verdict or "").strip().lower()
+        if verdict not in {"passed", "challenged"}:
+            raise MissionTransitionRejected("task_review_verdict_invalid")
+        reviewer_agent_id = str(reviewer_agent_id or "").strip()
+        if not reviewer_agent_id:
+            raise MissionTransitionRejected("task_review_reviewer_agent_required")
+        actor_type = str(actor_type or "").strip().lower()
+        actor_id = str(actor_id or "").strip()
+        if actor_type not in {"engine", "operator"} or not actor_id:
+            raise MissionTransitionRejected("task_review_actor_invalid")
+        refs = [
+            {"ref": str(ref).strip()[:200]}
+            for ref in evidence_refs
+            if str(ref).strip()
+        ][:5]
+        if not refs:
+            raise MissionTransitionRejected("task_review_evidence_required")
+        if verdict == "challenged" and not str(challenge_id or "").strip():
+            raise MissionTransitionRejected("task_review_challenge_required")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        state = dict(current.state_snapshot or {})
+        latest = self.state_machine._latest_review_record(state, task_id)
+        if latest is None or latest.get("status") != "pending":
+            raise MissionTransitionRejected("task_review_not_pending")
+        if reviewer_agent_id not in (latest.get("reviewer_agent_ids") or []):
+            raise MissionTransitionRejected("task_review_reviewer_not_authorized")
+        reviewer = (state.get("agents") or {}).get(reviewer_agent_id)
+        if not isinstance(reviewer, Mapping):
+            raise MissionTransitionRejected("task_review_reviewer_not_persisted")
+        reviewer_engine = str(reviewer.get("engine_id") or "").strip()
+        if actor_type == "engine" and actor_id != reviewer_engine:
+            raise MissionTransitionRejected("task_review_engine_identity_mismatch")
+        contribution = reviewer.get("contribution")
+        persisted_refs = {
+            str(item.get("ref") or "").strip()
+            for item in (
+                contribution.get("evidence") if isinstance(contribution, Mapping) else []
+            ) or []
+            if isinstance(item, Mapping) and str(item.get("ref") or "").strip()
+        }
+        if any(item["ref"] not in persisted_refs for item in refs):
+            raise MissionTransitionRejected("task_review_evidence_not_persisted_by_reviewer")
+        payload: dict[str, Any] = {
+            "reviewer_agent_id": reviewer_agent_id,
+            "verdict": verdict,
+            "reason_codes": [str(value).strip()[:120] for value in reason_codes if str(value).strip()][:8],
+            "findings": [str(value).strip()[:1000] for value in findings if str(value).strip()][:5],
+            "challenge_id": str(challenge_id or "").strip(),
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if actor_type == "operator":
+            payload["review_provenance"] = "operator_attested_review"
+            payload["review_attested_by"] = actor_id
+        return await self._commit(
+            current,
+            event_type="task.review.recorded",
+            idempotency_key=idempotency_key,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            payload=payload,
+            evidence_refs=refs,
+        )
+
+    async def request_task_revision(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+        actor_id: str = "director",
+        actor_type: str = "director",
+    ) -> MissionRuntimeSnapshot:
+        """Route an evidence-backed review finding back for one bounded revision."""
+        actor_type = str(actor_type or "").strip().lower()
+        if actor_type not in {"director", "operator"} or not str(actor_id or "").strip():
+            raise MissionTransitionRejected("task_revision_requires_director_or_operator")
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        state = dict(current.state_snapshot or {})
+        latest = self.state_machine._latest_review_record(state, task_id)
+        if latest is None or latest.get("status") != "challenged":
+            raise MissionTransitionRejected("task_revision_requires_challenged_review")
+        return await self._commit(
+            current,
+            event_type="task.revision.requested",
+            idempotency_key=idempotency_key,
+            actor_type=actor_type,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+            task_id=task_id,
+            payload={"requested_at": datetime.now(timezone.utc).isoformat()},
+        )
+
     async def raise_challenge(
         self,
         *,
@@ -2187,6 +2631,7 @@ class MissionOrchestrationRuntime:
         idempotency_key: str,
         correlation_id: str,
         round_number: int = 0,
+        reviewer_agent_id: str | None = None,
     ) -> MissionRuntimeSnapshot:
         """Record an engine- or operator-attested advisory challenge."""
         challenge_id = str(challenge_id or "").strip()
@@ -2209,17 +2654,31 @@ class MissionOrchestrationRuntime:
         if task_id not in current.task_ids:
             raise MissionTransitionRejected("challenge_task_not_in_mission")
         actor_type = str(actor_type or "").strip().lower()
+        reviewer_agent_id = str(reviewer_agent_id or "").strip()
         if actor_type == "engine":
             identity = str(actor_engine_id or "").strip()
             assignment = (current.state_snapshot.get("task_assignments") or {}).get(task_id) or {}
-            if not identity or assignment.get("engine_id") != identity:
+            if not identity:
                 raise MissionTransitionRejected("challenge_engine_assignment_mismatch")
+            if assignment.get("engine_id") != identity:
+                reviewer = (current.state_snapshot.get("agents") or {}).get(reviewer_agent_id)
+                if (
+                    not reviewer_agent_id
+                    or not isinstance(reviewer, Mapping)
+                    or str(reviewer.get("role") or "").lower() != "reviewer"
+                    or str(reviewer.get("task_id") or "") != task_id
+                    or str(reviewer.get("engine_id") or "") != identity
+                    or str(reviewer.get("status") or "") not in {"running", "completed"}
+                    or str(assignment.get("engine_id") or "") == identity
+                ):
+                    raise MissionTransitionRejected("challenge_engine_assignment_mismatch")
         elif actor_type == "operator":
             identity = str(actor_id or "").strip()
             if not identity:
                 raise MissionTransitionRejected("challenge_operator_identity_required")
             if actor_engine_id:
                 raise MissionTransitionRejected("operator_challenge_cannot_claim_engine_identity")
+            reviewer_agent_id = ""
         else:
             raise MissionTransitionRejected("challenge_actor_type_invalid")
         return await self._commit(
@@ -2239,7 +2698,12 @@ class MissionOrchestrationRuntime:
                 "challenge": challenge,
                 "evidence_refs": [item["ref"] for item in refs],
                 "recorded_at": datetime.now(timezone.utc).isoformat(),
-                "provenance": "engine_attested" if actor_type == "engine" else "operator_attested",
+                "provenance": (
+                    "independent_reviewer_attested" if reviewer_agent_id
+                    else "engine_attested" if actor_type == "engine"
+                    else "operator_attested"
+                ),
+                "reviewer_agent_id": reviewer_agent_id or None,
             },
             evidence_refs=refs,
         )

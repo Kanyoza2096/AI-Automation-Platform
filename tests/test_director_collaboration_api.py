@@ -43,6 +43,49 @@ class FakeCollaborationRuntime:
         self.calls.append(("resolve_disagreement", kwargs))
         return SimpleNamespace(version=12)
 
+    def _review_snapshot(self, *, status="review_required", review_status="pending"):
+        review = {
+            "round": 1,
+            "status": review_status,
+            "reviewer_agent_ids": ["review-agent-1"],
+            "reviewer_engine": "engine-b",
+            "policy": {
+                "depth": "independent",
+                "require_independent_reviewer": True,
+                "max_revision_rounds": 1,
+            },
+            "authority": "none",
+            "side_effect_class": "advisory_only",
+        }
+        return SimpleNamespace(
+            version=13,
+            status="running",
+            state_snapshot={
+                "task_status": {self.task_id: status},
+                "task_reviews": {self.task_id: [review]},
+                "task_revisions": {},
+                "task_revision_rounds": {},
+                "agents": {},
+            },
+        )
+
+    async def request_task_review(self, **kwargs):
+        self.calls.append(("request_task_review", kwargs))
+        return self._review_snapshot()
+
+    async def record_task_review(self, **kwargs):
+        self.calls.append(("record_task_review", kwargs))
+        return self._review_snapshot(review_status=kwargs["verdict"])
+
+    async def request_task_revision(self, **kwargs):
+        self.calls.append(("request_task_revision", kwargs))
+        snapshot = self._review_snapshot(status="revision_requested", review_status="challenged")
+        snapshot.state_snapshot["task_revision_rounds"] = {self.task_id: 1}
+        snapshot.state_snapshot["task_revisions"] = {
+            self.task_id: [{"revision_round": 1, "findings": ["Seeded finding."]}]
+        }
+        return snapshot
+
 
 def _build_app(monkeypatch):
     monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
@@ -201,3 +244,74 @@ def test_collaboration_projection_is_read_only_and_bounded(monkeypatch):
         payload["collaboration"]["loop_guard"]["limits"]["max_open_disagreements"]
         == 25
     )
+
+
+def test_review_request_route_forces_operator_identity_and_no_engine_impersonation(monkeypatch):
+    app, runtime = _build_app(monkeypatch)
+    response = TestClient(app).post(
+        "/missions/mission-a/orchestration/tasks/task-a/review/request",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "complexity_score": 0.7,
+            "risk_level": "medium",
+            "explicit_required": True,
+            "reviewer_estimated_tokens": 1500,
+            "idempotency_key": "review-request-api-1",
+            "correlation_id": "correlation-api-review",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["task_status"] == "review_required"
+    assert payload["review_required"] is True
+    assert payload["execution_authority_changed"] is False
+    assert payload["adapter_invoked"] is False
+    call = next(kwargs for name, kwargs in runtime.calls if name == "request_task_review")
+    assert call["director_id"] == "trusted-operator"
+    assert call["explicit_required"] is True
+    assert call["complexity_score"] == 0.7
+
+
+def test_review_record_and_revision_routes_are_operator_attested(monkeypatch):
+    app, runtime = _build_app(monkeypatch)
+    client = TestClient(app)
+    record = client.post(
+        "/missions/mission-a/orchestration/tasks/task-a/review/record",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "reviewer_agent_id": "review-agent-1",
+            "verdict": "challenged",
+            "reason_codes": ["seeded_expression_mismatch"],
+            "findings": ["The supplied expression does not match the witness."],
+            "evidence_refs": ["witness:seeded"],
+            "challenge_id": "challenge-api-2",
+            "idempotency_key": "review-record-api-1",
+            "correlation_id": "correlation-api-review",
+        },
+    )
+    assert record.status_code == 200, record.text
+    record_payload = record.json()
+    assert record_payload["review_provenance"] == "operator_attested_review"
+    assert record_payload["review_attested_by"] == "trusted-operator"
+    assert record_payload["authority"] == "none"
+    record_call = next(kwargs for name, kwargs in runtime.calls if name == "record_task_review")
+    assert record_call["actor_type"] == "operator"
+    assert record_call["actor_id"] == "trusted-operator"
+
+    revision = client.post(
+        "/missions/mission-a/orchestration/tasks/task-a/revision/request",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={
+            "idempotency_key": "revision-request-api-1",
+            "correlation_id": "correlation-api-review",
+        },
+    )
+    assert revision.status_code == 200, revision.text
+    revision_payload = revision.json()
+    assert revision_payload["task_status"] == "revision_requested"
+    assert revision_payload["revision_rounds_used"] == 1
+    assert revision_payload["execution_authority_changed"] is False
+    revision_call = next(kwargs for name, kwargs in runtime.calls if name == "request_task_revision")
+    assert revision_call["actor_type"] == "operator"
+    assert revision_call["actor_id"] == "trusted-operator"
