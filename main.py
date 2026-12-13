@@ -1471,6 +1471,16 @@ async def lifespan(app: FastAPI):
         await _stop_dream_system(app)
         await _stop_ooda_consumers(app)
 
+        try:
+            from services.director_workload_identity_client import (
+                stop_director_workload_session_managers,
+            )
+            await asyncio.to_thread(
+                stop_director_workload_session_managers, timeout=5.0
+            )
+        except Exception:
+            logger.exception("Director workload session managers failed to stop")
+
         if cleanup_task and not cleanup_task.done():
             cleanup_task.cancel()
             try:

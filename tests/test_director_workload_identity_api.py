@@ -1259,8 +1259,8 @@ def test_runtime_director_key_enrollment_is_owner_authorized_and_never_returns_p
 
 
 def _director_self_renewal_repository(*, identity=None, key_expiry=None, key_status="active",
-                                      key_revoked=None, permissions=None, live=None,
-                                      expired=None, key_rows=None):
+                                      key_revoked=None, key_valid_from=None, permissions=None,
+                                      live=None, expired=None, key_rows=None):
     from contextlib import contextmanager
     from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
 
@@ -1276,10 +1276,13 @@ def _director_self_renewal_repository(*, identity=None, key_expiry=None, key_sta
             (capability, "allow", {"environment": "production"})
             for capability in identity.declared_capabilities
         ]
+    if key_valid_from is None:
+        key_valid_from = _dt.now(_tz.utc) - _td(minutes=1)
     if key_rows is None:
         key_rows = [(
             "wk-runtime", _records(jwk={"kty": "OKP", "crv": "Ed25519", "x": "A" * 43})["key"]["key_thumbprint"],
-            {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}, key_status, key_expiry, key_revoked,
+            {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}, key_status,
+            key_valid_from, key_expiry, key_revoked,
         )]
 
     class Cursor:
@@ -1420,6 +1423,59 @@ def test_director_self_renewal_repository_rejects_out_of_contract_state(case):
         kwargs["key_rows"] = []
     repository, cursor, _ = _director_self_renewal_repository(**kwargs)
     with _pytest.raises(RegistryRecordConflict):
+        repository.renew_director_workload_session(
+            workspace_id="workspace-a", agent_id="director-a",
+            key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+            environment="production", session_id="wds-new", session_ttl_seconds=28800,
+        )
+    assert cursor.inserted_session is None
+
+
+
+def test_director_self_renewal_repository_rejects_future_key_valid_from():
+    from core.director_workload_identity import public_jwk_thumbprint
+    from services.v71_19_agent_registry_postgres_repository import RegistryRecordConflict
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    repository, cursor, _ = _director_self_renewal_repository(
+        key_valid_from=_dt.now(_tz.utc) + _td(minutes=5)
+    )
+    with _pytest.raises(RegistryRecordConflict, match="not yet valid"):
+        repository.renew_director_workload_session(
+            workspace_id="workspace-a", agent_id="director-a",
+            key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+            environment="production", session_id="wds-new", session_ttl_seconds=28800,
+        )
+    assert cursor.inserted_session is None
+
+
+def test_director_self_renewal_repository_share_locks_and_revalidates_exact_grants():
+    from core.director_workload_identity import public_jwk_thumbprint
+    from services.v71_19_agent_registry_postgres_repository import RegistryRecordConflict
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    repository, cursor, _ = _director_self_renewal_repository()
+    repository.renew_director_workload_session(
+        workspace_id="workspace-a", agent_id="director-a",
+        key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+        environment="production", session_id="wds-new", session_ttl_seconds=28800,
+    )
+    permission_sql = [
+        sql for sql, _ in cursor.statements
+        if "FROM public.agent_capability_permissions" in sql
+    ]
+    assert permission_sql and "FOR SHARE" in permission_sql[0]
+    assert cursor.inserted_session is not None
+
+    # A grant change or revocation is rejected even when row shapes look valid.
+    repository, cursor, _ = _director_self_renewal_repository(
+        permissions=[
+            ("director:read", "allow", {"environment": "production"}),
+            ("director:dispatch", "allow", {"environment": "production"}),
+            ("director:swarm", "allow", {"environment": "staging"}),
+        ]
+    )
+    with _pytest.raises(RegistryRecordConflict, match="exact swarm contract"):
         repository.renew_director_workload_session(
             workspace_id="workspace-a", agent_id="director-a",
             key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,

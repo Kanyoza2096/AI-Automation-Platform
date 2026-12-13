@@ -1006,7 +1006,8 @@ class PostgresAgentRegistryRepository:
                 )
 
             cursor.execute(
-                """SELECT key_id, key_thumbprint, public_jwk, status, expires_at, revoked_at
+                """SELECT key_id, key_thumbprint, public_jwk, status, valid_from,
+                          expires_at, revoked_at
                      FROM public.agent_workload_key_bindings
                     WHERE workspace_id = %s AND agent_id = %s AND key_thumbprint = %s
                     FOR UPDATE""",
@@ -1015,25 +1016,37 @@ class PostgresAgentRegistryRepository:
             keys = cursor.fetchall()
             if len(keys) != 1:
                 raise RegistryRecordConflict("registered Director workload key is missing or ambiguous")
-            key_id, stored_thumbprint, stored_jwk, key_status, key_expiry, key_revoked = keys[0]
+            (key_id, stored_thumbprint, stored_jwk, key_status, key_valid_from,
+             key_expiry, key_revoked) = keys[0]
             if isinstance(stored_jwk, str):
                 stored_jwk = json.loads(stored_jwk)
+            if isinstance(key_valid_from, str):
+                key_valid_from = datetime.fromisoformat(
+                    key_valid_from.replace("Z", "+00:00")
+                )
+            if isinstance(key_valid_from, datetime) and key_valid_from.tzinfo is None:
+                key_valid_from = key_valid_from.replace(tzinfo=timezone.utc)
             now = datetime.now(timezone.utc)
             if (
                 key_status != "active" or key_revoked is not None
+                or not isinstance(key_valid_from, datetime)
+                or key_valid_from > now
                 or key_expiry is not None
                 or stored_thumbprint != thumbprint
                 or public_jwk_thumbprint(stored_jwk) != thumbprint
                 or dict(stored_jwk) != dict(public_jwk)
             ):
                 raise RegistryRecordConflict(
-                    "registered Director key is revoked, expiring or mismatched"
+                    "registered Director key is not yet valid, revoked, expiring or mismatched"
                 )
 
+            # Share-lock the exact grant rows so a concurrent revocation or
+            # change cannot commit between revalidation and session rotation.
             cursor.execute(
                 """SELECT capability, effect, scope_json
                      FROM public.agent_capability_permissions
-                    WHERE workspace_id = %s AND agent_id = %s ORDER BY capability""",
+                    WHERE workspace_id = %s AND agent_id = %s
+                    ORDER BY capability FOR SHARE""",
                 (workspace, agent),
             )
             grants = cursor.fetchall()

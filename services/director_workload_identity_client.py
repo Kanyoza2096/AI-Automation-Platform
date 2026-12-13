@@ -44,6 +44,26 @@ def _safe_outcome(exc: BaseException) -> str:
     return match.group(1) if match else type(exc).__name__
 
 
+def _normalize_mount_path(value: str | None) -> str:
+    """Return a trusted, normalized mount prefix such as ``/director``."""
+    raw = str("/director" if value is None else value).strip()
+    if not raw.startswith("/"):
+        raw = "/" + raw
+    if raw != "/":
+        raw = raw.rstrip("/")
+    if raw == "/":
+        return ""
+    if (
+        "//" in raw
+        or "\\" in raw
+        or re.search(r"[\s?#]", raw)
+        or any(segment in ("", ".", "..") for segment in raw.split("/")[1:])
+        or not re.fullmatch(r"(?:/[A-Za-z0-9._~-]+)+", raw)
+    ):
+        raise DirectorWorkloadDispatchError("director_workload_mount_path_invalid")
+    return raw
+
+
 class DirectorWorkloadClient:
     """Obtain short-lived DPoP tokens and invoke only the advisory swarm routes."""
 
@@ -57,6 +77,7 @@ class DirectorWorkloadClient:
         agent_id: str,
         private_key_b64: str,
         transport_origin: str | None = None,
+        mount_path: str | None = "/director",
         timeout_seconds: float = 135.0,
         clock=time.time,
         session_observer: Callable[[float], None] | None = None,
@@ -96,6 +117,7 @@ class DirectorWorkloadClient:
             self.transport_origin = f"http://{local.netloc}"
         else:
             self.transport_origin = self.origin
+        self.mount_path = _normalize_mount_path(mount_path)
         self.workspace_id = str(workspace_id or "").strip()
         self.agent_id = str(agent_id or "").strip()
         if not self.workspace_id or not self.agent_id:
@@ -159,7 +181,11 @@ class DirectorWorkloadClient:
             agent_id=os.getenv("KDO_DIRECTOR_WORKLOAD_AGENT_ID", ""),
             private_key_b64=os.getenv("KDO_DIRECTOR_AGENT_PROOF_KEY_B64", ""),
             transport_origin=os.getenv("KDO_DIRECTOR_WORKLOAD_TRANSPORT_ORIGIN", ""),
+            mount_path=os.getenv("KDO_DIRECTOR_WORKLOAD_MOUNT_PATH", "/director"),
         )
+
+    def _endpoint(self, suffix: str) -> str:
+        return f"{self.mount_path}{suffix}"
 
     def _post(
         self,
@@ -282,13 +308,13 @@ class DirectorWorkloadClient:
         return str(exc).endswith(":no_active_registered_workload_grant")
 
     def _issue_token(self, identity: Mapping[str, Any]) -> str:
-        challenge = self._post("/director/workload/nonce", identity)
+        challenge = self._post(self._endpoint("/workload/nonce"), identity)
         token_uri = str(challenge.get("token_endpoint_uri") or "")
         parsed = urlsplit(token_uri)
         if (
             parsed.scheme != "https"
             or parsed.netloc != urlsplit(self.origin).netloc
-            or parsed.path != "/director/workload/token"
+            or parsed.path != self._endpoint("/workload/token")
             or parsed.query or parsed.fragment
             or challenge.get("purpose") != "issuance"
         ):
@@ -299,7 +325,7 @@ class DirectorWorkloadClient:
             nonce=str(challenge.get("nonce") or ""),
         )
         token_payload = self._post(
-            "/director/workload/token",
+            self._endpoint("/workload/token"),
             {
                 **identity,
                 "requested_scopes": ["director:read", "director:swarm"],
@@ -326,13 +352,13 @@ class DirectorWorkloadClient:
             "agent_id": self.agent_id,
             "public_jwk": self.public_jwk,
         }
-        challenge = self._post("/director/workload/session-renewal-nonce", identity)
+        challenge = self._post(self._endpoint("/workload/session-renewal-nonce"), identity)
         renewal_uri = str(challenge.get("renewal_endpoint_uri") or "")
         parsed = urlsplit(renewal_uri)
         if (
             parsed.scheme != "https"
             or parsed.netloc != urlsplit(self.origin).netloc
-            or parsed.path != "/director/workload/session-renewal"
+            or parsed.path != self._endpoint("/workload/session-renewal")
             or parsed.query or parsed.fragment
             or challenge.get("purpose") != "session_renewal"
         ):
@@ -343,7 +369,7 @@ class DirectorWorkloadClient:
             method="POST", uri=renewal_uri, nonce=str(challenge.get("nonce") or "")
         )
         result = self._post(
-            "/director/workload/session-renewal",
+            self._endpoint("/workload/session-renewal"),
             {
                 **identity,
                 "possession_proof": proof,
@@ -393,7 +419,7 @@ class DirectorWorkloadClient:
 
     def _resource_nonce(self, token: str) -> str:
         nonce_response = self._post(
-            "/director/workload/resource-nonce",
+            self._endpoint("/workload/resource-nonce"),
             {},
             authorization="DPoP " + token,
         )
@@ -496,7 +522,7 @@ class DirectorWorkloadClient:
                     raise DirectorWorkloadDispatchError("director_workload_complexity_score_invalid")
                 assess_body["complexity_score"] = float(complexity_score)
         assessment = self._authorized_post(
-            f"/director/missions/{mission}/orchestration/swarm/assess",
+            self._endpoint(f"/missions/{mission}/orchestration/swarm/assess"),
             assess_body,
         )
         agent_records = assessment.get("agents") or {}
@@ -557,7 +583,7 @@ class DirectorWorkloadClient:
                     f"{task_id}|{'|'.join(batch)}".encode("utf-8")
                 ).hexdigest()[:12]
                 wave = self._authorized_post(
-                    f"/director/missions/{mission}/orchestration/worker-wave",
+                    self._endpoint(f"/missions/{mission}/orchestration/worker-wave"),
                     {
                         "agent_ids": batch,
                         "idempotency_prefix": f"wvw_{digest[:10]}_{batch_identity}",
