@@ -71,12 +71,25 @@ A reference must:
 - be covered by an independent PASS verification for the same workspace,
   mission, and task
 - have a checked hash matching either the evidence ID hash or the evidence
-  content hash
+  content hash; a signed PASS/FAIL record must include the evidence ID hash for
+  every reference it claims to have checked
 
 The API runtime wires an `EvidenceRegistry` to the verification authority. The
 registry starts empty. An empty registry is fail-closed state: evidence must be
 registered by a trusted evidence source before a verification can complete a
 task. Do not replace it with a permissive in-memory registry in production.
+
+The trusted evidence source integration is:
+
+1. `add_evidence(EvidenceRecord)` for every authoritative record, scoped to the
+   workspace, mission, and task.
+2. Receive a `VerificationRecord` signed by a configured verifier and confirm it
+   with `issue_signed(record)`.
+3. `add_verification(record)` so the registry can associate the record with its
+   evidence refs.
+
+Only then can `validate_refs` return a `VerifiedEvidenceSet`. The API never
+fabricates evidence records from caller input.
 
 ## API behavior
 

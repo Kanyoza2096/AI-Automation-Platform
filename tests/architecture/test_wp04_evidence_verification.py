@@ -16,8 +16,8 @@ from services.director.evidence_verification import (
     VerificationRecord,
     build_evidence_record,
     build_verification_record,
-    enforce_knowledge_evidence_contract,
     evidence_hashes_for_refs,
+    enforce_knowledge_evidence_contract,
     sign_verification_record,
     verification_allows_completion,
 )
@@ -785,3 +785,139 @@ async def test_runtime_rejects_unsigned_record_even_with_trusted_keys_configured
         )
 
     assert store.task["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_runtime_accepts_trusted_signed_pass_with_registered_evidence():
+    private_key, public_key = _keypair()
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    authority = VerificationAuthority(
+        trusted_verifiers={"trusted-reviewer": public_key}
+    )
+    registry = EvidenceRegistry(verification_authority=authority)
+    runtime.verification_authority = authority
+    runtime.evidence_registry = registry
+    await _run_to_completed(store, runtime)
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    evidence_refs = tuple(task_result["evidence_refs"])
+    for ref in evidence_refs:
+        registry.add_evidence(
+            build_evidence_record(
+                evidence_id=ref,
+                workspace_id=store.workspace_id,
+                mission_id=store.mission_id,
+                task_id=store.task_id,
+                source="mission_runtime",
+                source_type="engine_contribution",
+                content={"ref": ref},
+                trust_class="verified_primary",
+            )
+        )
+    record = sign_verification_record(
+        _verification(
+            verifier_id="trusted-reviewer",
+            producer_id="content_intelligence",
+            workspace_id=store.workspace_id,
+            mission_id=store.mission_id,
+            task_id=store.task_id,
+            evidence_refs=evidence_refs,
+            checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        ),
+        private_key,
+    )
+    authority.issue_signed(record)
+    registry.add_verification(record)
+
+    snapshot = await runtime.verify_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        verification_ref="trusted-registered-1",
+        actor_id="operator-1",
+        idempotency_key="verify-trusted-registered-1",
+        correlation_id="corr-1",
+        verification=record,
+    )
+
+    assert snapshot.status == "running"
+    assert store.task["status"] == "verified"
+    persisted = store.row["state_snapshot"]["task_results"][store.task_id]
+    assert persisted["verification_verifier_id"] == "trusted-reviewer"
+    assert persisted["verification_record"]["evidence_refs"] == list(evidence_refs)
+
+
+def test_pass_record_requires_a_checked_hash_for_every_evidence_ref():
+    with pytest.raises(
+        VerificationContractError,
+        match="verification_checked_evidence_hashes_missing",
+    ):
+        _verification(checked_evidence_hashes=())
+
+
+@pytest.mark.asyncio
+async def test_runtime_rejects_verification_refs_outside_task_evidence():
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    await _run_to_completed(store, runtime)
+    foreign_refs = ("source:not-in-task",)
+    record = _verification(
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        producer_id="content_intelligence",
+        evidence_refs=foreign_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(foreign_refs),
+    )
+    runtime.verification_authority.issue(record)
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="verification_evidence_ref_not_task_scoped",
+    ):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="foreign-evidence-1",
+            actor_id="operator-1",
+            idempotency_key="verify-foreign-evidence-1",
+            correlation_id="corr-1",
+            verification=record,
+        )
+
+    assert store.task["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_runtime_fails_closed_when_verification_authority_is_missing():
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    await _run_to_completed(store, runtime)
+    evidence_refs = tuple(
+        store.row["state_snapshot"]["task_results"][store.task_id]["evidence_refs"]
+    )
+    record = _verification(
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        producer_id="content_intelligence",
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+    )
+    runtime.verification_authority = None
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="verification_authority_unavailable",
+    ):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="missing-authority-1",
+            actor_id="operator-1",
+            idempotency_key="verify-missing-authority-1",
+            correlation_id="corr-1",
+            verification=record,
+        )

@@ -2291,6 +2291,8 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected("verification_record_identity_mismatch")
         if not verification_allows_completion(record):
             raise MissionTransitionRejected("verification_result_blocks_completion")
+        if self.verification_authority is None:
+            raise MissionTransitionRejected("verification_authority_unavailable")
         if not self.verification_authority.is_issued(record):
             raise MissionTransitionRejected("verification_not_independently_issued")
         if not producer_id:
@@ -2301,14 +2303,19 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected(
                 "verification_producer_cannot_verify_own_output"
             )
+        record_refs = tuple(dict.fromkeys(record.evidence_refs))
+        if any(ref not in set(evidence_refs) for ref in record_refs):
+            raise MissionTransitionRejected(
+                "verification_evidence_ref_not_task_scoped"
+            )
         self._validate_evidence_refs(
-            evidence_refs,
+            record_refs,
             workspace_id=workspace_id,
             mission_id=mission_id,
             task_id=task_id,
             checked_evidence_hashes=record.checked_evidence_hashes,
         )
-        commit_refs = [{"ref": ref} for ref in evidence_refs]
+        commit_refs = [{"ref": ref} for ref in record_refs]
         snapshot = await self._commit(
             current,
             event_type="task.verified",
@@ -2438,6 +2445,10 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected(
                 "advisory_verification_requires_independent_verifier"
             )
+        if self.verification_authority is None:
+            raise MissionTransitionRejected(
+                "advisory_verification_authority_unavailable"
+            )
         if not self.verification_authority.is_issued(verification_record):
             raise MissionTransitionRejected(
                 "advisory_verification_not_independently_issued"
@@ -2452,8 +2463,14 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected(
                 "advisory_verification_producer_cannot_verify_own_output"
             )
+        record_refs = tuple(dict.fromkeys(verification_record.evidence_refs))
+        if any(ref not in set(evidence_values) for ref in record_refs):
+            raise MissionTransitionRejected(
+                "advisory_verification_evidence_ref_not_task_scoped"
+            )
+        evidence_refs = [{"ref": ref} for ref in record_refs]
         self._validate_evidence_refs(
-            evidence_values,
+            record_refs,
             workspace_id=workspace_id,
             mission_id=mission_id,
             task_id=task_id,

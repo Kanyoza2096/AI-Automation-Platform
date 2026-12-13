@@ -175,8 +175,18 @@ class VerificationRecord:
             raise VerificationContractError("verification_evidence_hash_invalid")
         if self.independent and self.producer_id and self.verifier_id == self.producer_id:
             raise VerificationContractError("independent_verifier_matches_producer")
-        if self.result in {"PASS", "FAIL"} and not self.evidence_refs:
-            raise VerificationContractError("verification_requires_checked_evidence")
+        if self.result in {"PASS", "FAIL"}:
+            if not self.evidence_refs:
+                raise VerificationContractError(
+                    "verification_requires_checked_evidence"
+                )
+            unchecked = set(evidence_hashes_for_refs(self.evidence_refs)) - set(
+                self.checked_evidence_hashes
+            )
+            if unchecked:
+                raise VerificationContractError(
+                    "verification_checked_evidence_hashes_missing"
+                )
         if bool(self.signature) != bool(self.signer_key_id):
             raise VerificationContractError("verification_signature_and_key_id_must_pair")
         if self.signature and not self.signature.startswith(
