@@ -171,3 +171,39 @@ def test_gmail_api_failure_logs_operation_and_status_without_secrets(caplog):
     assert failure.email_triage_error_type == "HTTPStatusError"
     assert "access-token-must-not-be-logged" not in caplog.text
     assert "private-google-response-detail" not in caplog.text
+
+
+def test_oauth_token_failure_logs_only_allowlisted_google_error_code(caplog):
+    class OAuthFailureHTTPClient:
+        async def post(self, url, *, data=None):
+            request = httpx.Request("POST", url)
+            return httpx.Response(
+                400,
+                request=request,
+                json={
+                    "error": "invalid_grant",
+                    "error_description": "sensitive account or token detail",
+                },
+            )
+
+    client = GmailClient(
+        client_id="client-id",
+        client_secret="client-secret",
+        redirect_uri="https://kdo.example/api/v1/email-triage/oauth/callback",
+        http_client=OAuthFailureHTTPClient(),
+    )
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(GmailClientError, match="google_token_exchange_failed"):
+            asyncio.run(client.refresh_access_token("never-log-this-refresh-token"))
+
+    failure = next(
+        record for record in caplog.records
+        if record.getMessage() == "personal_gmail_google_request_failed"
+    )
+    assert failure.email_triage_operation == "oauth_token_refresh"
+    assert failure.email_triage_http_status == 400
+    assert failure.email_triage_oauth_error == "invalid_grant"
+    assert "sensitive account or token detail" not in caplog.text
+    assert "never-log-this-refresh-token" not in caplog.text
+    assert "client-secret" not in caplog.text
