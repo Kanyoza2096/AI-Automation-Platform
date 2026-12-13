@@ -347,14 +347,12 @@ class AdapterRegistry:
         return transitioned
 
     def get(self, engine_id: str) -> NativeEngineAdapter:
+        manifest = self._manifests.get(engine_id)
+        if manifest is not None and manifest.lifecycle in {"DEPRECATED", "RETIRED"}:
+            raise KeyError(f"specialist_manifest_not_selectable:{engine_id}")
         try:
-            manifest = self._manifests.get(engine_id)
-            if manifest is not None and manifest.lifecycle in {"DEPRECATED", "RETIRED"}:
-                raise KeyError(f"specialist_manifest_not_selectable:{engine_id}")
             return self._adapters[engine_id]
         except KeyError as exc:
-            if str(exc).startswith("'specialist_manifest_not_selectable:"):
-                raise
             raise KeyError(f"native_engine_adapter_unavailable:{engine_id}") from exc
 
     async def reconcile_attempt(
