@@ -2821,7 +2821,8 @@ def create_app(director: Director, *, redis_client=None):
                 "verification_recorded": True,
                 "verification_provenance": "operator_attested",
                 "verification_actor_id": verification_actor,
-                "verification_reference_independently_validated": True,
+                "verification_reference_independently_validated": body.verification
+                is not None,
                 "completion_derived": bool(body.auto_complete and snapshot.status == "completed"),
                 "execution_authority_changed": False,
                 "adapter_invoked": False,

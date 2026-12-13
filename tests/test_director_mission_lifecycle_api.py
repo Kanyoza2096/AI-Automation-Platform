@@ -127,6 +127,7 @@ def test_verify_mission_task_records_evidence_without_dispatching(monkeypatch):
         "idempotency_key": "verify-task-api-001",
         "correlation_id": "correlation-api-001",
         "auto_complete": False,
+        "verification": None,
     }]
 
 
