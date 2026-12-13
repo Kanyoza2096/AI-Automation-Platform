@@ -168,6 +168,7 @@ class PostgresDirectorWorkloadGrantResolver:
                 workspace_id=workspace, agent_id=agent, session_id=session_id, environment=environment,
                 key_thumbprint=thumbprint, agent_status=identity.status.value,
                 session_status=str(session["status"]), granted_scopes=frozenset(granted),
+                session_expires_at=_as_datetime(session["expires_at"]),
             )
         except (KeyError, TypeError, ValueError, DirectorGrantResolutionError):
             return None

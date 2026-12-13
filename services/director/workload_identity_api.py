@@ -165,6 +165,23 @@ class EngineeringWorkerSessionRenewalBody(EngineeringWorkerSessionRenewalChallen
         extra = "forbid"
 
 
+class DirectorSessionRenewalChallengeBody(BaseModel):
+    workspace_id: str = Field(..., min_length=1, max_length=128)
+    agent_id: str = Field(..., min_length=1, max_length=128)
+    public_jwk: Ed25519PublicJWK
+
+    class Config:
+        extra = "forbid"
+
+
+class DirectorSessionRenewalBody(DirectorSessionRenewalChallengeBody):
+    possession_proof: str = Field(..., min_length=1, max_length=16384)
+    session_ttl_seconds: int = Field(default=28800, ge=60, le=43200)
+
+    class Config:
+        extra = "forbid"
+
+
 class WorkloadRevocationBody(BaseModel):
     reason: str = Field(..., min_length=8, max_length=500)
 
@@ -585,6 +602,160 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "scope": ["engineering:execute_build"],
         }
 
+    def _director_renewal_thumbprint(
+        body: DirectorSessionRenewalChallengeBody, request: Request,
+    ) -> str:
+        """Validate the exact registered Director key contract without requiring a live session."""
+        runtime = _runtime_for_request(request)
+        environment = runtime["environment"]
+        required_scopes = {"director:read", "director:dispatch", "director:swarm"}
+        try:
+            thumbprint = public_jwk_thumbprint(body.public_jwk.model_dump())
+            records = _registry_for_request(request).get_workload_grant_records(
+                workspace_id=body.workspace_id, agent_id=body.agent_id,
+                key_thumbprint=thumbprint,
+            )
+            identity = records.get("identity") or {}
+            key = records.get("key") or {}
+            permissions = records.get("permissions") or []
+            from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+            declared = identity.get("declared_capabilities") or []
+            if isinstance(declared, str):
+                declared = json.loads(declared)
+            metadata = identity.get("metadata") or {}
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            identity_model = AgentIdentity(
+                agent_id=str(identity.get("agent_id", "")),
+                workspace_id=str(identity.get("workspace_id", "")),
+                name=str(identity.get("name", "")),
+                purpose=str(identity.get("purpose", "")),
+                agent_class=str(identity.get("agent_class", "")),
+                version=str(identity.get("version", "")),
+                status=AgentStatus(str(identity.get("status", ""))),
+                declared_capabilities=tuple(declared),
+                metadata=metadata,
+                identity_fingerprint=str(identity.get("identity_fingerprint", "")),
+            )
+            normalized_grants = set()
+            for permission in permissions:
+                scope = permission.get("scope_json", permission.get("scope"))
+                if isinstance(scope, str):
+                    scope = json.loads(scope)
+                normalized_grants.add((
+                    permission.get("capability"), permission.get("effect"),
+                    json.dumps(scope, sort_keys=True),
+                ))
+            expected_grants = {
+                (capability, "allow", json.dumps({"environment": environment}, sort_keys=True))
+                for capability in required_scopes
+            }
+            now = datetime.now(timezone.utc)
+            key_expiry = key.get("expires_at")
+            key_valid_from = key.get("valid_from")
+            if (
+                identity_model.status != AgentStatus.ACTIVE
+                or identity_model.agent_class != "director"
+                or identity_model.identity_fingerprint != identity_model.fingerprint()
+                or identity_model.workspace_id != body.workspace_id
+                or identity_model.agent_id != body.agent_id
+                or set(identity_model.declared_capabilities) != required_scopes
+                or len(permissions) != len(expected_grants)
+                or normalized_grants != expected_grants
+                or key.get("status") != "active"
+                or key.get("revoked_at") is not None
+                or key_expiry is not None
+                or key.get("key_thumbprint") != thumbprint
+                or dict(key.get("public_jwk") or {}) != body.public_jwk.model_dump()
+                or (key_valid_from is not None and key_valid_from > now)
+            ):
+                raise HTTPException(403, "Director session renewal contract rejected")
+            return thumbprint
+        except HTTPException:
+            raise
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Director workload registry unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(403, "Director session renewal contract rejected") from exc
+
+    @router.post("/workload/session-renewal-nonce")
+    async def director_session_renewal_nonce(
+        body: DirectorSessionRenewalChallengeBody, request: Request,
+    ):
+        """Issue a one-time challenge for the exact registered Director key, even after session expiry."""
+        runtime = _runtime_for_request(request)
+        thumbprint = _director_renewal_thumbprint(body, request)
+        renewal_binding = "director-renewal:" + body.agent_id
+        try:
+            nonce = issue_dpop_nonce(
+                runtime["replay_store"], key_thumbprint=thumbprint,
+                session_id=renewal_binding, purpose="session_renewal",
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Director renewal challenge unavailable") from exc
+        root_path = str(request.scope.get("root_path") or "").rstrip("/")
+        return {
+            "nonce": nonce,
+            "expires_in": 60,
+            "purpose": "session_renewal",
+            "renewal_endpoint_uri": runtime["public_origin"] + root_path + "/workload/session-renewal",
+            "session_ttl_seconds": 28800,
+        }
+
+    @router.post("/workload/session-renewal", status_code=201)
+    async def director_session_renewal(
+        body: DirectorSessionRenewalBody, request: Request,
+    ):
+        """Rotate only the bounded Director session after registered-key proof."""
+        runtime = _runtime_for_request(request)
+        try:
+            thumbprint = public_jwk_thumbprint(body.public_jwk.model_dump())
+            renewal_binding = "director-renewal:" + body.agent_id
+            root_path = str(request.scope.get("root_path") or "").rstrip("/")
+            target_uri = runtime["public_origin"] + root_path + "/workload/session-renewal"
+            WorkloadKeyPossessionVerifier(runtime["replay_store"]).verify(
+                proof=body.possession_proof,
+                expected_thumbprint=thumbprint,
+                session_id=renewal_binding,
+                method="POST",
+                target_uri=target_uri,
+                purpose="session_renewal",
+            )
+            result = _registry_for_request(request).renew_director_workload_session(
+                workspace_id=body.workspace_id,
+                agent_id=body.agent_id,
+                key_thumbprint=thumbprint,
+                public_jwk=body.public_jwk.model_dump(),
+                environment=runtime["environment"],
+                session_id="wds_" + secrets.token_urlsafe(18),
+                session_ttl_seconds=body.session_ttl_seconds,
+            )
+        except RegistryRecordConflict as exc:
+            raise HTTPException(403, "Director session renewal rejected") from exc
+        except WorkloadIdentityError as exc:
+            raise HTTPException(401, "Director key-possession proof rejected") from exc
+        except WorkloadReplayStoreUnavailable as exc:
+            raise HTTPException(503, "Director renewal replay store unavailable") from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Director workload registry unavailable") from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, "Director session renewal failed closed") from exc
+        return {
+            "status": "active",
+            "workspace_id": body.workspace_id,
+            "agent_id": body.agent_id,
+            "session_id": result["session_id"],
+            "environment": result["environment"],
+            "expires_at": result["expires_at"].isoformat(),
+            "key_expires_at": None,
+            "session_reused": result["reused"],
+            "granted_scopes": ["director:read", "director:dispatch", "director:swarm"],
+            "authority_added": False,
+            "renewal_source": "director_workload_self_renewal",
+        }
+
     @router.post("/workload/nonce")
     async def workload_issuance_nonce(body: WorkloadNonceBody, request: Request):
         runtime = _runtime_for_request(request)
@@ -655,11 +826,19 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             principal = runtime["token_verifier"].verify(token)
         except (WorkloadIdentityError, WorkloadKeyUnavailable) as exc:
             raise HTTPException(503, "Director workload issuer returned an unverifiable token") from exc
+        session_expires_at = getattr(grant, "session_expires_at", None)
+        if hasattr(session_expires_at, "isoformat"):
+            session_expires_at = session_expires_at.isoformat()
+        elif session_expires_at is not None:
+            session_expires_at = str(session_expires_at)
         return {
             "access_token": token,
             "token_type": "DPoP",
             "expires_in": max(0, principal.expires_at - principal.issued_at),
             "scope": sorted(principal.scopes),
+            # Caller's own registry session expiry, for client-side proactive
+            # renewal scheduling only. It does not grant or widen any scope.
+            "session_expires_at": session_expires_at,
         }
 
     @router.post("/workload/engineering/authorize")
