@@ -276,7 +276,8 @@
       "observed": "Expected deferred_per_task_cap:1 is absent from the planner rationale.",
       "evidence_runs": [
         "local planner suite: 33 passed, 2 failed",
-        "GitHub Actions run 49123725183: 2 failed, 75 passed in aggregate acceptance step"
+        "GitHub Actions run 49123725183: 2 failed, 75 passed in aggregate acceptance step",
+        "GitHub Actions run 49124260540: same two planner tests failed in WP4-WP15 acceptance step"
       ]
     },
     {
@@ -288,7 +289,8 @@
       "observed": "Expected deterministic selection order a1 before a2; planner selected a2.",
       "evidence_runs": [
         "local planner suite: 33 passed, 2 failed",
-        "GitHub Actions run 49123725183: 2 failed, 75 passed in aggregate acceptance step"
+        "GitHub Actions run 49123725183: 2 failed, 75 passed in aggregate acceptance step",
+        "GitHub Actions run 49124260540: same two planner tests failed in WP4-WP15 acceptance step"
       ]
     },
     {
@@ -364,6 +366,15 @@
       "result": "failure",
       "failing_step": "WP4-WP15 acceptance scripts (deterministic local fakes)",
       "detail": "Job log identified REG-001 and REG-002; step reported 2 failed and 75 passed.",
+      "scope": "GitHub Actions"
+    },
+    {
+      "id": "CI-49124260540",
+      "workflow_run_id": 49124260540,
+      "result": "failure",
+      "baseline_validation": "PASS; 4 validator tests passed",
+      "failing_step": "WP4-WP15 acceptance scripts (deterministic local fakes)",
+      "detail": "The workflow log identifies REG-001 and REG-002 as the two failing planner tests. The focused governance/tenant/worker/Director step was skipped after the aggregate step failed.",
       "scope": "GitHub Actions"
     }
   ],
