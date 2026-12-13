@@ -279,6 +279,36 @@ Run states: `pending`, `running`, `retry_due`, `succeeded`, `failed`,
 | Recover | Expired leases become `retry_due`, or `failed` when attempts are exhausted. |
 | Cancel | Terminal `cancelled`; terminal runs cannot be cancelled again. |
 
+## Persistence modes and deployment readiness
+
+The engine stores its queue and evidence ledger in SQLite. No shared database
+adapter is configured for this subsystem. Queued execution and certification
+are therefore gated by an explicit persistence contract:
+
+| Mode | How it is selected | Queue and execution | Certification |
+|---|---|---|---|
+| `ephemeral` | No explicit `KDO_SYSTEM_TESTING_DB_PATH`, or `KDO_SYSTEM_TESTING_STORAGE_DURABLE` is off | Disabled | Disabled |
+| `durable_local` | Explicit `KDO_SYSTEM_TESTING_DB_PATH` and `KDO_SYSTEM_TESTING_STORAGE_DURABLE=true`, single instance | Enabled | Enabled |
+| `durable_local` with multiple instances | `KDO_SYSTEM_TESTING_INSTANCE_COUNT` greater than one | Disabled | Disabled |
+| `probe` | Internal temporary engines used by the deterministic catalog only | Enabled | Enabled |
+
+`durable_local` is durable across restarts on one host. It is not shared across
+processes or hosts. When the deployment declares more than one instance, the
+engine fails closed because a local SQLite file cannot provide a shared queue.
+No live migration is applied by this subsystem. The durable flag is an operator
+assertion, not an automatic filesystem durability detector.
+
+Disabled capabilities return HTTP `503` and MCP error `-32006`. Read-only
+diagnostics, health, catalog and readiness remain available. Health reports
+`degraded` whenever queued execution or certification is disabled.
+
+`GET /readiness` and `GET /health` expose:
+
+- `persistence.mode`, `durable`, `adapter`, `db_path_kind`, `db_filename`
+- `shared_across_processes: false` and `shared_db_adapter_available: false`
+- `queued_execution_enabled`, `certification_enabled`, `deployment_ready`
+- `reason`, `instance_count` and `live_migrations_applied: false`
+
 ## HTTP API
 
 Base path: `/api/v1/kdo/system-testing`
@@ -288,6 +318,7 @@ Base path: `/api/v1/kdo/system-testing`
 | GET | `/catalog` | read scope | Catalog, boundaries and integration summary without endpoints. |
 | POST | `/diagnostics` | read scope | Safe read-only diagnostics. |
 | GET | `/health` | read scope | Engine, queue, chain and replay-posture health. |
+| GET | `/readiness` | read scope | Fail-closed persistence and deployment readiness. |
 | GET | `/integrations` | read scope | Describe configured subsystem targets without contacting them. |
 | POST | `/integrations/probe` | read scope | Run bounded read-only subsystem probes. |
 | POST | `/runs` | workspace operator + mutate | Enqueue a run. |
@@ -302,7 +333,8 @@ Base path: `/api/v1/kdo/system-testing`
 | POST | `/mcp` | MCP service credential | JSON-RPC MCP endpoint. |
 
 Error mapping: 400 validation or sandbox, 403 authorization, 404 not found,
-409 environment or conflict, 503 engine not configured, 500 sanitized internal.
+409 environment or conflict, 503 engine not configured or a required durable
+capability is disabled, 500 sanitized internal.
 
 ## MCP surface
 
@@ -384,6 +416,7 @@ production data directory.
   `can_call_provider: false`, `can_change_production_flags: false`
 - `live_integrations_verified: false`
 - `integration_scope: not_verified_by_local_certification`
+- `persistence` posture and `deployment_readiness` for the current instance
 - `subsystem_integrations` with configured and not-configured target ids,
   `included_in_local_certification: false` and an explicit note
 - `certification_digest` over all manifest fields except the digest itself
@@ -397,7 +430,9 @@ or operator authorization.
 ## Honest limitations
 
 1. No live Supabase, Redis, provider or deployment is contacted.
-2. SQLite is a local durable store, not a multi-process production queue.
+2. SQLite is a local durable store, not a multi-process production queue. No
+   shared database adapter is configured, so multi-instance deployments fail
+   closed for queued execution and certification.
 3. The sandbox is a filesystem directory, not a container or VM boundary.
 4. The MCP adapter is an in-process JSON-RPC handler; transport is the host's
    responsibility.
@@ -413,4 +448,4 @@ or operator authorization.
 
 ### Ephemeral deployment storage
 
-On platforms where the container filesystem can be discarded on restart or deploy, do not treat the default temporary SQLite file as durable. The engine reports `storage.mode=ephemeral_read_only` and disables enqueue, execute, cancel, recovery, and certification until an operator configures `KDO_SYSTEM_TESTING_DB_PATH` to a persistent mount and explicitly sets `KDO_SYSTEM_TESTING_STORAGE_DURABLE=true`. This flag is an operator assertion, not an automatic filesystem durability detector. The engine never creates paid storage or changes deployment infrastructure.
+On platforms where the container filesystem can be discarded on restart or deploy, do not treat the default temporary SQLite file as durable. The engine reports `storage.mode=ephemeral_read_only` and disables enqueue, execute, cancel, recovery, and certification until an operator configures `KDO_SYSTEM_TESTING_DB_PATH` to a persistent mount and explicitly sets `KDO_SYSTEM_TESTING_STORAGE_DURABLE=true`. This flag is an operator assertion, not an automatic filesystem durability detector. The engine never creates paid storage or changes deployment infrastructure. `GET /readiness` reports the same posture as `deployment_ready` and a machine-readable `reason`; multi-instance deployments fail closed because a local SQLite file is not shared across processes.
