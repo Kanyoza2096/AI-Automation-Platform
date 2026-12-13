@@ -69,6 +69,73 @@ def _validate_dag(steps: list[dict[str, Any]]) -> None:
         visit(node)
 
 
+def _normalize_intent_context(
+    value: Any, *, description: str, criteria: list[str], constraints: Any,
+) -> dict[str, Any] | None:
+    """Validate and preserve the UI's explicitly untrusted intent envelope."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise StrategicPlanningError("intent_context_invalid")
+    allowed = {"schemaVersion", "objective", "title", "scope", "acceptanceCriteria",
+               "constraints", "riskFlags", "interpretation"}
+    if set(value) != allowed:
+        raise StrategicPlanningError("intent_context_fields_invalid")
+    if value.get("schemaVersion") != "kdo.director.intent.v1":
+        raise StrategicPlanningError("intent_context_version_unsupported")
+    intent_objective = value.get("objective")
+    intent_title = value.get("title")
+    scope = value.get("scope")
+    if not isinstance(intent_objective, str) or intent_objective.strip() != description.strip():
+        raise StrategicPlanningError("intent_context_objective_mismatch")
+    if not isinstance(intent_title, str) or not intent_title.strip() or len(intent_title.strip()) > 200:
+        raise StrategicPlanningError("intent_context_title_invalid")
+    if not isinstance(scope, str) or not scope.strip() or len(scope.strip()) > 200:
+        raise StrategicPlanningError("intent_context_scope_required")
+    if "not specified" in scope.lower() or "confirm in strateg" in scope.lower():
+        raise StrategicPlanningError("intent_context_scope_unconfirmed")
+    intent_criteria = value.get("acceptanceCriteria")
+    intent_constraints = value.get("constraints")
+    if intent_criteria != criteria or intent_constraints != list(constraints or []):
+        raise StrategicPlanningError("intent_context_contract_mismatch")
+    allowed_risks = {
+        "production-impact", "deployment", "data-destructive",
+        "security-sensitive", "customer-impact",
+    }
+    risk_flags = value.get("riskFlags")
+    if (not isinstance(risk_flags, list) or len(risk_flags) > len(allowed_risks)
+            or len(risk_flags) != len(set(risk_flags))
+            or any(item not in allowed_risks for item in risk_flags)):
+        raise StrategicPlanningError("intent_context_risk_flags_invalid")
+    interpretation = value.get("interpretation")
+    if not isinstance(interpretation, Mapping) or set(interpretation) != {
+        "method", "modelValidated", "capabilityValidated", "missionGraphCompiled"
+    }:
+        raise StrategicPlanningError("intent_context_interpretation_invalid")
+    if (
+        interpretation.get("method") != "deterministic-ui-classification"
+        or interpretation.get("modelValidated") is not False
+        or interpretation.get("capabilityValidated") is not False
+        or interpretation.get("missionGraphCompiled") is not False
+    ):
+        raise StrategicPlanningError("intent_context_authority_claim_invalid")
+    return {
+        "schemaVersion": "kdo.director.intent.v1",
+        "objective": intent_objective.strip(),
+        "title": intent_title.strip(),
+        "scope": scope.strip(),
+        "acceptanceCriteria": [item.strip() for item in intent_criteria],
+        "constraints": [item.strip() for item in intent_constraints],
+        "riskFlags": list(risk_flags),
+        "interpretation": {
+            "method": "deterministic-ui-classification",
+            "modelValidated": False,
+            "capabilityValidated": False,
+            "missionGraphCompiled": False,
+        },
+    }
+
+
 def build_strategic_plan(*, objective: Mapping[str, Any], context: Mapping[str, Any],
                          generator: Callable[..., Mapping[str, Any]]) -> dict[str, Any]:
     """Generate and validate a bounded plan; never executes or creates tasks."""
@@ -107,10 +174,17 @@ def build_strategic_plan(*, objective: Mapping[str, Any], context: Mapping[str, 
             raise StrategicPlanningError("source_collaboration_provenance_invalid")
     if source_run_id and source_provenance is None:
         raise StrategicPlanningError("source_collaboration_provenance_required")
+    intent_context = _normalize_intent_context(
+        objective.get("intent_context"),
+        description=description,
+        criteria=criteria,
+        constraints=constraints,
+    )
     normalized_objective = {
         "objective_id": objective_id.strip(), "title": title.strip(),
         "description": description.strip(), "success_criteria": criteria,
         "constraints": [item.strip() for item in constraints],
+        **({"intent_context": intent_context} if intent_context is not None else {}),
         **({"source_collaboration_run_id": source_run_id.strip()} if source_run_id else {}),
         **({"source_collaboration_provenance": dict(source_provenance)} if source_provenance else {}),
     }
