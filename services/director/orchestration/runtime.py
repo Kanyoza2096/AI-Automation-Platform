@@ -37,6 +37,11 @@ from .state_machine import (
 )
 from .store import MissionRuntimeStore
 from .swarm_planning import SwarmCandidate, SwarmLimits, SwarmPlan, plan_swarm
+from .workspace_authorization import (
+    StoreWorkspacePolicyProvider,
+    WorkspaceAuthorizationDecision,
+    WorkspaceAuthorizationGate,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -63,6 +68,8 @@ class MissionOrchestrationRuntime:
         default_timeout_seconds: float = 75.0,
         advisory_capability_resolver: Callable[[str], str | None] | None = None,
         execution_authority: MissionExecutionAuthority | None = None,
+        workspace_authorization: WorkspaceAuthorizationGate | None = None,
+        authorization_audit: Callable[[WorkspaceAuthorizationDecision], None] | None = None,
     ) -> None:
         if default_timeout_seconds <= 0:
             raise ValueError("default_timeout_seconds_must_be_positive")
@@ -84,6 +91,14 @@ class MissionOrchestrationRuntime:
             set_guard = getattr(self.adapters, "set_execution_guard", None)
             if callable(set_guard):
                 set_guard(self.execution_authority.require_context)
+        self.workspace_authorization = workspace_authorization or WorkspaceAuthorizationGate(
+            policy_provider=StoreWorkspacePolicyProvider(store),
+            adapters=self.adapters,
+            audit=authorization_audit,
+        )
+        set_workspace_guard = getattr(self.adapters, "set_workspace_authorization", None)
+        if callable(set_workspace_guard):
+            set_workspace_guard(self.workspace_authorization.require_context)
 
     async def load_snapshot(
         self, *, mission_id: str, workspace_id: str | None = None
@@ -288,6 +303,21 @@ class MissionOrchestrationRuntime:
             limits=limits,
         )
 
+        # Authorize the whole wave before writing any agent event. spawn_agent
+        # re-authorizes each registration so a policy change between the plan
+        # and the write still fails closed.
+        for candidate in plan.selected:
+            await self.workspace_authorization.require(
+                boundary="spawn",
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=candidate.task_id,
+                engine_id=candidate.engine_id,
+                capability=candidate.capability,
+                actor_id=director_id,
+                mission_snapshot=current,
+            )
+
         latest = current
         for candidate in plan.selected:
             latest = await self.spawn_agent(
@@ -411,6 +441,16 @@ class MissionOrchestrationRuntime:
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         if task_id not in set(current.task_ids):
             raise MissionTransitionRejected("agent_task_not_in_mission")
+        await self.workspace_authorization.require(
+            boundary="spawn",
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            capability=capability,
+            actor_id=director_id,
+            mission_snapshot=current,
+        )
         return await self._commit(
             current,
             event_type="agent.spawned",
@@ -799,6 +839,16 @@ class MissionOrchestrationRuntime:
         capability = str(agent.get("capability") or "")
         if not task_id:
             raise MissionTaskNotReady("mission_agent_task_missing")
+        await self.workspace_authorization.require(
+            boundary="execute",
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            capability=capability,
+            actor_id=director_id,
+            mission_snapshot=current,
+        )
         objective_value = str(objective or "").strip()[:4000]
         base_inputs = self._bounded_input_mapping(inputs)
         objective_sha256 = self._sha256_json(objective_value)
@@ -1035,6 +1085,16 @@ class MissionOrchestrationRuntime:
         )
         if not task_row or task_row.get("status") != "approval_required":
             raise MissionTaskNotReady("canonical_task_not_awaiting_approval")
+        await self.workspace_authorization.require(
+            boundary="assign",
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            capability=capability,
+            actor_id=director_id,
+            mission_snapshot=current,
+        )
         return await self._commit(
             current,
             event_type="task.assigned",
@@ -1732,6 +1792,16 @@ class MissionOrchestrationRuntime:
         capability = str(assignment.get("capability") or "")
         if capability not in adapter.capabilities:
             raise MissionTransitionRejected("assigned_engine_capability_unavailable")
+        await self.workspace_authorization.require(
+            boundary="execute",
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            capability=capability,
+            actor_id=operator_id,
+            mission_snapshot=current,
+        )
         self.state_machine.ensure_budget_available(
             current,
             estimated_tokens=estimated_tokens,

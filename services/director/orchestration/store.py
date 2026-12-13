@@ -90,6 +90,24 @@ class MissionRuntimeStore:
 
         return MissionExecutionAuthority(SupabaseMissionAuthorityStore(self._store))
 
+    async def get_workspace_admission_policy_record(
+        self, workspace_id: str
+    ) -> dict[str, Any] | None:
+        """Read the exact persisted workspace policy; never synthesize a default."""
+        if not str(workspace_id or "").strip():
+            raise ValueError("workspace_id_required_for_policy_read")
+        from ..workspace_admission_policy_store import WorkspaceAdmissionPolicyStore
+
+        record = await WorkspaceAdmissionPolicyStore(self._store).get(workspace_id)
+        if record is None:
+            return None
+        return {
+            "workspace_id": workspace_id,
+            "policy": dict(record["policy"]),
+            "revision": int(record["revision"]),
+            "updated_at": record.get("updated_at"),
+        }
+
     async def _execute(self, operation: str, fn):
         result = await self._store._execute_with_retry(operation, fn)
         if result is None:

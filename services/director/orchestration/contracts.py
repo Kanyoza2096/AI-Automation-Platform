@@ -205,6 +205,9 @@ class AdapterRegistry:
         self._manifests: dict[str, SpecialistManifest] = {}
         self._capacity_store: Any | None = None
         self._execution_guard: Callable[[MissionTaskContext], Awaitable[Any]] | None = None
+        self._workspace_authorization: (
+            Callable[[str, MissionTaskContext], Awaitable[Any]] | None
+        ) = None
 
     def set_capacity_store(self, store: Any) -> None:
         """Attach the durable store used for cross-process engine leases."""
@@ -215,6 +218,13 @@ class AdapterRegistry:
     ) -> None:
         """Install the mission execution authority checked before every invoke."""
         self._execution_guard = guard
+
+    def set_workspace_authorization(
+        self,
+        guard: Callable[[str, MissionTaskContext], Awaitable[Any]] | None,
+    ) -> None:
+        """Install the workspace policy gate checked before every adapter invoke."""
+        self._workspace_authorization = guard
 
     async def _reserve_capacity(
         self,
@@ -289,7 +299,7 @@ class AdapterRegistry:
         adapter: NativeEngineAdapter,
         *,
         manifest: SpecialistManifest | None = None,
-        action_contracts: Mapping[str, Any] | set[str] | frozenset[str] = frozenset(),
+        action_contracts: Mapping[str, Any] | set[str] | frozenset[str] = {},
     ) -> None:
         engine_id = str(getattr(adapter, "engine_id", "") or "").strip()
         capabilities = frozenset(getattr(adapter, "capabilities", ()) or ())
@@ -437,6 +447,10 @@ class AdapterRegistry:
             # Final execution boundary: no adapter invocation may bypass the
             # mission admission/ownership authority, including future callers.
             await self._execution_guard(context)
+        if self._workspace_authorization is not None:
+            # Workspace policy is authoritative at the final invocation
+            # boundary, including callers that do not use Mission Runtime.
+            await self._workspace_authorization(engine_id, context)
 
         timeout = min(
             float(adapter.timeout_seconds),

@@ -60,8 +60,34 @@ class MemoryMissionStore:
         self.idempotency = {}
         self.extra_tasks: dict[str, dict] = {}
         self.fail_atomic_approval = False
+        self.workspace_admission_policy = {
+            "schema_version": "kdo.director.mission-admission-policy.v1",
+            "enabled": True,
+            "auto_admit_actions": [],
+            "approval_modes": {},
+            "max_estimated_tokens": 12000,
+            "max_tasks": 6,
+            "allowed_specialists": [
+                {"engine_id": "content_intelligence", "capability": "research.analyze"},
+                {"engine_id": "meta_engine", "capability": "research.analyze"},
+                {"engine_id": "meta_engine", "capability": "review.analyze"},
+                {"engine_id": "condition_engine", "capability": "research.analyze"},
+                {"engine_id": "condition_engine", "capability": "calculate_brand_health"},
+                {"engine_id": "content_drafting", "capability": "content.draft_text"},
+            ],
+        }
         # Model the database row-lock boundary for concurrent approval tests.
         self._approval_lock = asyncio.Lock()
+
+    async def get_workspace_admission_policy_record(self, workspace_id):
+        if workspace_id != self.workspace_id:
+            return None
+        return {
+            "workspace_id": workspace_id,
+            "policy": copy.deepcopy(self.workspace_admission_policy),
+            "revision": 1,
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
 
     async def get_mission(self, *, mission_id, scope_type, workspace_id=None):
         if (
