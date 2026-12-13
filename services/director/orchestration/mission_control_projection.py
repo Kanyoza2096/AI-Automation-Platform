@@ -37,6 +37,15 @@ def _bounded_text(value: Any, limit: int = _MAX_TEXT) -> str:
     return _text(value)[:limit]
 
 
+def _safe_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _number(value: Any, default: float = 0.0) -> float:
     if isinstance(value, bool):
         return default
@@ -440,6 +449,118 @@ def summarize_recovery_history(events: Any) -> dict[str, Any]:
         "events": projected[-_MAX_ITEMS:],
         "read_only": True,
         "automatic_retry_permitted": False,
+        "execution_authority_granted": False,
+    }
+
+
+def summarize_review_lifecycle(state: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Project persisted review/revision evidence without inventing reviewers."""
+    state = _mapping(state)
+    reviews = _mapping(state.get("task_reviews"))
+    revisions = _mapping(state.get("task_revisions"))
+    rounds = _mapping(state.get("task_revision_rounds"))
+    agents = _mapping(state.get("agents"))
+    items: list[dict[str, Any]] = []
+    independent_count = 0
+    passed_count = 0
+    challenged_count = 0
+    for task_id, records in reviews.items():
+        if not isinstance(records, (list, tuple)) or not records:
+            continue
+        latest = _mapping(records[-1])
+        policy = _mapping(latest.get("policy"))
+        reviewer_ids = [
+            _text(value) for value in (latest.get("reviewer_agent_ids") or [])
+            if _text(value)
+        ]
+        persisted_reviewers = [
+            reviewer_id for reviewer_id in reviewer_ids
+            if reviewer_id in agents
+        ]
+        reviewer_executions: list[dict[str, Any]] = []
+        for reviewer_id in persisted_reviewers:
+            reviewer_agent = _mapping(agents.get(reviewer_id))
+            contribution = _mapping(reviewer_agent.get("contribution"))
+            reviewer_executions.append({
+                "agent_id": reviewer_id,
+                "status": _text(reviewer_agent.get("status")) or None,
+                "adapter_invoked": contribution.get("adapter_invoked") is True,
+                "execution_provenance": _text(contribution.get("execution_provenance")) or None,
+                "execution_attempt_id": _text(contribution.get("execution_attempt_id")) or None,
+                "evidence_refs": [
+                    _text(ref.get("ref")) for ref in (contribution.get("evidence") or [])[:3]
+                    if isinstance(ref, Mapping) and _text(ref.get("ref"))
+                ],
+            })
+        if policy.get("require_independent_reviewer"):
+            independent_count += 1
+        status = _text(latest.get("status")) or "pending"
+        if status == "passed":
+            passed_count += 1
+        elif status == "challenged":
+            challenged_count += 1
+        items.append({
+            "task_id": _text(task_id),
+            "review_round": _safe_int(latest.get("round")),
+            "status": status,
+            "review_depth": _text(policy.get("depth")) or None,
+            "require_independent_reviewer": bool(policy.get("require_independent_reviewer")),
+            "max_revision_rounds": _safe_int(policy.get("max_revision_rounds")),
+            "revision_rounds_used": _safe_int(_mapping(rounds).get(task_id)),
+            "reviewer_agent_ids": reviewer_ids,
+            "persisted_reviewer_count": len(persisted_reviewers),
+            "persisted_adapter_execution_count": sum(
+                1 for item in reviewer_executions if item["adapter_invoked"]
+            ),
+            "reviewer_executions": reviewer_executions[:3],
+            "reviewer_engine": _text(latest.get("reviewer_engine")) or None,
+            "reviewer_wave_id": _text(latest.get("reviewer_wave_id")) or None,
+            "verdict": _text(latest.get("verdict")) or None,
+            "review_result": {
+                "verdict": _text(_mapping(latest.get("review_result")).get("verdict")) or None,
+                "reviewed_result_digest": _text(
+                    _mapping(latest.get("review_result")).get("reviewed_result_digest")
+                ) or None,
+                "review_round": _safe_int(
+                    _mapping(latest.get("review_result")).get("review_round")
+                ),
+            },
+            "reason_codes": [
+                _text(value) for value in (latest.get("reason_codes") or [])[:8]
+                if _text(value)
+            ],
+            "evidence_refs": [
+                _text(value) for value in (latest.get("evidence_refs") or [])[:5]
+                if _text(value)
+            ],
+            "review_provenance": _text(latest.get("review_provenance")) or None,
+            "revisions": [
+                {
+                    "revision_round": _safe_int(_mapping(item).get("revision_round")),
+                    "source_review_round": _safe_int(_mapping(item).get("source_review_round")),
+                    "findings": [
+                        _bounded_text(value, 300)
+                        for value in (_mapping(item).get("findings") or [])[:3]
+                        if _bounded_text(value, 300)
+                    ],
+                }
+                for item in (revisions.get(task_id) or [])[:3]
+                if isinstance(item, Mapping)
+            ],
+        })
+    return {
+        "status": "available" if items else "unavailable",
+        "task_count": len(items),
+        "independent_review_count": independent_count,
+        "passed_count": passed_count,
+        "challenged_count": challenged_count,
+        "revision_count": sum(
+            len(value) for value in revisions.values()
+            if isinstance(value, (list, tuple))
+        ),
+        "items": items[:_MAX_TASKS],
+        "authority": "none",
+        "side_effect_class": "advisory_only",
         "execution_authority_granted": False,
     }
 

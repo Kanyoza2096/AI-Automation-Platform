@@ -74,6 +74,7 @@ class EngineContribution:
     limitations: Sequence[str] = field(default_factory=tuple)
     confidence: float | None = None
     source_metadata: Mapping[str, Any] = field(default_factory=dict)
+    review_result: Mapping[str, Any] = field(default_factory=dict)
     correlation_id: str = ""
     started_at: datetime = field(default_factory=_utcnow)
     finished_at: datetime = field(default_factory=_utcnow)
@@ -361,6 +362,9 @@ class AdapterRegistry:
             {
                 "engine_id": adapter.engine_id,
                 "capabilities": sorted(adapter.capabilities),
+                "review_capabilities": sorted(
+                    getattr(adapter, "review_capabilities", frozenset())
+                ),
                 "max_concurrency": adapter.max_concurrency,
                 "timeout_seconds": adapter.timeout_seconds,
                 "scope_type": str(getattr(adapter, "scope_type", "unclassified")),
@@ -368,6 +372,24 @@ class AdapterRegistry:
             }
             for adapter in sorted(self._adapters.values(), key=lambda item: item.engine_id)
         ]
+
+    def review_capabilities(self, engine_id: str) -> frozenset[str]:
+        """Return only capabilities the adapter explicitly declares for review."""
+        adapter = self._adapters.get(str(engine_id or "").strip())
+        if adapter is None:
+            return frozenset()
+        declared = getattr(adapter, "review_capabilities", frozenset())
+        if not isinstance(declared, (set, frozenset, list, tuple)):
+            return frozenset()
+        registered = frozenset(adapter.capabilities)
+        return frozenset(
+            str(capability).strip()
+            for capability in declared
+            if str(capability).strip() in registered
+        )
+
+    def is_review_capable(self, engine_id: str, capability: str) -> bool:
+        return str(capability or "").strip() in self.review_capabilities(engine_id)
 
     async def invoke(
         self,

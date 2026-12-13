@@ -411,6 +411,7 @@ def assess_mission_health(
     allowed_task_statuses = {
         "approval_required", "approved", "executing", "completed",
         "verified", "failed", "blocked", "cancelled",
+        "review_required", "revision_requested",
     }
     canonical_statuses = {
         task_id: _text(task_status.get(task_id)).lower()
@@ -483,6 +484,7 @@ def assess_mission_health(
     terminal_types = {
         "task.completed", "task.failed", "task.blocked",
         "task.verified", "task.advisory.verified", "task.cancelled",
+        "task.review.required", "task.review.recorded", "task.revision.requested",
     }
     expected_terminal_events = {
         "completed": {"task.completed"},
@@ -490,6 +492,8 @@ def assess_mission_health(
         "failed": {"task.failed"},
         "blocked": {"task.blocked"},
         "cancelled": {"task.cancelled"},
+        "review_required": {"task.review.required", "task.review.recorded"},
+        "revision_requested": {"task.revision.requested"},
     }
     for task_id, status in canonical_statuses.items():
         task_events = sorted(events_by_task[task_id], key=lambda item: item["sequence_number"])
@@ -971,6 +975,12 @@ def assess_mission_health(
     pending_handoffs = state.get("pending_handoffs")
     pending_questions = state.get("pending_questions")
     unresolved_disagreements = state.get("unresolved_disagreements")
+    collaboration_challenges = state.get("collaboration_challenges")
+    open_challenges = [
+        item for item in (collaboration_challenges or [])
+        if isinstance(item, Mapping)
+        and (str(item.get("status") or "open").lower() == "open")
+    ] if isinstance(collaboration_challenges, (list, tuple)) else []
     if mission_status == "completed" and (
         not isinstance(pending_handoffs, Mapping)
         or not isinstance(pending_questions, Mapping)
@@ -984,6 +994,10 @@ def assess_mission_health(
         or (
             "unresolved_disagreements" in state
             and not _is_sequence(unresolved_disagreements)
+        )
+        or (
+            "collaboration_challenges" in state
+            and not isinstance(collaboration_challenges, (list, tuple))
         )
     ):
         reasons.append("mission_collaboration_observation_malformed")
@@ -1003,6 +1017,9 @@ def assess_mission_health(
             or bool(unresolved_disagreements)
         ):
             reasons.append("mission_has_unresolved_collaboration")
+            return result(UNESTABLISHED)
+        if open_challenges:
+            reasons.append("mission_has_open_challenges")
             return result(UNESTABLISHED)
         active_agents = [
             agent for agent in raw_agents.values()
