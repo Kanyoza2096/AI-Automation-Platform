@@ -21,7 +21,7 @@ import json
 import logging
 import os
 import re
-from typing import Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 # FastAPI's dependency injection recognizes starlette.requests.Request.
 # Importing it at module scope (not inside create_app) ensures every
@@ -2727,23 +2727,62 @@ def create_app(director: Director, *, redis_client=None):
         runtime = _get_mission_runtime()
         from .orchestration.runtime import MissionTaskNotReady
         try:
-            contribution = await runtime.execute_approved_task(
-                mission_id=mission_id,
-                workspace_id=workspace_id,
-                task_id=task_id,
-                engine_id=body.engine_id,
-                objective=body.objective,
-                inputs=body.inputs,
-                idempotency_prefix=body.idempotency_prefix,
-                correlation_id=body.correlation_id,
-                estimated_tokens=body.estimated_tokens,
-                timeout_seconds=body.timeout_seconds,
-                operator_id=_trusted_actor(request),
+            snapshot, contribution, review_error = (
+                await runtime.execute_approved_task_with_review(
+                    mission_id=mission_id,
+                    workspace_id=workspace_id,
+                    task_id=task_id,
+                    engine_id=body.engine_id,
+                    objective=body.objective,
+                    inputs=body.inputs,
+                    idempotency_prefix=body.idempotency_prefix,
+                    correlation_id=body.correlation_id,
+                    estimated_tokens=body.estimated_tokens,
+                    timeout_seconds=body.timeout_seconds,
+                    operator_id=_trusted_actor(request),
+                )
             )
-            return {"accepted": True, "mission_id": mission_id, "task_id": task_id,
-                    "engine_id": contribution.engine_id, "status": contribution.status,
-                    "summary": contribution.summary, "confidence": contribution.confidence,
-                    "evidence": list(contribution.evidence), "limitations": list(contribution.limitations)}
+            state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+            reviews = (state.get("task_reviews") or {}).get(task_id) or []
+            latest_review = reviews[-1] if reviews else {}
+            reviewer_ids = list(latest_review.get("reviewer_agent_ids") or [])
+            reviewer = (
+                (state.get("agents") or {}).get(reviewer_ids[0]) if reviewer_ids else {}
+            )
+            reviewer = reviewer if isinstance(reviewer, Mapping) else {}
+            reviewer_contribution = reviewer.get("contribution")
+            reviewer_contribution = (
+                reviewer_contribution
+                if isinstance(reviewer_contribution, Mapping)
+                else {}
+            )
+            return {
+                "accepted": True,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "engine_id": contribution.engine_id,
+                "status": contribution.status,
+                "summary": contribution.summary,
+                "confidence": contribution.confidence,
+                "evidence": list(contribution.evidence),
+                "limitations": list(contribution.limitations),
+                "task_status": (state.get("task_status") or {}).get(task_id),
+                "review_dispatch": {
+                    "review_required": bool(latest_review),
+                    "review_error": review_error,
+                    "review_status": latest_review.get("status"),
+                    "reviewer_agent_id": reviewer_ids[0] if reviewer_ids else None,
+                    "reviewer_wave_id": latest_review.get("reviewer_wave_id"),
+                    "review_execution_complete": (
+                        bool(latest_review.get("reviewer_wave_id"))
+                        and reviewer_contribution.get("adapter_invoked") is True
+                    ),
+                    "review_verdict_recorded": str(latest_review.get("status") or "")
+                    in {"passed", "challenged"},
+                },
+                "authority": "none",
+                "external_actions_permitted": False,
+            }
         except (MissionTaskNotReady, ValueError, LookupError, PermissionError) as exc:
             raise HTTPException(409, str(exc)[:200]) from exc
         except Exception as exc:
@@ -2892,6 +2931,11 @@ def create_app(director: Director, *, redis_client=None):
             reviewer = reviewer if isinstance(reviewer, Mapping) else {}
             contribution = reviewer.get("contribution")
             contribution = contribution if isinstance(contribution, Mapping) else {}
+            review_status = str(latest.get("status") or "")
+            review_execution_complete = (
+                bool(latest.get("reviewer_wave_id"))
+                and contribution.get("adapter_invoked") is True
+            )
             return {
                 "accepted": True,
                 "mission_id": mission_id,
@@ -2902,6 +2946,8 @@ def create_app(director: Director, *, redis_client=None):
                 "review_required": bool(latest),
                 "review": latest,
                 "review_verdict": latest.get("verdict") or latest.get("status"),
+                "review_execution_complete": review_execution_complete,
+                "review_verdict_recorded": review_status in {"passed", "challenged"},
                 "reviewer_agent_id": reviewer_ids[0] if reviewer_ids else None,
                 "reviewer_wave_id": latest.get("reviewer_wave_id"),
                 "reviewer_execution": {
@@ -3022,6 +3068,19 @@ def create_app(director: Director, *, redis_client=None):
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
             revisions = (state.get("task_revisions") or {}).get(task_id) or []
             latest = revisions[-1] if revisions else {}
+            reviews = (state.get("task_reviews") or {}).get(task_id) or []
+            latest_review = reviews[-1] if reviews else {}
+            reviewer_ids = list(latest_review.get("reviewer_agent_ids") or [])
+            reviewer = (
+                (state.get("agents") or {}).get(reviewer_ids[0]) if reviewer_ids else {}
+            )
+            reviewer = reviewer if isinstance(reviewer, Mapping) else {}
+            reviewer_contribution = reviewer.get("contribution")
+            reviewer_contribution = (
+                reviewer_contribution
+                if isinstance(reviewer_contribution, Mapping)
+                else {}
+            )
             return {
                 "accepted": True,
                 "mission_id": mission_id,
@@ -3038,6 +3097,14 @@ def create_app(director: Director, *, redis_client=None):
                     "capability": getattr(contribution, "capability", None),
                     "summary": getattr(contribution, "summary", None),
                 } if contribution is not None else None,
+                "re_review": latest_review or None,
+                "review_execution_complete": (
+                    bool(latest_review.get("reviewer_wave_id"))
+                    and reviewer_contribution.get("adapter_invoked") is True
+                ),
+                "review_verdict_recorded": str(latest_review.get("status") or "") in {
+                    "passed", "challenged"
+                },
                 "authority": "none",
                 "execution_authority_changed": False,
                 "adapter_invoked": contribution is not None,

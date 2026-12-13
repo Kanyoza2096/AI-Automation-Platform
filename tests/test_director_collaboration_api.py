@@ -92,7 +92,7 @@ class FakeCollaborationRuntime:
 
     async def execute_task_revision(self, **kwargs):
         self.calls.append(("execute_task_revision", kwargs))
-        snapshot = self._review_snapshot(status="completed", review_status="challenged")
+        snapshot = self._review_snapshot(status="review_required", review_status="passed")
         snapshot.state_snapshot["task_revision_rounds"] = {self.task_id: 1}
         snapshot.state_snapshot["task_revisions"] = {
             self.task_id: [{"revision_round": 1, "findings": ["Seeded finding."]}]
@@ -286,6 +286,8 @@ def test_review_request_route_forces_operator_identity_and_no_engine_impersonati
     assert payload["review_required"] is True
     assert payload["execution_authority_changed"] is False
     assert payload["adapter_invoked"] is True
+    assert payload["review_execution_complete"] is True
+    assert payload["review_verdict_recorded"] is True
     assert payload["reviewer_wave_id"] == "wave-api-1"
     assert payload["reviewer_execution"]["adapter_invoked"] is True
     assert payload["reviewer_execution"]["evidence_refs"] == ["witness:seeded"]
@@ -331,10 +333,13 @@ def test_review_record_and_revision_routes_are_operator_attested(monkeypatch):
     )
     assert revision.status_code == 200, revision.text
     revision_payload = revision.json()
-    assert revision_payload["task_status"] == "completed"
+    assert revision_payload["task_status"] == "review_required"
     assert revision_payload["revision_rounds_used"] == 1
     assert revision_payload["revision_executed"] is True
     assert revision_payload["adapter_invoked"] is True
+    assert revision_payload["review_execution_complete"] is True
+    assert revision_payload["review_verdict_recorded"] is True
+    assert revision_payload["re_review"]["status"] == "passed"
     assert revision_payload["execution_authority_changed"] is False
     revision_call = next(kwargs for name, kwargs in runtime.calls if name == "execute_task_revision")
     assert revision_call["operator_id"] == "trusted-operator"

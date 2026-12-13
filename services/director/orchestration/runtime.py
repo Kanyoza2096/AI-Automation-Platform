@@ -1930,6 +1930,62 @@ class MissionOrchestrationRuntime:
         )
         return contribution
 
+    async def execute_approved_task_with_review(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        engine_id: str,
+        objective: str,
+        inputs: Mapping[str, Any],
+        idempotency_prefix: str,
+        correlation_id: str,
+        estimated_tokens: int = 1800,
+        timeout_seconds: float | None = None,
+        operator_id: str = "director",
+    ) -> tuple[MissionRuntimeSnapshot, EngineContribution, str | None]:
+        """Execute an approved task, then let the Director dispatch required review.
+
+        Review failure never rewrites a successfully persisted task completion.
+        It is returned to the caller so acceptance stays blocked and visible.
+        """
+        contribution = await self.execute_approved_task(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            objective=objective,
+            inputs=inputs,
+            idempotency_prefix=idempotency_prefix,
+            correlation_id=correlation_id,
+            estimated_tokens=estimated_tokens,
+            timeout_seconds=timeout_seconds,
+            operator_id=operator_id,
+        )
+        snapshot = await self.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        review_error: str | None = None
+        review_key = "auto-review:" + hashlib.sha256(
+            f"{mission_id}|{task_id}|{idempotency_prefix}".encode("utf-8")
+        ).hexdigest()[:48]
+        try:
+            snapshot = await self.request_task_review(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                idempotency_key=review_key,
+                correlation_id=correlation_id,
+                director_id=operator_id or "director",
+            )
+        except MissionTransitionRejected as exc:
+            review_error = str(exc)[:200]
+            snapshot = await self.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+        return snapshot, contribution, review_error
+
     @staticmethod
     def _usage_metadata(contribution: EngineContribution) -> dict[str, int]:
         providers = contribution.source_metadata.get("providers")
@@ -2994,7 +3050,10 @@ class MissionOrchestrationRuntime:
             actor_id=actor_id,
             correlation_id=correlation_id,
             task_id=task_id,
-            payload={"requested_at": datetime.now(timezone.utc).isoformat()},
+            payload={
+                "requested_at": datetime.now(timezone.utc).isoformat(),
+                "idempotency_key": str(idempotency_key)[:128],
+            },
         )
 
     @staticmethod
@@ -3073,12 +3132,33 @@ class MissionOrchestrationRuntime:
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         state = dict(current.state_snapshot or {})
         task_status = str((state.get("task_status") or {}).get(task_id) or "")
+        revision_records = (state.get("task_revisions") or {}).get(task_id) or []
+        latest_revision = revision_records[-1] if revision_records else {}
+
+        async def _dispatch_re_review() -> MissionRuntimeSnapshot:
+            return await self.request_task_review(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                idempotency_key=f"{idempotency_key}:re-review",
+                correlation_id=correlation_id,
+                reviewer_estimated_tokens=1500,
+                director_id=operator_id,
+            )
+
         if task_status == "completed":
+            if latest_revision.get("idempotency_key") == idempotency_key:
+                return await _dispatch_re_review(), None
             return current, None
         if task_status not in {
             "review_required", "revision_requested", "approval_required", "approved"
         }:
             raise MissionTransitionRejected("task_revision_state_invalid")
+        if (
+            task_status == "review_required"
+            and latest_revision.get("idempotency_key") == idempotency_key
+        ):
+            return current, None
         latest_review = self.state_machine._latest_review_record(state, task_id)
         if latest_review is None or latest_review.get("status") != REVIEW_VERDICT_CHALLENGED:
             raise MissionTransitionRejected("task_revision_requires_challenged_review")
@@ -3097,7 +3177,7 @@ class MissionOrchestrationRuntime:
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 task_id=task_id,
-                idempotency_key=f"{idempotency_key}:request",
+                idempotency_key=idempotency_key,
                 correlation_id=correlation_id,
                 actor_id=operator_id,
                 actor_type="operator",
@@ -3160,10 +3240,8 @@ class MissionOrchestrationRuntime:
             timeout_seconds=timeout_seconds,
             operator_id=operator_id,
         )
-        latest = await self.load_snapshot(
-            mission_id=mission_id, workspace_id=workspace_id
-        )
-        return latest, contribution
+        re_review = await _dispatch_re_review()
+        return re_review, contribution
 
     async def raise_challenge(
         self,

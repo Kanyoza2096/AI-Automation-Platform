@@ -178,6 +178,41 @@ async def _complete_task(runtime, store, *, prefix: str):
     )
 
 
+async def _complete_task_with_review(runtime, store, *, prefix: str):
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        capability=WRITER_CAPABILITY,
+        idempotency_key=f"assign:{prefix}",
+        correlation_id=f"corr:{prefix}",
+    )
+    approved_at = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}:{prefix}",
+        correlation_id=f"corr:{prefix}",
+    )
+    snapshot, _, review_error = await runtime.execute_approved_task_with_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        objective="Draft the requested proverb explanation.",
+        inputs={"reference": "Proverbs 3:5-6"},
+        idempotency_prefix=f"execute:{prefix}",
+        correlation_id=f"corr:{prefix}",
+        operator_id="operator-1",
+    )
+    assert review_error is None
+    return snapshot
+
+
 def _seed_task_payload(
     store: MemoryMissionStore, *, complexity: float, with_criteria: bool = True
 ):
@@ -232,6 +267,175 @@ async def test_simple_task_selects_minimal_workforce_and_skips_review():
     )
     assert verified.state_snapshot["task_status"][store.task_id] == "verified"
     assert verified.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_complex_task_completion_automatically_dispatches_required_review():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.7)
+    writer = ScriptedAdapter(
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "Complex draft completed."}]
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE,
+        REVIEWER_CAPABILITY,
+        [{"summary": "Independent review supports the draft.", "evidence": ({"ref": REVIEW_REF},)}],
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        capability=WRITER_CAPABILITY,
+        idempotency_key="assign:auto-review",
+        correlation_id="corr:auto-review",
+    )
+    approved_at = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}:auto-review",
+        correlation_id="corr:auto-review",
+    )
+
+    snapshot, contribution, review_error = await runtime.execute_approved_task_with_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        objective="Draft the requested proverb explanation.",
+        inputs={"reference": "Proverbs 3:5-6"},
+        idempotency_prefix="execute:auto-review",
+        correlation_id="corr:auto-review",
+        operator_id="operator-1",
+    )
+
+    assert contribution.status == "completed"
+    assert review_error is None
+    assert len(reviewer.calls) == 1
+    state = snapshot.state_snapshot
+    assert state["task_status"][store.task_id] == "review_required"
+    latest = state["task_reviews"][store.task_id][-1]
+    assert latest["status"] == "passed"
+    assert latest["reviewer_wave_id"]
+    assert latest["reviewer_agent_ids"]
+
+
+@pytest.mark.asyncio
+async def test_simple_task_completion_auto_review_skips_without_reviewer():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.1, with_criteria=False)
+    writer = ScriptedAdapter(
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "Simple draft completed."}]
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE, REVIEWER_CAPABILITY, [{"summary": "Review not required."}]
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        capability=WRITER_CAPABILITY,
+        idempotency_key="assign:auto-skip",
+        correlation_id="corr:auto-skip",
+    )
+    approved_at = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}:auto-skip",
+        correlation_id="corr:auto-skip",
+    )
+
+    snapshot, contribution, review_error = await runtime.execute_approved_task_with_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        objective="Draft a simple note.",
+        inputs={},
+        idempotency_prefix="execute:auto-skip",
+        correlation_id="corr:auto-skip",
+        operator_id="operator-1",
+    )
+
+    assert contribution.status == "completed"
+    assert review_error is None
+    assert reviewer.calls == []
+    state = snapshot.state_snapshot
+    assert state["task_status"][store.task_id] == "completed"
+    assert state.get("task_reviews", {}) == {}
+
+
+@pytest.mark.asyncio
+async def test_auto_review_malformed_reviewer_output_fails_closed():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.7)
+    writer = ScriptedAdapter(
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "Complex draft completed."}]
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE,
+        REVIEWER_CAPABILITY,
+        [{"summary": "I reviewed it.", "review": False}],
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        capability=WRITER_CAPABILITY,
+        idempotency_key="assign:malformed",
+        correlation_id="corr:malformed",
+    )
+    approved_at = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}:malformed",
+        correlation_id="corr:malformed",
+    )
+
+    snapshot, _, review_error = await runtime.execute_approved_task_with_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id=WRITER_ENGINE,
+        objective="Draft the requested proverb explanation.",
+        inputs={},
+        idempotency_prefix="execute:malformed",
+        correlation_id="corr:malformed",
+        operator_id="operator-1",
+    )
+
+    assert review_error == "review_result_missing"
+    assert len(reviewer.calls) == 1
+    state = snapshot.state_snapshot
+    assert state["task_status"][store.task_id] == "completed"
+    assert state.get("task_reviews", {}) == {}
+    with pytest.raises(MissionTransitionRejected):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="verification:malformed",
+            actor_id="operator-1",
+            idempotency_key="verify-malformed",
+            correlation_id="corr:malformed",
+        )
 
 
 @pytest.mark.asyncio
@@ -323,15 +527,8 @@ async def test_reviewer_challenge_causes_bounded_revision_and_re_review():
         ],
     )
     runtime = _build_runtime(store, writer, reviewer)
-    await _complete_task(runtime, store, prefix="fixture")
+    first = await _complete_task_with_review(runtime, store, prefix="fixture")
 
-    first = await runtime.request_task_review(
-        mission_id=store.mission_id,
-        workspace_id=store.workspace_id,
-        task_id=store.task_id,
-        idempotency_key="review-request-fixture-1",
-        correlation_id="corr:fixture",
-    )
     first_review = first.state_snapshot["task_reviews"][store.task_id][-1]
     first_reviewer = first_review["reviewer_agent_ids"][0]
     assert first_review["status"] == "challenged"
@@ -360,11 +557,24 @@ async def test_reviewer_challenge_causes_bounded_revision_and_re_review():
     )
     assert revision_contribution is not None
     assert revision_contribution.status == "completed"
-    assert revised.state_snapshot["task_status"][store.task_id] == "completed"
+    assert revised.state_snapshot["task_status"][store.task_id] == "review_required"
     assert revised.state_snapshot["task_revision_rounds"][store.task_id] == 1
     assert revised.state_snapshot["task_revisions"][store.task_id][-1]["findings"]
     assert CORRECT_EXPRESSION in store.task["payload"]["result"]["summary"]
     assert len(writer.calls) == 2
+
+    second_review = revised.state_snapshot["task_reviews"][store.task_id][-1]
+    assert second_review["round"] == 2
+    assert second_review["status"] == "passed"
+    assert second_review["review_result"]["verdict"] == "passed"
+    second_reviewer = second_review["reviewer_agent_ids"][0]
+    assert second_reviewer != first_reviewer
+    assert len(reviewer.calls) == 2
+    assert revised.state_snapshot["unresolved_disagreements"] == []
+    assert all(
+        item.get("status") == "resolved"
+        for item in revised.state_snapshot["collaboration_disagreements"]
+    )
 
     replayed_snapshot, replayed_contribution = await runtime.execute_task_revision(
         mission_id=store.mission_id,
@@ -378,26 +588,7 @@ async def test_reviewer_challenge_causes_bounded_revision_and_re_review():
     assert replayed_contribution is None
     assert replayed_snapshot.version == revised.version
     assert len(writer.calls) == 2
-
-    second = await runtime.request_task_review(
-        mission_id=store.mission_id,
-        workspace_id=store.workspace_id,
-        task_id=store.task_id,
-        idempotency_key="review-request-fixture-2",
-        correlation_id="corr:fixture",
-    )
-    second_review = second.state_snapshot["task_reviews"][store.task_id][-1]
-    assert second_review["round"] == 2
-    assert second_review["status"] == "passed"
-    assert second_review["review_result"]["verdict"] == "passed"
-    second_reviewer = second_review["reviewer_agent_ids"][0]
-    assert second_reviewer != first_reviewer
     assert len(reviewer.calls) == 2
-    assert second.state_snapshot["unresolved_disagreements"] == []
-    assert all(
-        item.get("status") == "resolved"
-        for item in second.state_snapshot["collaboration_disagreements"]
-    )
 
     verified = await runtime.verify_task(
         mission_id=store.mission_id,

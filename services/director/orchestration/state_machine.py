@@ -1129,6 +1129,7 @@ class MissionStateMachine:
                 "requested_by": command.actor_id[:128],
                 "requested_by_type": command.actor_type,
                 "requested_at": str(payload.get("requested_at") or "")[:64],
+                "idempotency_key": str(payload.get("idempotency_key") or "")[:128],
                 "authority": "none",
                 "side_effect_class": "advisory_only",
             })
