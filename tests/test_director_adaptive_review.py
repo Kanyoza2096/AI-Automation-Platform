@@ -979,6 +979,52 @@ def test_production_registry_declares_no_review_capability():
 
 
 @pytest.mark.asyncio
+async def test_production_registry_fails_closed_without_review_specialist():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.9)
+    writer = ScriptedAdapter(
+        "test_writer", "draft.write", [{"summary": "High-complexity draft."}]
+    )
+    registry = build_default_adapter_registry(
+        director_store=SimpleNamespace(
+            brand_belongs_to_workspace=lambda brand_id, workspace_id: True
+        )
+    )
+    registry.register(writer)
+    runtime = MissionOrchestrationRuntime(
+        store=store, adapters=registry, task_state_callback=lambda *args: None
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id, workspace_id=store.workspace_id,
+        task_id=store.task_id, engine_id="test_writer", capability="draft.write",
+        idempotency_key="assign:prod-no-review", correlation_id="corr:prod-no-review",
+    )
+    approved_at = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id, workspace_id=store.workspace_id,
+        task_id=store.task_id, operator_id="operator-1", approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}:prod-no-review",
+        correlation_id="corr:prod-no-review",
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id, workspace_id=store.workspace_id,
+        task_id=store.task_id, engine_id="test_writer",
+        objective="Draft the requested task.", inputs={},
+        idempotency_prefix="execute:prod-no-review",
+        correlation_id="corr:prod-no-review", operator_id="operator-1",
+    )
+
+    with pytest.raises(
+        MissionTransitionRejected, match="review_blocked_no_authorized_reviewer"
+    ):
+        await runtime.request_task_review(
+            mission_id=store.mission_id, workspace_id=store.workspace_id,
+            task_id=store.task_id, idempotency_key="review-request-prod-no-review",
+            correlation_id="corr:prod-no-review",
+        )
+
+
+@pytest.mark.asyncio
 async def test_generic_non_review_adapter_is_not_selected_as_reviewer():
     store = MemoryMissionStore()
     _seed_task_payload(store, complexity=0.7)
