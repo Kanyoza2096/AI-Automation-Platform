@@ -142,6 +142,16 @@ flowchart LR
 
 ## 4. Capability matrix
 
+The canonical machine-readable counterpart is `docs/architecture/udo_readiness_baseline.json`. It records the inspected snapshot, five status definitions, area-level roll-up, sub-capability evidence, exact regression IDs and separate local/CI validation runs. Validate it from the repository root with:
+
+```bash
+python scripts/validate_udo_readiness_baseline.py
+python -m pytest -q tests/architecture/test_udo_readiness_baseline.py
+```
+
+The checker verifies repository-relative evidence paths, exact test identifiers, status vocabulary, evidence notes and area-level count consistency. It does not certify runtime behaviour or upgrade any capability status by itself.
+
+
 | Area | Status | Strongest evidence | Decisive gap |
 |---|---|---|---|
 | A. Domain and context understanding | PARTIAL | 13 sector manifests, business onboarding, fact-slot discovery, deterministic cross-domain scenarios | No generic discovery from arbitrary organisational context; packs are code, not validated runtime manifests |
