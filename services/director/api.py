@@ -300,6 +300,8 @@ class MissionTaskReviewRecordBody(BaseModel):
 class MissionTaskRevisionRequestBody(BaseModel):
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
+    estimated_tokens: int = Field(default=1800, ge=100, le=3000)
+    timeout_seconds: Optional[float] = Field(default=None, gt=0, le=120)
 
 
 class MissionTaskHandoffBody(BaseModel):
@@ -2859,7 +2861,7 @@ def create_app(director: Director, *, redis_client=None):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Derive review depth and register an independent reviewer specialist."""
+        """Derive review depth, execute the reviewer through the worker wave, and record its verdict."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         _require_human_workspace_operator(request, workspace_id)
@@ -2883,6 +2885,13 @@ def create_app(director: Director, *, redis_client=None):
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
             records = (state.get("task_reviews") or {}).get(task_id) or []
             latest = records[-1] if records else {}
+            reviewer_ids = list(latest.get("reviewer_agent_ids") or [])
+            reviewer = (
+                (state.get("agents") or {}).get(reviewer_ids[0]) if reviewer_ids else {}
+            )
+            reviewer = reviewer if isinstance(reviewer, Mapping) else {}
+            contribution = reviewer.get("contribution")
+            contribution = contribution if isinstance(contribution, Mapping) else {}
             return {
                 "accepted": True,
                 "mission_id": mission_id,
@@ -2892,8 +2901,26 @@ def create_app(director: Director, *, redis_client=None):
                 "task_status": (state.get("task_status") or {}).get(task_id),
                 "review_required": bool(latest),
                 "review": latest,
+                "review_verdict": latest.get("verdict") or latest.get("status"),
+                "reviewer_agent_id": reviewer_ids[0] if reviewer_ids else None,
+                "reviewer_wave_id": latest.get("reviewer_wave_id"),
+                "reviewer_execution": {
+                    "engine_id": reviewer.get("engine_id"),
+                    "capability": reviewer.get("capability"),
+                    "status": reviewer.get("status"),
+                    "adapter_invoked": contribution.get("adapter_invoked") is True,
+                    "execution_provenance": contribution.get("execution_provenance"),
+                    "execution_attempt_id": contribution.get("execution_attempt_id"),
+                    "evidence_refs": [
+                        item.get("ref")
+                        for item in (contribution.get("evidence") or [])
+                        if isinstance(item, Mapping) and item.get("ref")
+                    ][:8],
+                },
+                "authority": "none",
                 "execution_authority_changed": False,
-                "adapter_invoked": False,
+                "adapter_invoked": contribution.get("adapter_invoked") is True,
+                "external_actions_permitted": False,
             }
         except HTTPException:
             raise
@@ -2970,7 +2997,7 @@ def create_app(director: Director, *, redis_client=None):
         request: Request,
         credentials: Optional[HTTPAuthorizationCredentials] = None,
     ):
-        """Route a challenged review back for one bounded, recorded revision."""
+        """Record and dispatch one bounded revision through the original executor."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         _require_human_workspace_operator(request, workspace_id)
@@ -2981,14 +3008,16 @@ def create_app(director: Director, *, redis_client=None):
             raise HTTPException(403, "A trusted human operator identity is required to request a revision")
         runtime = _get_mission_runtime()
         try:
-            snapshot = await runtime.request_task_revision(
+            snapshot, contribution = await runtime.execute_task_revision(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
                 task_id=task_id,
                 idempotency_key=body.idempotency_key,
                 correlation_id=body.correlation_id,
-                actor_id=actor_id,
-                actor_type="operator",
+                operator_id=actor_id,
+                approved_at=datetime.now(timezone.utc),
+                estimated_tokens=body.estimated_tokens,
+                timeout_seconds=body.timeout_seconds,
             )
             state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
             revisions = (state.get("task_revisions") or {}).get(task_id) or []
@@ -3002,8 +3031,17 @@ def create_app(director: Director, *, redis_client=None):
                 "task_status": (state.get("task_status") or {}).get(task_id),
                 "revision_rounds_used": int((state.get("task_revision_rounds") or {}).get(task_id) or 0),
                 "revision": latest,
+                "revision_executed": contribution is not None,
+                "revision_contribution": {
+                    "status": getattr(contribution, "status", None),
+                    "engine_id": getattr(contribution, "engine_id", None),
+                    "capability": getattr(contribution, "capability", None),
+                    "summary": getattr(contribution, "summary", None),
+                } if contribution is not None else None,
+                "authority": "none",
                 "execution_authority_changed": False,
-                "adapter_invoked": False,
+                "adapter_invoked": contribution is not None,
+                "external_actions_permitted": False,
             }
         except HTTPException:
             raise

@@ -49,6 +49,7 @@ class FakeCollaborationRuntime:
             "status": review_status,
             "reviewer_agent_ids": ["review-agent-1"],
             "reviewer_engine": "engine-b",
+            "reviewer_wave_id": "wave-api-1",
             "policy": {
                 "depth": "independent",
                 "require_independent_reviewer": True,
@@ -65,26 +66,44 @@ class FakeCollaborationRuntime:
                 "task_reviews": {self.task_id: [review]},
                 "task_revisions": {},
                 "task_revision_rounds": {},
-                "agents": {},
+                "agents": {
+                    "review-agent-1": {
+                        "engine_id": "engine-b",
+                        "capability": "review.analyze",
+                        "status": "completed",
+                        "contribution": {
+                            "adapter_invoked": True,
+                            "execution_provenance": "advisory_adapter_invocation",
+                            "execution_attempt_id": "review-attempt-1",
+                            "evidence": [{"ref": "witness:seeded"}],
+                        },
+                    }
+                },
             },
         )
 
     async def request_task_review(self, **kwargs):
         self.calls.append(("request_task_review", kwargs))
-        return self._review_snapshot()
+        return self._review_snapshot(review_status="passed")
 
     async def record_task_review(self, **kwargs):
         self.calls.append(("record_task_review", kwargs))
         return self._review_snapshot(review_status=kwargs["verdict"])
 
-    async def request_task_revision(self, **kwargs):
-        self.calls.append(("request_task_revision", kwargs))
-        snapshot = self._review_snapshot(status="revision_requested", review_status="challenged")
+    async def execute_task_revision(self, **kwargs):
+        self.calls.append(("execute_task_revision", kwargs))
+        snapshot = self._review_snapshot(status="completed", review_status="challenged")
         snapshot.state_snapshot["task_revision_rounds"] = {self.task_id: 1}
         snapshot.state_snapshot["task_revisions"] = {
             self.task_id: [{"revision_round": 1, "findings": ["Seeded finding."]}]
         }
-        return snapshot
+        contribution = SimpleNamespace(
+            status="completed",
+            engine_id="engine-a",
+            capability="draft.write",
+            summary="Revised draft.",
+        )
+        return snapshot, contribution
 
 
 def _build_app(monkeypatch):
@@ -266,7 +285,10 @@ def test_review_request_route_forces_operator_identity_and_no_engine_impersonati
     assert payload["task_status"] == "review_required"
     assert payload["review_required"] is True
     assert payload["execution_authority_changed"] is False
-    assert payload["adapter_invoked"] is False
+    assert payload["adapter_invoked"] is True
+    assert payload["reviewer_wave_id"] == "wave-api-1"
+    assert payload["reviewer_execution"]["adapter_invoked"] is True
+    assert payload["reviewer_execution"]["evidence_refs"] == ["witness:seeded"]
     call = next(kwargs for name, kwargs in runtime.calls if name == "request_task_review")
     assert call["director_id"] == "trusted-operator"
     assert call["explicit_required"] is True
@@ -309,9 +331,11 @@ def test_review_record_and_revision_routes_are_operator_attested(monkeypatch):
     )
     assert revision.status_code == 200, revision.text
     revision_payload = revision.json()
-    assert revision_payload["task_status"] == "revision_requested"
+    assert revision_payload["task_status"] == "completed"
     assert revision_payload["revision_rounds_used"] == 1
+    assert revision_payload["revision_executed"] is True
+    assert revision_payload["adapter_invoked"] is True
     assert revision_payload["execution_authority_changed"] is False
-    revision_call = next(kwargs for name, kwargs in runtime.calls if name == "request_task_revision")
-    assert revision_call["actor_type"] == "operator"
-    assert revision_call["actor_id"] == "trusted-operator"
+    revision_call = next(kwargs for name, kwargs in runtime.calls if name == "execute_task_revision")
+    assert revision_call["operator_id"] == "trusted-operator"
+    assert revision_call["estimated_tokens"] == 1800

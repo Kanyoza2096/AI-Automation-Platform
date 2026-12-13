@@ -6,6 +6,8 @@ not spawn agents, invoke engines, or grant authority.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
@@ -228,3 +230,162 @@ def acceptance_criteria_from_task_payload(payload: Mapping[str, Any] | None) -> 
         if text and text[:500] not in criteria:
             criteria.append(text[:500])
     return tuple(criteria)
+
+
+REVIEW_VERDICT_PASSED = "passed"
+REVIEW_VERDICT_CHALLENGED = "challenged"
+_REVIEW_VERDICTS = {REVIEW_VERDICT_PASSED, REVIEW_VERDICT_CHALLENGED}
+
+
+def _bounded_texts(value: Any, *, count: int, width: int) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [
+        str(item).strip()[:width]
+        for item in list(value)[:count]
+        if str(item).strip()
+    ]
+
+
+def task_result_review_digest(result: Mapping[str, Any] | None) -> str:
+    """Stable digest of the canonical task result a reviewer evaluated."""
+    result = result if isinstance(result, Mapping) else {}
+    bounded = {
+        "summary": str(result.get("summary") or "")[:4000],
+        "findings": _bounded_texts(result.get("findings"), count=8, width=500),
+        "evidence_refs": _bounded_texts(result.get("evidence_refs"), count=8, width=500),
+        "confidence": result.get("confidence")
+        if _finite(result.get("confidence"))
+        else None,
+    }
+    encoded = json.dumps(
+        bounded, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def normalize_review_result(value: Any) -> dict[str, Any]:
+    """Bound a review adapter's structured result without trusting its semantics."""
+    if not isinstance(value, Mapping):
+        return {}
+    verdict = str(value.get("verdict") or "").strip().lower()[:16]
+    reason_codes = _bounded_texts(value.get("reason_codes"), count=8, width=120)
+    findings = _bounded_texts(value.get("findings"), count=8, width=1000)
+    evidence_refs = _bounded_texts(value.get("evidence_refs"), count=8, width=500)
+    criteria: list[dict[str, Any]] = []
+    raw_criteria = value.get("criteria")
+    if isinstance(raw_criteria, (list, tuple)):
+        for item in list(raw_criteria)[:20]:
+            if not isinstance(item, Mapping):
+                continue
+            criterion = str(item.get("criterion") or "").strip()[:500]
+            if not criterion:
+                continue
+            criteria.append({
+                "criterion": criterion,
+                "met": item.get("met") is True,
+                "evidence_refs": _bounded_texts(
+                    item.get("evidence_refs"), count=5, width=500
+                ),
+            })
+    digest = str(value.get("reviewed_result_digest") or "").strip().lower()[:64]
+    round_value = value.get("review_round")
+    review_round = (
+        round_value
+        if isinstance(round_value, int)
+        and not isinstance(round_value, bool)
+        and 1 <= round_value <= 100
+        else None
+    )
+    normalized: dict[str, Any] = {}
+    if verdict:
+        normalized["verdict"] = verdict
+    if reason_codes:
+        normalized["reason_codes"] = reason_codes
+    if findings:
+        normalized["findings"] = findings
+    if evidence_refs:
+        normalized["evidence_refs"] = evidence_refs
+    if criteria:
+        normalized["criteria"] = criteria
+    if digest:
+        normalized["reviewed_result_digest"] = digest
+    if review_round is not None:
+        normalized["review_round"] = review_round
+    return normalized
+
+
+def derive_machine_review(
+    value: Any,
+    *,
+    expected_result_digest: str,
+    expected_review_round: int,
+    acceptance_criteria: Sequence[str],
+    required_evidence_count: int,
+    contribution_evidence_refs: Sequence[str],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate a review result and derive an actionable verdict.
+
+    A passing verdict is never inferred from empty findings or confidence. It
+    requires an explicit ``passed`` verdict, criterion-level coverage with
+    evidence, and the policy's evidence floor.
+    """
+    normalized = normalize_review_result(value)
+    if not normalized:
+        return None, "review_result_missing"
+    verdict = normalized.get("verdict")
+    if verdict not in _REVIEW_VERDICTS:
+        return None, "review_result_verdict_invalid"
+    if normalized.get("review_round") != expected_review_round:
+        return None, "review_result_round_mismatch"
+    if normalized.get("reviewed_result_digest") != expected_result_digest:
+        return None, "review_result_stale"
+    reason_codes = normalized.get("reason_codes") or []
+    findings = normalized.get("findings") or []
+    evidence_refs = normalized.get("evidence_refs") or []
+    if not reason_codes:
+        return None, "review_result_reason_codes_required"
+    if not evidence_refs:
+        return None, "review_result_evidence_missing"
+    available_refs = {
+        str(ref).strip() for ref in contribution_evidence_refs if str(ref).strip()
+    }
+    if any(ref not in available_refs for ref in evidence_refs):
+        return None, "review_result_evidence_unresolved"
+    if verdict == REVIEW_VERDICT_CHALLENGED:
+        if not findings:
+            return None, "review_result_findings_required"
+        return {
+            "verdict": verdict,
+            "reason_codes": reason_codes,
+            "findings": findings,
+            "evidence_refs": evidence_refs,
+            "criteria": normalized.get("criteria") or [],
+            "reviewed_result_digest": expected_result_digest,
+            "review_round": expected_review_round,
+        }, None
+
+    if findings:
+        return None, "review_result_passed_with_findings"
+    if len(evidence_refs) < max(1, int(required_evidence_count)):
+        return None, "review_result_required_evidence_missing"
+    criteria = normalized.get("criteria") or []
+    criteria_by_text = {
+        str(item.get("criterion") or "").strip(): item for item in criteria
+    }
+    for criterion in acceptance_criteria:
+        item = criteria_by_text.get(str(criterion).strip())
+        if item is None or item.get("met") is not True:
+            return None, "review_result_criteria_unsatisfied"
+        refs = item.get("evidence_refs") or []
+        if not refs or any(ref not in available_refs for ref in refs):
+            return None, "review_result_criteria_evidence_unresolved"
+    return {
+        "verdict": verdict,
+        "reason_codes": reason_codes,
+        "findings": findings,
+        "evidence_refs": evidence_refs,
+        "criteria": criteria,
+        "reviewed_result_digest": expected_result_digest,
+        "review_round": expected_review_round,
+    }, None

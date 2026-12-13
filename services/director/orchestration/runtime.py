@@ -32,9 +32,14 @@ from .review_policy import (
     REVIEW_DEPTH_BLOCKED,
     REVIEW_DEPTH_INDEPENDENT,
     REVIEW_DEPTH_NONE,
+    REVIEW_VERDICT_CHALLENGED,
+    REVIEW_VERDICT_PASSED,
     acceptance_criteria_from_task_payload,
+    derive_machine_review,
     derive_review_policy,
     normalize_review_policy,
+    normalize_review_result,
+    task_result_review_digest,
 )
 from .state_machine import (
     MissionEventCommand,
@@ -1012,6 +1017,11 @@ class MissionOrchestrationRuntime:
                 "execution_provenance": "advisory_adapter_invocation",
                 "adapter_invoked": True,
                 "execution_attempt_id": idempotency_prefix[:120],
+                "review_result": (
+                    normalize_review_result(contribution.review_result)
+                    if str(agent.get("role") or "").strip().lower() == "reviewer"
+                    else {}
+                ),
                 "recorded_at": datetime.now(timezone.utc).isoformat(),
             },
         )
@@ -2010,6 +2020,7 @@ class MissionOrchestrationRuntime:
                     ),
                 ),
             },
+            review_result=normalize_review_result(payload.get("review_result")),
             correlation_id=str(event.get("correlation_id") or ""),
             scope_type=scope_type,
         )
@@ -2338,19 +2349,24 @@ class MissionOrchestrationRuntime:
         task_payload: Mapping[str, Any],
         task_result: Mapping[str, Any],
         review_round: int,
+        criteria: Sequence[str],
     ) -> str:
         description = str(
             task_payload.get("description") or task_payload.get("title") or ""
         ).strip()
-        summary = str(task_result.get("summary") or "").strip()
-        criteria = acceptance_criteria_from_task_payload(task_payload)
         return (
-            f"Independent review round {review_round}. Task: {description}\n"
-            "Review the completed output against the configured success criteria. "
-            "Return findings, reason codes, and evidence refs. Do not publish, execute, "
-            "or change task approval/verification state.\n"
-            f"Completed output summary: {summary}\n"
-            f"Success criteria: {json.dumps(list(criteria), ensure_ascii=False)}"
+            f"Independent review round {review_round} for task "
+            f"{str(task_payload.get('id') or '')[:128]}.\n"
+            "You are a reviewer, not the author. Do not modify, approve, publish, or "
+            "execute anything. Evaluate the persisted completed output against the "
+            "supplied acceptance criteria and evidence. Return a structured "
+            "review_result with verdict 'passed' or 'challenged', bounded reason_codes, "
+            "findings, evidence_refs, criterion-level results, and exact echoes of "
+            "review_round and reviewed_result_digest. Use 'challenged' whenever a "
+            "criterion is unsupported or contradicted. Do not infer 'passed' from "
+            "confidence or empty findings.\n"
+            f"Task: {description[:2000]}\n"
+            f"Acceptance criteria: {json.dumps(list(criteria)[:10], ensure_ascii=False)}"
         )[:4000]
 
     @staticmethod
@@ -2361,6 +2377,9 @@ class MissionOrchestrationRuntime:
         task_id: str,
         capability: str,
         review_round: int,
+        policy: Any,
+        prior_review: Mapping[str, Any] | None = None,
+        revision_context: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         criteria = acceptance_criteria_from_task_payload(task_payload)
         evidence_refs = [
@@ -2368,16 +2387,63 @@ class MissionOrchestrationRuntime:
             for ref in (task_result.get("evidence_refs") or [])
             if str(ref).strip()
         ][:8]
+        completed_findings = [
+            str(value).strip()[:500]
+            for value in (task_result.get("findings") or [])
+            if str(value).strip()
+        ][:8]
+        raw_preview = task_payload.get("inputs_preview") or {}
+        source_parts: list[str] = []
+        if isinstance(raw_preview, Mapping):
+            for key, limit in (
+                ("brief", 3000),
+                ("source_material", 6000),
+                ("topic", 300),
+                ("audience", 800),
+                ("voice", 500),
+            ):
+                value = raw_preview.get(key)
+                if isinstance(value, str) and value.strip():
+                    source_parts.append(f"{key}: {value.strip()[:limit]}")
+        prior_payload = {
+            "round": prior_review.get("round") if isinstance(prior_review, Mapping) else None,
+            "status": str((prior_review or {}).get("status") or "")[:32],
+            "reason_codes": list((prior_review or {}).get("reason_codes") or [])[:8],
+            "findings": list((prior_review or {}).get("findings") or [])[:5],
+            "evidence_refs": list((prior_review or {}).get("evidence_refs") or [])[:5],
+        }
+        revision_payload = {
+            "revision_round": (revision_context or {}).get("revision_round"),
+            "source_review_round": (revision_context or {}).get("source_review_round"),
+            "findings": list((revision_context or {}).get("findings") or [])[:5],
+            "evidence_refs": list((revision_context or {}).get("evidence_refs") or [])[:5],
+        }
         return {
+            "contract": "director-task-review/v1",
             "task_id": task_id[:128],
             "capability": capability[:120],
             "review_round": review_round,
+            "reviewed_result_digest": task_result_review_digest(task_result),
             "success_criteria": list(criteria)[:10],
             "completed_summary": str(task_result.get("summary") or "")[:2000],
+            "completed_findings": completed_findings,
             "completed_evidence_refs": evidence_refs,
+            "source_material": "\n\n".join(source_parts)[:6000],
+            "review_policy": json.dumps(
+                policy.to_dict() if hasattr(policy, "to_dict") else {},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )[:2000],
+            "prior_review": json.dumps(
+                prior_payload, ensure_ascii=False, separators=(",", ":")
+            )[:2000],
+            "revision_context": json.dumps(
+                revision_payload, ensure_ascii=False, separators=(",", ":")
+            )[:2000],
             "instruction": (
-                "Independently verify the completed output. Challenge unsupported "
-                "claims with evidence refs; do not approve or publish externally."
+                "Independently verify the persisted output. Challenge unsupported or "
+                "contradicted claims with persisted evidence refs; never approve, "
+                "publish, or execute externally."
             ),
         }
 
@@ -2401,13 +2467,15 @@ class MissionOrchestrationRuntime:
         if not executor_engine:
             raise MissionTransitionRejected("task_review_requires_canonical_assignment")
         allowed_raw = task_payload.get("allowed_specialists")
-        allowed_pairs: set[tuple[str, str]] | None = None
-        if isinstance(allowed_raw, (list, tuple)) and allowed_raw:
-            allowed_pairs = {
-                (str(item.get("engine_id") or "").strip(), str(item.get("capability") or "").strip())
-                for item in allowed_raw
-                if isinstance(item, Mapping)
-            }
+        if not isinstance(allowed_raw, (list, tuple)) or not allowed_raw:
+            raise MissionTransitionRejected("review_specialist_allowlist_required")
+        allowed_pairs = {
+            (str(item.get("engine_id") or "").strip(), str(item.get("capability") or "").strip())
+            for item in allowed_raw[:16]
+            if isinstance(item, Mapping)
+            and str(item.get("engine_id") or "").strip()
+            and str(item.get("capability") or "").strip()
+        }
         eligible: list[tuple[str, str]] = []
         for adapter in self.adapters.describe():
             if not isinstance(adapter, Mapping):
@@ -2415,26 +2483,20 @@ class MissionOrchestrationRuntime:
             engine_id = str(adapter.get("engine_id") or "").strip()
             if not engine_id or engine_id == executor_engine:
                 continue
-            for capability in adapter.get("capabilities") or []:
-                pair = (engine_id, str(capability).strip())
-                if not pair[1]:
-                    continue
-                if allowed_pairs is not None and pair not in allowed_pairs:
-                    continue
-                eligible.append(pair)
+            declared_review = {
+                str(capability).strip()
+                for capability in (adapter.get("review_capabilities") or [])
+                if str(capability).strip()
+            }
+            for capability in declared_review:
+                pair = (engine_id, capability)
+                if pair in allowed_pairs:
+                    eligible.append(pair)
         if not eligible:
-            raise MissionTransitionRejected("independent_reviewer_unavailable")
-        # Prefer capabilities whose names declare review/audit/verify work, then
-        # fall back to a stable ordering over every registered eligible pair.
-        engine_id, capability = sorted(
-            set(eligible),
-            key=lambda pair: (
-                0
-                if any(token in pair[1].lower() for token in ("review", "audit", "verify"))
-                else 1,
-                pair,
-            ),
-        )[0]
+            raise MissionTransitionRejected("review_blocked_no_authorized_reviewer")
+        # Prefer a stable ordering among explicitly review-capable, allowlisted
+        # pairs. No ordinary drafting/health/platform capability is eligible.
+        engine_id, capability = min(set(eligible))
         identity = f"{mission_id}|{task_id}|{engine_id}|{capability}|{review_round}"
         agent_id = "review-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
         return {
@@ -2469,10 +2531,13 @@ class MissionOrchestrationRuntime:
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         state = dict(current.state_snapshot or {})
         task_status = dict(state.get("task_status") or {})
-        if task_status.get(task_id) == "review_required":
+        latest_review = self.state_machine._latest_review_record(state, task_id)
+        if (
+            latest_review is not None
+            and latest_review.get("status") in {REVIEW_VERDICT_PASSED, REVIEW_VERDICT_CHALLENGED}
+            and task_status.get(task_id) == "review_required"
+        ):
             return current
-        if task_status.get(task_id) != "completed":
-            raise MissionTransitionRejected("task_must_complete_before_review")
         task_row = await self.store.get_workspace_task(
             task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
         )
@@ -2522,6 +2587,53 @@ class MissionOrchestrationRuntime:
             else 0
         )
         review_round = revision_round + 1
+        revisions = state.get("task_revisions")
+        revision_records = (
+            revisions.get(task_id) if isinstance(revisions, Mapping) else None
+        )
+        revision_context = (
+            revision_records[-1]
+            if isinstance(revision_records, (list, tuple)) and revision_records
+            else None
+        )
+        criteria = acceptance_criteria_from_task_payload(task_payload)
+
+        if latest_review is not None and latest_review.get("status") == "pending":
+            reviewer_ids = list(latest_review.get("reviewer_agent_ids") or [])
+            if len(reviewer_ids) != 1:
+                raise MissionTransitionRejected("task_review_reviewer_agents_invalid")
+            reviewer_agent_id = str(reviewer_ids[0])
+            reviewer = (state.get("agents") or {}).get(reviewer_agent_id)
+            if not isinstance(reviewer, Mapping):
+                raise MissionTransitionRejected("task_review_reviewer_not_persisted")
+            contribution = reviewer.get("contribution")
+            if not self._contribution_has_adapter_execution(contribution):
+                raise MissionTransitionRejected("reviewer_execution_provenance_missing")
+            derived, error = self._derive_review_from_contribution(
+                contribution,
+                task_payload=task_payload,
+                task_result=task_result,
+                review_round=int(latest_review.get("round") or review_round),
+                policy=policy,
+            )
+            if error:
+                raise MissionTransitionRejected(error)
+            return await self._apply_derived_review(
+                current,
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                review_round=int(latest_review.get("round") or review_round),
+                reviewer_agent_id=reviewer_agent_id,
+                reviewer_engine=str(reviewer.get("engine_id") or ""),
+                derived=derived,
+                idempotency_key=idempotency_key,
+                correlation_id=correlation_id,
+                director_id=director_id,
+            )
+
+        if task_status.get(task_id) != "completed":
+            raise MissionTransitionRejected("task_must_complete_before_review")
         candidate = self._compose_reviewer(
             mission_id=mission_id,
             task_id=task_id,
@@ -2553,47 +2665,72 @@ class MissionOrchestrationRuntime:
             or str(existing_agent.get("capability") or "") != candidate["capability"]
         ):
             raise MissionRuntimeConflict("reviewer_agent_identity_conflict")
-        # Execute the reviewer through the same governed advisory dispatch
-        # primitive used by the worker-wave runner. The API caller has already
-        # passed the workspace-operator boundary; this method never grants
-        # execution authority, publishes, or approves the canonical task.
+
         existing_contribution = (
             existing_agent.get("contribution")
             if isinstance(existing_agent, Mapping)
             else None
         )
+        wave_id: str | None = None
         if existing_agent is not None and self._contribution_has_adapter_execution(
             existing_contribution
         ):
-            # Reuse a persisted reviewer execution for the same review round
-            # instead of invoking the adapter twice.
             latest = current
+            try:
+                receipt = await self.store.find_worker_wave_by_idempotency_key(
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    idempotency_key=self._review_wave_prefix(
+                        mission_id=mission_id,
+                        task_id=task_id,
+                        agent_id=candidate["agent_id"],
+                        review_round=review_round,
+                        idempotency_key=idempotency_key,
+                    ),
+                )
+                wave_id = str((receipt or {}).get("wave_id") or "") or None
+            except Exception:
+                wave_id = None
         else:
-            contribution = await self.execute_agent(
+            from .worker_loop import run_spawned_wave
+
+            wave_prefix = self._review_wave_prefix(
+                mission_id=mission_id,
+                task_id=task_id,
+                agent_id=candidate["agent_id"],
+                review_round=review_round,
+                idempotency_key=idempotency_key,
+            )
+            wave = await run_spawned_wave(
+                self,
                 mission_id=mission_id,
                 workspace_id=workspace_id,
-                agent_id=candidate["agent_id"],
-                objective=self._review_objective(task_payload, task_result, review_round),
-                inputs=self._review_inputs(
-                    task_payload,
-                    task_result,
-                    task_id=task_id,
-                    capability=candidate["capability"],
-                    review_round=review_round,
-                ),
-                idempotency_prefix=self._review_execution_prefix(
-                    mission_id=mission_id,
-                    task_id=task_id,
-                    agent_id=candidate["agent_id"],
-                    review_round=review_round,
-                    idempotency_key=idempotency_key,
-                ),
+                agent_ids=[candidate["agent_id"]],
+                objectives={
+                    candidate["agent_id"]: self._review_objective(
+                        task_payload, task_result, review_round, criteria
+                    )
+                },
+                inputs_by_agent={
+                    candidate["agent_id"]: self._review_inputs(
+                        task_payload,
+                        task_result,
+                        task_id=task_id,
+                        capability=candidate["capability"],
+                        review_round=review_round,
+                        policy=policy,
+                        prior_review=latest_review,
+                        revision_context=revision_context,
+                    )
+                },
+                idempotency_prefix=wave_prefix,
                 correlation_id=correlation_id,
                 timeout_seconds=120.0,
                 director_id=director_id,
             )
-            if contribution.status != "completed":
-                raise MissionTransitionRejected("reviewer_execution_not_completed")
+            wave_id = str(wave.get("wave_id") or "") or None
+            if str(wave.get("status") or "") != "completed":
+                raise MissionTransitionRejected("reviewer_wave_not_completed")
             latest = await self.load_snapshot(
                 mission_id=mission_id, workspace_id=workspace_id
             )
@@ -2605,8 +2742,16 @@ class MissionOrchestrationRuntime:
         )
         if not self._contribution_has_adapter_execution(executed_contribution):
             raise MissionTransitionRejected("reviewer_execution_provenance_missing")
-        criteria = acceptance_criteria_from_task_payload(task_payload)
-        return await self._commit(
+        derived, error = self._derive_review_from_contribution(
+            executed_contribution,
+            task_payload=task_payload,
+            task_result=task_result,
+            review_round=review_round,
+            policy=policy,
+        )
+        if error:
+            raise MissionTransitionRejected(error)
+        requested = await self._commit(
             latest,
             event_type="task.review.required",
             idempotency_key=idempotency_key,
@@ -2617,10 +2762,116 @@ class MissionOrchestrationRuntime:
             payload={
                 "review_policy": policy.to_dict(),
                 "reviewer_agent_ids": [candidate["agent_id"]],
+                "reviewer_wave_id": wave_id,
                 "review_round": review_round,
                 "requested_at": datetime.now(timezone.utc).isoformat(),
                 "acceptance_criteria_count": len(criteria),
             },
+        )
+        return await self._apply_derived_review(
+            requested,
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            review_round=review_round,
+            reviewer_agent_id=candidate["agent_id"],
+            reviewer_engine=candidate["engine_id"],
+            derived=derived,
+            idempotency_key=idempotency_key,
+            correlation_id=correlation_id,
+            director_id=director_id,
+        )
+
+    @staticmethod
+    def _review_wave_prefix(
+        *, mission_id: str, task_id: str, agent_id: str, review_round: int, idempotency_key: str
+    ) -> str:
+        digest = hashlib.sha256(
+            f"wave|{mission_id}|{task_id}|{agent_id}|{review_round}|{idempotency_key}".encode("utf-8")
+        ).hexdigest()
+        return f"review-wave:{digest[:48]}"
+
+    def _derive_review_from_contribution(
+        self,
+        contribution: Any,
+        *,
+        task_payload: Mapping[str, Any],
+        task_result: Mapping[str, Any],
+        review_round: int,
+        policy: Any,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        if not isinstance(contribution, Mapping):
+            return None, "reviewer_execution_provenance_missing"
+        if (
+            contribution.get("status") != "completed"
+            or contribution.get("authority") != "none"
+            or contribution.get("side_effect_class") != "advisory_only"
+        ):
+            return None, "reviewer_contribution_not_advisory_complete"
+        evidence_refs = [
+            str(item.get("ref") or "").strip()
+            for item in (contribution.get("evidence") or [])
+            if isinstance(item, Mapping) and str(item.get("ref") or "").strip()
+        ]
+        return derive_machine_review(
+            contribution.get("review_result"),
+            expected_result_digest=task_result_review_digest(task_result),
+            expected_review_round=review_round,
+            acceptance_criteria=acceptance_criteria_from_task_payload(task_payload),
+            required_evidence_count=int(getattr(policy, "required_evidence_count", 1)),
+            contribution_evidence_refs=evidence_refs,
+        )
+
+    async def _apply_derived_review(
+        self,
+        snapshot: MissionRuntimeSnapshot,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        review_round: int,
+        reviewer_agent_id: str,
+        reviewer_engine: str,
+        derived: Mapping[str, Any],
+        idempotency_key: str,
+        correlation_id: str,
+        director_id: str,
+    ) -> MissionRuntimeSnapshot:
+        verdict = str(derived.get("verdict") or "")
+        challenge_id: str | None = None
+        if verdict == REVIEW_VERDICT_CHALLENGED:
+            findings = list(derived.get("findings") or [])
+            challenge_id = f"review:{task_id}:{review_round}"[:128]
+            await self.raise_challenge(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                actor_type="engine",
+                actor_engine_id=reviewer_engine,
+                reviewer_agent_id=reviewer_agent_id,
+                challenge_id=challenge_id,
+                claim_id=f"review:{task_id}:{review_round}:finding"[:128],
+                challenge=(findings[0] if findings else "Independent review challenged the task.")[:2000],
+                evidence_refs=list(derived.get("evidence_refs") or []),
+                idempotency_key=f"review-challenge:{task_id}:{review_round}"[:120],
+                correlation_id=correlation_id,
+                round_number=review_round,
+            )
+        return await self.record_task_review(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            reviewer_agent_id=reviewer_agent_id,
+            verdict=verdict,
+            reason_codes=list(derived.get("reason_codes") or []),
+            findings=list(derived.get("findings") or []),
+            evidence_refs=list(derived.get("evidence_refs") or []),
+            challenge_id=challenge_id,
+            review_result=dict(derived),
+            idempotency_key=f"review-record:{task_id}:{review_round}"[:120],
+            correlation_id=correlation_id,
+            actor_type="engine",
+            actor_id=reviewer_engine,
         )
 
     async def record_task_review(
@@ -2637,6 +2888,7 @@ class MissionOrchestrationRuntime:
         idempotency_key: str,
         correlation_id: str,
         challenge_id: str | None = None,
+        review_result: Mapping[str, Any] | None = None,
         actor_type: str = "operator",
         actor_id: str = "director",
     ) -> MissionRuntimeSnapshot:
@@ -2671,6 +2923,9 @@ class MissionOrchestrationRuntime:
         if not isinstance(reviewer, Mapping):
             raise MissionTransitionRejected("task_review_reviewer_not_persisted")
         reviewer_engine = str(reviewer.get("engine_id") or "").strip()
+        reviewer_capability = str(reviewer.get("capability") or "").strip()
+        if not self.adapters.is_review_capable(reviewer_engine, reviewer_capability):
+            raise MissionTransitionRejected("task_review_reviewer_capability_not_review_capable")
         if actor_type == "engine" and actor_id != reviewer_engine:
             raise MissionTransitionRejected("task_review_engine_identity_mismatch")
         contribution = reviewer.get("contribution")
@@ -2693,6 +2948,7 @@ class MissionOrchestrationRuntime:
             "reason_codes": [str(value).strip()[:120] for value in reason_codes if str(value).strip()][:8],
             "findings": [str(value).strip()[:1000] for value in findings if str(value).strip()][:5],
             "challenge_id": str(challenge_id or "").strip(),
+            "review_result": normalize_review_result(review_result),
             "reviewed_at": datetime.now(timezone.utc).isoformat(),
         }
         if actor_type == "operator":
@@ -2740,6 +2996,174 @@ class MissionOrchestrationRuntime:
             task_id=task_id,
             payload={"requested_at": datetime.now(timezone.utc).isoformat()},
         )
+
+    @staticmethod
+    def _revision_objective(
+        task_payload: Mapping[str, Any],
+        task_result: Mapping[str, Any],
+        review: Mapping[str, Any],
+        revision: Mapping[str, Any],
+    ) -> str:
+        description = str(
+            task_payload.get("description") or task_payload.get("title") or ""
+        ).strip()
+        findings = list(review.get("findings") or [])[:5]
+        return (
+            f"Bounded revision round {int(revision.get('revision_round') or 0)} for task "
+            f"{str(task_payload.get('id') or '')[:128]}.\n"
+            "You are the original executor. Revise only the persisted completed output to "
+            "address the reviewer's evidence-backed findings. Do not publish, execute "
+            "external actions, approve, or verify the task.\n"
+            f"Task: {description[:2000]}\n"
+            f"Reviewer findings: {json.dumps(findings, ensure_ascii=False)}"
+        )[:4000]
+
+    @staticmethod
+    def _revision_inputs(
+        task_payload: Mapping[str, Any],
+        task_result: Mapping[str, Any],
+        review: Mapping[str, Any],
+        revision: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        return {
+            "contract": "director-task-revision/v1",
+            "revision_round": int(revision.get("revision_round") or 0),
+            "source_review_round": int(review.get("round") or 0),
+            "review_findings": list(review.get("findings") or [])[:5],
+            "review_reason_codes": list(review.get("reason_codes") or [])[:8],
+            "review_evidence_refs": list(review.get("evidence_refs") or [])[:5],
+            "prior_summary": str(task_result.get("summary") or "")[:2000],
+            "success_criteria": list(
+                acceptance_criteria_from_task_payload(task_payload)
+            )[:10],
+            "instruction": (
+                "Correct the persisted output using only the reviewer findings and "
+                "evidence refs. Preserve all unrelated content and return a bounded "
+                "advisory revision."
+            ),
+        }
+
+    async def execute_task_revision(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        idempotency_key: str,
+        correlation_id: str,
+        operator_id: str,
+        approved_at: datetime | None = None,
+        estimated_tokens: int = 1800,
+        timeout_seconds: float | None = None,
+    ) -> tuple[MissionRuntimeSnapshot, EngineContribution | None]:
+        """Record and dispatch one bounded revision through the original executor.
+
+        The writer revision uses the canonical approved-task execution path so the
+        revised output becomes the persisted task result. Worker-wave execution is
+        advisory-only and cannot replace canonical output. Re-review remains a
+        separate worker-wave reviewer execution.
+        """
+        operator_id = str(operator_id or "").strip()
+        if not operator_id:
+            raise MissionTransitionRejected("task_revision_operator_identity_required")
+        approved_at = approved_at or datetime.now(timezone.utc)
+        estimated_tokens = max(100, min(3000, int(estimated_tokens)))
+        if timeout_seconds is not None:
+            timeout_seconds = max(1.0, min(120.0, float(timeout_seconds)))
+        current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        state = dict(current.state_snapshot or {})
+        task_status = str((state.get("task_status") or {}).get(task_id) or "")
+        if task_status == "completed":
+            return current, None
+        if task_status not in {
+            "review_required", "revision_requested", "approval_required", "approved"
+        }:
+            raise MissionTransitionRejected("task_revision_state_invalid")
+        latest_review = self.state_machine._latest_review_record(state, task_id)
+        if latest_review is None or latest_review.get("status") != REVIEW_VERDICT_CHALLENGED:
+            raise MissionTransitionRejected("task_revision_requires_challenged_review")
+        task_row = await self.store.get_workspace_task(
+            task_id=task_id, workspace_id=workspace_id, mission_id=mission_id
+        )
+        if not task_row:
+            raise MissionTaskNotReady("canonical_workspace_task_not_found")
+        task_payload = task_row.get("payload")
+        task_payload = task_payload if isinstance(task_payload, Mapping) else {}
+        task_result = ((state.get("task_results") or {}).get(task_id) or {})
+        task_result = task_result if isinstance(task_result, Mapping) else {}
+
+        if task_status == "review_required":
+            current = await self.request_task_revision(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                idempotency_key=f"{idempotency_key}:request",
+                correlation_id=correlation_id,
+                actor_id=operator_id,
+                actor_type="operator",
+            )
+            state = dict(current.state_snapshot or {})
+            task_status = str((state.get("task_status") or {}).get(task_id) or "")
+
+        if task_status == "revision_requested":
+            assignment = (state.get("task_assignments") or {}).get(task_id) or {}
+            engine_id = str(assignment.get("engine_id") or "").strip()
+            capability = str(assignment.get("capability") or "").strip()
+            if not engine_id or not capability:
+                raise MissionTransitionRejected("task_revision_executor_assignment_missing")
+            current = await self.reassign_task(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                engine_id=engine_id,
+                capability=capability,
+                idempotency_key=f"{idempotency_key}:reassign",
+                correlation_id=correlation_id,
+            )
+            state = dict(current.state_snapshot or {})
+            task_status = str((state.get("task_status") or {}).get(task_id) or "")
+
+        if task_status == "approval_required":
+            current = await self.approve_task(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                task_id=task_id,
+                operator_id=operator_id,
+                approved_at=approved_at,
+                idempotency_key=f"{idempotency_key}:approval",
+                correlation_id=correlation_id,
+            )
+            state = dict(current.state_snapshot or {})
+            task_status = str((state.get("task_status") or {}).get(task_id) or "")
+
+        if task_status != "approved":
+            raise MissionTransitionRejected("task_revision_not_approved")
+        assignment = (state.get("task_assignments") or {}).get(task_id) or {}
+        engine_id = str(assignment.get("engine_id") or "").strip()
+        capability = str(assignment.get("capability") or "").strip()
+        revisions = (state.get("task_revisions") or {}).get(task_id) or []
+        revision = revisions[-1] if revisions else {}
+        contribution = await self.execute_approved_task(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            objective=self._revision_objective(
+                task_payload, task_result, latest_review, revision
+            ),
+            inputs=self._revision_inputs(
+                task_payload, task_result, latest_review, revision
+            ),
+            idempotency_prefix=f"{idempotency_key}:execute",
+            correlation_id=correlation_id,
+            estimated_tokens=estimated_tokens,
+            timeout_seconds=timeout_seconds,
+            operator_id=operator_id,
+        )
+        latest = await self.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        return latest, contribution
 
     async def raise_challenge(
         self,

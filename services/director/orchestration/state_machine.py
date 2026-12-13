@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from .review_policy import normalize_review_policy
+from .review_policy import normalize_review_policy, normalize_review_result
 from .store import MissionEventWrite, MissionRuntimeStore
 
 
@@ -840,6 +840,7 @@ class MissionStateMachine:
                     str((state["agents"].get(reviewer_id) or {}).get("engine_id") or "")
                     for reviewer_id in reviewer_ids
                 }),
+                "reviewer_wave_id": str(payload.get("reviewer_wave_id") or "")[:128] or None,
                 "requested_by": command.actor_id[:128],
                 "requested_at": str(payload.get("requested_at") or "")[:64],
                 "acceptance_criteria_count": int(payload.get("acceptance_criteria_count") or 0),
@@ -982,6 +983,7 @@ class MissionStateMachine:
                 "reviewed_at": str(payload.get("reviewed_at") or "")[:64],
                 "review_provenance": review_provenance,
                 "review_attested_by": command.actor_id[:128],
+                "review_result": normalize_review_result(payload.get("review_result")),
             })
             if verdict == "challenged":
                 disagreement_id = f"review:{task_id}:{self._safe_int(record.get('round'))}"
@@ -1519,6 +1521,7 @@ class MissionStateMachine:
                 "execution_provenance": str(payload.get("execution_provenance") or "")[:64],
                 "adapter_invoked": payload.get("adapter_invoked") is True,
                 "execution_attempt_id": str(payload.get("execution_attempt_id") or "")[:120],
+                "review_result": normalize_review_result(payload.get("review_result")),
                 **(token_breakdown or {}),
                 "recorded_at": str(payload.get("recorded_at") or "")[:64],
                 "authority": "none",

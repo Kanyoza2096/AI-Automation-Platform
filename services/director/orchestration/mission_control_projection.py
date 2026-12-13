@@ -514,7 +514,17 @@ def summarize_review_lifecycle(state: Mapping[str, Any] | None) -> dict[str, Any
             ),
             "reviewer_executions": reviewer_executions[:3],
             "reviewer_engine": _text(latest.get("reviewer_engine")) or None,
+            "reviewer_wave_id": _text(latest.get("reviewer_wave_id")) or None,
             "verdict": _text(latest.get("verdict")) or None,
+            "review_result": {
+                "verdict": _text(_mapping(latest.get("review_result")).get("verdict")) or None,
+                "reviewed_result_digest": _text(
+                    _mapping(latest.get("review_result")).get("reviewed_result_digest")
+                ) or None,
+                "review_round": _safe_int(
+                    _mapping(latest.get("review_result")).get("review_round")
+                ),
+            },
             "reason_codes": [
                 _text(value) for value in (latest.get("reason_codes") or [])[:8]
                 if _text(value)
