@@ -167,10 +167,16 @@ def validate_specialist_manifest(
         if not reference:
             errors.append("external_action_requires_action_contract")
         elif isinstance(action_contracts, Mapping):
-            if reference not in action_contracts:
+            contract = action_contracts.get(reference)
+            if contract is None:
                 errors.append("action_kernel_contract_not_found")
-        elif reference not in action_contracts:
-            errors.append("action_kernel_contract_not_found")
+            elif (
+                str(getattr(contract, "action_type", "")) != reference
+                or not callable(getattr(contract, "validate", None))
+            ):
+                errors.append("invalid_action_kernel_contract")
+        else:
+            errors.append("action_kernel_contract_object_required")
 
     if manifest.signature:
         if manifest.signature != manifest_fingerprint(manifest):
