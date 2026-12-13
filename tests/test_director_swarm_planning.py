@@ -93,7 +93,7 @@ def test_roster_is_bounded_by_concurrency_per_task_and_token_budget():
         registry=Registry(),
         limits=SwarmLimits(
             max_agents=8,
-            max_parallel_agents=3,
+            max_parallel_agents=4,
             max_agents_per_task=2,
             max_total_estimated_tokens=9000,
         ),
@@ -177,7 +177,7 @@ def test_plan_records_binding_caps_in_rationale():
         registry=Registry(),
         limits=SwarmLimits(
             max_agents=8,
-            max_parallel_agents=3,
+            max_parallel_agents=4,
             max_agents_per_task=2,
             max_total_estimated_tokens=9000,
         ),
