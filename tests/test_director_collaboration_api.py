@@ -294,7 +294,8 @@ def test_review_request_route_forces_operator_identity_and_no_engine_impersonati
     call = next(kwargs for name, kwargs in runtime.calls if name == "request_task_review")
     assert call["director_id"] == "trusted-operator"
     assert call["explicit_required"] is True
-    assert call["complexity_score"] == 0.7
+    assert "complexity_score" not in call
+    assert "risk_level" not in call
 
 
 def test_review_record_and_revision_routes_are_operator_attested(monkeypatch):
