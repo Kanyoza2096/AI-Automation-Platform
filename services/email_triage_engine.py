@@ -800,6 +800,125 @@ class EmailTriageEngine:
         self.store.touch_cleanup_account(owner_id, account_id)
         return stats
 
+    async def manual_empty_inbox(
+        self, *, owner_id: str, workspace_id: str, account_id: str,
+        page_token: str | None = None, max_messages: int = 100,
+    ) -> dict[str, Any]:
+        """Move one bounded page of every Inbox message to Trash without classification.
+
+        This is an explicit owner-triggered operation. Each message still passes
+        through the Action Kernel and gets a durable cleanup receipt for restore.
+        The caller repeats with next_page_token until has_more is false.
+        """
+        try:
+            UUID(owner_id)
+            UUID(account_id)
+        except (TypeError, ValueError):
+            raise EmailTriageError("email_account_identity_invalid") from None
+        account = self.store.get_account(owner_id, account_id)
+        if not account:
+            raise EmailTriageError("email_account_not_found")
+        if str(account.get("workspace_id") or "") != str(workspace_id):
+            raise EmailTriageError("email_account_workspace_mismatch")
+        if account.get("status") != "connected":
+            raise EmailTriageError("email_account_not_connected")
+        if "https://www.googleapis.com/auth/gmail.modify" not in set(account.get("scopes") or []):
+            raise EmailTriageError("email_account_requires_cleanup_scope")
+
+        access_token = self.store.vault.decrypt(str(account.get("access_token_ciphertext") or ""))
+        refresh_token = self.store.vault.decrypt(str(account.get("refresh_token_ciphertext") or ""))
+        if not access_token or not refresh_token:
+            raise EmailTriageError("email_account_requires_reauthentication")
+        try:
+            expires_at = datetime.fromisoformat(str(account.get("token_expires_at")).replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            expires_at = datetime.min.replace(tzinfo=timezone.utc)
+        if expires_at <= datetime.now(timezone.utc) + timedelta(seconds=90):
+            refreshed = await self.gmail.refresh_access_token(refresh_token)
+            access_token = str(refreshed["access_token"])
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=max(60, int(refreshed.get("expires_in") or 3600)))
+            self.store.update_tokens(
+                owner_id, account_id,
+                access_token_ciphertext=self.store.vault.encrypt(access_token),
+                token_expires_at=expires_at.isoformat(),
+            )
+
+        limit = max(1, min(int(max_messages), 100))
+        stats: dict[str, Any] = {
+            "scanned": 0, "trashed": 0, "already_processed": 0,
+            "failed": 0, "reconciliation_required": 0,
+        }
+        kernel = None
+        token = page_token
+        while stats["scanned"] < limit:
+            page = await self.gmail.list_cleanup_candidates(
+                access_token, max_results=min(20, limit - stats["scanned"]), page_token=token
+            )
+            stubs = page.get("messages") or []
+            next_token = str(page.get("next_page_token") or "") or None
+            if not stubs:
+                token = next_token
+                break
+            for stub in stubs:
+                message_id = str(stub.get("id") or "")
+                if not message_id:
+                    continue
+                stats["scanned"] += 1
+                existing = self.store.get_cleanup_action(owner_id, account_id, message_id)
+                if existing and existing.get("status") in {"trashed", "restored", "pending", "reconciliation_required"}:
+                    stats["already_processed"] += 1
+                    continue
+                message = await self.gmail.get_message(access_token, message_id)
+                parsed = self.gmail.parse_message(message)
+                self.store.save_cleanup_action({
+                    "owner_id": owner_id, "workspace_id": workspace_id,
+                    "account_id": account_id,
+                    "gmail_message_id": parsed["message_id"] or message_id,
+                    "thread_id": parsed["thread_id"] or None,
+                    "sender": parsed["sender"][:500], "subject": parsed["subject"][:500],
+                    "category": "MANUAL", "confidence": 1.0,
+                    "reason": "Owner requested manual full-Inbox empty; no classifier used.",
+                    "processed_at": datetime.now(timezone.utc).isoformat(),
+                    "status": "pending",
+                })
+                if kernel is None:
+                    try:
+                        from services.action_kernel import build_default_action_kernel
+                        from services.email_triage_actions import register_personal_gmail_actions
+                        kernel = build_default_action_kernel(self.store.client, allow_in_memory=False)
+                        register_personal_gmail_actions(kernel, store=self.store, gmail=self.gmail)
+                    except Exception:
+                        self.store.update_cleanup_action_status(owner_id, account_id, message_id, status="failed")
+                        raise EmailTriageError("email_cleanup_action_kernel_unavailable") from None
+                try:
+                    result = await kernel.execute(
+                        workspace_id=workspace_id,
+                        action_type="personal_gmail.trash_message",
+                        parameters={"owner_id": owner_id, "account_id": account_id, "message_id": message_id},
+                        risk_level="low",
+                        idempotency_key=f"personal-gmail-manual-trash:{account_id}:{message_id}",
+                        source="email_triage_manual_empty_inbox",
+                        metadata={"cleanup_policy": "owner_manual_empty_inbox_v1", "classification_source": "none"},
+                    )
+                except Exception:
+                    self.store.update_cleanup_action_status(owner_id, account_id, message_id, status="reconciliation_required")
+                    stats["reconciliation_required"] += 1
+                    continue
+                status = str(result.get("status") or "")
+                final = "trashed" if status == "succeeded" else "reconciliation_required" if status in {"uncertain", "reconciliation_required", "in_progress"} else "failed"
+                self.store.update_cleanup_action_status(
+                    owner_id, account_id, message_id, status=final,
+                    action_intent_id=str(result.get("intent_id") or "") or None,
+                )
+                stats["trashed" if final == "trashed" else "reconciliation_required" if final == "reconciliation_required" else "failed"] += 1
+            token = next_token
+            if not token or stats["scanned"] >= limit:
+                break
+        stats["next_page_token"] = token
+        stats["has_more"] = bool(token)
+        return stats
+
+
     async def restore_cleanup_message(
         self, *, owner_id: str, workspace_id: str, account_id: str, message_id: str
     ) -> dict[str, Any]:
