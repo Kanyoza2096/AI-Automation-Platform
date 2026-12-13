@@ -77,3 +77,10 @@ The schema sources are migrations `206_personal_gmail_email_triage.sql` and `207
 - Confirm the first live account's cleanup rules before enabling any additional accounts.
 
 No message is moved to Trash by merely merging or deploying the code. An account's cleanup policy remains disabled until the owner enables it.
+### Owner-triggered manual Empty Inbox
+
+- Each connected account exposes a separate, explicit **Empty Inbox now** action. The owner must confirm before it starts.
+- This action deliberately bypasses all classifier, LLM, confidence-threshold and promotion-age decisions. Every message returned by Gmail's `in:inbox` query is moved to Gmail Trash, including unread, starred and important mail.
+- This is a destructive-looking but reversible operation: it never permanently deletes messages or empties Gmail Trash. Each message is processed through the Action Kernel with an idempotency key and a durable cleanup-history record, so messages can be restored while retained by Gmail.
+- The endpoint processes at most 100 messages per request and returns a Gmail page cursor; the frontend continues subsequent batches until Gmail reports no more Inbox messages. Partial failures and uncertain outcomes are surfaced rather than reported as a successful empty inbox.
+- Manual emptying does not require scheduled auto-cleanup to be enabled, but it does require a connected account and Gmail `gmail.modify` scope.
