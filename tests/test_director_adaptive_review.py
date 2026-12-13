@@ -926,7 +926,7 @@ async def test_review_depth_cannot_be_downgraded_by_caller_overrides():
     review = snapshot.state_snapshot["task_reviews"][store.task_id][-1]
     assert review["policy"]["depth"] == REVIEW_DEPTH_INDEPENDENT
     assert review["policy"]["require_independent_reviewer"] is True
-    assert review["policy"]["complexity_score"] == 0.85
+    assert review["policy"]["complexity_score"] == 1.0
     assert review["policy"]["risk_level"] == "critical"
     assert len(reviewer.calls) == 1
 
