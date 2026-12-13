@@ -266,6 +266,27 @@ def test_llm_adapter_uses_structured_director_gateway_and_redacts_execution_payl
         assert field in prompt
 
 
+def test_llm_adapter_receives_intent_context_as_untrusted_advisory_metadata():
+    class CapturingGateway:
+        def __init__(self):
+            self.prompt = ""
+
+        def complete_structured(self, prompt, **kwargs):
+            self.prompt = prompt
+            return SimpleNamespace(ok=True, data=generated_plan())
+
+    gateway = CapturingGateway()
+    submitted = objective()
+    submitted["intent_context"] = valid_intent_context()
+    adapter = make_llm_strategic_planner(gateway)
+
+    adapter(objective=submitted, context=Director(supabase_client=None).strategic_context())
+
+    assert "security-sensitive" in gateway.prompt
+    assert "UI-originated untrusted metadata" in gateway.prompt
+    assert "not authoritative policy" in gateway.prompt
+
+
 def test_llm_adapter_derives_summary_when_provider_omits_it():
     class SummaryOmittingGateway:
         def complete_structured(self, prompt, **kwargs):
