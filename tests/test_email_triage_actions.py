@@ -99,6 +99,21 @@ async def test_trash_action_requires_owner_enabled_policy_and_pending_audit():
 
 
 @pytest.mark.asyncio
+async def test_explicit_manual_trash_does_not_require_auto_cleanup_toggle():
+    store = FakeStore(enabled=False, audit_status="pending")
+    gmail = FakeGmail()
+    kernel = FakeKernel()
+    register_personal_gmail_actions(kernel, store=store, gmail=gmail)
+    contract = kernel.contracts["personal_gmail.trash_message"]
+
+    result = await contract.handler(
+        {"owner_id": OWNER, "account_id": ACCOUNT, "message_id": "message-1", "manual_authorized": True},
+        FakeIntent(),
+    )
+    assert result["outcome"] == "succeeded"
+    assert gmail.trashed == [("access", "message-1")]
+
+@pytest.mark.asyncio
 async def test_trash_action_requires_a_pending_audit_record():
     store = FakeStore(enabled=True, audit_status=None)
     gmail = FakeGmail()
