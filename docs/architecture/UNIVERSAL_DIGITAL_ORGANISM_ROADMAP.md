@@ -63,14 +63,15 @@ flowchart LR
 
 ### WP-01 — Truth baseline and regression register
 
-**Objective:** Turn this audit into a maintained, testable baseline of what is implemented, partial, design-only, missing and unverified.
+**Objective:** Turn this audit into a maintained, testable baseline with explicit definitions for all five statuses, area-level roll-ups, a sub-capability gap register, exact regression records and evidence classes.
 
 **In scope**
 
-- Add a machine-readable capability baseline.
-- Register the known failing tests and their owners.
-- Record the evidence class for every claim.
-- Add a documentation validation script for referenced repository paths.
+- Add a machine-readable capability baseline at sub-capability level, including explicit status definitions and area-level roll-up rules.
+- Keep MISSING findings distinct from UNVERIFIED evidence gaps.
+- Register known failing tests and their owners, separately from aggregate CI workflow failures.
+- Record the evidence class and inspected snapshot for every claim.
+- Add a documentation validation script for referenced repository paths and allowed status values.
 
 **Out of scope**
 
@@ -95,8 +96,10 @@ flowchart LR
 **Acceptance tests**
 
 - Every referenced repository path exists.
-- Every status is one of the five allowed values.
+- Every sub-capability status is one of the five allowed values and follows the documented rubric.
 - Every row has a path, a test or an explicit missing-evidence note.
+- Area-level counts are derived from area ratings and are not confused with sub-capability counts.
+- Local test failures and aggregate workflow failures are recorded as separate evidence.
 - A checker fails on a broken path or an unknown status.
 
 **Exit criteria**
