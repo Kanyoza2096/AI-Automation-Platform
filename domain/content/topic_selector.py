@@ -125,6 +125,126 @@ _UNCONFIGURED_TOPICS: list[str] = [
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+def _is_new_nature_bible_teaching_brand(brand) -> bool:
+    try:
+        from services.new_nature_scripture_context import (
+            is_new_nature_bible_teaching_brand,
+        )
+        return is_new_nature_bible_teaching_brand(brand)
+    except Exception:
+        return False
+
+
+def _build_new_nature_bible_study_categories(
+    brand, knowledge_repo=None
+) -> Optional[dict[str, list[str]]]:
+    """Build study topics only from this brand's active Bible-corpus records.
+
+    The New Nature legacy devotional topic pool and generic brand fallbacks are
+    intentionally excluded. Each candidate is a bounded, contiguous passage
+    assembled from the workspace/brand-scoped 66-book corpus. This selects a
+    passage, not an editorial conclusion; the teaching prompt and Scripture
+    retrieval/validation pipeline remain responsible for interpretation.
+    """
+    if not brand or not getattr(brand, "id", None) or knowledge_repo is None:
+        return None
+    workspace_id = getattr(brand, "workspace_id", None)
+    if (
+        not isinstance(workspace_id, str)
+        or not workspace_id.strip()
+        or workspace_id.strip().lower() in {"default", "unbound", "platform"}
+    ):
+        logger.warning(
+            "New Nature TopicSelector: refusing unscoped Bible-corpus lookup"
+        )
+        return None
+
+    try:
+        entries = knowledge_repo.find_by_brand(brand.id, workspace_id) or []
+    except Exception as exc:
+        logger.warning("New Nature Bible topic lookup failed: %s", exc)
+        return None
+
+    chapters: dict[tuple[str, str, int], set[int]] = {}
+    book_orders: dict[str, int] = {}
+    for entry in entries:
+        if str(getattr(entry, "doc_type", "") or "").casefold() != "bible_passage_text":
+            continue
+        metadata = getattr(entry, "metadata", None)
+        if not isinstance(metadata, dict):
+            continue
+        if metadata.get("retrieval_excluded") is True:
+            continue
+        if metadata.get("source_type") != "bible_passage_text":
+            continue
+        book = str(metadata.get("book_name") or "").strip()
+        testament = str(metadata.get("testament") or "").strip()
+        try:
+            chapter = int(metadata.get("chapter"))
+            verse = int(metadata.get("verse"))
+        except (TypeError, ValueError):
+            continue
+        if not book or testament not in {"Old Testament", "New Testament"}:
+            continue
+        if chapter < 1 or verse < 1:
+            continue
+        key = (testament, book, chapter)
+        chapters.setdefault(key, set()).add(verse)
+        try:
+            book_orders[book] = int(metadata.get("book_order") or 999)
+        except (TypeError, ValueError):
+            book_orders[book] = 999
+
+    categories: dict[str, list[str]] = {
+        "Old Testament Bible Studies": [],
+        "New Testament Bible Studies": [],
+    }
+    for (testament, book, chapter), verse_set in sorted(
+        chapters.items(),
+        key=lambda item: (
+            0 if item[0][0] == "Old Testament" else 1,
+            book_orders.get(item[0][1], 999),
+            item[0][2],
+        ),
+    ):
+        verses = sorted(verse_set)
+        # Form bounded ranges of up to eight consecutive verses. Do not
+        # bridge gaps or invent verse numbers when the corpus is incomplete.
+        run: list[int] = []
+        ranges: list[tuple[int, int]] = []
+        for verse in verses:
+            if run and (verse != run[-1] + 1 or len(run) >= 8):
+                if len(run) >= 3:
+                    ranges.append((run[0], run[-1]))
+                run = []
+            run.append(verse)
+        if len(run) >= 3:
+            ranges.append((run[0], run[-1]))
+        for start_verse, end_verse in ranges:
+            reference = (
+                f"{book} {chapter}:{start_verse}"
+                if start_verse == end_verse
+                else f"{book} {chapter}:{start_verse}-{end_verse}"
+            )
+            categories[testament + " Bible Studies"].append(
+                f"{reference} — Bible passage study"
+            )
+
+    categories = {name: topics for name, topics in categories.items() if topics}
+    if not categories:
+        logger.error(
+            "New Nature TopicSelector: no eligible Bible-corpus passage topics; "
+            "refusing legacy devotional or generic topic fallback"
+        )
+        return None
+    logger.info(
+        "New Nature TopicSelector: loaded %d Bible-study passage topics from "
+        "workspace-scoped corpus",
+        sum(len(topics) for topics in categories.values()),
+    )
+    return categories
+
+
 def _build_categories_from_knowledge_base(
     brand, knowledge_repo=None
 ) -> Optional[dict[str, list[str]]]:
@@ -284,6 +404,16 @@ class TopicSelector:
 
         if categories is not None:
             self._categories = categories
+            return
+
+        if _is_new_nature_bible_teaching_brand(brand):
+            # The Bible corpus is the sole topic authority for New Nature.
+            # Do not merge legacy custom_topics, devotional presets, or
+            # generic brand/platform fallbacks into its posting direction.
+            self._categories = (
+                _build_new_nature_bible_study_categories(brand, knowledge_repo)
+                or {UNCONFIGURED_CATEGORY: list(_UNCONFIGURED_TOPICS)}
+            )
             return
 
         preset_categories = _topics_for_brand_preset(brand)
