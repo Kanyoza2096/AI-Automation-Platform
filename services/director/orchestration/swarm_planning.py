@@ -144,12 +144,16 @@ def plan_swarm(
     # Cover the mission's earliest dependency-ordered tasks before spending
     # capacity on additional specialists for tasks already covered. Task IDs
     # are opaque identifiers and must never determine execution priority.
+    # Preserve Director proposal order as the final tie-breaker. The roster
+    # order is meaningful when two specialists for the same task have equal
+    # priority; sorting by engine/agent IDs can silently replace the Director's
+    # first choice even though coverage ordering is otherwise correct.
+    proposal_order = {item.agent_id: index for index, item in enumerate(validated)}
     validated.sort(
         key=lambda item: (
             task_order.get(item.task_id, len(task_order)),
             -item.priority,
-            item.engine_id,
-            item.agent_id,
+            proposal_order[item.agent_id],
         )
     )
     coverage_candidates: list[SwarmCandidate] = []
