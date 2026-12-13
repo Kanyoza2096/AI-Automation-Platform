@@ -33,6 +33,23 @@ The strongest implementation cluster is the Director mission runtime and its bou
 | UNVERIFIED | 0 |
 
 `UNVERIFIED` is used for individual claims that could not be checked, not for a whole area when code and local tests exist. Section 7 lists those claims.
+### Status definitions and assignment rules
+
+| Status | Required evidence and meaning |
+|---|---|
+| VERIFIED IMPLEMENTED | The complete stated capability is implemented at its declared scope, has passing acceptance tests, and has evidence from the environment required by the claim. A production/runtime claim requires current runtime evidence; source presence or local tests alone never qualify. |
+| PARTIAL | Some material part is implemented and evidenced, but at least one required behaviour, boundary, acceptance test or operating condition is incomplete or failing. Name the implemented slice and decisive gap. |
+| DESIGN ONLY | A contract, proposal, architecture or roadmap exists, but no working implementation of the stated capability has been demonstrated. |
+| MISSING | The capability is in scope and the audit found no implementation or design artifact that provides it. This applies only to the inspected repository snapshot. |
+| UNVERIFIED | Evidence is unavailable, inaccessible, stale or insufficient to determine whether the capability exists or works. Do not use this as a synonym for PARTIAL or to hide a documented test failure. |
+
+Assignment rules:
+- Assess each independently testable sub-capability before rolling it up to an area.
+- A broad area is PARTIAL when at least one material sub-capability is implemented but the area does not meet its complete acceptance bar.
+- A sub-capability is MISSING only after repository inspection found no implementation or design; it is UNVERIFIED when the relevant evidence could not be inspected.
+- A failed acceptance test is recorded as a failure and normally keeps the affected implemented capability PARTIAL.
+- Roll-up counts state whether they count areas or sub-capabilities. The counts above are area-level counts.
+
 
 ## 2. Method and evidence standard
 
@@ -137,6 +154,30 @@ flowchart LR
 | H. Native integrations and tool contracts | PARTIAL | Action Kernel, connector fabric catalog, receipts, idempotency, reconciliation | Catalog health and certification are `NOT_EXPOSED`; not all integrations are certified in runtime |
 | I. Truthful observability and command center | PARTIAL | `CommandCenterReadModel`, control-plane read model, diagnostics route, metrics collector | No UI in this repository; metrics are process-local; command-center source tests fail in this checkout |
 | J. Security and governance across layers | PARTIAL | DPoP, workload identity, RLS migrations, DecisionGate, policy governor, tenant boundary | Shared registry DSN is not an independent tenant boundary; policy enforcement is uneven across all spawn paths |
+
+### Sub-capability gap register
+
+This register makes material gaps visible beneath the ten PARTIAL area-level ratings. Statuses apply to the named sub-capability, not the whole area.
+
+| Area | Sub-capability | Status | Evidence boundary / reason |
+|---|---|---|---|
+| A. Domain and context | Generic discovery from arbitrary organisational documents, interviews and connected systems | MISSING | The inspected repository has fact-slot discovery and predefined sector packs, but no general multi-source discovery pipeline producing a validated, provenance-bearing domain model. |
+| A. Domain and context | Runtime validation, compatibility and activation lifecycle for domain manifests | MISSING | Sector declarations exist as code; a complete schema-validation, compatibility, signing and activation lifecycle was not found. |
+| B. Specialist ecosystem | Universal specialist manifest lifecycle, including sandbox profile and retirement | MISSING | Native adapter contracts and identity lifecycle exist, but not the complete universal manifest and lifecycle contract. |
+| B. Specialist ecosystem | Workspace policy authorization on every specialist spawn and execution path | PARTIAL | Scheduled/advisory paths enforce allowlists; operator-initiated paths are not uniformly covered. |
+| C. Mission intelligence | Deterministic swarm candidate ordering and cap-rationale acceptance | PARTIAL | The local planner test command records two failing behavioural tests; the capability exists but does not meet its acceptance bar. |
+| C. Mission intelligence | Evidence-driven bounded replanning with uncertainty propagation | MISSING | Manual plan revision exists; an end-to-end evidence-driven replanning loop satisfying the stated contract was not found. |
+| D. Governed execution | General compensating rollback for consequential multi-step missions | MISSING | Recovery and reconciliation exist, but a general rollback/compensation mechanism was not found. |
+| D. Governed execution | Staging runtime proof of the integrated execution path | UNVERIFIED | No staging connection or runtime evidence was obtained in this audit. |
+| E. Evidence and verification | Independent mission-level verifier, distinct from operator attestation | MISSING | A knowledge reviewer exists, but mission verification is operator-attested and explicitly not independently validated. |
+| E. Evidence and verification | Business outcome verification against an independently sourced KPI | MISSING | Receipt verification exists; trusted business-outcome verification defaults false. |
+| F. OODA and learning | Durable learning that survives restart and demonstrably influences later planning | UNVERIFIED | Advisory learning signals exist; restart persistence and subsequent planning influence were not demonstrated. |
+| G. Resources and routing | Unified adaptive resource controller across workspaces, missions, workers and providers | MISSING | Separate budget and routing components exist; the unified lease/accounting/controller contract is not present. |
+| H. Integrations | Live provider certification and health evidence for every declared integration | UNVERIFIED | Catalog health/certification is not exposed and live provider checks were not run. |
+| I. Command center | Working command-center UI backed by the inspected repository | UNVERIFIED | Read models and diagnostics exist, but this backend repository does not contain the command-center UI evidence. |
+| J. Security and governance | Independent tenant isolation for the shared specialist registry | PARTIAL | Workspace/RLS controls exist, but a shared registry DSN is not proof of independent tenant isolation. |
+
+These classifications are bounded to the inspected repository snapshot and evidence gathered for this audit. MISSING means no implementation/design was found for that specific capability in the inspected scope; it does not mean the broader area is absent. UNVERIFIED means the required evidence was not obtained. The area-level summary remains ten PARTIAL areas; sub-capability statuses are reported separately.
 
 ## 5. Area-by-area assessment
 
@@ -785,6 +826,12 @@ Result: 7 passed
 ```
 
 The failures are recorded in sections C, E and I. The PostgreSQL tests skipped because no database was available. No test result is treated as runtime proof.
+Workflow evidence is separate from the local pytest transcripts above:
+
+- GitHub Actions workflow run 49120909481 (run #596) failed in the aggregate step WP4-WP15 acceptance scripts (deterministic local fakes).
+- The subsequent focused suite in that workflow was skipped.
+- Run metadata identifies the aggregate failing step; it does not identify the exact assertion or establish that either locally observed swarm-planner failure caused the workflow failure.
+- The local planner failures above are independently observed local results and must not be presented as the proven cause of the aggregate CI failure.
 
 ## 9. Audit conclusion
 
