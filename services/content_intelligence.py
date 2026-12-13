@@ -196,7 +196,7 @@ def _derive_research_query(objective: str, context: str = "") -> str:
         re.IGNORECASE,
     )
     if selected:
-        return selected.group(1).strip(" \'\\"")[:180]
+        return selected.group(1).strip(" '\"")[:180]
 
     examples = re.search(
         r"\((?:e\.g\.|for example)\s*([^)]{3,300})\)",
