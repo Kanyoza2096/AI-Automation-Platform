@@ -68,6 +68,12 @@ def test_duplicate_capability_declaration_is_rejected() -> None:
         validate_specialist_manifest(manifest(capabilities=("research.analyze", "research.analyze")))
 
 
+def test_missing_contract_reference_is_rejected() -> None:
+    invalid = replace(manifest(), input_contract=" ")
+    with pytest.raises(ManifestValidationError, match="manifest_input_contract_required"):
+        validate_specialist_manifest(invalid)
+
+
 def test_invalid_resource_bound_is_rejected() -> None:
     invalid = manifest(resources=SpecialistResources(4096, 60, 0))
     with pytest.raises(ManifestValidationError, match="invalid_resource_bound:max_concurrency"):
