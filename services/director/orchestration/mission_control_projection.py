@@ -477,6 +477,21 @@ def summarize_review_lifecycle(state: Mapping[str, Any] | None) -> dict[str, Any
             reviewer_id for reviewer_id in reviewer_ids
             if reviewer_id in agents
         ]
+        reviewer_executions: list[dict[str, Any]] = []
+        for reviewer_id in persisted_reviewers:
+            reviewer_agent = _mapping(agents.get(reviewer_id))
+            contribution = _mapping(reviewer_agent.get("contribution"))
+            reviewer_executions.append({
+                "agent_id": reviewer_id,
+                "status": _text(reviewer_agent.get("status")) or None,
+                "adapter_invoked": contribution.get("adapter_invoked") is True,
+                "execution_provenance": _text(contribution.get("execution_provenance")) or None,
+                "execution_attempt_id": _text(contribution.get("execution_attempt_id")) or None,
+                "evidence_refs": [
+                    _text(ref.get("ref")) for ref in (contribution.get("evidence") or [])[:3]
+                    if isinstance(ref, Mapping) and _text(ref.get("ref"))
+                ],
+            })
         if policy.get("require_independent_reviewer"):
             independent_count += 1
         status = _text(latest.get("status")) or "pending"
@@ -494,6 +509,10 @@ def summarize_review_lifecycle(state: Mapping[str, Any] | None) -> dict[str, Any
             "revision_rounds_used": _safe_int(_mapping(rounds).get(task_id)),
             "reviewer_agent_ids": reviewer_ids,
             "persisted_reviewer_count": len(persisted_reviewers),
+            "persisted_adapter_execution_count": sum(
+                1 for item in reviewer_executions if item["adapter_invoked"]
+            ),
+            "reviewer_executions": reviewer_executions[:3],
             "reviewer_engine": _text(latest.get("reviewer_engine")) or None,
             "verdict": _text(latest.get("verdict")) or None,
             "reason_codes": [

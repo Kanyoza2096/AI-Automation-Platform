@@ -199,8 +199,19 @@ async def test_complex_task_adds_independent_specialist_review():
     assert reviewer_agent["role"] == "reviewer"
     assert reviewer_agent["engine_id"] == REVIEWER_ENGINE
     assert reviewer_agent["engine_id"] != state["task_assignments"][store.task_id]["engine_id"]
+    assert reviewer_agent["status"] == "completed"
+    assert len(reviewer.calls) == 1
+    contribution = reviewer_agent["contribution"]
+    assert contribution["execution_provenance"] == "advisory_adapter_invocation"
+    assert contribution["adapter_invoked"] is True
+    assert contribution["execution_attempt_id"]
+    assert contribution["evidence"] == [{"ref": REVIEW_REF, "title": "", "url": ""}]
     assert review["authority"] == "none"
     assert review["side_effect_class"] == "advisory_only"
+    lifecycle = summarize_review_lifecycle(state)
+    assert lifecycle["items"][0]["persisted_adapter_execution_count"] == 1
+    assert lifecycle["items"][0]["reviewer_executions"][0]["adapter_invoked"] is True
+    assert lifecycle["items"][0]["reviewer_executions"][0]["evidence_refs"] == [REVIEW_REF]
 
 
 @pytest.mark.asyncio
@@ -253,15 +264,11 @@ async def test_reviewer_challenge_causes_bounded_revision_and_re_review():
     )
     first_review = first.state_snapshot["task_reviews"][store.task_id][-1]
     first_reviewer = first_review["reviewer_agent_ids"][0]
-    await runtime.execute_agent(
-        mission_id=store.mission_id,
-        workspace_id=store.workspace_id,
-        agent_id=first_reviewer,
-        objective="Independently check the Hebrew expression against the supplied witness.",
-        inputs={"claim": INCORRECT_EXPRESSION, "witness_ref": REVIEW_REF},
-        idempotency_prefix="reviewer-run-fixture-1",
-        correlation_id="corr:fixture",
-    )
+    assert len(reviewer.calls) == 1
+    first_contribution = first.state_snapshot["agents"][first_reviewer]["contribution"]
+    assert first_contribution["execution_provenance"] == "advisory_adapter_invocation"
+    assert first_contribution["adapter_invoked"] is True
+    assert first_contribution["evidence"][0]["ref"] == REVIEW_REF
 
     challenge_id = "challenge-hebrew-expression-1"
     await runtime.raise_challenge(
@@ -363,15 +370,7 @@ async def test_reviewer_challenge_causes_bounded_revision_and_re_review():
     assert second_review["round"] == 2
     second_reviewer = second_review["reviewer_agent_ids"][0]
     assert second_reviewer != first_reviewer
-    await runtime.execute_agent(
-        mission_id=store.mission_id,
-        workspace_id=store.workspace_id,
-        agent_id=second_reviewer,
-        objective="Re-check the revised Hebrew expression against the same witness.",
-        inputs={"claim": CORRECT_EXPRESSION, "witness_ref": REVIEW_REF},
-        idempotency_prefix="reviewer-run-fixture-2",
-        correlation_id="corr:fixture",
-    )
+    assert len(reviewer.calls) == 2
     passed = await runtime.record_task_review(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -470,15 +469,6 @@ async def test_unresolved_challenge_prevents_acceptance_and_completion():
         correlation_id="corr:unresolved",
     )
     reviewer_id = requested.state_snapshot["task_reviews"][store.task_id][-1]["reviewer_agent_ids"][0]
-    await runtime.execute_agent(
-        mission_id=store.mission_id,
-        workspace_id=store.workspace_id,
-        agent_id=reviewer_id,
-        objective="Review.",
-        inputs={},
-        idempotency_prefix="reviewer-run-unresolved",
-        correlation_id="corr:unresolved",
-    )
     await runtime.raise_challenge(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,
@@ -561,15 +551,6 @@ async def test_revision_limit_exhaustion_terminates_safely():
         review = requested.state_snapshot["task_reviews"][store.task_id][-1]
         reviewer_id = review["reviewer_agent_ids"][0]
         assert review["policy"]["max_revision_rounds"] == 1
-        await runtime.execute_agent(
-            mission_id=store.mission_id,
-            workspace_id=store.workspace_id,
-            agent_id=reviewer_id,
-            objective="Re-check.",
-            inputs={},
-            idempotency_prefix=f"reviewer-run-limit-{round_number}",
-            correlation_id="corr:limit",
-        )
         challenge_id = f"challenge-limit-{round_number}"
         await runtime.raise_challenge(
             mission_id=store.mission_id,
@@ -746,6 +727,55 @@ async def test_duplicate_review_request_is_idempotent():
         if str(agent.get("role") or "").lower() == "reviewer"
     ]
     assert len(reviewer_agents) == 1
+    assert len(reviewer.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_review_verdict_requires_persisted_adapter_execution():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.7)
+    writer = ScriptedAdapter(
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "Draft."}]
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE,
+        REVIEWER_CAPABILITY,
+        [{"summary": "Review.", "evidence": ({"ref": REVIEW_REF},)}],
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await _complete_task(runtime, store, prefix="no-adapter-proof")
+    requested = await runtime.request_task_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        idempotency_key="review-request-no-adapter-proof",
+        correlation_id="corr:no-adapter-proof",
+    )
+    reviewer_id = requested.state_snapshot["task_reviews"][store.task_id][-1][
+        "reviewer_agent_ids"
+    ][0]
+    contribution = store.row["state_snapshot"]["agents"][reviewer_id]["contribution"]
+    contribution["execution_provenance"] = "operator_attested"
+    contribution["adapter_invoked"] = False
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="task_review_requires_persisted_adapter_execution",
+    ):
+        await runtime.record_task_review(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            reviewer_agent_id=reviewer_id,
+            verdict="passed",
+            reason_codes=["reviewed"],
+            findings=[],
+            evidence_refs=[REVIEW_REF],
+            idempotency_key="review-record-no-adapter-proof",
+            correlation_id="corr:no-adapter-proof",
+            actor_type="operator",
+            actor_id="operator-1",
+        )
 
 
 @pytest.mark.asyncio
@@ -770,15 +800,6 @@ async def test_review_path_grants_no_external_authority():
         correlation_id="corr:authority",
     )
     reviewer_id = requested.state_snapshot["task_reviews"][store.task_id][-1]["reviewer_agent_ids"][0]
-    await runtime.execute_agent(
-        mission_id=store.mission_id,
-        workspace_id=store.workspace_id,
-        agent_id=reviewer_id,
-        objective="Review.",
-        inputs={},
-        idempotency_prefix="reviewer-run-authority",
-        correlation_id="corr:authority",
-    )
     await runtime.record_task_review(
         mission_id=store.mission_id,
         workspace_id=store.workspace_id,

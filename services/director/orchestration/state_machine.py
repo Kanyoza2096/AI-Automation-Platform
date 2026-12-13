@@ -881,8 +881,14 @@ class MissionStateMachine:
                 or contribution.get("status") != "completed"
                 or contribution.get("authority") != "none"
                 or contribution.get("side_effect_class") != "advisory_only"
+                or contribution.get("execution_provenance")
+                != "advisory_adapter_invocation"
+                or contribution.get("adapter_invoked") is not True
+                or not str(contribution.get("execution_attempt_id") or "").strip()
             ):
-                raise MissionTransitionRejected("task_review_requires_persisted_reviewer_execution")
+                raise MissionTransitionRejected(
+                    "task_review_requires_persisted_reviewer_execution"
+                )
             persisted_refs = {
                 str(item.get("ref") or "").strip()
                 for item in (contribution.get("evidence") or [])
@@ -1510,6 +1516,9 @@ class MissionStateMachine:
                 "confidence": float(payload["confidence"]) if payload.get("confidence") is not None else None,
                 "usage_tokens": usage_tokens,
                 "provider_calls": provider_calls,
+                "execution_provenance": str(payload.get("execution_provenance") or "")[:64],
+                "adapter_invoked": payload.get("adapter_invoked") is True,
+                "execution_attempt_id": str(payload.get("execution_attempt_id") or "")[:120],
                 **(token_breakdown or {}),
                 "recorded_at": str(payload.get("recorded_at") or "")[:64],
                 "authority": "none",
@@ -1533,6 +1542,9 @@ class MissionStateMachine:
                 "evidence_refs": [
                     item["ref"] for item in agent["contribution"]["evidence"]
                 ][:3],
+                "execution_provenance": agent["contribution"]["execution_provenance"],
+                "adapter_invoked": agent["contribution"]["adapter_invoked"],
+                "execution_attempt_id": agent["contribution"]["execution_attempt_id"],
                 "recorded_at": str(payload.get("recorded_at") or "")[:64],
                 "authority": "none",
                 "side_effect_class": "advisory_only",

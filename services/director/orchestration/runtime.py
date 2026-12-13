@@ -1009,6 +1009,9 @@ class MissionOrchestrationRuntime:
                 "confidence": contribution.confidence,
                 "usage_tokens": usage["usage_tokens"],
                 "provider_calls": usage["provider_calls"],
+                "execution_provenance": "advisory_adapter_invocation",
+                "adapter_invoked": True,
+                "execution_attempt_id": idempotency_prefix[:120],
                 "recorded_at": datetime.now(timezone.utc).isoformat(),
             },
         )
@@ -2311,6 +2314,73 @@ class MissionOrchestrationRuntime:
             return True
         return remaining < max(0, int(estimated_tokens))
 
+    @staticmethod
+    def _contribution_has_adapter_execution(contribution: Any) -> bool:
+        return (
+            isinstance(contribution, Mapping)
+            and contribution.get("execution_provenance")
+            == "advisory_adapter_invocation"
+            and contribution.get("adapter_invoked") is True
+            and bool(str(contribution.get("execution_attempt_id") or "").strip())
+        )
+
+    @staticmethod
+    def _review_execution_prefix(
+        *, mission_id: str, task_id: str, agent_id: str, review_round: int, idempotency_key: str
+    ) -> str:
+        digest = hashlib.sha256(
+            f"{mission_id}|{task_id}|{agent_id}|{review_round}|{idempotency_key}".encode("utf-8")
+        ).hexdigest()
+        return f"review-exec:{digest[:48]}"
+
+    @staticmethod
+    def _review_objective(
+        task_payload: Mapping[str, Any],
+        task_result: Mapping[str, Any],
+        review_round: int,
+    ) -> str:
+        description = str(
+            task_payload.get("description") or task_payload.get("title") or ""
+        ).strip()
+        summary = str(task_result.get("summary") or "").strip()
+        criteria = acceptance_criteria_from_task_payload(task_payload)
+        return (
+            f"Independent review round {review_round}. Task: {description}\n"
+            "Review the completed output against the configured success criteria. "
+            "Return findings, reason codes, and evidence refs. Do not publish, execute, "
+            "or change task approval/verification state.\n"
+            f"Completed output summary: {summary}\n"
+            f"Success criteria: {json.dumps(list(criteria), ensure_ascii=False)}"
+        )[:4000]
+
+    @staticmethod
+    def _review_inputs(
+        task_payload: Mapping[str, Any],
+        task_result: Mapping[str, Any],
+        *,
+        task_id: str,
+        capability: str,
+        review_round: int,
+    ) -> dict[str, Any]:
+        criteria = acceptance_criteria_from_task_payload(task_payload)
+        evidence_refs = [
+            str(ref).strip()[:500]
+            for ref in (task_result.get("evidence_refs") or [])
+            if str(ref).strip()
+        ][:8]
+        return {
+            "task_id": task_id[:128],
+            "capability": capability[:120],
+            "review_round": review_round,
+            "success_criteria": list(criteria)[:10],
+            "completed_summary": str(task_result.get("summary") or "")[:2000],
+            "completed_evidence_refs": evidence_refs,
+            "instruction": (
+                "Independently verify the completed output. Challenge unsupported "
+                "claims with evidence refs; do not approve or publish externally."
+            ),
+        }
+
     def _compose_reviewer(
         self,
         *,
@@ -2483,6 +2553,58 @@ class MissionOrchestrationRuntime:
             or str(existing_agent.get("capability") or "") != candidate["capability"]
         ):
             raise MissionRuntimeConflict("reviewer_agent_identity_conflict")
+        # Execute the reviewer through the same governed advisory dispatch
+        # primitive used by the worker-wave runner. The API caller has already
+        # passed the workspace-operator boundary; this method never grants
+        # execution authority, publishes, or approves the canonical task.
+        existing_contribution = (
+            existing_agent.get("contribution")
+            if isinstance(existing_agent, Mapping)
+            else None
+        )
+        if existing_agent is not None and self._contribution_has_adapter_execution(
+            existing_contribution
+        ):
+            # Reuse a persisted reviewer execution for the same review round
+            # instead of invoking the adapter twice.
+            latest = current
+        else:
+            contribution = await self.execute_agent(
+                mission_id=mission_id,
+                workspace_id=workspace_id,
+                agent_id=candidate["agent_id"],
+                objective=self._review_objective(task_payload, task_result, review_round),
+                inputs=self._review_inputs(
+                    task_payload,
+                    task_result,
+                    task_id=task_id,
+                    capability=candidate["capability"],
+                    review_round=review_round,
+                ),
+                idempotency_prefix=self._review_execution_prefix(
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    agent_id=candidate["agent_id"],
+                    review_round=review_round,
+                    idempotency_key=idempotency_key,
+                ),
+                correlation_id=correlation_id,
+                timeout_seconds=120.0,
+                director_id=director_id,
+            )
+            if contribution.status != "completed":
+                raise MissionTransitionRejected("reviewer_execution_not_completed")
+            latest = await self.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+        executed_agent = (latest.state_snapshot.get("agents") or {}).get(
+            candidate["agent_id"]
+        )
+        executed_contribution = (
+            executed_agent.get("contribution") if isinstance(executed_agent, Mapping) else None
+        )
+        if not self._contribution_has_adapter_execution(executed_contribution):
+            raise MissionTransitionRejected("reviewer_execution_provenance_missing")
         criteria = acceptance_criteria_from_task_payload(task_payload)
         return await self._commit(
             latest,
@@ -2552,6 +2674,10 @@ class MissionOrchestrationRuntime:
         if actor_type == "engine" and actor_id != reviewer_engine:
             raise MissionTransitionRejected("task_review_engine_identity_mismatch")
         contribution = reviewer.get("contribution")
+        if not self._contribution_has_adapter_execution(contribution):
+            raise MissionTransitionRejected(
+                "task_review_requires_persisted_adapter_execution"
+            )
         persisted_refs = {
             str(item.get("ref") or "").strip()
             for item in (
