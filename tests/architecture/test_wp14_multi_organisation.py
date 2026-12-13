@@ -1,0 +1,179 @@
+"""WP-14 multi-organisation platform tests."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from services.director.multi_organisation import (
+    CrossTenantAccessDenied,
+    MultiOrganisationError,
+    MultiOrganisationPlatform,
+)
+from services.director.resource_governor import ResourceLimits, ResourceRequest
+
+
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+
+
+def platform(**overrides):
+    subject = MultiOrganisationPlatform(now=lambda: NOW)
+    for tenant_id, workspace_id in (("tenant-a", "ws-a"), ("tenant-b", "ws-b")):
+        subject.register(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            policy_version="v1",
+            limits=ResourceLimits(
+                workspace_id=workspace_id,
+                max_tokens=overrides.get("max_tokens", 1000),
+                max_provider_calls=10,
+                max_cost_usd=1.0,
+                max_concurrent_tasks=2,
+            ),
+        )
+    return subject
+
+
+def test_resource_access_is_tenant_fenced():
+    subject = platform()
+    subject.bind_resource(
+        tenant_id="tenant-a",
+        workspace_id="ws-a",
+        actor_id="actor-a",
+        identity_verified=True,
+        resource_type="mission",
+        resource_id="mission-1",
+    )
+
+    assert subject.authorize_resource(
+        tenant_id="tenant-a",
+        workspace_id="ws-a",
+        actor_id="actor-a",
+        identity_verified=True,
+        resource_type="mission",
+        resource_id="mission-1",
+    ) is True
+    with pytest.raises(CrossTenantAccessDenied):
+        subject.authorize_resource(
+            tenant_id="tenant-b",
+            workspace_id="ws-b",
+            actor_id="actor-b",
+            identity_verified=True,
+            resource_type="mission",
+            resource_id="mission-1",
+        )
+
+
+def test_unverified_identity_is_denied():
+    subject = platform()
+    with pytest.raises(CrossTenantAccessDenied, match="tenant_identity_not_verified"):
+        subject.authorize_resource(
+            tenant_id="tenant-a",
+            workspace_id="ws-a",
+            actor_id="actor-a",
+            identity_verified=False,
+            resource_type="mission",
+            resource_id="mission-1",
+        )
+
+
+def test_cross_tenant_access_requires_explicit_grant():
+    subject = platform()
+    with pytest.raises(CrossTenantAccessDenied, match="cross_tenant_grant_not_found"):
+        subject.authorize_cross_tenant("grant:missing")
+
+    grant = subject.grant_cross_tenant(
+        source_tenant_id="tenant-a",
+        source_workspace_id="ws-a",
+        target_tenant_id="tenant-b",
+        target_workspace_id="ws-b",
+        resource_type="mission",
+        resource_id="mission-1",
+        granted_by="operator",
+        reason="shared audit",
+    )
+    assert subject.authorize_cross_tenant(grant.grant_id) == grant
+    assert subject.audit[-1]["event"] == "organisation.cross_tenant_access"
+
+
+def test_expired_cross_tenant_grant_is_denied():
+    clock = [NOW]
+    subject = MultiOrganisationPlatform(now=lambda: clock[0])
+    subject.register(tenant_id="tenant-a", workspace_id="ws-a", policy_version="v1")
+    subject.register(tenant_id="tenant-b", workspace_id="ws-b", policy_version="v1")
+    grant = subject.grant_cross_tenant(
+        source_tenant_id="tenant-a",
+        source_workspace_id="ws-a",
+        target_tenant_id="tenant-b",
+        target_workspace_id="ws-b",
+        resource_type="mission",
+        resource_id="mission-1",
+        granted_by="operator",
+        reason="temporary",
+        ttl_seconds=60,
+    )
+    clock[0] = NOW + timedelta(seconds=61)
+
+    with pytest.raises(CrossTenantAccessDenied, match="cross_tenant_grant_inactive"):
+        subject.authorize_cross_tenant(grant.grant_id)
+
+
+def test_revoked_cross_tenant_grant_is_denied():
+    subject = platform()
+    grant = subject.grant_cross_tenant(
+        source_tenant_id="tenant-a",
+        source_workspace_id="ws-a",
+        target_tenant_id="tenant-b",
+        target_workspace_id="ws-b",
+        resource_type="mission",
+        resource_id="mission-1",
+        granted_by="operator",
+        reason="temporary",
+    )
+    subject.revoke_cross_tenant(grant.grant_id)
+
+    with pytest.raises(CrossTenantAccessDenied, match="cross_tenant_grant_inactive"):
+        subject.authorize_cross_tenant(grant.grant_id)
+
+
+def test_budgets_are_independent_per_tenant():
+    subject = platform()
+    first = subject.reserve(
+        tenant_id="tenant-a",
+        workspace_id="ws-a",
+        request=ResourceRequest(
+            request_id="req-a",
+            workspace_id="ws-a",
+            mission_id="mission-a",
+            tokens=1000,
+        ),
+    )
+    second = subject.reserve(
+        tenant_id="tenant-b",
+        workspace_id="ws-b",
+        request=ResourceRequest(
+            request_id="req-b",
+            workspace_id="ws-b",
+            mission_id="mission-b",
+            tokens=100,
+        ),
+    )
+
+    assert first.allowed is True
+    assert second.allowed is True
+    assert second.remaining_tokens == 900
+
+
+def test_cross_tenant_grant_requires_registered_scopes():
+    subject = platform()
+    with pytest.raises(MultiOrganisationError, match="cross_tenant_grant_scope_not_registered"):
+        subject.grant_cross_tenant(
+            source_tenant_id="tenant-a",
+            source_workspace_id="ws-a",
+            target_tenant_id="tenant-c",
+            target_workspace_id="ws-c",
+            resource_type="mission",
+            resource_id="mission-1",
+            granted_by="operator",
+            reason="shared",
+        )
