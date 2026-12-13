@@ -894,7 +894,7 @@ class EmailTriageEngine:
                     result = await kernel.execute(
                         workspace_id=workspace_id,
                         action_type="personal_gmail.trash_message",
-                        parameters={"owner_id": owner_id, "account_id": account_id, "message_id": message_id},
+                        parameters={"owner_id": owner_id, "account_id": account_id, "message_id": message_id, "manual_authorized": True},
                         risk_level="low",
                         idempotency_key=f"personal-gmail-manual-trash:{account_id}:{message_id}",
                         source="email_triage_manual_empty_inbox",
