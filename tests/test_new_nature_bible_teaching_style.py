@@ -168,51 +168,90 @@ def test_prompt_cache_key_uses_runtime_style_and_profile_fingerprint():
     assert updated_profile != same_runtime_style
 
 
-def test_new_nature_topic_preset_adds_teaching_categories_without_replacing_existing_topics():
-    existing_topics = {
+def test_new_nature_topics_come_only_from_scoped_bible_corpus_not_legacy_custom_topics():
+    old_topics = {
         "Daily Verse": ["John 3:16"],
         "Faith Reflection": ["trust in God"],
         "Encouragement": ["morning encouragement"],
         "Prayer": ["prayer for peace"],
-        "Worship": ["worship and praise"],
+        "Worship": ["holy is His name"],
     }
-    brand = _new_nature_brand(custom_topics=existing_topics)
+    entries = []
+    for verse in range(1, 18):
+        entries.append(SimpleNamespace(
+            doc_type="bible_passage_text",
+            metadata={
+                "source_type": "bible_passage_text",
+                "book_name": "Proverbs",
+                "book_order": 20,
+                "testament": "Old Testament",
+                "chapter": 3,
+                "verse": verse,
+            },
+        ))
+    entries.append(SimpleNamespace(
+        doc_type="scripture_reflection",
+        metadata={"theme": "devotional", "scripture": "Jeremiah 8:20"},
+    ))
+    entries.append(SimpleNamespace(
+        doc_type="bible_passage_text",
+        metadata={
+            "source_type": "bible_passage_text",
+            "book_name": "Psalms",
+            "book_order": 19,
+            "testament": "Old Testament",
+            "chapter": 23,
+            "verse": 1,
+            "retrieval_excluded": True,
+        },
+    ))
 
-    selector = TopicSelector(brand=brand)
+    class Repository:
+        def find_by_brand(self, brand_id, workspace_id):
+            assert brand_id == "brand-new-nature-test"
+            assert workspace_id == "workspace-new-nature"
+            return entries
 
-    categories = selector.all_categories()
-    assert len(categories) == 9
-    assert "Scripture Explained" in categories
-    assert "Bible Chapter Studies" in categories
-    assert "Difficult Passages" in categories
-    assert "Biblical Themes" in categories
-    assert selector.topics_for("Daily Verse") == ["John 3:16"]
-    assert selector.topics_for("Prayer") == ["prayer for peace"]
-    assert len(selector.topics_for("Scripture Explained")) >= 8
-    assert existing_topics == {
-        "Daily Verse": ["John 3:16"],
-        "Faith Reflection": ["trust in God"],
-        "Encouragement": ["morning encouragement"],
-        "Prayer": ["prayer for peace"],
-        "Worship": ["worship and praise"],
-    }
+    brand = _new_nature_brand(
+        workspace_id="workspace-new-nature",
+        custom_topics=old_topics,
+        style_category="devotional",
+    )
+    selector = TopicSelector(brand=brand, knowledge_repo=Repository())
+
+    assert selector.all_categories() == ["Old Testament Bible Studies"]
+    assert selector.topics_for("Old Testament Bible Studies") == [
+        "Proverbs 3:1-8 — Bible passage study",
+        "Proverbs 3:9-16 — Bible passage study",
+    ]
+    assert all("Daily Verse" not in category for category in selector.all_categories())
+    assert "holy is His name" not in selector.topics_for("Old Testament Bible Studies")
 
 
-def test_new_nature_topic_preset_is_not_applied_to_other_styles_or_brands():
+def test_new_nature_without_eligible_bible_topics_fails_closed_instead_of_using_legacy_topics():
+    brand = _new_nature_brand(
+        workspace_id="workspace-new-nature",
+        custom_topics={"Prayer": ["prayer for peace"]},
+    )
+
+    class EmptyRepository:
+        def find_by_brand(self, _brand_id, _workspace_id):
+            return []
+
+    selector = TopicSelector(brand=brand, knowledge_repo=EmptyRepository())
+
+    assert selector.all_categories() == ["unconfigured"]
+    assert selector.is_configured() is False
+
+
+def test_new_nature_topic_rules_do_not_change_other_brands():
     devotional_brand = _new_nature_brand(
         style_category="devotional",
         custom_topics={"Prayer": ["prayer for peace"]},
-    )
-    other_brand = _new_nature_brand(
         slug="another-christian-page",
         name="Another Christian Page",
-        custom_topics={"Prayer": ["prayer for peace"]},
     )
-
-    devotional_selector = TopicSelector(brand=devotional_brand)
-    other_selector = TopicSelector(brand=other_brand)
-
-    assert devotional_selector.all_categories() == ["Prayer"]
+    other_selector = TopicSelector(brand=devotional_brand)
     assert other_selector.all_categories() == ["Prayer"]
 
 
