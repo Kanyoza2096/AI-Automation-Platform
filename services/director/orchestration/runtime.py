@@ -54,8 +54,6 @@ from .swarm_planning import SwarmCandidate, SwarmLimits, SwarmPlan, plan_swarm
 
 logger = logging.getLogger(__name__)
 
-_REVIEW_RISK_SEVERITY = {"low": 0, "medium": 1, "high": 2, "critical": 3}
-
 
 class MissionRuntimeNotFound(LookupError):
     pass
@@ -2565,39 +2563,6 @@ class MissionOrchestrationRuntime:
             "estimated_tokens": max(100, min(3000, int(estimated_tokens))),
         }
 
-    @staticmethod
-    def _canonical_review_facts(
-        task_payload: Mapping[str, Any],
-        *,
-        requested_complexity: float | None,
-        requested_risk: str | None,
-    ) -> tuple[float | None, str]:
-        """Canonical review facts, with client inputs allowed to tighten only."""
-        payload_complexity = task_payload.get("complexity_score")
-        if payload_complexity is not None and (
-            not isinstance(payload_complexity, (int, float))
-            or isinstance(payload_complexity, bool)
-        ):
-            raise ValueError("review_complexity_score_invalid")
-        canonical_complexity = (
-            float(payload_complexity) if payload_complexity is not None else None
-        )
-        effective_complexity = canonical_complexity
-        if canonical_complexity is not None and requested_complexity is not None:
-            effective_complexity = max(canonical_complexity, float(requested_complexity))
-
-        canonical_risk = str(task_payload.get("risk") or "low").strip().lower()
-        if canonical_risk not in _REVIEW_RISK_SEVERITY:
-            raise ValueError("review_risk_level_invalid")
-        if requested_risk is None:
-            return effective_complexity, canonical_risk
-        normalized_requested = str(requested_risk).strip().lower()
-        if normalized_requested not in _REVIEW_RISK_SEVERITY:
-            raise ValueError("review_risk_level_invalid")
-        if _REVIEW_RISK_SEVERITY[normalized_requested] > _REVIEW_RISK_SEVERITY[canonical_risk]:
-            return effective_complexity, normalized_requested
-        return effective_complexity, canonical_risk
-
     async def request_task_review(
         self,
         *,
@@ -2606,8 +2571,6 @@ class MissionOrchestrationRuntime:
         task_id: str,
         idempotency_key: str,
         correlation_id: str,
-        complexity_score: float | None = None,
-        risk_level: str | None = None,
         explicit_required: bool = False,
         reviewer_estimated_tokens: int = 1500,
         director_id: str = "director",
@@ -2647,18 +2610,22 @@ class MissionOrchestrationRuntime:
             if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
             else 0.25
         )
-        effective_complexity, effective_risk = self._canonical_review_facts(
-            task_payload,
-            requested_complexity=complexity_score,
-            requested_risk=risk_level,
+        # Review depth is derived exclusively from the canonical persisted task.
+        # Request/caller values must never be able to lower server-side scrutiny.
+        payload_complexity = task_payload.get("complexity_score")
+        effective_complexity = (
+            float(payload_complexity)
+            if isinstance(payload_complexity, (int, float))
+            and not isinstance(payload_complexity, bool)
+            else None
         )
+        canonical_risk = str(task_payload.get("risk") or "low").strip().lower()
         depends_on = task_payload.get("depends_on")
         dependency_count = len(depends_on) if isinstance(depends_on, (list, tuple)) else 0
-        # A client may raise the review budget estimate but never lower it.
-        estimated_tokens = max(1500, min(3000, int(reviewer_estimated_tokens)))
+        estimated_tokens = max(100, min(3000, int(reviewer_estimated_tokens)))
         policy = derive_review_policy(
             complexity_score=effective_complexity,
-            risk_level=effective_risk,
+            risk_level=canonical_risk,
             uncertainty=uncertainty,
             task_count=max(1, len(current.task_ids)),
             dependency_count=dependency_count,
