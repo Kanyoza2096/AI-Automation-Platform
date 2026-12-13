@@ -826,12 +826,12 @@ Result: 7 passed
 ```
 
 The failures are recorded in sections C, E and I. The PostgreSQL tests skipped because no database was available. No test result is treated as runtime proof.
-Workflow evidence is separate from the local pytest transcripts above:
+Workflow evidence is reported separately from the local pytest transcripts above:
 
-- GitHub Actions workflow run 49120909481 (run #596) failed in the aggregate step WP4-WP15 acceptance scripts (deterministic local fakes).
-- The subsequent focused suite in that workflow was skipped.
-- Run metadata identifies the aggregate failing step; it does not identify the exact assertion or establish that either locally observed swarm-planner failure caused the workflow failure.
-- The local planner failures above are independently observed local results and must not be presented as the proven cause of the aggregate CI failure.
+- GitHub Actions workflow run 49120909481 (run #596) failed in the aggregate step WP4-WP15 acceptance scripts (deterministic local fakes); its subsequent focused suite was skipped. The run metadata alone does not identify the failing assertion.
+- On the updated PR head, workflow run 49123725183 also failed in that aggregate step. Its job log identifies exactly two failures: `tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale` and `tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate`.
+- That updated workflow step reported 2 failed and 75 passed. The two failing test IDs match the planner failures recorded in section C and in the local test transcript.
+- This confirms the planner failures explain the updated run's aggregate-step failure; it does not retroactively prove the cause of the earlier run 49120909481.
 
 ## 9. Audit conclusion
 
