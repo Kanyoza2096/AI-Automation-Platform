@@ -922,13 +922,39 @@ async def test_review_depth_cannot_be_downgraded_by_caller_overrides():
         task_id=store.task_id,
         idempotency_key="review-canonical-policy",
         correlation_id="corr:canonical-policy",
+        reviewer_estimated_tokens=100,
     )
     review = snapshot.state_snapshot["task_reviews"][store.task_id][-1]
     assert review["policy"]["depth"] == REVIEW_DEPTH_INDEPENDENT
     assert review["policy"]["require_independent_reviewer"] is True
     assert review["policy"]["complexity_score"] == 1.0
     assert review["policy"]["risk_level"] == "critical"
+    reviewer_id = review["reviewer_agent_ids"][0]
+    assert snapshot.state_snapshot["agents"][reviewer_id]["estimated_tokens"] == 1500
     assert len(reviewer.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_malformed_canonical_complexity_fails_closed():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.7)
+    writer = ScriptedAdapter(
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "Draft."}]
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE, REVIEWER_CAPABILITY, [{"summary": "Review."}]
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await _complete_task(runtime, store, prefix="malformed-review-policy")
+    store.task["payload"]["complexity_score"] = "0.1"
+
+    with pytest.raises(ValueError, match="review_complexity_score_invalid"):
+        await runtime.request_task_review(
+            mission_id=store.mission_id, workspace_id=store.workspace_id,
+            task_id=store.task_id, idempotency_key="review-malformed-policy",
+            correlation_id="corr:malformed-policy",
+        )
+    assert reviewer.calls == []
 
 
 @pytest.mark.asyncio
