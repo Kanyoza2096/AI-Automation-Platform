@@ -148,8 +148,6 @@ def plan_swarm(
         key=lambda item: (
             task_order.get(item.task_id, len(task_order)),
             -item.priority,
-            item.engine_id,
-            item.agent_id,
         )
     )
     coverage_candidates: list[SwarmCandidate] = []
@@ -185,12 +183,12 @@ def plan_swarm(
         task_count = per_task.get(candidate.task_id, 0)
         if len(selected) >= target:
             reason = "target_reached"
-        elif len(selected) >= limits.max_parallel_agents:
-            reason = "parallel_cap"
         elif task_count >= limits.max_agents_per_task:
             reason = "per_task_cap"
         elif tokens + candidate.estimated_tokens > limits.max_total_estimated_tokens:
             reason = "token_cap"
+        elif len(selected) >= limits.max_parallel_agents:
+            reason = "parallel_cap"
         else:
             reason = ""
         if reason:
@@ -231,7 +229,6 @@ def plan_swarm(
         max_parallel_agents=limits.max_parallel_agents,
         rationale=tuple(rationale),
     )
-
 
 
 def partition_existing_candidates(
