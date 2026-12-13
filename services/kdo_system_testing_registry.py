@@ -869,6 +869,7 @@ def probe_gateway_live() -> dict[str, Any]:
     if not summary.get("configured"):
         return _outcome(NOT_TESTED, "no_live_gateway_targets_configured")
     report = adapter.probe_all()
+    not_configured = list(summary.get("not_configured") or ())
     statuses = {
         str(item.get("target_id")): {
             "status": item.get("status"),
@@ -879,14 +880,25 @@ def probe_gateway_live() -> dict[str, Any]:
     }
     values = [item["status"] for item in statuses.values()]
     if "FAIL" in values:
-        return _outcome(FAILED, "live_gateway_target_failed", targets=statuses)
+        return _outcome(
+            FAILED,
+            "live_gateway_target_failed",
+            targets=statuses,
+            not_configured=not_configured,
+        )
     if "BLOCKED" in values:
-        return _outcome(BLOCKED, "live_gateway_target_blocked", targets=statuses)
+        return _outcome(
+            BLOCKED,
+            "live_gateway_target_blocked",
+            targets=statuses,
+            not_configured=not_configured,
+        )
     if any(value in {"INCONCLUSIVE", "NOT_TESTED"} for value in values):
         return _outcome(
             INSUFFICIENT_EVIDENCE,
             "live_gateway_target_inconclusive",
             targets=statuses,
+            not_configured=not_configured,
         )
     if values and all(value == "PASS" for value in values):
         return _outcome(
@@ -894,8 +906,13 @@ def probe_gateway_live() -> dict[str, Any]:
             "live_gateway_readonly_probe_passed",
             target_count=len(values),
             targets=statuses,
+            not_configured=not_configured,
         )
-    return _outcome(INSUFFICIENT_EVIDENCE, "live_gateway_no_configured_result")
+    return _outcome(
+        INSUFFICIENT_EVIDENCE,
+        "live_gateway_no_configured_result",
+        not_configured=not_configured,
+    )
 
 
 ADAPTERS: tuple[TestAdapterContract, ...] = (
