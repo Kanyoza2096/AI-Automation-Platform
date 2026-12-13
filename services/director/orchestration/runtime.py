@@ -2571,8 +2571,6 @@ class MissionOrchestrationRuntime:
         task_id: str,
         idempotency_key: str,
         correlation_id: str,
-        complexity_score: float | None = None,
-        risk_level: str | None = None,
         explicit_required: bool = False,
         reviewer_estimated_tokens: int = 1500,
         director_id: str = "director",
@@ -2612,16 +2610,22 @@ class MissionOrchestrationRuntime:
             if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
             else 0.25
         )
+        # Review depth is derived exclusively from the canonical persisted task.
+        # Request/caller values must never be able to lower server-side scrutiny.
         payload_complexity = task_payload.get("complexity_score")
-        effective_complexity = complexity_score
-        if effective_complexity is None and isinstance(payload_complexity, (int, float)):
-            effective_complexity = float(payload_complexity)
+        effective_complexity = (
+            float(payload_complexity)
+            if isinstance(payload_complexity, (int, float))
+            and not isinstance(payload_complexity, bool)
+            else None
+        )
+        canonical_risk = str(task_payload.get("risk") or "low").strip().lower()
         depends_on = task_payload.get("depends_on")
         dependency_count = len(depends_on) if isinstance(depends_on, (list, tuple)) else 0
         estimated_tokens = max(100, min(3000, int(reviewer_estimated_tokens)))
         policy = derive_review_policy(
             complexity_score=effective_complexity,
-            risk_level=str(risk_level or task_payload.get("risk") or "low"),
+            risk_level=canonical_risk,
             uncertainty=uncertainty,
             task_count=max(1, len(current.task_ids)),
             dependency_count=dependency_count,
