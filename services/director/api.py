@@ -278,10 +278,27 @@ class MissionTaskVerificationBody(BaseModel):
 
 
 class MissionTaskReviewRequestBody(BaseModel):
-    complexity_score: Optional[float] = Field(default=None, ge=0, le=1)
-    risk_level: Optional[str] = Field(default=None, pattern="^(low|medium|high|critical)$")
-    explicit_required: bool = Field(default=False)
-    reviewer_estimated_tokens: int = Field(default=1500, ge=100, le=3000)
+    complexity_score: Optional[float] = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="Optional stricter review hint; never lowers canonical task complexity.",
+    )
+    risk_level: Optional[str] = Field(
+        default=None,
+        pattern="^(low|medium|high|critical)$",
+        description="Optional stricter review hint; never lowers canonical task risk.",
+    )
+    explicit_required: bool = Field(
+        default=False,
+        description="Can request review; cannot waive a canonical review requirement.",
+    )
+    reviewer_estimated_tokens: int = Field(
+        default=1500,
+        ge=100,
+        le=3000,
+        description="Can raise, but never lower, the minimum review budget estimate.",
+    )
     idempotency_key: str = Field(..., min_length=8, max_length=128)
     correlation_id: str = Field(..., min_length=8, max_length=128)
 

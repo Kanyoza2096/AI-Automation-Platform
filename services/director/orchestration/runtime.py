@@ -54,6 +54,8 @@ from .swarm_planning import SwarmCandidate, SwarmLimits, SwarmPlan, plan_swarm
 
 logger = logging.getLogger(__name__)
 
+_REVIEW_RISK_SEVERITY = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
 
 class MissionRuntimeNotFound(LookupError):
     pass
@@ -2563,6 +2565,39 @@ class MissionOrchestrationRuntime:
             "estimated_tokens": max(100, min(3000, int(estimated_tokens))),
         }
 
+    @staticmethod
+    def _canonical_review_facts(
+        task_payload: Mapping[str, Any],
+        *,
+        requested_complexity: float | None,
+        requested_risk: str | None,
+    ) -> tuple[float | None, str]:
+        """Canonical review facts, with client inputs allowed to tighten only."""
+        payload_complexity = task_payload.get("complexity_score")
+        if payload_complexity is not None and (
+            not isinstance(payload_complexity, (int, float))
+            or isinstance(payload_complexity, bool)
+        ):
+            raise ValueError("review_complexity_score_invalid")
+        canonical_complexity = (
+            float(payload_complexity) if payload_complexity is not None else None
+        )
+        effective_complexity = canonical_complexity
+        if canonical_complexity is not None and requested_complexity is not None:
+            effective_complexity = max(canonical_complexity, float(requested_complexity))
+
+        canonical_risk = str(task_payload.get("risk") or "low").strip().lower()
+        if canonical_risk not in _REVIEW_RISK_SEVERITY:
+            raise ValueError("review_risk_level_invalid")
+        if requested_risk is None:
+            return effective_complexity, canonical_risk
+        normalized_requested = str(requested_risk).strip().lower()
+        if normalized_requested not in _REVIEW_RISK_SEVERITY:
+            raise ValueError("review_risk_level_invalid")
+        if _REVIEW_RISK_SEVERITY[normalized_requested] > _REVIEW_RISK_SEVERITY[canonical_risk]:
+            return effective_complexity, normalized_requested
+        return effective_complexity, canonical_risk
+
     async def request_task_review(
         self,
         *,
@@ -2612,16 +2647,18 @@ class MissionOrchestrationRuntime:
             if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
             else 0.25
         )
-        payload_complexity = task_payload.get("complexity_score")
-        effective_complexity = complexity_score
-        if effective_complexity is None and isinstance(payload_complexity, (int, float)):
-            effective_complexity = float(payload_complexity)
+        effective_complexity, effective_risk = self._canonical_review_facts(
+            task_payload,
+            requested_complexity=complexity_score,
+            requested_risk=risk_level,
+        )
         depends_on = task_payload.get("depends_on")
         dependency_count = len(depends_on) if isinstance(depends_on, (list, tuple)) else 0
-        estimated_tokens = max(100, min(3000, int(reviewer_estimated_tokens)))
+        # A client may raise the review budget estimate but never lower it.
+        estimated_tokens = max(1500, min(3000, int(reviewer_estimated_tokens)))
         policy = derive_review_policy(
             complexity_score=effective_complexity,
-            risk_level=str(risk_level or task_payload.get("risk") or "low"),
+            risk_level=effective_risk,
             uncertainty=uncertainty,
             task_count=max(1, len(current.task_ids)),
             dependency_count=dependency_count,

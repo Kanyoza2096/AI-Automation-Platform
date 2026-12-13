@@ -270,6 +270,71 @@ async def test_simple_task_selects_minimal_workforce_and_skips_review():
 
 
 @pytest.mark.asyncio
+async def test_client_low_complexity_cannot_downgrade_canonical_high_complexity():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.9)
+    writer = ScriptedAdapter(
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "High-complexity draft."}]
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE,
+        REVIEWER_CAPABILITY,
+        [{"summary": "Independent review passed.", "evidence": ({"ref": REVIEW_REF},)}],
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await _complete_task(runtime, store, prefix="downgrade-complexity")
+
+    snapshot = await runtime.request_task_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        complexity_score=0.05,
+        risk_level="low",
+        idempotency_key="review-request-downgrade-complexity",
+        correlation_id="corr:downgrade-complexity",
+    )
+
+    latest = snapshot.state_snapshot["task_reviews"][store.task_id][-1]
+    assert latest["status"] == "passed"
+    assert latest["policy"]["complexity_score"] >= 0.9
+    assert "complexity_requires_independent_review" in latest["policy"]["rationale"]
+    assert len(reviewer.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_client_low_risk_cannot_downgrade_canonical_high_risk():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.1)
+    store.task["payload"]["risk"] = "high"
+    writer = ScriptedAdapter(
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "High-risk draft."}]
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE,
+        REVIEWER_CAPABILITY,
+        [{"summary": "Independent review passed.", "evidence": ({"ref": REVIEW_REF},)}],
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await _complete_task(runtime, store, prefix="downgrade-risk")
+
+    snapshot = await runtime.request_task_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        complexity_score=0.0,
+        risk_level="low",
+        idempotency_key="review-request-downgrade-risk",
+        correlation_id="corr:downgrade-risk",
+    )
+
+    latest = snapshot.state_snapshot["task_reviews"][store.task_id][-1]
+    assert latest["status"] == "passed"
+    assert latest["policy"]["risk_level"] == "high"
+    assert "risk_requires_independent_review" in latest["policy"]["rationale"]
+    assert len(reviewer.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_complex_task_completion_automatically_dispatches_required_review():
     store = MemoryMissionStore()
     _seed_task_payload(store, complexity=0.7)
@@ -932,6 +997,71 @@ def test_production_registry_declares_no_review_capability():
     described = registry.describe()
     assert described
     assert all(item["review_capabilities"] == [] for item in described)
+
+
+@pytest.mark.asyncio
+async def test_production_registry_fails_closed_without_review_specialist():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.9)
+    store.task["payload"]["allowed_specialists"] = [
+        {"engine_id": "test_writer", "capability": "draft.write"},
+        {"engine_id": "missing_review_engine", "capability": "review.verify_task"},
+    ]
+    writer = ScriptedAdapter(
+        "test_writer", "draft.write", [{"summary": "High-complexity draft."}]
+    )
+    registry = build_default_adapter_registry(
+        director_store=SimpleNamespace(
+            brand_belongs_to_workspace=lambda brand_id, workspace_id: True
+        )
+    )
+    registry.register(writer)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+    )
+    await runtime.assign_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="test_writer",
+        capability="draft.write",
+        idempotency_key="assign:prod-no-review",
+        correlation_id="corr:prod-no-review",
+    )
+    approved_at = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    await runtime.approve_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        operator_id="operator-1",
+        approved_at=approved_at,
+        idempotency_key=f"director-task-approval:{store.task_id}:{approved_at.isoformat()}:prod-no-review",
+        correlation_id="corr:prod-no-review",
+    )
+    await runtime.execute_approved_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        engine_id="test_writer",
+        objective="Draft the requested proverb explanation.",
+        inputs={},
+        idempotency_prefix="execute:prod-no-review",
+        correlation_id="corr:prod-no-review",
+        operator_id="operator-1",
+    )
+
+    with pytest.raises(
+        MissionTransitionRejected, match="review_blocked_no_authorized_reviewer"
+    ):
+        await runtime.request_task_review(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            idempotency_key="review-request-prod-no-review",
+            correlation_id="corr:prod-no-review",
+        )
 
 
 @pytest.mark.asyncio
