@@ -22,6 +22,13 @@ from .contracts import (
     MissionTaskContext,
 )
 from ..execution_authority import MissionExecutionAuthority
+from ..evidence_verification import (
+    VerificationContractError,
+    VerificationRecord,
+    build_verification_record,
+    evidence_hashes_for_refs,
+    verification_allows_completion,
+)
 from .mission_health import (
     HEALTHY,
     MissionHealthAssessment,
@@ -2105,17 +2112,81 @@ class MissionOrchestrationRuntime:
         idempotency_key: str,
         correlation_id: str,
         auto_complete: bool = False,
+        verification: Mapping[str, Any] | VerificationRecord | None = None,
     ) -> MissionRuntimeSnapshot:
         actor_id = str(actor_id or "").strip()
         if not actor_id:
             raise MissionTransitionRejected("task_verification_operator_identity_required")
         current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
         state = dict(current.state_snapshot or {})
+        task_results = dict(state.get("task_results") or {})
+        task_result = task_results.get(task_id)
+        task_result = dict(task_result) if isinstance(task_result, Mapping) else {}
         refs = [
             {"ref": str(item.get("ref"))}
             for item in (state.get("evidence_refs") or [])
             if isinstance(item, Mapping) and item.get("ref") and item.get("task_id") == task_id
         ]
+        evidence_refs = tuple(
+            dict.fromkeys(
+                [
+                    *(item["ref"] for item in refs),
+                    *(
+                        str(ref).strip()
+                        for ref in (task_result.get("evidence_refs") or ())
+                        if str(ref).strip()
+                    ),
+                ]
+            )
+        )
+        producer_id = str(
+            task_result.get("engine_id")
+            or task_result.get("agent_id")
+            or ""
+        ).strip()
+        if verification is not None:
+            try:
+                record = (
+                    verification
+                    if isinstance(verification, VerificationRecord)
+                    else VerificationRecord.from_mapping(verification)
+                )
+            except VerificationContractError as exc:
+                raise MissionTransitionRejected(
+                    f"verification_record_invalid:{exc}"
+                ) from exc
+            if (
+                record.workspace_id != workspace_id
+                or record.mission_id != mission_id
+                or record.task_id != task_id
+            ):
+                raise MissionTransitionRejected("verification_record_identity_mismatch")
+            if not verification_allows_completion(record):
+                raise MissionTransitionRejected("verification_result_blocks_completion")
+        else:
+            result = "PASS" if evidence_refs else "INSUFFICIENT_EVIDENCE"
+            try:
+                record = build_verification_record(
+                    verification_id=f"verification:{idempotency_key}"[:128],
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    verifier_id=actor_id,
+                    producer_id=producer_id,
+                    method="operator_attestation",
+                    independent=False,
+                    evidence_refs=evidence_refs,
+                    checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+                    result=result,
+                    reason=verification_ref,
+                )
+            except VerificationContractError as exc:
+                raise MissionTransitionRejected(
+                    f"verification_record_invalid:{exc}"
+                ) from exc
+            if not verification_allows_completion(record):
+                raise MissionTransitionRejected("verification_evidence_insufficient")
+        commit_refs = [{"ref": ref} for ref in evidence_refs]
         snapshot = await self._commit(
             current,
             event_type="task.verified",
@@ -2128,8 +2199,11 @@ class MissionOrchestrationRuntime:
                 "verification_ref": verification_ref,
                 "verification_provenance": "operator_attested",
                 "verification_attested_by": actor_id,
+                "verification_record": record.to_dict(),
+                "verification_result": record.result,
+                "verification_independent": record.independent,
             },
-            evidence_refs=refs,
+            evidence_refs=commit_refs,
         )
         if auto_complete:
             return await self._derive_completion_after_verification(
@@ -2208,6 +2282,29 @@ class MissionOrchestrationRuntime:
         ][:12]
         if not evidence_refs:
             raise MissionTransitionRejected("advisory_contribution_evidence_required")
+        producer_id = str(
+            contribution.get("engine_id") or contribution.get("agent_id") or ""
+        ).strip()
+        evidence_values = tuple(item["ref"] for item in evidence_refs)
+        try:
+            verification_record = build_verification_record(
+                verification_id=f"advisory-verification:{idempotency_key}"[:128],
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                verifier_id=actor_id,
+                producer_id=producer_id,
+                method="operator_attested_advisory",
+                independent=bool(producer_id and actor_id != producer_id),
+                evidence_refs=evidence_values,
+                checked_evidence_hashes=evidence_hashes_for_refs(evidence_values),
+                result="PASS",
+                reason=verification_ref,
+            )
+        except VerificationContractError as exc:
+            raise MissionTransitionRejected(
+                f"advisory_verification_record_invalid:{exc}"
+            ) from exc
         snapshot = await self._commit(
             current,
             event_type="task.advisory.verified",
@@ -2220,6 +2317,9 @@ class MissionOrchestrationRuntime:
                 "verification_ref": verification_ref,
                 "verification_provenance": "operator_attested_advisory",
                 "verification_attested_by": actor_id,
+                "verification_record": verification_record.to_dict(),
+                "verification_result": verification_record.result,
+                "verification_independent": verification_record.independent,
                 "agent_id": str(contribution.get("agent_id") or ""),
                 "engine_id": str(contribution.get("engine_id") or ""),
                 "capability": capability,
