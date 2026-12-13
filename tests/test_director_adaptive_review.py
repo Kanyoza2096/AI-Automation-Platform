@@ -214,9 +214,10 @@ async def _complete_task_with_review(runtime, store, *, prefix: str):
 
 
 def _seed_task_payload(
-    store: MemoryMissionStore, *, complexity: float, with_criteria: bool = True
+    store: MemoryMissionStore, *, complexity: float, risk: str = "low", with_criteria: bool = True
 ):
     store.task["payload"]["complexity_score"] = complexity
+    store.task["payload"]["risk"] = risk
     store.task["payload"]["allowed_specialists"] = [
         {"engine_id": WRITER_ENGINE, "capability": WRITER_CAPABILITY},
         {"engine_id": REVIEWER_ENGINE, "capability": REVIEWER_CAPABILITY},
@@ -885,6 +886,49 @@ async def test_review_verdict_requires_structured_reviewer_result():
     )
     assert snapshot.state_snapshot["task_status"][store.task_id] == "completed"
     assert snapshot.state_snapshot.get("task_reviews", {}) == {}
+
+
+
+
+@pytest.mark.asyncio
+async def test_review_depth_cannot_be_downgraded_by_caller_overrides():
+    store = MemoryMissionStore()
+    _seed_task_payload(store, complexity=0.85, risk="critical")
+    writer = ScriptedAdapter(
+        WRITER_ENGINE, WRITER_CAPABILITY, [{"summary": "High-risk task completed."}]
+    )
+    reviewer = ScriptedAdapter(
+        REVIEWER_ENGINE, REVIEWER_CAPABILITY,
+        [{"summary": "Independent review completed.", "evidence": ({"ref": REVIEW_REF},)}],
+    )
+    runtime = _build_runtime(store, writer, reviewer)
+    await _complete_task(runtime, store, prefix="canonical-review-policy")
+
+    # The runtime API has no caller-supplied complexity/risk parameters at all.
+    with pytest.raises(TypeError):
+        await runtime.request_task_review(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            idempotency_key="review-canonical-policy-override",
+            correlation_id="corr:canonical-policy-override",
+            complexity_score=0.0,
+            risk_level="low",
+        )
+
+    snapshot = await runtime.request_task_review(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        idempotency_key="review-canonical-policy",
+        correlation_id="corr:canonical-policy",
+    )
+    review = snapshot.state_snapshot["task_reviews"][store.task_id][-1]
+    assert review["policy"]["depth"] == REVIEW_DEPTH_INDEPENDENT
+    assert review["policy"]["require_independent_reviewer"] is True
+    assert review["policy"]["complexity_score"] == 0.85
+    assert review["policy"]["risk_level"] == "critical"
+    assert len(reviewer.calls) == 1
 
 
 @pytest.mark.asyncio
