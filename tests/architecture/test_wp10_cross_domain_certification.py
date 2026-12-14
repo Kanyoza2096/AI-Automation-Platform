@@ -255,3 +255,24 @@ def test_external_action_requires_contract_at_construction():
         CertificationError, match="certification_external_action_contract_required"
     ):
         case("c3", "creative_agency", "content.publish", external=True, action_contract_ref=None)
+
+def test_unsigned_claims_and_unregistered_action_contract_cannot_certify():
+    unsigned_result = CrossDomainCertification().certify(request())
+    certification, trusted = _trusted_request()
+    unregistered_contract = replace(
+        trusted,
+        cases=tuple(
+            replace(case_item, action_contract_ref="action.not-registered")
+            if case_item.external_action
+            else case_item
+            for case_item in trusted.cases
+        ),
+    )
+    contract_result = certification.certify(unregistered_contract)
+
+    assert unsigned_result.certified is False
+    assert "unverified_or_failed_case" in unsigned_result.reasons
+    assert "staging_evidence_unverified" in unsigned_result.reasons
+    assert contract_result.certified is False
+    assert "unverified_or_failed_case" in contract_result.reasons
+
