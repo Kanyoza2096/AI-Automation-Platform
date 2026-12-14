@@ -4841,13 +4841,37 @@ def create_app(director: Director, *, redis_client=None):
         }
 
     @app.get("/catalog")
-    async def get_catalog(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
+    async def get_catalog(
+        request: Request,
+        workspace_id: Optional[str] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
         """Read-only capability inventory projected from existing sources.
 
         Reports what exists, its trust classification, evidence freshness and
         execution binding. It never executes and never grants authority.
+
+        The inventory is a global, non-sensitive *type* catalog. An optional
+        ``workspace_id`` narrows the access check to that workspace; it never
+        returns tenant connections, credentials or provider state. A caller
+        that is not a platform operator may only name its own workspace.
         """
         await _require_auth(request, credentials)
+        if workspace_id:
+            context = getattr(request.state, "request_context", None)
+            context_workspace = str(getattr(context, "workspace_id", "") or "") if context else ""
+            platform_operator = bool(
+                context is not None
+                and (
+                    getattr(context, "species_privileges", False)
+                    or str(getattr(context, "platform_role", "") or "").lower() == "super_admin"
+                )
+            )
+            if context is not None and not platform_operator and context_workspace != str(workspace_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Workspace access denied for catalog scope",
+                )
         snapshot = director.capability_registry_snapshot()
         diff = getattr(director, "_capability_registry_diff", None) or {}
         return {

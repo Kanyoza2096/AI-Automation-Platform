@@ -9,6 +9,7 @@ logger = logging.getLogger("kanyoza.plugins.school_mis")
 
 
 class SchoolMISPlugin(IndustryPlugin):
+    owner = "kdo.sector.school_mis"
     pack_id = "school_mis"
     pack_version = "1.0"
     display_name = "School Management Information System"

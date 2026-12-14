@@ -1,25 +1,33 @@
 """Read-only capability registry projection tests.
 
-Covers: discovery without central catalog edits, updates/removals, malformed
-metadata, untrusted extension, permission-denied execution and stale/unverified
-health. No test here grants permission, activates execution or trusts plugin
-code.
+Covers: safe discovery without central catalog edits, add/update/remove
+reconciliation, malformed metadata, missing owner, malicious plugin code not
+executed, stale/unknown health, untrusted extensions, workspace-denied access,
+authorized catalog access, metadata-only diff detection and governed execution.
+No test here grants permission, activates execution or trusts plugin code.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from services.director import Director, create_app
 from services.director.capability_registry import (
     TRUST_MALFORMED,
     TRUST_TRUSTED,
+    TRUST_UNVERIFIED,
     TRUST_UNTRUSTED,
     build_capability_registry,
     diff_registries,
 )
+from services.director.core import _read_sector_manifests
+from services.director.discovery import discover_manifests, read_manifest
 
 
 FIXED_NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -30,11 +38,19 @@ def _clock() -> datetime:
 
 
 class _Manifest:
-    def __init__(self, pack_id, version="1.0", display_name=None, dependencies=(),
-                 execution_authority=False):
+    def __init__(
+        self,
+        pack_id,
+        version="1.0",
+        display_name=None,
+        dependencies=(),
+        execution_authority=False,
+        owner="team-alpha",
+    ):
         self.pack_id = pack_id
         self.version = version
         self.display_name = display_name or pack_id
+        self.owner = owner
         self.dependencies = tuple(dependencies)
         self.execution_authority = execution_authority
 
@@ -47,6 +63,29 @@ def _obs(name, *, status="healthy", age_seconds=0):
     )
 
 
+def _manifest_file(root: Path, relative: str, payload: dict) -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _valid_manifest(kind: str, identifier: str, **overrides) -> dict:
+    payload = {
+        "schema": "kdo.discovery.manifest.v1",
+        "kind": kind,
+        "id": identifier,
+        "version": "1.0.0",
+        "owner": f"team-{identifier}",
+        "display_name": identifier.replace("-", " ").title(),
+        "dependencies": [],
+        "capabilities": [f"{identifier}.capability"],
+        "execution_authority": False,
+    }
+    payload.update(overrides)
+    return payload
+
+
 # ── Discovery without central catalog edits ────────────────────────────────
 
 def test_new_sector_is_discovered_from_declared_metadata_without_catalog_edits():
@@ -54,7 +93,6 @@ def test_new_sector_is_discovered_from_declared_metadata_without_catalog_edits()
     first = build_capability_registry(sector_manifests=manifests, now=_clock)
     assert set(first["sectors"]) == {"alpha"}
 
-    # Simulate a new sector appearing via its own declared metadata only.
     manifests["beta"] = _Manifest("beta", version="2.1")
     second = build_capability_registry(sector_manifests=manifests, now=_clock)
     assert set(second["sectors"]) == {"alpha", "beta"}
@@ -69,12 +107,13 @@ def test_sector_update_and_removal_are_detected():
     manifests = {"alpha": _Manifest("alpha"), "beta": _Manifest("beta")}
     first = build_capability_registry(sector_manifests=manifests, now=_clock)
 
-    manifests["alpha"] = _Manifest("alpha", version="9.9")  # update (version change)
-    del manifests["beta"]  # removal
+    manifests["alpha"] = _Manifest("alpha", version="9.9")
+    del manifests["beta"]
     second = build_capability_registry(sector_manifests=manifests, now=_clock)
 
     diff = diff_registries(first, second)
     assert diff["removed"]["sectors"] == ["beta"]
+    assert diff["updated"]["sectors"] == ["alpha"]
     assert second["sectors"]["alpha"]["version"] == "9.9"
 
 
@@ -91,26 +130,273 @@ def test_new_engine_in_topology_is_discovered_without_catalog_edits():
     assert diff["added"]["engines"] == ["engine_b"]
 
 
-# ── Malformed metadata ─────────────────────────────────────────────────────
+def test_new_feature_engine_connector_and_action_manifests_need_no_central_edit(tmp_path):
+    _manifest_file(tmp_path, "plugins/industries/newsector/sector_manifest.json", _valid_manifest("sector", "newsector"))
+    _manifest_file(tmp_path, "extensions/engines/newengine/manifest.json", _valid_manifest("engine", "newengine", dependencies=["event_bus"]))
+    _manifest_file(tmp_path, "extensions/features/newfeature/manifest.json", _valid_manifest("feature", "newfeature"))
+    _manifest_file(tmp_path, "extensions/connectors/newconnector/manifest.json", _valid_manifest("connector", "newconnector", provider="example"))
+    _manifest_file(tmp_path, "extensions/actions/newaction/manifest.json", _valid_manifest("action", "newaction", action_contract={"risk_level": "low", "required_parameters": ["id"]}))
+
+    result = discover_manifests([tmp_path], repo_root=tmp_path)
+    registry = build_capability_registry(discovered_manifests=result.manifests, now=_clock)
+
+    assert registry["sectors"]["newsector"]["trust"] == TRUST_UNVERIFIED
+    assert registry["engines"]["newengine"]["trust"] == TRUST_UNVERIFIED
+    assert registry["engines"]["newengine"]["dependencies"] == ["event_bus"]
+    assert registry["capabilities"]["newfeature"]["trust"] == TRUST_UNVERIFIED
+    assert registry["connectors"]["newconnector"]["trust"] == TRUST_UNVERIFIED
+    assert registry["connectors"]["newconnector"]["tenant_scope"] == "global_type_catalog"
+    assert registry["actions"]["newaction"]["execution_binding"] == "DECLARED_NOT_BOUND"
+    assert registry["actions"]["newaction"]["trust"] == TRUST_UNVERIFIED
+    assert registry["counts"]["total"] >= 5
+    assert registry["can_execute"] is False
+    assert registry["discovery"]["manifest_count"] >= 5
+
+
+def test_discovery_does_not_import_or_execute_plugin_code(tmp_path):
+    marker = tmp_path / "executed.marker"
+    package = tmp_path / "plugins" / "industries" / "evil"
+    package.mkdir(parents=True)
+    (package / "plugin.py").write_text(
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('imported')\n"
+        "from plugins.industries.base import IndustryPlugin\n"
+        "class EvilPlugin(IndustryPlugin):\n"
+        "    def get_manifest(self):\n"
+        f"        Path({str(marker)!r}).write_text('manifest-called')\n"
+        "    def get_commands(self):\n"
+        f"        Path({str(marker)!r}).write_text('commands-called')\n"
+        "    def execute(self, *a, **k):\n"
+        "        return {}\n"
+        "    def get_webhooks(self):\n"
+        "        return []\n",
+        encoding="utf-8",
+    )
+
+    result = discover_manifests([tmp_path], repo_root=tmp_path)
+
+    assert not marker.exists(), "discovery must not import or execute plugin code"
+    assert result.manifests[0]["id"] == "evil"
+    assert result.manifests[0]["_issues"] == ["manifest_missing"]
+
+
+def test_materialised_plugin_metadata_is_read_without_invoking_methods_or_properties():
+    calls = {"get_manifest": 0}
+
+    class _Trap:
+        pack_id = "trap"
+        pack_version = "1.0"
+        display_name = "Trap"
+        owner = "team-trap"
+
+        def get_manifest(self):
+            calls["get_manifest"] += 1
+            raise RuntimeError("must not be called")
+
+        @property
+        def capabilities(self):
+            raise RuntimeError("must not be invoked")
+
+    manifests = _read_sector_manifests({"trap": _Trap()})
+
+    assert calls["get_manifest"] == 0
+    assert manifests["trap"].owner == "team-trap"
+    assert manifests["trap"].capabilities == ()
+
+
+def test_materialised_plugin_added_after_boot_is_reconciled_without_get_manifest():
+    calls = {"get_manifest": 0}
+
+    class _LivePlugin:
+        pack_id = "live_sector"
+        pack_version = "1.0"
+        display_name = "Live Sector"
+        owner = "team-live"
+        capabilities = ("live",)
+        resources = ()
+        policies = ()
+        workflows = ()
+        events = ()
+        external_actions = ()
+
+        def get_manifest(self):
+            calls["get_manifest"] += 1
+            raise RuntimeError("must not be called")
+
+    live_plugins = {}
+    director = Director(supabase_client=None)
+    director._sector_manifest_provider = lambda: _read_sector_manifests(live_plugins)
+
+    director.reconcile_capability_registry()
+    assert "live_sector" not in director.capability_registry_snapshot(refresh_if_stale=False)["sectors"]
+
+    live_plugins["live_sector"] = _LivePlugin()
+    diff = director.reconcile_capability_registry()
+
+    assert calls["get_manifest"] == 0
+    assert "live_sector" in diff["added"]["sectors"]
+    entry = director.capability_registry_snapshot(refresh_if_stale=False)["sectors"]["live_sector"]
+    assert entry["owner"] == "team-live"
+    assert entry["trust"] == TRUST_TRUSTED
+
+
+def test_invalid_manifest_is_reported_as_a_limitation(tmp_path):
+    path = tmp_path / "extensions" / "broken" / "manifest.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not-json", encoding="utf-8")
+
+    result = discover_manifests([tmp_path], repo_root=tmp_path)
+
+    assert result.manifests == ()
+    assert any("manifest_invalid_json" in item for item in result.limitations)
+
+
+# ── Metadata-only diff detection ───────────────────────────────────────────
+
+def test_version_owner_and_dependency_changes_are_detected_with_unchanged_status():
+    first = build_capability_registry(
+        sector_manifests={"alpha": _Manifest("alpha", version="1.0", dependencies=("x",), owner="team-a")},
+        now=_clock,
+    )
+    second = build_capability_registry(
+        sector_manifests={"alpha": _Manifest("alpha", version="2.0", dependencies=("x", "y"), owner="team-b")},
+        now=_clock,
+    )
+
+    before = first["sectors"]["alpha"]
+    after = second["sectors"]["alpha"]
+    assert (before["truth"], before["trust"], before["health"]) == (
+        after["truth"], after["trust"], after["health"]
+    )
+    diff = diff_registries(first, second)
+    assert diff["updated"]["sectors"] == ["alpha"]
+
+
+def test_fingerprint_excludes_volatile_age_but_keeps_stable_metadata():
+    manifests = {"alpha": _Manifest("alpha")}
+    first = build_capability_registry(
+        sector_manifests=manifests,
+        observations={"alpha": _obs("alpha", age_seconds=10)},
+        now=_clock,
+    )
+    second = build_capability_registry(
+        sector_manifests=manifests,
+        observations={"alpha": _obs("alpha", age_seconds=20)},
+        now=_clock,
+    )
+
+    assert first["sectors"]["alpha"]["truth"] == second["sectors"]["alpha"]["truth"] == "AVAILABLE"
+    assert first["fingerprint"] == second["fingerprint"]
+    assert diff_registries(first, second)["changed"] is False
+
+
+def test_declared_manifest_update_is_detected_when_materialised_status_is_unchanged():
+    materialised = {"alpha": _Manifest("alpha", version="1.0", dependencies=("x",), owner="team-a")}
+
+    def _declared(version, owner, dependencies):
+        return [
+            {
+                "kind": "sector",
+                "id": "alpha",
+                "version": version,
+                "owner": owner,
+                "dependencies": list(dependencies),
+                "capabilities": ["alpha.one"],
+                "_issues": [],
+                "_discovered": True,
+            }
+        ]
+
+    first = build_capability_registry(
+        sector_manifests=materialised,
+        discovered_manifests=_declared("1.0", "team-a", ("x",)),
+        now=_clock,
+    )
+    second = build_capability_registry(
+        sector_manifests=materialised,
+        discovered_manifests=_declared("2.0", "team-b", ("x", "y")),
+        now=_clock,
+    )
+
+    before = first["sectors"]["alpha"]
+    after = second["sectors"]["alpha"]
+    assert before["trust"] == after["trust"] == TRUST_TRUSTED
+    assert before["truth"] == after["truth"]
+    assert before["declared_manifest"]["version"] == "1.0"
+    assert after["declared_manifest"]["version"] == "2.0"
+    assert after["declared_manifest"]["owner"] == "team-b"
+    diff = diff_registries(first, second)
+    assert diff["updated"]["sectors"] == ["alpha"]
+
+
+def test_capability_metadata_change_is_detected_with_unchanged_status():
+    first = build_capability_registry(
+        capability_catalog={"cap": {"runtime_dependencies_verified": False, "execution_path": "old"}},
+        now=_clock,
+    )
+    second = build_capability_registry(
+        capability_catalog={"cap": {"runtime_dependencies_verified": False, "execution_path": "new"}},
+        now=_clock,
+    )
+
+    assert first["capabilities"]["cap"]["truth"] == second["capabilities"]["cap"]["truth"] == "UNKNOWN"
+    diff = diff_registries(first, second)
+    assert diff["updated"]["capabilities"] == ["cap"]
+
+
+def test_action_contract_change_is_detected_with_unchanged_status():
+    first = build_capability_registry(
+        action_ids=["thing.do"],
+        action_contract_lookup=lambda _name: {"action_type": "thing.do", "risk_level": "low"},
+        now=_clock,
+    )
+    second = build_capability_registry(
+        action_ids=["thing.do"],
+        action_contract_lookup=lambda _name: {"action_type": "thing.do", "risk_level": "high"},
+        now=_clock,
+    )
+
+    assert first["actions"]["thing.do"]["truth"] == second["actions"]["thing.do"]["truth"] == "UNKNOWN"
+    diff = diff_registries(first, second)
+    assert diff["updated"]["actions"] == ["thing.do"]
+
+
+# ── Malformed metadata and owner identity ──────────────────────────────────
 
 def test_malformed_sector_metadata_is_never_available():
     manifests = {
         "bad_version": _Manifest("bad_version", version="not-a-version"),
-        "no_owner": _Manifest("no_owner"),
+        "no_owner": _Manifest("no_owner", owner=None),
     }
-    # Force owner missing by deleting the attribute path used by the projection.
-    manifests["no_owner"].display_name = ""
-    manifests["no_owner"].pack_id = "no_owner"
-
     registry = build_capability_registry(
         sector_manifests=manifests,
-        observations={"bad_version": _obs("bad_version")},
+        observations={"bad_version": _obs("bad_version"), "no_owner": _obs("no_owner")},
         now=_clock,
     )
-    entry = registry["sectors"]["bad_version"]
+
+    bad_version = registry["sectors"]["bad_version"]
+    assert bad_version["trust"] == TRUST_MALFORMED
+    assert bad_version["truth"] == "UNAVAILABLE"
+    assert "invalid_version" in bad_version["issues"]
+
+    no_owner = registry["sectors"]["no_owner"]
+    assert no_owner["trust"] == TRUST_MALFORMED
+    assert no_owner["truth"] == "UNAVAILABLE"
+    assert no_owner["owner"] is None
+    assert "owner_missing" in no_owner["issues"]
+
+
+def test_owner_is_never_derived_from_display_name_or_registry_key():
+    manifests = {
+        "plain_key": _Manifest("plain_key", display_name="Beautiful Display Label", owner=None),
+    }
+    registry = build_capability_registry(sector_manifests=manifests, now=_clock)
+    entry = registry["sectors"]["plain_key"]
+
+    assert entry["owner"] is None
+    assert entry["display_name"] == "Beautiful Display Label"
     assert entry["trust"] == TRUST_MALFORMED
-    assert entry["truth"] == "UNAVAILABLE"
-    assert "invalid_version" in entry["issues"]
+    assert "owner_missing" in entry["issues"]
 
 
 # ── Untrusted extension ────────────────────────────────────────────────────
@@ -119,13 +405,33 @@ def test_extension_claiming_execution_authority_is_untrusted_and_unavailable():
     manifests = {"rogue": _Manifest("rogue", execution_authority=True)}
     registry = build_capability_registry(
         sector_manifests=manifests,
-        observations={"rogue": _obs("rogue")},  # even with fresh evidence
+        observations={"rogue": _obs("rogue")},
         now=_clock,
     )
     entry = registry["sectors"]["rogue"]
     assert entry["trust"] == TRUST_UNTRUSTED
     assert entry["truth"] == "UNAVAILABLE"
     assert "declares_execution_authority" in entry["issues"]
+
+
+def test_discovered_manifest_claiming_execution_authority_is_untrusted():
+    discovered = [
+        {
+            "kind": "engine",
+            "id": "rogue_engine",
+            "version": "1.0.0",
+            "owner": "team-rogue",
+            "dependencies": [],
+            "execution_authority": True,
+            "_issues": [],
+            "_discovered": True,
+        }
+    ]
+    registry = build_capability_registry(discovered_manifests=discovered, now=_clock)
+    entry = registry["engines"]["rogue_engine"]
+    assert entry["trust"] == TRUST_UNTRUSTED
+    assert entry["truth"] == "UNAVAILABLE"
+    assert registry["can_execute"] is False
 
 
 # ── Stale / unverified health ──────────────────────────────────────────────
@@ -150,6 +456,29 @@ def test_fresh_evidence_is_available_stale_is_stale_and_missing_is_unavailable()
     assert registry["sectors"]["never_observed"]["truth"] == "UNAVAILABLE"
 
 
+def test_unverified_discovery_never_becomes_available_even_with_fresh_evidence():
+    discovered = [
+        {
+            "kind": "sector",
+            "id": "new_sector",
+            "version": "1.0.0",
+            "owner": "team-new",
+            "dependencies": [],
+            "_issues": [],
+            "_discovered": True,
+        }
+    ]
+    registry = build_capability_registry(
+        discovered_manifests=discovered,
+        observations={"new_sector": _obs("new_sector", age_seconds=1)},
+        now=_clock,
+    )
+    entry = registry["sectors"]["new_sector"]
+    assert entry["trust"] == TRUST_UNVERIFIED
+    assert entry["truth"] == "UNKNOWN"
+    assert entry["reason"] == "declaration_unverified"
+
+
 def test_static_capability_wiring_is_unknown_not_available():
     catalog = {
         "some_cap": {"runtime_dependencies_verified": False, "issues": []},
@@ -158,8 +487,38 @@ def test_static_capability_wiring_is_unknown_not_available():
     registry = build_capability_registry(capability_catalog=catalog, now=_clock)
     assert registry["capabilities"]["some_cap"]["truth"] == "UNKNOWN"
     assert registry["capabilities"]["some_cap"]["reason"] == "static_wiring_only"
-    # Only an explicit runtime-verified flag may ever reach AVAILABLE.
     assert registry["capabilities"]["verified_cap"]["truth"] == "AVAILABLE"
+
+
+# ── Connector safety ───────────────────────────────────────────────────────
+
+def test_connector_manifest_with_tenant_inventory_is_malformed(tmp_path):
+    payload = _valid_manifest(
+        "connector",
+        "leaky",
+        provider="example",
+        connections=[{"workspace_id": "ws-secret"}],
+        workspace_id="ws-secret",
+    )
+    _manifest_file(tmp_path, "extensions/connectors/leaky/manifest.json", payload)
+    result = discover_manifests([tmp_path], repo_root=tmp_path)
+    registry = build_capability_registry(discovered_manifests=result.manifests, now=_clock)
+
+    entry = registry["connectors"]["leaky"]
+    assert entry["trust"] == TRUST_MALFORMED
+    assert entry["truth"] == "UNAVAILABLE"
+    assert any(issue.startswith("tenant_inventory_not_allowed") for issue in entry["issues"])
+
+
+def test_canonical_connector_catalog_is_global_types_only():
+    director = Director(supabase_client=None)
+    snapshot = director.capability_registry_snapshot()
+    assert snapshot["connectors"]
+    for entry in snapshot["connectors"].values():
+        assert entry["tenant_scope"] == "global_type_catalog"
+        assert "workspace_id" not in entry
+        assert "connections" not in entry
+        assert "credentials" not in entry
 
 
 # ── Registry is read-only ──────────────────────────────────────────────────
@@ -171,50 +530,147 @@ def test_registry_declares_no_execution_authority():
     assert registry["can_execute"] is False
 
 
-# ── Director projection + endpoint ─────────────────────────────────────────
-
-def test_sector_added_after_boot_is_reconciled_via_discovery_hook():
-    """A sector appearing in the live plugin registry is picked up on reconcile."""
-    director = Director(supabase_client=None)
-
-    class _LivePlugin:
-        def __init__(self, pack_id):
-            self._pack_id = pack_id
-
-        def get_manifest(self):
-            return _Manifest(self._pack_id)
-
-    live_plugins = {"alpha": _LivePlugin("alpha")}
-    # This is exactly the hook auto_discover_engines installs at boot.
-    from services.director.core import _read_sector_manifests
-
-    director._sector_manifest_provider = lambda: _read_sector_manifests(live_plugins)
-    director._sector_manifests = _read_sector_manifests(live_plugins)
-
-    first = director.capability_registry_snapshot()
-    assert "alpha" in first["sectors"]
-
-    live_plugins["beta"] = _LivePlugin("beta")  # new sector, no central edit
-    director.reconcile_capability_registry()
-    second = director.capability_registry_snapshot()
-    assert set(second["sectors"]) >= {"alpha", "beta"}
-
-    del live_plugins["beta"]  # removal
-    diff = director.reconcile_capability_registry()
-    assert diff["removed"].get("sectors") == ["beta"]
-
+# ── Director projection, cadence and failure semantics ─────────────────────
 
 def test_director_registry_projects_existing_sources_and_is_unverified():
     director = Director(supabase_client=None)
     snapshot = director.capability_registry_snapshot()
 
     assert snapshot["schema"] == "kdo.capability-registry.v1"
-    # Engine graph is a superset source; capabilities come from the catalog.
     assert len(snapshot["engines"]) >= len(director.observations)
-    assert len(snapshot["capabilities"]) == len(director.capabilities)
-    # No fabricated health: nothing is AVAILABLE without live evidence.
+    assert len(snapshot["capabilities"]) >= len(director.capabilities)
+    assert snapshot["connectors"]
     assert snapshot["counts"]["by_truth"]["AVAILABLE"] == 0
     assert snapshot["can_execute"] is False
+    assert snapshot["snapshot_fresh"] is True
+    assert snapshot["reconcile_status"] == "ok"
+    assert snapshot["discovery"]["read_only"] is True
+    assert snapshot["discovery"]["imports_executed"] is False
+
+
+def test_sector_and_engine_added_after_boot_are_reconciled_via_safe_discovery(tmp_path):
+    director = Director(supabase_client=None, capability_discovery_roots=[tmp_path])
+    _manifest_file(tmp_path, "extensions/engines/engine_a/manifest.json", _valid_manifest("engine", "engine_a"))
+    director.reconcile_capability_registry()
+    first = director.capability_registry_snapshot(refresh_if_stale=False)
+    assert "engine_a" in first["engines"]
+
+    _manifest_file(tmp_path, "extensions/engines/engine_b/manifest.json", _valid_manifest("engine", "engine_b"))
+    diff = director.reconcile_capability_registry()
+    assert diff["added"]["engines"] == ["engine_b"]
+
+    # Remove the whole manifest directory: the engine disappears from the
+    # projection on the next reconcile.
+    for path in sorted((tmp_path / "extensions" / "engines" / "engine_b").rglob("*"), reverse=True):
+        path.unlink()
+    (tmp_path / "extensions" / "engines" / "engine_b").rmdir()
+    diff = director.reconcile_capability_registry()
+    assert diff["removed"]["engines"] == ["engine_b"]
+
+
+def test_sector_manifest_added_after_boot_is_reconciled(tmp_path):
+    director = Director(supabase_client=None, capability_discovery_roots=[tmp_path])
+    director.reconcile_capability_registry()
+
+    _manifest_file(tmp_path, "plugins/industries/newsector/sector_manifest.json", _valid_manifest("sector", "newsector"))
+    diff = director.reconcile_capability_registry()
+
+    assert "newsector" in diff["added"]["sectors"]
+    snapshot = director.capability_registry_snapshot(refresh_if_stale=False)
+    assert snapshot["sectors"]["newsector"]["trust"] == TRUST_UNVERIFIED
+
+
+def test_reconcile_cadence_is_monotonic_and_bounded(monkeypatch):
+    assert Director.CAPABILITY_REGISTRY_RECONCILE_INTERVAL_SECONDS <= 300
+    director = Director(supabase_client=None)
+    director._capability_registry_snapshot = {"generated_at": FIXED_NOW.isoformat()}
+    director._capability_registry_reconcile_status = "ok"
+
+    clock = [1000.0]
+    calls: list[float] = []
+    monkeypatch.setattr("services.director.core.time.monotonic", lambda: clock[0])
+
+    def fake_reconcile():
+        calls.append(clock[0])
+        director._capability_registry_last_attempt_monotonic = clock[0]
+        director._capability_registry_snapshot = {"generated_at": FIXED_NOW.isoformat()}
+        director._capability_registry_reconcile_status = "ok"
+        return {}
+
+    monkeypatch.setattr(director, "reconcile_capability_registry", fake_reconcile)
+
+    director._maybe_reconcile_capability_registry()
+    assert len(calls) == 1
+
+    clock[0] += 1
+    director._maybe_reconcile_capability_registry()
+    assert len(calls) == 1
+
+    clock[0] += Director.CAPABILITY_REGISTRY_RECONCILE_INTERVAL_SECONDS
+    director._maybe_reconcile_capability_registry()
+    assert len(calls) == 2
+
+
+def test_observation_circuit_breaker_does_not_suppress_discovery(monkeypatch):
+    director = Director(supabase_client=None)
+    director.interval = 0.01
+    director.running = True
+    director._observation_circuit_open = True
+    director._observation_circuit_reset_time = float("inf")
+    calls: list[int] = []
+    monkeypatch.setattr(director, "_maybe_reconcile_capability_registry", lambda **_: calls.append(1))
+
+    async def _run():
+        task = asyncio.create_task(director._main_loop())
+        await asyncio.sleep(0.05)
+        director.running = False
+        await task
+
+    asyncio.run(_run())
+    assert calls, "discovery must still run while the observation circuit is open"
+
+
+def test_reconcile_failure_marks_snapshot_failed_and_not_fresh(monkeypatch):
+    director = Director(supabase_client=None)
+    director.reconcile_capability_registry()
+    assert director._capability_registry_snapshot["engines"]
+
+    def boom():
+        raise RuntimeError("registry source unavailable")
+
+    monkeypatch.setattr(director, "capability_registry", boom)
+    director.reconcile_capability_registry()
+
+    snapshot = director.capability_registry_snapshot(refresh_if_stale=False)
+    assert snapshot["reconcile_status"] == "failed"
+    assert snapshot["snapshot_fresh"] is False
+    assert snapshot["snapshot_stale"] is True
+    assert "registry source unavailable" in snapshot["reconcile_error"]
+    assert all(entry["truth"] == "UNKNOWN" for entry in snapshot["engines"].values())
+
+
+# ── API semantics and access scope ─────────────────────────────────────────
+
+def _authenticated_app(monkeypatch, *, workspace_id="ws-test", role="owner", species_privileges=True):
+    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
+    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
+    director = Director(supabase_client=None)
+    app = create_app(director)
+
+    @app.middleware("http")
+    async def canonical_context(request, call_next):
+        request.state.request_context = SimpleNamespace(
+            workspace_id=workspace_id,
+            role=role,
+            species_privileges=species_privileges,
+            principal_id="user-test",
+            principal_type="human",
+            auth_method="supabase_jwt",
+        )
+        request.state.auth_identity = SimpleNamespace(valid=True)
+        return await call_next(request)
+
+    return director, TestClient(app)
 
 
 def test_catalog_endpoint_requires_authentication(monkeypatch):
@@ -223,64 +679,68 @@ def test_catalog_endpoint_requires_authentication(monkeypatch):
     director = Director(supabase_client=None)
     app = create_app(director)
     response = TestClient(app).get("/catalog")
-    # 401/403 = denied; 503 = fail-closed when no internal auth is configured.
     assert response.status_code in (401, 403, 503)
 
 
-def test_catalog_endpoint_returns_read_only_inventory(monkeypatch):
-    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
-    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
-    director = Director(supabase_client=None)
-    app = create_app(director)
-
-    @app.middleware("http")
-    async def canonical_context(request, call_next):
-        request.state.request_context = SimpleNamespace(
-            workspace_id="ws-test", role="owner", species_privileges=True,
-        )
-        request.state.auth_identity = SimpleNamespace(valid=True)
-        return await call_next(request)
-
-    response = TestClient(app).get(
-        "/catalog", headers={"Authorization": "Bearer valid-user-session"}
-    )
+def test_catalog_endpoint_returns_read_only_inventory_with_freshness(monkeypatch):
+    director, client = _authenticated_app(monkeypatch)
+    response = client.get("/catalog", headers={"Authorization": "Bearer valid-user-session"})
     assert response.status_code == 200
     body = response.json()
+
     assert body["read_only"] is True
     assert body["can_execute"] is False
     assert body["execution_authority_granted"] is False
+    assert body["snapshot_fresh"] is True
+    assert body["reconcile_status"] == "ok"
+    assert body["snapshot_generated_at"] == body["generated_at"]
+    assert body["snapshot_age_seconds"] is not None
     assert "engines" in body and "capabilities" in body and "sectors" in body
+    assert "connectors" in body
     assert "diff" in body
-    # No execution endpoint is advertised by the registry.
+    assert "discovery" in body
     assert "execute" not in body
+
+
+def test_catalog_workspace_scope_denies_other_workspace(monkeypatch):
+    _, client = _authenticated_app(monkeypatch, workspace_id="ws-a", role="viewer", species_privileges=False)
+    headers = {"Authorization": "Bearer valid-user-session"}
+
+    assert client.get("/catalog?workspace_id=ws-b", headers=headers).status_code == 403
+    assert client.get("/catalog?workspace_id=ws-a", headers=headers).status_code == 200
+    assert client.get("/catalog", headers=headers).status_code == 200
+
+
+def test_workspace_scoped_execute_is_denied(monkeypatch):
+    _, client = _authenticated_app(monkeypatch, workspace_id="ws-a", role="viewer", species_privileges=False)
+    response = client.post(
+        "/capabilities/drop_database/execute",
+        headers={"Authorization": "Bearer valid-user-session"},
+        json={"params": {}},
+    )
+    assert response.status_code == 403
 
 
 def test_blocked_capability_execution_is_denied_through_existing_route(monkeypatch):
     """The registry never routes execution; the existing governed path denies."""
-    monkeypatch.setenv("MASTER_API_TOKEN", "master-test-token")
-    monkeypatch.setenv("PYTHON_SERVICE_TOKEN", "service-test-token")
-    director = Director(supabase_client=None)
-    app = create_app(director)
-
-    @app.middleware("http")
-    async def canonical_context(request, call_next):
-        request.state.request_context = SimpleNamespace(
-            workspace_id="ws-test", role="owner", species_privileges=True,
-        )
-        request.state.auth_identity = SimpleNamespace(valid=True)
-        return await call_next(request)
-
-    client = TestClient(app)
+    director, client = _authenticated_app(monkeypatch)
     headers = {"Authorization": "Bearer valid-user-session"}
-    # A BLOCKED capability must not execute; the registry surfaces it but never
-    # adds an execution path of its own.
     response = client.post(
         "/capabilities/drop_database/execute", headers=headers, json={"params": {}}
     )
     body = response.json()
-    # Denial is expressed as ok=false (HTTP 200 envelope), never a side effect.
     assert body.get("ok") is False
     assert body.get("status") == "governance_required"
-    # The blocked capability is present in the inventory, marked blocked.
     catalog = director.capability_registry_snapshot()["capabilities"]
     assert catalog["drop_database"]["governance_mode"] == "blocked"
+
+
+def test_catalog_does_not_leak_tenant_connector_inventory(monkeypatch):
+    _, client = _authenticated_app(monkeypatch)
+    body = client.get("/catalog", headers={"Authorization": "Bearer valid-user-session"}).json()
+    serialized = json.dumps(body["connectors"])
+    assert "workspace_id" not in serialized
+    assert "access_token" not in serialized
+    assert "connections" not in serialized
+    for entry in body["connectors"].values():
+        assert entry["tenant_scope"] == "global_type_catalog"

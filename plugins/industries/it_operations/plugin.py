@@ -2,6 +2,7 @@
 from plugins.industries.base import IndustryPlugin
 
 class ITOperationsPlugin(IndustryPlugin):
+    owner = "kdo.sector.it_operations"
     pack_id="it_operations"; pack_version="1.1"; display_name="IT Operations"
     capabilities=("service_inventory","incident_management","incident_timeline","deployment_governance","deployment_outcomes","service_reliability_outcomes","remediation")
     resources=("services","incidents","incident_updates","deployments","deployment_outcomes","service_outcomes","environments")

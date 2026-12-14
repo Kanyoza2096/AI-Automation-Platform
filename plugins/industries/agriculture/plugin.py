@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class AgriculturePlugin(IndustryPlugin):
+    owner = "kdo.sector.agriculture"
     pack_id = "agriculture"
     pack_version = "1.1"
     display_name = "Agriculture & Farm Operations"
