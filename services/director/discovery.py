@@ -74,7 +74,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 MANIFEST_SCHEMA = "kdo.discovery.manifest.v1"
 MANIFEST_KINDS = frozenset({"sector", "engine", "feature", "connector", "action"})
@@ -107,6 +107,9 @@ _CONNECTOR_FORBIDDEN_KEYS = frozenset(
 )
 _SCAN_LIMITATION_PREFIXES = (
     "manifest_root_unreadable:",
+    "manifest_directory_unreadable:",
+    "manifest_entry_unreadable:",
+    "manifest_unreadable:",
     "sector_package_root_unreadable:",
     "sector_package_unreadable:",
 )
@@ -201,21 +204,118 @@ def _stat_path(path: Path) -> os.stat_result | None:
         return None
 
 
-def _iter_manifest_files(root: Path) -> Iterable[Path]:
+def _entry_kind(entry: os.DirEntry[str]) -> str:
+    """Classify a directory entry without hiding filesystem errors.
+
+    Symlinked directories are never traversed: they can escape the configured
+    root or form cycles.  Symlinked files keep their historical behaviour and
+    are read as declarative JSON only.  An entry whose metadata cannot be read
+    is reported as ``unreadable`` so the caller records a scan limitation.
+    """
+    try:
+        if entry.is_symlink():
+            if entry.is_dir(follow_symlinks=True):
+                return "symlink_directory"
+            if entry.is_file(follow_symlinks=True):
+                return "file"
+            return "other"
+        if entry.is_dir(follow_symlinks=False):
+            return "directory"
+        if entry.is_file(follow_symlinks=False):
+            return "file"
+        return "other"
+    except OSError:
+        return "unreadable"
+
+
+def _scan_directory(
+    root: Path,
+    files: list[Path],
+    limitations: list[str],
+) -> None:
+    """Depth-first manifest scan with explicit error reporting.
+
+    ``Path.rglob`` silently swallows ``OSError`` while walking, so an
+    unreadable nested directory can vanish from the result and the scan still
+    looks complete.  ``os.scandir`` is used directly here so permission and I/O
+    failures become explicit limitations while readable siblings are retained.
+    The traversal uses an explicit stack so a deeply nested tree cannot exhaust
+    the interpreter recursion limit, and directory identities are tracked so a
+    cycle cannot loop forever.
+    """
+    visited: set[tuple[int, int]] = set()
+    pending: list[tuple[Path, str]] = [(root, "directory")]
+    while pending:
+        directory, kind = pending.pop()
+        if kind == "unreadable":
+            limitations.append(f"manifest_entry_unreadable:{directory}")
+            continue
+        if kind == "file":
+            files.append(directory)
+            continue
+        if kind != "directory":
+            continue
+
+        try:
+            directory_stat = os.stat(directory)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            limitations.append(f"manifest_directory_unreadable:{directory}")
+            continue
+        if not stat.S_ISDIR(directory_stat.st_mode):
+            continue
+        identity = (directory_stat.st_dev, directory_stat.st_ino)
+        if identity in visited:
+            continue
+        visited.add(identity)
+
+        entries: list[tuple[str, str]] = []
+        try:
+            with os.scandir(directory) as iterator:
+                for entry in iterator:
+                    entries.append((entry.name, _entry_kind(entry)))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            limitations.append(f"manifest_directory_unreadable:{directory}")
+            continue
+        entries.sort(key=lambda item: item[0])
+
+        # Push in reverse so the stack pops names in deterministic sorted order.
+        for name, entry_kind in reversed(entries):
+            if name in _SKIP_PARTS:
+                continue
+            child = directory / name
+            if entry_kind == "directory":
+                pending.append((child, "directory"))
+            elif entry_kind == "file" and name in MANIFEST_FILENAMES:
+                pending.append((child, "file"))
+            elif entry_kind == "unreadable":
+                pending.append((child, "unreadable"))
+
+
+def _iter_manifest_files(root: Path) -> tuple[tuple[Path, ...], tuple[str, ...]]:
+    """Return manifest files below ``root`` plus traversal limitations.
+
+    A genuinely absent or non-directory root yields nothing without a
+    limitation.  An unreadable root raises ``OSError`` so the caller can report
+    it as ``manifest_root_unreadable``.  Unreadable nested subtrees are
+    returned as limitations instead of aborting the whole scan.  A root that is
+    itself a symlink is scanned because it was explicitly configured; symlinked
+    directories below it are never traversed.
+    """
     root_stat = _stat_path(root)
     if root_stat is None:
-        return
+        return (), ()
     if stat.S_ISREG(root_stat.st_mode):
-        yield root
-        return
+        return (root,), ()
     if not stat.S_ISDIR(root_stat.st_mode):
-        return
-    for path in sorted(root.rglob("*.json")):
-        if any(part in _SKIP_PARTS for part in path.parts):
-            continue
-        if path.name not in MANIFEST_FILENAMES:
-            continue
-        yield path
+        return (), ()
+    files: list[Path] = []
+    limitations: list[str] = []
+    _scan_directory(root, files, limitations)
+    return tuple(files), tuple(limitations)
 
 
 def _normalise_manifest(path: Path, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -377,10 +477,11 @@ def discover_manifests(
         if root_stat is None:
             continue
         try:
-            manifest_files = list(_iter_manifest_files(scan_root))
+            manifest_files, traversal_limitations = _iter_manifest_files(scan_root)
         except OSError:
             limitations.append(f"manifest_root_unreadable:{scan_root}")
             continue
+        limitations.extend(traversal_limitations)
         for path in manifest_files:
             try:
                 record = read_manifest(path)

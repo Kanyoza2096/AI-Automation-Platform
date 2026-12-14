@@ -1069,6 +1069,213 @@ def test_missing_manifest_root_is_not_reported_as_unreadable(tmp_path):
     assert not any("unreadable" in item for item in result.limitations)
 
 
+def test_unreadable_nested_manifest_directory_is_incomplete_but_siblings_discovered(tmp_path, monkeypatch):
+    import os as os_module
+
+    scan_root = tmp_path / "manifests"
+    _manifest_file(
+        tmp_path,
+        "manifests/alpha/engine_manifest.json",
+        _valid_manifest("engine", "alpha"),
+    )
+    _manifest_file(
+        tmp_path,
+        "manifests/beta/sibling/feature_manifest.json",
+        _valid_manifest("feature", "sibling"),
+    )
+    _manifest_file(
+        tmp_path,
+        "manifests/beta/deeper/feature_manifest.json",
+        _valid_manifest("feature", "blocked"),
+    )
+    blocked = scan_root / "beta" / "deeper"
+    real_scandir = os_module.scandir
+
+    def guarded(path):
+        if str(path) == str(blocked):
+            raise PermissionError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os_module, "scandir", guarded)
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.scan_complete is False
+    assert result.to_dict()["scan_complete"] is False
+    assert any(
+        item.startswith("manifest_directory_unreadable:") and str(blocked) in item
+        for item in result.limitations
+    )
+    ids = {manifest["id"] for manifest in result.manifests}
+    assert "alpha" in ids
+    assert "sibling" in ids
+    assert "blocked" not in ids
+
+
+def test_unreadable_deeply_nested_directory_reports_its_own_path(tmp_path, monkeypatch):
+    import os as os_module
+
+    scan_root = tmp_path / "manifests"
+    _manifest_file(
+        tmp_path,
+        "manifests/level_one/level_two/blocked/action_manifest.json",
+        _valid_manifest("action", "blocked", action_contract={"risk_level": "low"}),
+    )
+    _manifest_file(
+        tmp_path,
+        "manifests/level_one/level_two/visible/manifest.json",
+        _valid_manifest("feature", "visible"),
+    )
+    blocked = scan_root / "level_one" / "level_two" / "blocked"
+    real_scandir = os_module.scandir
+
+    def guarded(path):
+        if str(path) == str(blocked):
+            raise PermissionError("denied")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os_module, "scandir", guarded)
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.scan_complete is False
+    assert [item for item in result.limitations if item.startswith("manifest_directory_unreadable:")] == [
+        f"manifest_directory_unreadable:{blocked}"
+    ]
+    assert {manifest["id"] for manifest in result.manifests} == {"visible"}
+
+
+def test_unreadable_manifest_file_makes_scan_incomplete(tmp_path, monkeypatch):
+    scan_root = tmp_path / "manifests"
+    path = _manifest_file(
+        tmp_path,
+        "manifests/feature/manifest.json",
+        _valid_manifest("feature", "unreadable"),
+    )
+    real_read_text = Path.read_text
+
+    def guarded(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("denied")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded)
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.scan_complete is False
+    assert any(
+        item.startswith("manifest_unreadable:") and str(path) in item
+        for item in result.limitations
+    )
+
+
+def test_skipped_directories_are_not_traversed(tmp_path):
+    _manifest_file(
+        tmp_path,
+        "manifests/__pycache__/manifest.json",
+        _valid_manifest("feature", "cached"),
+    )
+    _manifest_file(
+        tmp_path,
+        "manifests/node_modules/manifest.json",
+        _valid_manifest("feature", "vendored"),
+    )
+    _manifest_file(
+        tmp_path,
+        "manifests/real/manifest.json",
+        _valid_manifest("feature", "real"),
+    )
+
+    result = discover_manifests([tmp_path / "manifests"], repo_root=tmp_path)
+
+    assert result.scan_complete is True
+    assert {manifest["id"] for manifest in result.manifests} == {"real"}
+
+
+def test_manifest_discovery_order_is_deterministic(tmp_path):
+    _manifest_file(
+        tmp_path,
+        "manifests/b/manifest.json",
+        _valid_manifest("feature", "b"),
+    )
+    _manifest_file(
+        tmp_path,
+        "manifests/a/manifest.json",
+        _valid_manifest("feature", "a"),
+    )
+    _manifest_file(
+        tmp_path,
+        "manifests/a/nested/manifest.json",
+        _valid_manifest("feature", "a-nested"),
+    )
+
+    result = discover_manifests([tmp_path / "manifests"], repo_root=tmp_path)
+
+    assert [manifest["id"] for manifest in result.manifests] == ["a", "a-nested", "b"]
+
+
+def test_symlinked_manifest_directory_is_not_traversed(tmp_path):
+    scan_root = tmp_path / "manifests"
+    scan_root.mkdir()
+    outside = tmp_path / "outside"
+    _manifest_file(outside, "manifest.json", _valid_manifest("feature", "outside"))
+    _manifest_file(
+        tmp_path,
+        "manifests/real/manifest.json",
+        _valid_manifest("feature", "real"),
+    )
+    linked = scan_root / "linked"
+    loop = scan_root / "loop"
+    try:
+        linked.symlink_to(outside, target_is_directory=True)
+        loop.symlink_to(scan_root, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not supported on this filesystem")
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.scan_complete is True
+    assert {manifest["id"] for manifest in result.manifests} == {"real"}
+    assert not any(item.startswith("manifest_directory_unreadable:") for item in result.limitations)
+
+
+def test_symlinked_manifest_file_is_still_read(tmp_path):
+    scan_root = tmp_path / "manifests"
+    scan_root.mkdir()
+    outside_file = tmp_path / "outside_manifest.json"
+    outside_file.write_text(
+        json.dumps(_valid_manifest("feature", "linked")), encoding="utf-8"
+    )
+    link = scan_root / "manifest.json"
+    try:
+        link.symlink_to(outside_file)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not supported on this filesystem")
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.scan_complete is True
+    assert {manifest["id"] for manifest in result.manifests} == {"linked"}
+
+
+def test_broken_symlink_manifest_is_treated_as_absent(tmp_path):
+    scan_root = tmp_path / "manifests"
+    missing = scan_root / "missing"
+    missing.mkdir(parents=True)
+    broken = missing / "manifest.json"
+    try:
+        broken.symlink_to(tmp_path / "does-not-exist.json")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not supported on this filesystem")
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.scan_complete is True
+    assert result.manifests == ()
+    assert not any("unreadable" in item for item in result.limitations)
+
+
 def test_director_snapshot_surfaces_unreadable_sector_root(monkeypatch):
     from services.director.discovery import repository_root
 
