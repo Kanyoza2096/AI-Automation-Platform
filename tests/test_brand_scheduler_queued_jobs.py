@@ -235,3 +235,44 @@ def test_delegated_slot_is_not_recreated_or_retried():
     assert signal == "SLOT_DELEGATED"
     service.find_by_idempotency_key.assert_called_once()
 
+def test_scheduled_director_handoff_moves_job_out_of_queued(monkeypatch):
+    job = make_job(id="db-job-1")
+    scheduler, service = make_scheduler([])
+    service.find_by_idempotency_key = Mock(return_value=job)
+    service.transition = Mock(
+        side_effect=lambda current, status: (
+            setattr(current, "status", status) or current
+        )
+    )
+    scheduler._trigger_workflow = BrandScheduler._trigger_workflow.__get__(
+        scheduler, BrandScheduler
+    )
+    scheduler._distributed_lock = SimpleNamespace(
+        acquire=Mock(return_value=True),
+        release=Mock(),
+        is_degraded_local=False,
+    )
+    scheduler._publish_semaphore = SimpleNamespace(
+        acquire=Mock(return_value=True),
+        release=Mock(),
+    )
+    scheduler._emit = Mock(return_value=True)
+    scheduler._container = Mock()
+    monkeypatch.setattr(
+        "scheduler.brand_scheduler._director_delegation_enabled_for_brand",
+        lambda brand_id: True,
+    )
+
+    accepted = scheduler._trigger_workflow(
+        source="queued_retry",
+        today=job.scheduled_for.date(),
+        hour=job.scheduled_for.hour,
+    )
+
+    assert accepted is True
+    assert job.status is JobStatus.DELEGATED
+    service.transition.assert_called_once_with(job, JobStatus.DELEGATED)
+    scheduler._emit.assert_called_once()
+    assert scheduler._emit.call_args.args[0] == "director.scheduled_content_mission.requested"
+    scheduler._container.resolve.assert_not_called()
+
