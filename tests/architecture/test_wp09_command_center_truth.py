@@ -20,6 +20,7 @@ def model(now=NOW):
 
 def test_fresh_section_is_available_with_source_and_evidence():
     section = model().publish(
+        workspace_id="ws-a",
         section="mission_progress",
         source="director.mission_runtime",
         payload={"completed": 3, "total": 5},
@@ -36,6 +37,7 @@ def test_fresh_section_is_available_with_source_and_evidence():
 
 def test_missing_source_is_unavailable_not_fabricated():
     section = model().publish(
+        workspace_id="ws-a",
         section="revenue",
         source=None,
         payload={"revenue": 100},
@@ -49,6 +51,7 @@ def test_missing_source_is_unavailable_not_fabricated():
 
 def test_missing_payload_is_unavailable():
     section = model().publish(
+        workspace_id="ws-a",
         section="revenue",
         source="finance.read_model",
         payload=None,
@@ -61,6 +64,7 @@ def test_missing_payload_is_unavailable():
 
 def test_missing_observation_time_is_unknown():
     section = model().publish(
+        workspace_id="ws-a",
         section="revenue",
         source="finance.read_model",
         payload={"revenue": 100},
@@ -73,6 +77,7 @@ def test_missing_observation_time_is_unknown():
 
 def test_stale_section_is_visible():
     section = model().publish(
+        workspace_id="ws-a",
         section="worker_health",
         source="worker.heartbeat",
         payload={"alive": True},
@@ -88,6 +93,7 @@ def test_stale_section_is_visible():
 def test_snapshot_is_read_only_and_cannot_execute():
     subject = model()
     subject.publish(
+        workspace_id="ws-a",
         section="mission_progress",
         source="director.mission_runtime",
         payload={"completed": 1},
@@ -107,6 +113,7 @@ def test_invalid_truth_state_cannot_be_constructed():
         from services.director.command_center_truth import SectionTruth
 
         SectionTruth(
+            workspace_id="ws-a",
             section="x",
             state="PROBABLY_FINE",
             source="s",
@@ -116,3 +123,29 @@ def test_invalid_truth_state_cannot_be_constructed():
             payload=None,
             reason="test",
         )
+
+def test_snapshot_and_section_reads_are_workspace_scoped():
+    subject = model()
+    subject.publish(
+        workspace_id="ws-a",
+        section="mission_progress",
+        source="director.ws-a",
+        payload={"completed": 1},
+        observed_at=NOW,
+    )
+    subject.publish(
+        workspace_id="ws-b",
+        section="mission_progress",
+        source="director.ws-b",
+        payload={"completed": 9},
+        observed_at=NOW,
+    )
+
+    snapshot_a = subject.snapshot("ws-a")
+    snapshot_b = subject.snapshot("ws-b")
+
+    assert [item.payload["completed"] for item in snapshot_a.sections] == [1]
+    assert [item.payload["completed"] for item in snapshot_b.sections] == [9]
+    assert subject.section("ws-a", "mission_progress").payload["completed"] == 1
+    assert subject.section("ws-b", "mission_progress").payload["completed"] == 9
+
