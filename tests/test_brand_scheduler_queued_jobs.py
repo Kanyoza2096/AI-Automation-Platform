@@ -276,3 +276,39 @@ def test_scheduled_director_handoff_moves_job_out_of_queued(monkeypatch):
     assert scheduler._emit.call_args.args[0] == "director.scheduled_content_mission.requested"
     scheduler._container.resolve.assert_not_called()
 
+def test_director_handoff_state_write_failure_keeps_slot_retryable(monkeypatch):
+    job = make_job(id="db-job-2")
+    scheduler, service = make_scheduler([])
+    service.find_by_idempotency_key = Mock(return_value=job)
+    service.transition = Mock(side_effect=RuntimeError("database unavailable"))
+    scheduler._trigger_workflow = BrandScheduler._trigger_workflow.__get__(
+        scheduler, BrandScheduler
+    )
+    scheduler._distributed_lock = SimpleNamespace(
+        acquire=Mock(return_value=True),
+        release=Mock(),
+        is_degraded_local=False,
+    )
+    scheduler._publish_semaphore = SimpleNamespace(
+        acquire=Mock(return_value=True),
+        release=Mock(),
+    )
+    scheduler._emit = Mock(return_value=True)
+    scheduler._container = Mock()
+    monkeypatch.setattr(
+        "scheduler.brand_scheduler._director_delegation_enabled_for_brand",
+        lambda brand_id: True,
+    )
+
+    accepted = scheduler._trigger_workflow(
+        source="queued_retry",
+        today=job.scheduled_for.date(),
+        hour=job.scheduled_for.hour,
+    )
+
+    assert accepted is False
+    assert job.status is JobStatus.QUEUED
+    assert scheduler._emit.call_count == 1
+    assert scheduler._emit.call_args.args[0] == "director.scheduled_content_mission.requested"
+    scheduler._container.resolve.assert_not_called()
+
