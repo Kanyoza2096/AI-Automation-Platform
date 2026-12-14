@@ -152,6 +152,20 @@ def test_recommendation_contract_is_advisory_only():
     assert payload["suggestedNextStep"]["requiresGovernance"] is True
 
 
+def test_recommendation_expiry_uses_supplied_now():
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    recommendation = _recommendation(
+        freshness=RecommendationFreshness(
+            now.isoformat(),
+            (now + timedelta(seconds=30)).isoformat(),
+            30,
+            FreshnessState.FRESH.value,
+        )
+    )
+    assert recommendation.is_expired_at(now) is False
+    assert recommendation.is_expired_at(now + timedelta(seconds=31)) is True
+
+
 def test_recommendation_rejects_execution_authority():
     recommendation = _recommendation(execution_semantics={"canExecute": True})
     with pytest.raises(RecommendationContractError):

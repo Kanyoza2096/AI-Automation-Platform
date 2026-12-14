@@ -604,7 +604,7 @@ class OperationalAttentionReadModel:
         items: list[AttentionItem] = []
         for recommendation in recommendations:
             lifecycle = recommendation.lifecycle
-            expired = recommendation.is_expired
+            expired = recommendation.is_expired_at(self.now)
             if lifecycle in TERMINAL_RECOMMENDATION_LIFECYCLES:
                 continue
             severity = _severity(recommendation.impact.level)
@@ -921,7 +921,7 @@ class OperationalAttentionReadModel:
             "state": self._state(sources.health),
             "summary": {
                 "total": len(recommendations),
-                "expired": sum(1 for rec in recommendations if rec.is_expired),
+                "expired": sum(1 for rec in recommendations if rec.is_expired_at(self.now)),
                 "advisoryOnly": True,
             },
             "sources": health,

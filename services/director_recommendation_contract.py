@@ -190,10 +190,13 @@ class DirectorRecommendationV1:
         if self.suggested_next_step.requires_governance is not True:
             raise RecommendationContractError("suggested next step must require governance")
 
+    def is_expired_at(self, now: datetime | None = None) -> bool:
+        expires = parse_timestamp(self.freshness.expires_at)
+        return bool(expires and expires <= (now or utc_now()))
+
     @property
     def is_expired(self) -> bool:
-        expires = parse_timestamp(self.freshness.expires_at)
-        return bool(expires and expires <= utc_now())
+        return self.is_expired_at()
 
     def as_dict(self) -> dict[str, Any]:
         self.validate()
