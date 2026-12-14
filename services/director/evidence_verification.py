@@ -30,6 +30,10 @@ VERIFICATION_PROVENANCE_INDEPENDENT = "independent_verifier"
 VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY = "independent_verifier_advisory"
 VERIFICATION_SIGNATURE_PREFIX = "ed25519:"
 TRUSTED_VERIFIER_KEYS_ENV = "KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS"
+# No trusted canonical evidence ingestion source is connected yet. Until one is,
+# the Director API must report independent verification as blocked rather than
+# trusting request-supplied evidence.
+TRUSTED_EVIDENCE_SOURCE_CONNECTED = False
 
 
 class EvidenceContractError(ValueError):
@@ -336,6 +340,11 @@ def verification_signing_payload(record: VerificationRecord) -> bytes:
     ).encode("utf-8")
 
 
+def verification_binding_hash(record: VerificationRecord) -> str:
+    """Stable digest of the exact signed payload bound to a verification ID."""
+    return hashlib.sha256(verification_signing_payload(record)).hexdigest()
+
+
 def _public_key_from_config(value: Any):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from cryptography.hazmat.primitives.serialization import load_pem_public_key
@@ -442,26 +451,27 @@ def verify_verification_signature(
 class VerificationAuthority:
     """Trust boundary for independent verification records.
 
-    Two trust routes exist:
+    Every accepted record must carry a valid Ed25519 signature from a verifier
+    configured in ``trusted_verifiers``. There is no unsigned issue path: an
+    arbitrary record cannot become issued merely because in-process code called
+    ``issue``.
 
-    * ``issue`` records a record inside this process (used by trusted internal
-      code and deterministic tests only). No HTTP route forwards caller input
-      into this method.
-    * ``is_issued`` also accepts a record carrying a valid Ed25519 signature
-      from a verifier configured in ``trusted_verifiers``. Signature validation
-      is stateless, so a trusted verifier's issuance works across processes and
-      restarts without shared mutable authority state.
+    Signature validation is stateless, so a trusted verifier's issuance works
+    across processes and restarts without shared mutable authority state. The
+    authority also binds each verification ID to the exact signed payload it
+    first accepted, which rejects a replayed ID carrying different content.
 
-    An authority built without trusted verifier keys rejects every signed record
-    from an unknown verifier. Production must configure
-    ``KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS`` (JSON ``verifier_id -> Ed25519
-    public key``); otherwise independent verification fails closed.
+    An authority built without trusted verifier keys rejects every record.
+    Production must configure ``KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS`` (JSON
+    ``verifier_id -> Ed25519 public key``); otherwise independent verification
+    fails closed.
     """
 
     def __init__(
         self, *, trusted_verifiers: Mapping[str, Any] | None = None
     ) -> None:
         self._issued: dict[str, VerificationRecord] = {}
+        self._bindings: dict[str, str] = {}
         self._trusted_verifiers = _normalize_trusted_verifiers(trusted_verifiers)
 
     @classmethod
@@ -499,11 +509,35 @@ class VerificationAuthority:
 
     @property
     def is_durable(self) -> bool:
-        """Signature validation is process-independent; local issue is not."""
+        """Signature validation is process-independent when keys are configured."""
         return self.has_trusted_verifiers
 
     def verify_signature(self, record: VerificationRecord) -> bool:
         return verify_verification_signature(record, self._trusted_verifiers)
+
+    def _assert_trusted_signature(self, record: VerificationRecord) -> None:
+        if not record.signature or not record.signer_key_id:
+            raise VerificationContractError("verification_signature_invalid")
+        if record.signer_key_id != record.verifier_id:
+            raise VerificationContractError("verification_signer_key_mismatch")
+        if record.signer_key_id not in self._trusted_verifiers:
+            raise VerificationContractError("verification_signer_key_unknown")
+        if not self.verify_signature(record):
+            raise VerificationContractError("verification_signature_invalid")
+
+    def _bind_or_reject(
+        self, record: VerificationRecord, *, raising: bool
+    ) -> bool:
+        digest = verification_binding_hash(record)
+        existing = self._bindings.get(record.verification_id)
+        if existing is None:
+            self._bindings[record.verification_id] = digest
+            return True
+        if existing == digest:
+            return True
+        if raising:
+            raise VerificationContractError("verification_authority_conflict")
+        return False
 
     def issue(self, record: VerificationRecord) -> VerificationRecord:
         if not isinstance(record, VerificationRecord):
@@ -512,8 +546,12 @@ class VerificationAuthority:
             raise VerificationContractError(
                 "verification_authority_requires_independent_pass"
             )
-        if record.signature and not self.verify_signature(record):
-            raise VerificationContractError("verification_signature_invalid")
+        if not self.has_trusted_verifiers:
+            raise VerificationAuthorityUnavailable(
+                "verification_authority_unconfigured"
+            )
+        self._assert_trusted_signature(record)
+        self._bind_or_reject(record, raising=True)
         existing = self._issued.get(record.verification_id)
         if existing is not None:
             if existing != record:
@@ -524,20 +562,20 @@ class VerificationAuthority:
 
     def issue_signed(self, record: VerificationRecord) -> VerificationRecord:
         """Accept a record only when a configured trusted verifier signed it."""
-        if not self.has_trusted_verifiers:
-            raise VerificationAuthorityUnavailable(
-                "verification_authority_unconfigured"
-            )
-        if not self.verify_signature(record):
-            raise VerificationContractError("verification_signature_invalid")
         return self.issue(record)
 
     def is_issued(self, record: VerificationRecord) -> bool:
         if not isinstance(record, VerificationRecord):
             return False
-        if self._issued.get(record.verification_id) == record:
-            return True
-        return self.verify_signature(record)
+        if not verification_allows_completion(record):
+            return False
+        if not self.has_trusted_verifiers:
+            return False
+        try:
+            self._assert_trusted_signature(record)
+        except VerificationContractError:
+            return False
+        return self._bind_or_reject(record, raising=False)
 
     def completion_allowed(self, record: VerificationRecord) -> bool:
         return self.is_issued(record) and verification_allows_completion(record)
@@ -588,6 +626,20 @@ class EvidenceRegistry:
             raise VerificationContractError(
                 "evidence_registry_requires_independent_pass"
             )
+        existing = next(
+            (
+                item
+                for item in self._verifications
+                if item.verification_id == record.verification_id
+            ),
+            None,
+        )
+        if existing is not None:
+            if existing == record:
+                return existing
+            raise VerificationContractError(
+                "evidence_registry_verification_id_conflict"
+            )
         if self._verification_authority is None:
             raise VerificationContractError(
                 "evidence_registry_verification_authority_unavailable"
@@ -596,6 +648,15 @@ class EvidenceRegistry:
             raise VerificationContractError(
                 "evidence_registry_verification_not_issued"
             )
+        for ref in record.evidence_refs:
+            evidence = self._evidence.get(ref)
+            if evidence is None:
+                raise EvidenceContractError(f"evidence_ref_unknown:{ref}")
+            if (
+                _sha256(ref) not in record.checked_evidence_hashes
+                and evidence.content_hash not in record.checked_evidence_hashes
+            ):
+                raise EvidenceContractError(f"evidence_ref_hash_not_checked:{ref}")
         self._verifications.append(record)
         return record
 
@@ -739,6 +800,7 @@ __all__ = [
     "EvidenceRegistry",
     "VerifiedEvidenceSet",
     "TRUST_CLASSES",
+    "TRUSTED_EVIDENCE_SOURCE_CONNECTED",
     "TRUSTED_VERIFIER_KEYS_ENV",
     "VERIFICATION_PROVENANCE_INDEPENDENT",
     "VERIFICATION_PROVENANCE_INDEPENDENT_ADVISORY",
@@ -754,6 +816,7 @@ __all__ = [
     "evidence_hashes_for_refs",
     "sign_verification_record",
     "verification_allows_completion",
+    "verification_binding_hash",
     "verification_signing_payload",
     "verify_verification_signature",
 ]

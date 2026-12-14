@@ -1,7 +1,6 @@
 import pytest
 
 from services.director.evidence_verification import (
-    VerificationAuthority,
     build_verification_record,
     evidence_hashes_for_refs,
 )
@@ -12,6 +11,7 @@ from services.director.orchestration.state_machine import (
     MissionStateMachine,
     MissionTransitionRejected,
 )
+from tests.verification_support import issue_with_authority_key, trusted_authority
 
 
 def _snapshot(*, status="admitted", version=0, state=None):
@@ -266,6 +266,8 @@ def test_mission_requires_operator_approval_and_verification_before_completion()
         result="PASS",
         reason="Independent review passed.",
     )
+    authority, _, _ = trusted_authority("independent-reviewer")
+    record = issue_with_authority_key(authority, record)
     verification_payload = {
         "verification_ref": "verification-1",
         "verification_provenance": "independent_verifier",
@@ -283,8 +285,6 @@ def test_mission_requires_operator_approval_and_verification_before_completion()
             task_id="task-a", payload=verification_payload,
         ))
 
-    authority = VerificationAuthority()
-    authority.issue(record)
     machine.verification_authority = authority
     current = _advance(machine, current, _command(
         "task.verified", actor_type="operator", actor_id="operator-1", task_id="task-a",

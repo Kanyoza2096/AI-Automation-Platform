@@ -6,23 +6,32 @@ import pytest
 from fastapi.testclient import TestClient
 
 from services.director.evidence_verification import (
+    EvidenceRegistry,
     build_verification_record,
     evidence_hashes_for_refs,
 )
 from services.director.orchestration import AdapterRegistry, MissionOrchestrationRuntime
 from services.director.orchestration.state_machine import MissionTransitionRejected
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
+from tests.verification_support import (
+    issue_with_authority_key,
+    register_evidence,
+    sign_with_authority_key,
+    trusted_authority,
+)
 
 
 def _runtime(store, *, resolver, callback=True):
     registry = AdapterRegistry()
     adapter = FakeNativeAdapter("content_intelligence", "Advisory research summary.")
     registry.register(adapter)
+    authority, _, _ = trusted_authority("independent-reviewer")
     runtime = MissionOrchestrationRuntime(
         store=store,
         adapters=registry,
         task_state_callback=(lambda *args: None) if callback else None,
         advisory_capability_resolver=resolver,
+        verification_authority=authority,
     )
     return runtime, adapter
 
@@ -73,7 +82,11 @@ async def _record_contribution(runtime, store):
 
 
 def _advisory_verification(
-    runtime, store, *, verification_id="advisory-independent-verification-1"
+    runtime,
+    store,
+    *,
+    verification_id="advisory-independent-verification-1",
+    issue=True,
 ):
     task_result = store.row["state_snapshot"]["task_results"][store.task_id]
     contributions = [
@@ -86,6 +99,17 @@ def _advisory_verification(
     producer_id = str(
         contribution.get("engine_id") or contribution.get("agent_id") or ""
     )
+    registry = EvidenceRegistry(
+        verification_authority=runtime.verification_authority
+    )
+    register_evidence(
+        registry,
+        evidence_refs,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+    )
+    runtime.evidence_registry = registry
     record = build_verification_record(
         verification_id=verification_id,
         workspace_id=store.workspace_id,
@@ -100,7 +124,11 @@ def _advisory_verification(
         result="PASS",
         reason="independent review of advisory evidence",
     )
-    runtime.verification_authority.issue(record)
+    if issue:
+        record = issue_with_authority_key(runtime.verification_authority, record)
+        registry.add_verification(record)
+    else:
+        record = sign_with_authority_key(runtime.verification_authority, record)
     return record
 
 
@@ -322,6 +350,48 @@ async def test_advisory_producer_cannot_verify_own_output():
 
 
 @pytest.mark.asyncio
+async def test_advisory_operator_is_attester_not_verifier():
+    store = MemoryMissionStore()
+    runtime, _ = _runtime(store, resolver=lambda name: "read_only")
+    await _assign_and_approve(runtime, store)
+    await _record_contribution(runtime, store)
+
+    snapshot = await _promote(runtime, store, actor_id="operator-1")
+
+    result = snapshot.state_snapshot["task_results"][store.task_id]
+    assert result["verification_attested_by"] == "operator-1"
+    assert result["verification_verifier_id"] == "independent-reviewer"
+    assert result["verification_attested_by"] != result["verification_verifier_id"]
+    assert result["verification_provenance"] == "independent_verifier_advisory"
+
+
+@pytest.mark.asyncio
+async def test_verification_configuration_endpoint_reports_blocked_boundary(monkeypatch):
+    store = MemoryMissionStore()
+    runtime, _ = _runtime(store, resolver=lambda name: "read_only")
+    app = _build_app(monkeypatch, runtime)
+
+    response = TestClient(app).get(
+        f"/missions/{store.mission_id}/orchestration/verification-configuration",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["verification_blocked"] is True
+    assert payload["verification_status"] == "blocked"
+    assert payload["verification_ready"] is False
+    assert payload["trusted_verifier_keys_configured"] is True
+    assert payload["trusted_verifier_ids"] == ["independent-reviewer"]
+    assert payload["evidence_registry_attached"] is False
+    assert payload["trusted_evidence_source_configured"] is False
+    assert payload["blocked_reason"] == "trusted_evidence_source_unavailable"
+    assert payload["operator_role"] == "attester"
+    assert payload["independent_verification_required"] is True
+    assert "public_key" not in response.text.lower()
+
+
+@pytest.mark.asyncio
 async def test_advisory_unissued_or_untrusted_verification_is_rejected():
     store = MemoryMissionStore()
     runtime, _ = _runtime(store, resolver=lambda name: "read_only")
@@ -334,6 +404,17 @@ async def test_advisory_unissued_or_untrusted_verification_is_rejected():
         if item.get("status") == "completed" and item.get("evidence_refs")
     )
     evidence_refs = tuple(contribution["evidence_refs"])
+    registry = EvidenceRegistry(
+        verification_authority=runtime.verification_authority
+    )
+    register_evidence(
+        registry,
+        evidence_refs,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+    )
+    runtime.evidence_registry = registry
     unissued = build_verification_record(
         verification_id="advisory-unissued-verification",
         workspace_id=store.workspace_id,

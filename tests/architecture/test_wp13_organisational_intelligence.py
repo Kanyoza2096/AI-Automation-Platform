@@ -18,10 +18,11 @@ from services.director.organisational_intelligence import (
     OrganisationalIntelligenceError,
     build_memory_record,
 )
+from tests.verification_support import issue_with_authority_key, trusted_authority
 
 
 def _registry():
-    authority = VerificationAuthority()
+    authority, _, _ = trusted_authority("independent-verifier")
     registry = EvidenceRegistry(verification_authority=authority)
     for ref, workspace_id, trust_class in (
         ("evidence:1", "ws-a", "authoritative"),
@@ -55,7 +56,7 @@ def _registry():
             result="PASS",
             reason="reviewed",
         )
-        authority.issue(verification)
+        verification = issue_with_authority_key(authority, verification)
         registry.add_verification(verification)
     return registry
 
@@ -248,12 +249,9 @@ def test_verified_goal_requires_validated_evidence():
 
 
 def test_evidence_registry_rejects_unissued_verification_when_authority_is_configured():
-    from services.director.evidence_verification import (
-        VerificationAuthority,
-        VerificationContractError,
-    )
+    from services.director.evidence_verification import VerificationContractError
 
-    authority = VerificationAuthority()
+    authority, _, _ = trusted_authority("reviewer")
     registry = EvidenceRegistry(verification_authority=authority)
     registry.add_evidence(
         build_evidence_record(
@@ -287,7 +285,7 @@ def test_evidence_registry_rejects_unissued_verification_when_authority_is_confi
     ):
         registry.add_verification(record)
 
-    authority.issue(record)
+    record = issue_with_authority_key(authority, record)
     registry.add_verification(record)
     assert registry.validate_refs(("evidence:unissued",), workspace_id="ws-a")
 

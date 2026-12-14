@@ -15,6 +15,7 @@ from services.director.orchestration.state_machine import MissionTransitionRejec
 from services.director.resource_controller import ResourceController
 from services.director.resource_governor import ResourceLimits
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
+from tests.verification_support import issue_with_authority_key, trusted_authority
 
 
 APPROVED_AT = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc)
@@ -67,6 +68,9 @@ async def test_runtime_rejects_unregistered_evidence_refs():
         task_state_callback=lambda *args: None,
         evidence_registry=EvidenceRegistry(),
     )
+    authority, _, _ = trusted_authority("independent-reviewer")
+    runtime.verification_authority = authority
+    runtime.evidence_registry = EvidenceRegistry(verification_authority=authority)
     await _run_approved_task(runtime, store)
     task_result = store.row["state_snapshot"]["task_results"][store.task_id]
     evidence_refs = tuple(task_result.get("evidence_refs") or ())
@@ -85,7 +89,7 @@ async def test_runtime_rejects_unregistered_evidence_refs():
         result="PASS",
         reason="independent review",
     )
-    runtime.verification_authority.issue(record)
+    record = issue_with_authority_key(authority, record)
 
     with pytest.raises(
         MissionTransitionRejected, match="verification_evidence_invalid"

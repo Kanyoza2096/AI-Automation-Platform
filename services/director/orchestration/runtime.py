@@ -187,8 +187,13 @@ class MissionOrchestrationRuntime:
         mission_id: str | None = None,
         task_id: str | None = None,
         checked_evidence_hashes: tuple[str, ...] | None = None,
+        required: bool = True,
     ) -> None:
         if self.evidence_registry is None:
+            if required:
+                raise MissionTransitionRejected(
+                    "verification_evidence_source_unavailable"
+                )
             return
         try:
             self.evidence_registry.validate_refs(

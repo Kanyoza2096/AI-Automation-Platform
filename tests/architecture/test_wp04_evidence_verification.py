@@ -27,6 +27,11 @@ from services.director.orchestration.runtime import (
     MissionTransitionRejected,
 )
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
+from tests.verification_support import (
+    issue_with_authority_key,
+    register_evidence,
+    trusted_authority,
+)
 
 
 def _evidence(**overrides):
@@ -170,9 +175,8 @@ def test_knowledge_verified_claim_requires_independent_pass():
             {"verified": True, "verification": _verification(independent=False).to_dict()}
         )
 
-    authority = VerificationAuthority()
-    record = _verification()
-    authority.issue(record)
+    authority, _, _ = trusted_authority("reviewer")
+    record = issue_with_authority_key(authority, _verification())
     accepted = enforce_knowledge_evidence_contract(
         {"verified": True, "verification": record.to_dict()},
         verification_authority=authority,
@@ -194,16 +198,39 @@ def test_knowledge_verified_claim_rejects_non_pass_result():
         )
 
 
-def _runtime(store):
+def _runtime(store, *, evidence_registry=None):
     registry = AdapterRegistry()
     registry.register(
         FakeNativeAdapter("content_intelligence", "Verified advisory summary.")
     )
-    return MissionOrchestrationRuntime(
+    authority, _, _ = trusted_authority("reviewer")
+    runtime = MissionOrchestrationRuntime(
         store=store,
         adapters=registry,
         task_state_callback=lambda *args: None,
+        verification_authority=authority,
+        evidence_registry=evidence_registry,
     )
+    return runtime
+
+
+def _issue(runtime, record):
+    return issue_with_authority_key(runtime.verification_authority, record)
+
+
+def _attach_task_registry(runtime, store, refs):
+    registry = EvidenceRegistry(
+        verification_authority=runtime.verification_authority
+    )
+    register_evidence(
+        registry,
+        refs,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+    )
+    runtime.evidence_registry = registry
+    return registry
 
 
 async def _run_to_completed(store, runtime):
@@ -321,7 +348,9 @@ async def test_independent_pass_verification_is_persisted():
         evidence_refs=evidence_refs,
         checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
     )
-    runtime.verification_authority.issue(record)
+    registry = _attach_task_registry(runtime, store, evidence_refs)
+    record = _issue(runtime, record)
+    registry.add_verification(record)
 
     snapshot = await runtime.verify_task(
         mission_id=store.mission_id,
@@ -455,7 +484,7 @@ async def test_runtime_with_authority_rejects_unissued_record():
 
 
 def test_tampered_verification_record_is_not_issued():
-    authority = VerificationAuthority()
+    authority, _, _ = trusted_authority("verifier-1")
     record = build_verification_record(
         verification_id="verification:1",
         workspace_id="ws-1",
@@ -470,7 +499,7 @@ def test_tampered_verification_record_is_not_issued():
         result="PASS",
         reason="reviewed",
     )
-    authority.issue(record)
+    record = issue_with_authority_key(authority, record)
     tampered = type(record)(**{**record.__dict__, "result": "FAIL"})
 
     assert authority.is_issued(tampered) is False
@@ -556,6 +585,196 @@ def test_authority_unconfigured_fails_closed_for_signed_records():
         authority.issue_signed(record)
 
 
+def test_issue_requires_a_configured_trusted_signature():
+    _, public_key = _keypair()
+    authority = VerificationAuthority(
+        trusted_verifiers={"trusted-reviewer": public_key}
+    )
+    unsigned = _verification(verifier_id="trusted-reviewer")
+
+    with pytest.raises(
+        VerificationContractError, match="verification_signature_invalid"
+    ):
+        authority.issue(unsigned)
+    assert authority.completion_allowed(unsigned) is False
+
+
+def test_issue_rejects_unknown_signer_key():
+    private_key, public_key = _keypair()
+    authority = VerificationAuthority(
+        trusted_verifiers={"trusted-reviewer": public_key}
+    )
+    unknown = _signed_verification(private_key, verifier_id="unknown-reviewer")
+
+    with pytest.raises(
+        VerificationContractError, match="verification_signer_key_unknown"
+    ):
+        authority.issue(unknown)
+
+
+def test_signed_payload_tampering_with_updated_hashes_is_rejected():
+    private_key, public_key = _keypair()
+    authority = VerificationAuthority(
+        trusted_verifiers={"trusted-reviewer": public_key}
+    )
+    signed = _signed_verification(private_key)
+    other_refs = ("source:tampered",)
+    tampered = type(signed)(
+        **{
+            **signed.__dict__,
+            "evidence_refs": other_refs,
+            "checked_evidence_hashes": evidence_hashes_for_refs(other_refs),
+        }
+    )
+
+    with pytest.raises(
+        VerificationContractError, match="verification_signature_invalid"
+    ):
+        authority.issue(tampered)
+    assert authority.completion_allowed(tampered) is False
+
+
+def test_verification_id_binds_to_the_exact_signed_record():
+    private_key, public_key = _keypair()
+    authority = VerificationAuthority(
+        trusted_verifiers={"trusted-reviewer": public_key}
+    )
+    first = _signed_verification(
+        private_key,
+        verification_id="replayed-verification",
+        reason="first signed review",
+    )
+    second = _signed_verification(
+        private_key,
+        verification_id="replayed-verification",
+        reason="conflicting signed review",
+    )
+
+    authority.issue(first)
+    assert authority.is_issued(first) is True
+    with pytest.raises(
+        VerificationContractError, match="verification_authority_conflict"
+    ):
+        authority.issue(second)
+    assert authority.is_issued(second) is False
+
+
+def test_evidence_registry_rejects_conflicting_verification_id():
+    private_key, public_key = _keypair()
+    authority = VerificationAuthority(
+        trusted_verifiers={"trusted-reviewer": public_key}
+    )
+    registry = EvidenceRegistry(verification_authority=authority)
+    refs = ("source:researcher",)
+    register_evidence(
+        registry,
+        refs,
+        workspace_id="ws-1",
+        mission_id="mission-1",
+        task_id="task-1",
+    )
+    first = _signed_verification(
+        private_key,
+        verification_id="registry-replay",
+        evidence_refs=refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(refs),
+        reason="first signed review",
+    )
+    second = _signed_verification(
+        private_key,
+        verification_id="registry-replay",
+        evidence_refs=refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(refs),
+        reason="conflicting signed review",
+    )
+    registry.add_verification(first)
+
+    with pytest.raises(
+        VerificationContractError,
+        match="evidence_registry_verification_id_conflict",
+    ):
+        registry.add_verification(second)
+
+
+@pytest.mark.asyncio
+async def test_runtime_fails_closed_when_evidence_registry_is_absent():
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    await _run_to_completed(store, runtime)
+    evidence_refs = tuple(
+        store.row["state_snapshot"]["task_results"][store.task_id]["evidence_refs"]
+    )
+    record = _verification(
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        producer_id="content_intelligence",
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+    )
+    record = _issue(runtime, record)
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="verification_evidence_source_unavailable",
+    ):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="no-source-1",
+            actor_id="operator-1",
+            idempotency_key="verify-no-source-1",
+            correlation_id="corr-1",
+            verification=record,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope_field,scope_value,reason",
+    [
+        ("workspace_id", "ws-other", "verification_record_identity_mismatch"),
+        ("mission_id", "mission-other", "verification_record_identity_mismatch"),
+        ("task_id", "task-other", "verification_record_identity_mismatch"),
+    ],
+)
+async def test_runtime_rejects_wrong_signed_verification_scope(
+    scope_field, scope_value, reason
+):
+    store = MemoryMissionStore()
+    runtime = _runtime(store)
+    await _run_to_completed(store, runtime)
+    evidence_refs = tuple(
+        store.row["state_snapshot"]["task_results"][store.task_id]["evidence_refs"]
+    )
+    scope = {
+        "workspace_id": store.workspace_id,
+        "mission_id": store.mission_id,
+        "task_id": store.task_id,
+    }
+    scope[scope_field] = scope_value
+    record = _verification(
+        producer_id="content_intelligence",
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        **scope,
+    )
+    record = _issue(runtime, record)
+
+    with pytest.raises(MissionTransitionRejected, match=reason):
+        await runtime.verify_task(
+            mission_id=store.mission_id,
+            workspace_id=store.workspace_id,
+            task_id=store.task_id,
+            verification_ref="wrong-scope-1",
+            actor_id="operator-1",
+            idempotency_key="verify-wrong-scope-1",
+            correlation_id="corr-1",
+            verification=record,
+        )
+
+
 @pytest.mark.asyncio
 async def test_runtime_rejects_producer_self_verification_and_mismatched_producer():
     store = MemoryMissionStore()
@@ -572,7 +791,7 @@ async def test_runtime_rejects_producer_self_verification_and_mismatched_produce
         evidence_refs=evidence_refs,
         checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
     )
-    runtime.verification_authority.issue(record)
+    record = _issue(runtime, record)
 
     with pytest.raises(
         MissionTransitionRejected,
@@ -598,7 +817,7 @@ async def test_runtime_rejects_producer_self_verification_and_mismatched_produce
         evidence_refs=evidence_refs,
         checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
     )
-    runtime.verification_authority.issue(wrong_producer)
+    wrong_producer = _issue(runtime, wrong_producer)
     with pytest.raises(
         MissionTransitionRejected, match="verification_producer_mismatch"
     ):
@@ -650,7 +869,7 @@ async def test_runtime_rejects_untrusted_signed_verifier():
 
 
 def test_evidence_registry_scopes_refs_and_checks_hashes():
-    authority = VerificationAuthority()
+    authority, _, _ = trusted_authority("reviewer")
     registry = EvidenceRegistry(verification_authority=authority)
     evidence = _evidence()
     registry.add_evidence(evidence)
@@ -667,7 +886,7 @@ def test_evidence_registry_scopes_refs_and_checks_hashes():
         evidence_refs=("evidence-1",),
         checked_evidence_hashes=evidence_hashes_for_refs(("evidence-1",)),
     )
-    authority.issue(verification)
+    verification = issue_with_authority_key(authority, verification)
     registry.add_verification(verification)
 
     accepted = registry.validate_refs(
@@ -728,6 +947,9 @@ async def test_runtime_accepts_trusted_signed_independent_pass():
         ),
         private_key,
     )
+    registry = _attach_task_registry(runtime, store, evidence_refs)
+    runtime.verification_authority.issue_signed(record)
+    registry.add_verification(record)
 
     snapshot = await runtime.verify_task(
         mission_id=store.mission_id,
@@ -869,7 +1091,7 @@ async def test_runtime_rejects_verification_refs_outside_task_evidence():
         evidence_refs=foreign_refs,
         checked_evidence_hashes=evidence_hashes_for_refs(foreign_refs),
     )
-    runtime.verification_authority.issue(record)
+    record = _issue(runtime, record)
 
     with pytest.raises(
         MissionTransitionRejected,

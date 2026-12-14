@@ -866,13 +866,16 @@ def test_director_mission_runtime_store_uses_governed_rpcs_and_scoped_reads():
 
 def test_director_mission_state_machine_requires_governed_approval_and_verification():
     from services.director.evidence_verification import (
-        VerificationAuthority,
         build_verification_record,
         evidence_hashes_for_refs,
     )
     from services.director.orchestration import (
         MissionEventCommand, MissionRuntimeSnapshot, MissionStateMachine,
         MissionTransitionRejected,
+    )
+    from tests.verification_support import (
+        issue_with_authority_key,
+        trusted_authority,
     )
 
     machine = MissionStateMachine()
@@ -939,8 +942,8 @@ def test_director_mission_state_machine_requires_governed_approval_and_verificat
         result="PASS",
         reason="Independent review passed.",
     )
-    authority = VerificationAuthority()
-    authority.issue(verification_record)
+    authority, _, _ = trusted_authority("independent-reviewer")
+    verification_record = issue_with_authority_key(authority, verification_record)
     machine.verification_authority = authority
     verified = machine.prepare(snapshot, command(
         "task.verified", actor_type="director", actor_id="director", key="verify-1",

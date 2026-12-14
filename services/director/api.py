@@ -1094,10 +1094,45 @@ def create_app(director: Director, *, redis_client=None):
         return {
             "verification_provenance": provenance or "unverified",
             "verification_status": "validated" if validated else "unverified",
+            "verification_blocked": not validated,
             "verification_reference_independently_validated": validated,
             "verification_verifier_id": verifier_id or None,
             "verification_result": str(task_result.get("verification_result") or "")
             or None,
+        }
+
+    def _verification_configuration_status(runtime) -> dict:
+        """Truthful trust-boundary status; never exposes key material."""
+        from .evidence_verification import TRUSTED_EVIDENCE_SOURCE_CONNECTED
+
+        authority = getattr(runtime, "verification_authority", None)
+        registry = getattr(runtime, "evidence_registry", None)
+        trusted_keys = bool(
+            authority is not None
+            and getattr(authority, "has_trusted_verifiers", False)
+        )
+        trusted_evidence_source = bool(TRUSTED_EVIDENCE_SOURCE_CONNECTED)
+        blocked = not (trusted_keys and trusted_evidence_source)
+        return {
+            "verification_blocked": blocked,
+            "verification_status": "blocked" if blocked else "unverified",
+            "verification_ready": not blocked,
+            "trusted_verifier_keys_configured": trusted_keys,
+            "trusted_verifier_ids": list(
+                getattr(authority, "trusted_verifier_ids", ()) or ()
+            ),
+            "trust_boundary": str(
+                getattr(authority, "trust_boundary", "unconfigured_local_only")
+            ),
+            "evidence_registry_attached": registry is not None,
+            "trusted_evidence_source_configured": trusted_evidence_source,
+            "blocked_reason": (
+                None if not blocked else "trusted_evidence_source_unavailable"
+            ),
+            "operator_role": "attester",
+            "independent_verification_required": True,
+            "trusted_verifier_keys_env": "KDO_DIRECTOR_TRUSTED_VERIFIER_KEYS",
+            "documentation": "docs/WP04_VERIFICATION_AUTHORITY_CONTRACT.md",
         }
 
     async def _require_workspace_mission(request):
@@ -2916,8 +2951,10 @@ def create_app(director: Director, *, redis_client=None):
                     "verification_recorded": False,
                     "verification_provenance": "unverified",
                     "verification_status": "blocked",
+                    "verification_blocked": True,
                     "verification_reference_independently_validated": False,
                     "verification_error": str(exc)[:200],
+                    "verification_configuration": _verification_configuration_status(runtime),
                     "execution_authority_changed": False,
                     "adapter_invoked": False,
                 },
@@ -3146,6 +3183,48 @@ def create_app(director: Director, *, redis_client=None):
             log.warning("Director mission task evidence read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Mission task evidence is temporarily unavailable") from exc
 
+    @app.get("/missions/{mission_id}/orchestration/verification-configuration")
+    async def get_mission_verification_configuration(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Report the current trust boundary without exposing key material.
+
+        Independent verification stays blocked until a trusted canonical
+        workspace/mission/task-scoped evidence source is connected. Request
+        supplied evidence is never trusted as that source.
+        """
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        runtime = _get_mission_runtime()
+        from .orchestration.runtime import MissionRuntimeNotFound
+
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+            return {
+                "mission_id": mission_id,
+                "workspace_id": workspace_id,
+                "mission_version": snapshot.version,
+                **_verification_configuration_status(runtime),
+                "read_only": True,
+                "execution_authority_granted": False,
+            }
+        except HTTPException:
+            raise
+        except MissionRuntimeNotFound as exc:
+            raise HTTPException(404, "Mission not found") from exc
+        except Exception as exc:
+            log.warning(
+                "Director verification configuration read failed: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                503, "Verification configuration is temporarily unavailable"
+            ) from exc
+
     @app.post("/missions/{mission_id}/orchestration/tasks/{task_id}/promote-advisory")
     async def promote_advisory_task_evidence(
         mission_id: str,
@@ -3257,8 +3336,10 @@ def create_app(director: Director, *, redis_client=None):
                     "verification_recorded": False,
                     "verification_provenance": "unverified",
                     "verification_status": "blocked",
+                    "verification_blocked": True,
                     "verification_reference_independently_validated": False,
                     "verification_error": str(exc)[:200],
+                    "verification_configuration": _verification_configuration_status(runtime),
                     "advisory": True,
                     "authority": "none",
                     "execution_authority_changed": False,
