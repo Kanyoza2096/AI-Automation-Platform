@@ -32,6 +32,40 @@ from core.errors import (
 
 logger = logging.getLogger("kanyoza.services.job_service")
 
+_MAX_ERROR_FIELD_CHARS = 300
+
+
+def _bounded_error_fields(exc: BaseException) -> dict[str, Any]:
+    """Bounded PostgREST/HTTP error fields that are safe to log.
+
+    postgrest-py's ``APIError`` carries ``message``/``details``/``hint``/``code``.
+    Those never contain the request body, but messages may echo caller-supplied
+    filter values, so every field is whitespace-collapsed and length-bounded.
+    Row data and content payloads are never read here.
+    """
+    def _clean(value: Any) -> Optional[str]:
+        if value is None:
+            return None
+        text = " ".join(str(value).split())
+        return text[:_MAX_ERROR_FIELD_CHARS] if text else None
+
+    return {
+        "error_class": type(exc).__name__,
+        "error_code": _clean(getattr(exc, "code", None)),
+        "error_message": _clean(getattr(exc, "message", None)) or _clean(exc),
+        "error_details": _clean(getattr(exc, "details", None)),
+        "error_hint": _clean(getattr(exc, "hint", None)),
+    }
+
+
+class _RecoveryEvidenceError(RuntimeError):
+    """A durable evidence surface could not be read; recovery must hold."""
+
+    def __init__(self, surface: str, cause: BaseException) -> None:
+        super().__init__(f"{surface} lookup failed: {type(cause).__name__}")
+        self.surface = surface
+        self.cause = cause
+
 
 class JobService:
     """Persistent CRUD service for automation jobs — ASYNC-NATIVE.
@@ -645,18 +679,22 @@ class JobService:
         if not all((job_id, brand_id, workspace_id, idempotency_key)):
             return None
         client = self._require_client()
+        surface = "automation_jobs_read"
         try:
             loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(
-                None,
-                lambda: (
-                    client.table(self._table).select("*")
-                    .eq("job_id", job_id).eq("brand_id", brand_id)
-                    .eq("workspace_id", workspace_id)
-                    .eq("idempotency_key", idempotency_key)
-                    .limit(1).execute()
-                ),
-            )
+            try:
+                result = await loop.run_in_executor(
+                    None,
+                    lambda: (
+                        client.table(self._table).select("*")
+                        .eq("job_id", job_id).eq("brand_id", brand_id)
+                        .eq("workspace_id", workspace_id)
+                        .eq("idempotency_key", idempotency_key)
+                        .limit(1).execute()
+                    ),
+                )
+            except Exception as exc:
+                raise _RecoveryEvidenceError(surface, exc) from exc
             rows = getattr(result, "data", None) or []
             if len(rows) != 1:
                 return None
@@ -685,42 +723,76 @@ class JobService:
             if age_seconds < max(1, int(stale_minutes)) * 60:
                 return None
 
-            async def exists(table: str, filters: dict[str, str]) -> bool:
+            async def evidence_rows(
+                table: str, filters: dict[str, str], columns: str = "id",
+            ) -> list[dict[str, Any]]:
+                """Read one bounded evidence surface or fail closed.
+
+                A lookup error is never treated as "no evidence": it raises so
+                the caller holds the job for reconciliation.
+                """
                 def _query():
-                    query = client.table(table).select("*")
+                    query = client.table(table).select(columns)
                     for key, value in filters.items():
                         query = query.eq(key, value)
                     return query.limit(1).execute()
-                check = await loop.run_in_executor(None, _query)
-                return bool(getattr(check, "data", None))
+                try:
+                    check = await loop.run_in_executor(None, _query)
+                except Exception as exc:
+                    raise _RecoveryEvidenceError(table, exc) from exc
+                return list(getattr(check, "data", None) or [])
 
             # A missing record is meaningful only after both durable hand-off
             # surfaces were successfully queried. Query failures hold recovery.
-            if await exists("publish_outbox", {
+            if await evidence_rows("publish_outbox", {
                 "workspace_id": workspace_id, "brand_id": brand_id,
                 "automation_job_id": job_id,
             }):
                 return None
-            if await exists("publish_outbox", {
+            if await evidence_rows("publish_outbox", {
                 "workspace_id": workspace_id, "brand_id": brand_id,
                 "idempotency_key": idempotency_key,
             }):
                 return None
-            if await exists("action_outbox", {
+            if await evidence_rows("action_outbox", {
                 "workspace_id": workspace_id, "action_type": "publish_content",
                 "parameters->>automation_job_id": job_id,
-            }):
+            }, columns="intent_id"):
                 return None
-            if await exists("action_outbox", {
+            if await evidence_rows("action_outbox", {
                 "workspace_id": workspace_id, "idempotency_key": idempotency_key,
-            }):
+            }, columns="intent_id"):
                 return None
-            if await exists("external_execution_ledger", {
-                "workspace_id": workspace_id, "idempotency_key": idempotency_key,
-            }):
+
+            # external_execution_ledger.workspace_id is not guaranteed to share
+            # the platform's text workspace identifier: the deployed column may
+            # be UUID-typed, and ExecutionLedger.begin stores the UUID-v5 form
+            # of the workspace string. Filtering it with the raw workspace id
+            # makes PostgREST reject the whole request (22P02), which held every
+            # recovery. The idempotency key is the durable dispatch identity, so
+            # query it alone and bind the tenant client-side.
+            ledger_rows = await evidence_rows("external_execution_ledger", {
+                "idempotency_key": idempotency_key,
+            }, columns="execution_id,workspace_id,idempotency_key")
+            if ledger_rows:
+                try:
+                    from services.execution_ledger import _workspace_uuid
+                    ledger_workspace = _workspace_uuid(workspace_id)
+                except Exception:
+                    ledger_workspace = None
+                bindings = {str(item.get("workspace_id") or "") for item in ledger_rows}
+                # Any row for this key is dispatch evidence. A row bound to a
+                # different tenant is ambiguous, so it also holds (fail-closed).
+                logger.info(
+                    "CREATED recovery ledger evidence: job=%s rows=%d "
+                    "workspace_binding_matched=%s",
+                    job_id, len(ledger_rows),
+                    workspace_id in bindings or ledger_workspace in bindings,
+                )
                 return None
 
             now = datetime.now(timezone.utc).isoformat()
+
             def _cas():
                 return (
                     client.table(self._table)
@@ -737,7 +809,10 @@ class JobService:
                     .is_("result", "null").is_("last_error_code", "null")
                     .select("*").execute()
                 )
-            recovered_result = await loop.run_in_executor(None, _cas)
+            try:
+                recovered_result = await loop.run_in_executor(None, _cas)
+            except Exception as exc:
+                raise _RecoveryEvidenceError("automation_jobs_cas", exc) from exc
             recovered_rows = getattr(recovered_result, "data", None) or []
             if len(recovered_rows) != 1:
                 return None
@@ -757,9 +832,20 @@ class JobService:
             })
             return recovered
         except Exception as exc:
+            failed_surface = (
+                exc.surface if isinstance(exc, _RecoveryEvidenceError)
+                else "automation_jobs_recovery"
+            )
+            cause = exc.cause if isinstance(exc, _RecoveryEvidenceError) else exc
+            fields = _bounded_error_fields(cause)
             logger.warning(
-                "Evidence-gated CREATED job recovery held: job=%s brand=%s workspace=%s error=%s",
-                job_id, brand_id, workspace_id, type(exc).__name__,
+                "Evidence-gated CREATED job recovery held: job=%s brand=%s "
+                "workspace=%s surface=%s error=%s code=%s message=%s "
+                "details=%s hint=%s",
+                job_id, brand_id, workspace_id, failed_surface,
+                fields["error_class"], fields["error_code"],
+                fields["error_message"], fields["error_details"],
+                fields["error_hint"],
             )
             return None
 

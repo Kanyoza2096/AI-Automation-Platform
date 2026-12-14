@@ -1599,6 +1599,7 @@ class BrandScheduler:
                     source="queued_retry",
                     today=slot_date,
                     hour=slot_hour,
+                    existing_job=job,
                 ):
                     accepted += 1
             except Exception as exc:
@@ -1800,6 +1801,7 @@ class BrandScheduler:
     def _get_or_create_automation_job(
         self, brand_id: str, workspace_id: str, slot_date: str,
         slot_hour: int, job_id: str, source: str = "scheduled",
+        allow_create: bool = True,
     ) -> tuple[Optional[AutomationJob], Optional[str]]:
         """Find or create the automation job for a slot.
 
@@ -1960,6 +1962,17 @@ class BrandScheduler:
             logger.info(
                 "[%s] job=%s — slot already claimed (status=%s) by %s",
                 self.brand.name, job_id, existing.status.value, existing.id,
+            )
+            return None, None
+
+        if not allow_create:
+            # A queued-retry caller already observed a durable QUEUED row. If
+            # that row is gone, the slot is ambiguous: creating a replacement
+            # would fabricate a job outside the original lineage, so hold.
+            logger.warning(
+                "[%s] job=%s — no durable row to resume for source=%s; "
+                "refusing to create",
+                self.brand.name, job_id, source,
             )
             return None, None
 
@@ -2221,11 +2234,18 @@ class BrandScheduler:
                     automation_job, idempotency_key = self._get_or_create_automation_job(
                         brand_id=self.brand.id, workspace_id=workspace_id,
                         slot_date=slot_date, slot_hour=hour, job_id=job_id, source=source,
+                        allow_create=source != "queued_retry",
                     )
                     if automation_job is None and idempotency_key is None:
                         return False
                     if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD", "CREATED_HELD"}:
                         return False
+                    # Bind the workflow (and therefore the publish action's
+                    # automation_job_id lineage) to the durable row this call
+                    # actually resolved. queued_retry supplies only the slot, so
+                    # the generated placeholder must never leak past here.
+                    if automation_job is not None and getattr(automation_job, "job_id", None):
+                        job_id = str(automation_job.job_id)
                     delegation_enabled = _director_delegation_enabled_for_brand(
                         getattr(self.brand, "id", None)
                     )
