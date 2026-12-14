@@ -5597,6 +5597,156 @@ def create_app(director: Director, *, redis_client=None):
             "persistence": "confirmed",
         }
 
+    def _require_human_workspace_admin(request, workspace_id: str) -> str:
+        actor = _require_human_workspace_operator(request, workspace_id)
+        context = getattr(request.state, "request_context", None)
+        role = str(getattr(context, "role", "viewer") or "viewer").strip().lower()
+        platform_role = str(
+            getattr(context, "platform_role", "") or ""
+        ).strip().lower()
+        if role not in {"admin", "owner"} and platform_role != "super_admin":
+            raise HTTPException(403, "A workspace admin or owner is required")
+        return actor
+
+    def _controlled_autonomy_policy_store():
+        from services.supabase import supabase_service
+        from .controlled_autonomy_store import SupabaseControlledAutonomyPolicyStore
+        client = getattr(supabase_service, "service_client", None)
+        if client is None:
+            raise HTTPException(503, "Controlled autonomy policy storage is unavailable")
+        try:
+            return SupabaseControlledAutonomyPolicyStore(client)
+        except Exception as exc:
+            raise HTTPException(503, "Controlled autonomy policy storage is unavailable") from exc
+
+    @app.get("/controlled-autonomy/policy")
+    async def get_controlled_autonomy_policy(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        saved = await _controlled_autonomy_policy_store().get(workspace_id)
+        if saved is None:
+            return {
+                "configured": False,
+                "workspace_id": workspace_id,
+                "execution_authority_granted": False,
+            }
+        return {
+            "configured": True,
+            **saved,
+            "execution_authority_granted": False,
+            "approval_authority": "canonical_action_kernel_decision_gate",
+        }
+
+    @app.post("/controlled-autonomy/policy")
+    async def configure_controlled_autonomy_policy(
+        body: ControlledAutonomyPolicyBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_admin(request, workspace_id)
+        actions = tuple(sorted(set(str(value).strip() for value in body.allowed_actions)))
+        if any(not value for value in actions):
+            raise HTTPException(422, "allowed_actions contains an empty action")
+        registered = set(_registered_action_kernel_contract_refs())
+        if not registered:
+            raise HTTPException(503, "Canonical Action Kernel action contracts are unavailable")
+        if not set(actions).issubset(registered):
+            raise HTTPException(422, "Policy contains an unregistered Action Kernel action")
+        try:
+            expires_at = datetime.fromisoformat(body.expires_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(422, "expires_at must be an ISO-8601 timestamp") from exc
+        now = datetime.now(timezone.utc)
+        if expires_at.tzinfo is None or not now < expires_at <= now + __import__("datetime").timedelta(days=90):
+            raise HTTPException(422, "expires_at must be in the next 90 days and include a timezone")
+        policy = {
+            "level": body.level,
+            "risk_ceiling": body.risk_ceiling,
+            "policy_version": body.policy_version,
+            "expires_at": expires_at.astimezone(timezone.utc).isoformat(),
+            "enabled": bool(body.enabled),
+            "revoked": False,
+        }
+        store = _controlled_autonomy_policy_store()
+        current = await store.get(workspace_id)
+        try:
+            if current is None:
+                if body.expected_revision is not None:
+                    raise HTTPException(409, "No existing policy matches expected_revision")
+                saved = await store.create(
+                    workspace_id=workspace_id,
+                    policy=policy,
+                    allowed_actions=list(actions),
+                    updated_by=actor,
+                )
+            else:
+                if body.expected_revision is None or body.expected_revision != current["revision"]:
+                    raise HTTPException(409, "expected_revision is required and must match the current policy")
+                if body.policy_version == current["policy"].get("policy_version"):
+                    raise HTTPException(422, "policy_version must change when updating a policy")
+                saved = await store.update(
+                    workspace_id=workspace_id,
+                    policy=policy,
+                    allowed_actions=list(actions),
+                    expected_revision=body.expected_revision,
+                    updated_by=actor,
+                )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "already_configured" in code or "revision_conflict" in code else 503
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            "configured": True,
+            **saved,
+            "execution_authority_granted": False,
+            "approval_authority": "canonical_action_kernel_decision_gate",
+        }
+
+    @app.post("/controlled-autonomy/policy/revoke")
+    async def revoke_controlled_autonomy_policy(
+        body: ControlledAutonomyRevokeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_admin(request, workspace_id)
+        store = _controlled_autonomy_policy_store()
+        current = await store.get(workspace_id)
+        if current is None:
+            raise HTTPException(404, "Controlled autonomy policy is not configured")
+        if current["revision"] != body.expected_revision:
+            raise HTTPException(409, "expected_revision does not match current policy")
+        policy = {
+            **current["policy"],
+            "enabled": False,
+            "revoked": True,
+            "revocation_reason": body.reason,
+        }
+        try:
+            saved = await store.update(
+                workspace_id=workspace_id,
+                policy=policy,
+                allowed_actions=current["allowed_actions"],
+                expected_revision=body.expected_revision,
+                updated_by=actor,
+            )
+        except Exception as exc:
+            raise HTTPException(409, "Controlled autonomy policy revision conflict") from exc
+        return {
+            "configured": True,
+            **saved,
+            "execution_authority_granted": False,
+            "approval_authority": "canonical_action_kernel_decision_gate",
+        }
+
     # ── Diagnostics ──────────────────────────────────────────────────
 
     @app.get("/diagnostics")
