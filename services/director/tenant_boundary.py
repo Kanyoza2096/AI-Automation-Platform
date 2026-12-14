@@ -163,6 +163,10 @@ class DirectorTenantBoundary:
             raise TenantBoundaryError("tenant_identity_scope_mismatch")
         return proof
 
+    def verify_context(self, context: TenantContext) -> VerifiedWorkloadIdentity:
+        """Return identity proof for an explicitly scoped tenant context."""
+        return self._verify(context)
+
     def bind(
         self,
         context: TenantContext,
