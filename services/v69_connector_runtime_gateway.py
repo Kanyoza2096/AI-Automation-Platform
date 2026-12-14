@@ -8,8 +8,10 @@ real GovernedConnector adapter. The gateway never calls a raw connector mutation
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+import hashlib
+import json
 from typing import Any, Mapping, Optional
 from uuid import uuid4
 
@@ -46,6 +48,7 @@ class RuntimeAuthorization:
     capability: str
     reasons: tuple[str, ...] = ()
     authority_granted: bool = False
+    governance_reason: str = ""
 
 
 class ConnectorRuntimeBlocked(PermissionError):
@@ -68,6 +71,9 @@ class RuntimeConnectorGateway:
     evidence_sink: EvidenceSink | None = None
     brand_id: str | None = None
     social_account_id: str | None = None
+    connector_approval_authority: Any = None
+    _connector_governance: Any = field(default=None, init=False, repr=False, compare=False)
+    _connector_governance_error: str = field(default="", init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.workspace_id.strip():
@@ -91,8 +97,30 @@ class RuntimeConnectorGateway:
             raise ValueError(RuntimeBlock.GOVERNED_ADAPTER_REQUIRED.value)
         if self.governed.workspace_id != self.workspace_id:
             raise ValueError(RuntimeBlock.TENANT_MISMATCH.value)
+        from services.director.connector_governance import ConnectorGovernance
+        governance = ConnectorGovernance(
+            approval_authority=self.connector_approval_authority
+        )
+        try:
+            governance.register(self.contract, self.connection)
+        except Exception as exc:
+            object.__setattr__(
+                self, "_connector_governance_error", type(exc).__name__
+            )
+        else:
+            object.__setattr__(self, "_connector_governance", governance)
 
-    def authorize(self, action: str, *, capability: str | None = None, now=None) -> RuntimeAuthorization:
+    def authorize(
+        self,
+        action: str,
+        *,
+        capability: str | None = None,
+        now=None,
+        requested_by: str = "system",
+        idempotency_key: str | None = None,
+        approval_ids: tuple[str, ...] = (),
+        payload: Mapping[str, Any] | None = None,
+    ) -> RuntimeAuthorization:
         capability = capability or action
         reasons: list[str] = []
         if self.connection.workspace_id != self.workspace_id or self.registry.workspace_id != self.workspace_id:
@@ -121,6 +149,56 @@ class RuntimeConnectorGateway:
             reasons.append(RuntimeBlock.ACTION_NOT_DECLARED.value)
         if self.governed.platform not in {self.contract.provider, self.contract.connector_key}:
             reasons.append(RuntimeBlock.PROVIDER_MISMATCH.value)
+
+        governance_reason = ""
+        if self._connector_governance_error:
+            governance_reason = "connector_governance_registration_failed"
+        elif self._connector_governance is not None:
+            risk = self.contract.risk_by_action.get(action)
+            if risk not in {"low", "medium", "high", "critical"}:
+                governance_reason = "connector_action_risk_not_declared"
+            else:
+                payload_value = dict(payload or {})
+                payload_hash = "sha256:" + hashlib.sha256(
+                    json.dumps(
+                        payload_value, sort_keys=True, separators=(",", ":"),
+                        default=str,
+                    ).encode("utf-8")
+                ).hexdigest()
+                effective_idempotency_key = str(
+                    idempotency_key
+                    or ("connector-" + hashlib.sha256(
+                        f"{self.workspace_id}|{self.connection.connection_id}|{action}|{payload_hash}".encode("utf-8")
+                    ).hexdigest()[:32])
+                )
+                invocation_id = "connector-" + hashlib.sha256(
+                    f"{self.workspace_id}|{self.connection.connection_id}|{effective_idempotency_key}|{action}".encode("utf-8")
+                ).hexdigest()[:32]
+                from services.director.connector_governance import ConnectorInvocation
+                try:
+                    invocation = ConnectorInvocation(
+                        invocation_id=invocation_id,
+                        workspace_id=self.workspace_id,
+                        connector_key=self.contract.connector_key,
+                        action=action,
+                        requested_by=str(requested_by or "system"),
+                        idempotency_key=effective_idempotency_key,
+                        payload_hash=payload_hash,
+                        risk=risk,
+                        approval_ids=tuple(approval_ids),
+                    )
+                    decision = self._connector_governance.authorize(
+                        invocation,
+                        connection=self.connection,
+                        now=now,
+                    )
+                    if not decision.allowed and not decision.safe_to_replay:
+                        governance_reason = decision.reason
+                except Exception as exc:
+                    governance_reason = "connector_governance_invalid:" + type(exc).__name__
+        if governance_reason:
+            reasons.append(governance_reason)
+
         authorization = RuntimeAuthorization(
             allowed=not reasons,
             workspace_id=self.workspace_id,
@@ -130,6 +208,7 @@ class RuntimeConnectorGateway:
             capability=capability,
             reasons=tuple(dict.fromkeys(reasons)),
             authority_granted=False,
+            governance_reason=governance_reason,
         )
         if self.evidence_sink is not None:
             emit(self.evidence_sink, evidence_id=str(uuid4()), workspace_id=self.workspace_id,
@@ -139,22 +218,60 @@ class RuntimeConnectorGateway:
                  reason_codes=authorization.reasons, metadata={"capability": capability})
         return authorization
 
-    def _require(self, action: str, *, capability: str | None = None, now=None) -> RuntimeAuthorization:
-        auth = self.authorize(action, capability=capability, now=now)
+    def _require(
+        self, action: str, *, capability: str | None = None, now=None,
+        requested_by: str = "system", idempotency_key: str | None = None,
+        approval_ids: tuple[str, ...] = (), payload: Mapping[str, Any] | None = None,
+    ) -> RuntimeAuthorization:
+        auth = self.authorize(
+            action,
+            capability=capability,
+            now=now,
+            requested_by=requested_by,
+            idempotency_key=idempotency_key,
+            approval_ids=approval_ids,
+            payload=payload,
+        )
         if not auth.allowed:
             raise ConnectorRuntimeBlocked(auth)
         return auth
 
-    async def publish(self, content: str, *, idempotency_key: Optional[str] = None, **kwargs: Any) -> dict[str, Any]:
-        self._require("publish", capability="publish")
-        return await self.governed.publish(content, idempotency_key=idempotency_key, **kwargs)
+    async def publish(
+        self, content: str, *, idempotency_key: Optional[str] = None,
+        requested_by: str = "system", approval_ids: tuple[str, ...] = (),
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self._require(
+            "publish", capability="publish", requested_by=requested_by,
+            idempotency_key=idempotency_key, approval_ids=approval_ids,
+            payload={"content": content, **kwargs},
+        )
+        return await self.governed.publish(
+            content, idempotency_key=idempotency_key, **kwargs
+        )
 
-    async def edit(self, post_id: str, content: str, *, idempotency_key: Optional[str] = None) -> dict[str, Any]:
-        self._require("edit", capability="edit")
-        return await self.governed.edit(post_id, content, idempotency_key=idempotency_key)
+    async def edit(
+        self, post_id: str, content: str, *, idempotency_key: Optional[str] = None,
+        requested_by: str = "system", approval_ids: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        self._require(
+            "edit", capability="edit", requested_by=requested_by,
+            idempotency_key=idempotency_key, approval_ids=approval_ids,
+            payload={"post_id": post_id, "content": content},
+        )
+        return await self.governed.edit(
+            post_id, content, idempotency_key=idempotency_key
+        )
 
-    async def delete(self, post_id: str, *, idempotency_key: Optional[str] = None) -> dict[str, Any]:
-        self._require("delete", capability="delete")
+    async def delete(
+        self, post_id: str, *, idempotency_key: Optional[str] = None,
+        requested_by: str = "system", approval_ids: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        self._require(
+            "delete", capability="delete", requested_by=requested_by,
+            idempotency_key=idempotency_key, approval_ids=approval_ids,
+            payload={"post_id": post_id},
+        )
         return await self.governed.delete(post_id, idempotency_key=idempotency_key)
 
     # Read-only surfaces are deliberately not execution-authorized, but remain
