@@ -4924,6 +4924,197 @@ def create_app(director: Director, *, redis_client=None):
             "diff": diff,
         }
 
+    def _organisational_intelligence_service():
+        runtime = _get_mission_runtime()
+        from services.supabase import supabase_service
+        from .organisational_intelligence import PersistentOrganisationalIntelligence
+        from .organisational_intelligence_store import (
+            SupabaseOrganisationalIntelligenceStore,
+        )
+
+        client = getattr(supabase_service, "service_client", None)
+        if client is None:
+            raise HTTPException(503, "Organisational intelligence storage is unavailable")
+        try:
+            store = SupabaseOrganisationalIntelligenceStore(client)
+            return PersistentOrganisationalIntelligence(
+                store=store,
+                evidence_registry=runtime.evidence_registry,
+            )
+        except Exception as exc:
+            log.warning(
+                "Organisational intelligence service unavailable: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(503, "Organisational intelligence is not ready") from exc
+
+    def _trusted_tenant_id(request) -> str:
+        context = getattr(request.state, "request_context", None)
+        tenant_id = str(getattr(context, "tenant_id", "") or "").strip()
+        if not tenant_id:
+            raise HTTPException(403, "A trusted tenant identity is required")
+        return tenant_id
+
+    @app.post("/organisational-intelligence/memory")
+    async def write_organisational_memory(
+        body: OrganisationalMemoryWriteBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Persist verified organisational memory; caller booleans are never accepted."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _trusted_human_actor(request)
+        tenant_id = _trusted_tenant_id(request)
+        service = _organisational_intelligence_service()
+        from .organisational_intelligence import build_memory_record
+        canonical = {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "kind": body.kind,
+            "content": body.content,
+            "evidence_refs": list(body.evidence_refs),
+            "supersedes": body.supersedes,
+        }
+        record_id = "orgmem_" + hashlib.sha256(
+            json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:32]
+        record = build_memory_record(
+            record_id=record_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            kind=body.kind,
+            content=body.content,
+            evidence_refs=tuple(body.evidence_refs),
+            verified=True,
+            supersedes=body.supersedes,
+        )
+        try:
+            saved = await service.write(record)
+        except Exception as exc:
+            code = str(exc)
+            status = 422 if "evidence" in code or "verified" in code else 503
+            log.warning(
+                "Organisational memory write rejected: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **saved.to_dict(),
+            "persistence": "confirmed",
+            "authority": "none",
+        }
+
+    @app.get("/organisational-intelligence/memory")
+    async def list_organisational_memory(
+        request: Request,
+        kind: Optional[str] = None,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        tenant_id = _trusted_tenant_id(request)
+        if limit < 1 or limit > 500:
+            raise HTTPException(422, "limit must be between 1 and 500")
+        service = _organisational_intelligence_service()
+        try:
+            records = await service.query(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                kind=kind,
+                limit=limit,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 422 if "kind_invalid" in code else 503
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            "records": [item.to_dict() for item in records],
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "count": len(records),
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/organisational-intelligence/goals")
+    async def record_organisational_goal(
+        body: OrganisationalGoalWriteBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a measurable goal outcome only after WP-04 evidence validation."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _trusted_human_actor(request)
+        tenant_id = _trusted_tenant_id(request)
+        service = _organisational_intelligence_service()
+        from .organisational_intelligence import GoalOutcome
+        canonical = {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "metric": body.metric,
+            "target": body.target,
+            "actual": body.actual,
+            "evidence_refs": list(body.evidence_refs),
+        }
+        goal_id = "orggoal_" + hashlib.sha256(
+            json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:32]
+        outcome = GoalOutcome(
+            goal_id=goal_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            metric=body.metric,
+            target=body.target,
+            actual=body.actual,
+            evidence_refs=tuple(body.evidence_refs),
+            verified=True,
+        )
+        try:
+            saved = await service.record_goal(outcome)
+        except Exception as exc:
+            code = str(exc)
+            status = 422 if "evidence" in code or "verified" in code else 503
+            log.warning(
+                "Organisational goal write rejected: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **saved.to_dict(),
+            "persistence": "confirmed",
+            "authority": "none",
+        }
+
+    @app.get("/organisational-intelligence/goals")
+    async def list_organisational_goals(
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        tenant_id = _trusted_tenant_id(request)
+        if limit < 1 or limit > 500:
+            raise HTTPException(422, "limit must be between 1 and 500")
+        service = _organisational_intelligence_service()
+        try:
+            outcomes = await service.goals(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                limit=limit,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Organisational goal history is unavailable") from exc
+        return {
+            "goals": [item.to_dict() for item in outcomes],
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "count": len(outcomes),
+            "execution_authority_granted": False,
+        }
+
     # ── Diagnostics ──────────────────────────────────────────────────
 
     @app.get("/diagnostics")
