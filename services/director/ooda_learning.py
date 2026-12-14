@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 
 OODA_SCHEMA = "kdo.ooda-cycle.v1"
