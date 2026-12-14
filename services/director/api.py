@@ -4948,12 +4948,18 @@ def create_app(director: Director, *, redis_client=None):
             )
             raise HTTPException(503, "Organisational intelligence is not ready") from exc
 
-    def _trusted_tenant_id(request) -> str:
+    def _trusted_tenant_id(request, workspace_id: str) -> str:
         context = getattr(request.state, "request_context", None)
         tenant_id = str(getattr(context, "tenant_id", "") or "").strip()
         if not tenant_id:
-            raise HTTPException(403, "A trusted tenant identity is required")
-        return tenant_id
+            metadata = getattr(context, "metadata", None)
+            if isinstance(metadata, dict):
+                tenant_id = str(metadata.get("tenant_id") or "").strip()
+        # Current KDO AuthIdentity has a trusted workspace binding but does not
+        # yet carry a canonical organisation/tenant ID. Use a namespaced
+        # workspace scope, never a caller-supplied tenant, until WP-14's durable
+        # tenant identity provider is connected.
+        return tenant_id or ("workspace:" + str(workspace_id))
 
     @app.post("/organisational-intelligence/memory")
     async def write_organisational_memory(
@@ -4965,7 +4971,7 @@ def create_app(director: Director, *, redis_client=None):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
         _trusted_human_actor(request)
-        tenant_id = _trusted_tenant_id(request)
+        tenant_id = _trusted_tenant_id(request, workspace_id)
         service = _organisational_intelligence_service()
         from .organisational_intelligence import build_memory_record
         canonical = {
