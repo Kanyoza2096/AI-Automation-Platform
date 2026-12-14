@@ -206,7 +206,7 @@ class GovernanceAuthority:
         current = now or _now()
         approval = GovernanceApproval(
             approval_id="approval:" + hashlib.sha256(
-                f"{request.request_id}:{actor}:{current.isoformat()}".encode()
+                f"{_request_fingerprint(request)}:{actor}:{current.isoformat()}".encode()
             ).hexdigest()[:32],
             workspace_id=request.workspace_id,
             request_id=request.request_id,
@@ -225,6 +225,9 @@ class GovernanceAuthority:
                 "approval_id": approval.approval_id,
                 "request_id": request.request_id,
                 "workspace_id": request.workspace_id,
+                "action": request.action,
+                "risk": request.risk,
+                "request_fingerprint": approval.request_fingerprint,
                 "approved_by": actor,
                 "reason": approval.reason,
             }
