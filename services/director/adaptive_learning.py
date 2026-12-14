@@ -310,6 +310,18 @@ class AdaptiveLearningGate:
             item for item in restored_updates if item.update_id not in known
         )
 
+    def state_for(self, workspace_id: str, key: str) -> dict[str, Any] | None:
+        value = self._values.get((str(workspace_id), str(key)))
+        if value is None:
+            return None
+        return {
+            "workspace_id": str(workspace_id),
+            "learning_key": str(key),
+            "value": value.value,
+            "sample_count": value.sample_count,
+            "confidence": value.confidence,
+        }
+
     def get(self, workspace_id: str, key: str) -> float | None:
         value = self._values.get((workspace_id, key))
         return value.value if value else None
