@@ -2276,6 +2276,35 @@ class BrandScheduler:
                             )
                             return False
 
+                        # The durable event is the handoff receipt. Move the
+                        # source job out of QUEUED only after that receipt exists,
+                        # so the one-minute queue sweeper cannot emit it forever.
+                        # The inbox's workspace/idempotency uniqueness remains the
+                        # retry/crash-window defence if this state write fails.
+                        try:
+                            job_result = dict(getattr(automation_job, "result", None) or {})
+                            job_result["director_delegation"] = {
+                                "status": "received",
+                                "request_id": request["request_id"],
+                                "correlation_id": request["correlation_id"],
+                                "idempotency_key": request["idempotency_key"],
+                            }
+                            automation_job.result = job_result
+                            automation_job = _job_call(
+                                self._job_service,
+                                "transition",
+                                automation_job,
+                                JobStatus.DELEGATED,
+                            )
+                        except Exception as transition_error:
+                            logger.error(
+                                "[%s] Director request %s was persisted but job handoff state could not be saved: %s",
+                                self.brand.name,
+                                request["request_id"],
+                                transition_error,
+                            )
+                            return False
+
                         self._fired_slots.add((today, hour, "content"))
                         self._pipeline_status = {
                             "status": "request_pending",
