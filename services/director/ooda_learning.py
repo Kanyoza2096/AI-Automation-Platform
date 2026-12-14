@@ -54,6 +54,7 @@ class OODACycle:
     evidence_refs: tuple[str, ...]
     recorded_at: str = field(default_factory=_now)
     schema_version: str = OODA_SCHEMA
+    verification: Any = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -144,14 +145,48 @@ class PolicyProposal:
 
 
 class OODALearner:
-    def __init__(self) -> None:
+    def __init__(self, *, verification_authority: Any = None, evidence_registry: Any = None) -> None:
+        self.verification_authority = verification_authority
+        self.evidence_registry = evidence_registry
         self._signals: dict[str, LearningSignal] = {}
         self._by_cycle: dict[str, str] = {}
         self._proposals: dict[str, PolicyProposal] = {}
         self._quarantine: list[dict[str, Any]] = []
 
+    def _has_trusted_evidence(self, cycle: OODACycle) -> bool:
+        from services.director.evidence_verification import VerificationRecord
+
+        verification = cycle.verification
+        if not isinstance(verification, VerificationRecord):
+            return False
+        if self.verification_authority is None or self.evidence_registry is None:
+            return False
+        if (
+            verification.result != "PASS"
+            or verification.independent is not True
+            or not verification.producer_id
+            or verification.verifier_id == verification.producer_id
+            or verification.workspace_id != cycle.workspace_id
+            or verification.mission_id != cycle.mission_id
+            or verification.task_id != cycle.task_id
+            or not set(cycle.evidence_refs).issubset(set(verification.evidence_refs))
+            or not self.verification_authority.is_issued(verification)
+        ):
+            return False
+        try:
+            self.evidence_registry.validate_refs(
+                tuple(cycle.evidence_refs),
+                workspace_id=cycle.workspace_id,
+                mission_id=cycle.mission_id,
+                task_id=cycle.task_id,
+                checked_evidence_hashes=tuple(verification.checked_evidence_hashes),
+            )
+        except Exception:
+            return False
+        return True
+
     def ingest(self, cycle: OODACycle) -> LearningSignal | None:
-        if not cycle.admissible():
+        if not cycle.admissible() or not self._has_trusted_evidence(cycle):
             self._quarantine.append(
                 {
                     "cycle_id": cycle.cycle_id,
