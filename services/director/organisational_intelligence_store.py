@@ -213,6 +213,112 @@ class SupabaseOrganisationalIntelligenceStore:
         )
 
 
+    async def get_domain_profile(
+        self, *, workspace_id: str, domain_key: str
+    ) -> dict[str, Any] | None:
+        result = await self._run(
+            "domain_profile_read",
+            lambda: self._client.table("director_domain_profiles")
+            .select("profile,revision,updated_by,updated_at")
+            .eq("workspace_id", workspace_id)
+            .eq("domain_key", domain_key)
+            .limit(1)
+            .execute(),
+        )
+        rows = list(getattr(result, "data", None) or [])
+        if not rows:
+            return None
+        row = rows[0]
+        profile = row.get("profile")
+        if isinstance(profile, str):
+            try:
+                profile = json.loads(profile)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(profile, Mapping):
+            return None
+        return {
+            "profile": dict(profile),
+            "revision": int(row.get("revision") or 0),
+            "updated_by": str(row.get("updated_by") or ""),
+            "updated_at": row.get("updated_at"),
+        }
+
+    async def create_domain_profile(
+        self, *, workspace_id: str, domain_key: str,
+        profile: Mapping[str, Any], updated_by: str,
+    ) -> dict[str, Any]:
+        payload = dict(profile)
+        row = {
+            "workspace_id": workspace_id,
+            "domain_key": domain_key,
+            "profile": payload,
+            "revision": 1,
+            "updated_by": str(updated_by or "")[:200],
+        }
+        try:
+            result = await self._run(
+                "domain_profile_create",
+                lambda: self._client.table("director_domain_profiles").insert(row).execute(),
+            )
+            rows = list(getattr(result, "data", None) or [])
+            if rows:
+                return {"profile": payload, "revision": 1, "updated_by": row["updated_by"]}
+        except OrganisationalIntelligenceStoreError:
+            existing = await self.get_domain_profile(
+                workspace_id=workspace_id, domain_key=domain_key
+            )
+            if existing is not None and existing["profile"] == payload:
+                return existing
+            if existing is not None:
+                raise OrganisationalIntelligenceStoreError("domain_profile_already_exists")
+            raise
+        existing = await self.get_domain_profile(
+            workspace_id=workspace_id, domain_key=domain_key
+        )
+        if existing is not None and existing["profile"] == payload:
+            return existing
+        raise OrganisationalIntelligenceStoreError("domain_profile_create_unconfirmed")
+
+    async def update_domain_profile(
+        self, *, workspace_id: str, domain_key: str,
+        profile: Mapping[str, Any], expected_revision: int, updated_by: str,
+    ) -> dict[str, Any]:
+        next_revision = int(expected_revision) + 1
+        payload = dict(profile)
+        result = await self._run(
+            "domain_profile_update",
+            lambda: self._client.table("director_domain_profiles")
+            .update({
+                "profile": payload,
+                "revision": next_revision,
+                "updated_by": str(updated_by or "")[:200],
+                "updated_at": "now()",
+            })
+            .eq("workspace_id", workspace_id)
+            .eq("domain_key", domain_key)
+            .eq("revision", int(expected_revision))
+            .execute(),
+        )
+        rows = list(getattr(result, "data", None) or [])
+        if rows:
+            return {
+                "profile": payload,
+                "revision": next_revision,
+                "updated_by": str(updated_by or "")[:200],
+            }
+        current = await self.get_domain_profile(
+            workspace_id=workspace_id, domain_key=domain_key
+        )
+        if (
+            current is not None
+            and current["revision"] == next_revision
+            and current["profile"] == payload
+        ):
+            return current
+        raise OrganisationalIntelligenceStoreError("domain_profile_revision_conflict")
+
+
 __all__ = [
     "OrganisationalIntelligenceStoreError",
     "SupabaseOrganisationalIntelligenceStore",
