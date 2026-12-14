@@ -225,6 +225,56 @@ def _attach_declared_manifest(entry: dict[str, Any], manifest: Any) -> None:
     entry["manifest_declared"] = True
 
 
+def _collision_conflict(kind: str, identifier: str, manifest_trust: str) -> str:
+    return f"manifest_id_collision:{kind}:{identifier}:{manifest_trust}"
+
+
+def _attach_colliding_manifest(
+    entry: dict[str, Any],
+    manifest: Any,
+    *,
+    kind: str,
+) -> list[str]:
+    """Validate a discovered manifest before attaching it to a canonical entry.
+
+    A canonical entry is trusted because of its canonical source, not because of
+    an untrusted declarative file that happens to reuse the same id. The
+    canonical trust is preserved as ``canonical_trust`` and the manifest's own
+    independently computed trust is reported as ``manifest_trust``. Untrusted or
+    malformed metadata cannot elevate the entry; the collision is surfaced as an
+    explicit conflict instead of being silently merged into the trusted entry.
+    """
+    extra = [str(item) for item in (_field(manifest, "_issues", ()) or ())]
+    manifest_trust, issues = _declaration_trust(
+        identifier=str(_field(manifest, "id", "") or ""),
+        version=_field(manifest, "version"),
+        owner=_field(manifest, "owner"),
+        dependencies=_field(manifest, "dependencies", ()),
+        claims_execution_authority=_claims_execution_authority(manifest),
+        discovered=True,
+        extra_issues=extra,
+    )
+    if "canonical_trust" not in entry:
+        entry["canonical_trust"] = entry.get("trust")
+    conflict = manifest_trust in (TRUST_UNTRUSTED, TRUST_MALFORMED)
+    entry["manifest_trust"] = manifest_trust
+    entry["manifest_issues"] = list(issues)
+    entry["conflict"] = bool(entry.get("conflict")) or conflict
+    entry["collision"] = {
+        "kind": kind,
+        "id": entry.get("id"),
+        "canonical_trust": entry.get("canonical_trust"),
+        "manifest_trust": manifest_trust,
+        "conflict": conflict,
+    }
+    # Attach stable metadata so a metadata-only manifest update still changes
+    # the fingerprint. The entry's ``trust`` stays canonical.
+    _attach_declared_manifest(entry, manifest)
+    if conflict:
+        return [_collision_conflict(kind, str(entry.get("id", "")), manifest_trust)]
+    return []
+
+
 def _manifest_metadata(manifest: Any) -> dict[str, Any]:
     return {
         "display_name": _field(manifest, "display_name"),
@@ -349,7 +399,9 @@ def _engine_entries(
         if not identifier:
             continue
         if identifier in entries:
-            _attach_declared_manifest(entries[identifier], manifest)
+            conflicts.extend(
+                _attach_colliding_manifest(entries[identifier], manifest, kind="engine")
+            )
             continue
         extra = [str(item) for item in (_field(manifest, "_issues", ()) or ())]
         trust, issues = _declaration_trust(
@@ -442,7 +494,9 @@ def _sector_entries(
             # Attach the declaration so metadata-only manifest updates are
             # detected; a directory-only discovery record adds nothing.
             if "manifest_missing" not in extra:
-                _attach_declared_manifest(entries[identifier], manifest)
+                conflicts.extend(
+                    _attach_colliding_manifest(entries[identifier], manifest, kind="sector")
+                )
             continue
         if "manifest_missing" in extra:
             # A plugin package was found by directory scan, but no safe
@@ -570,7 +624,9 @@ def _capability_entries(
         if not identifier:
             continue
         if identifier in entries:
-            _attach_declared_manifest(entries[identifier], manifest)
+            conflicts.extend(
+                _attach_colliding_manifest(entries[identifier], manifest, kind="feature")
+            )
             continue
         extra = [str(item) for item in (_field(manifest, "_issues", ()) or ())]
         trust, issues = _declaration_trust(
@@ -663,7 +719,9 @@ def _connector_entries(
         if not identifier:
             continue
         if identifier in entries:
-            _attach_declared_manifest(entries[identifier], manifest)
+            conflicts.extend(
+                _attach_colliding_manifest(entries[identifier], manifest, kind="connector")
+            )
             continue
         extra = [str(item) for item in (_field(manifest, "_issues", ()) or ())]
         trust, issues = _declaration_trust(
@@ -790,7 +848,9 @@ def _action_entries(
         if not identifier:
             continue
         if identifier in entries:
-            _attach_declared_manifest(entries[identifier], manifest)
+            conflicts.extend(
+                _attach_colliding_manifest(entries[identifier], manifest, kind="action")
+            )
             continue
         extra = [str(item) for item in (_field(manifest, "_issues", ()) or ())]
         trust, issues = _declaration_trust(

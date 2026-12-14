@@ -104,6 +104,11 @@ _CONNECTOR_FORBIDDEN_KEYS = frozenset(
         "tenant_connections",
     }
 )
+_SCAN_LIMITATION_PREFIXES = (
+    "manifest_root_unreadable:",
+    "sector_package_root_unreadable:",
+    "sector_package_unreadable:",
+)
 
 
 class ManifestError(ValueError):
@@ -119,6 +124,16 @@ class DiscoveryResult:
     limitations: tuple[str, ...] = ()
     scanned_roots: tuple[str, ...] = ()
 
+    @property
+    def scan_complete(self) -> bool:
+        """False when a filesystem error made part of the inventory unreadable.
+
+        An incomplete scan must never be reported as a clean, empty inventory.
+        """
+        return not any(
+            item.startswith(_SCAN_LIMITATION_PREFIXES) for item in self.limitations
+        )
+
     def by_kind(self) -> dict[str, list[dict[str, Any]]]:
         grouped: dict[str, list[dict[str, Any]]] = {kind: [] for kind in MANIFEST_KINDS}
         for manifest in self.manifests:
@@ -132,6 +147,7 @@ class DiscoveryResult:
             "manifest_count": len(self.manifests),
             "unverified_package_count": len(self.unverified_packages),
             "limitations": list(self.limitations),
+            "scan_complete": self.scan_complete,
             "read_only": True,
             "imports_executed": False,
         }
@@ -237,30 +253,37 @@ def read_manifest(path: Path | str) -> dict[str, Any]:
 def _unverified_sector_packages(
     industries_root: Path,
     discovered_sources: set[str],
-) -> tuple[dict[str, Any], ...]:
+) -> tuple[tuple[dict[str, Any], ...], tuple[str, ...]]:
     """Report plugin packages that exist but have no declarative manifest.
 
-    Directory and file listing is safe: no plugin module is imported.
+    Directory and file listing is safe: no plugin module is imported. Filesystem
+    errors are returned as limitations rather than swallowed, so a partial scan
+    can never be mistaken for a clean, empty inventory.
     """
     if not industries_root.is_dir():
-        return ()
+        return (), ()
     packages: list[dict[str, Any]] = []
+    limitations: list[str] = []
     try:
         children = sorted(industries_root.iterdir())
     except OSError:
-        return ()
+        return (), (f"sector_package_root_unreadable:{industries_root}",)
     for child in children:
-        if not child.is_dir() or child.name.startswith("_") or child.name in _SKIP_PARTS:
+        try:
+            if not child.is_dir() or child.name.startswith("_") or child.name in _SKIP_PARTS:
+                continue
+            plugin_file = child / "plugin.py"
+            if not plugin_file.is_file():
+                continue
+            manifest_files = [
+                child / "sector_manifest.json",
+                child / "manifest.json",
+                child / "plugin_manifest.json",
+            ]
+            has_manifest_file = any(path.exists() for path in manifest_files)
+        except OSError:
+            limitations.append(f"sector_package_unreadable:{child}")
             continue
-        plugin_file = child / "plugin.py"
-        if not plugin_file.is_file():
-            continue
-        manifest_files = [
-            child / "sector_manifest.json",
-            child / "manifest.json",
-            child / "plugin_manifest.json",
-        ]
-        has_manifest_file = any(path.exists() for path in manifest_files)
         has_discovered_manifest = any(
             Path(source).parent == child for source in discovered_sources
         )
@@ -282,7 +305,7 @@ def _unverified_sector_packages(
                 "_issues": issues,
             }
         )
-    return tuple(packages)
+    return tuple(packages), tuple(limitations)
 
 
 def discover_manifests(
@@ -310,7 +333,15 @@ def discover_manifests(
 
     for scan_root in scan_roots:
         scanned.append(str(scan_root))
-        if not scan_root.exists():
+        # ``Path.exists()`` swallows OSError and returns False, which would hide
+        # an unreadable root as a clean skip. Stat directly so a permission or
+        # I/O error is reported as an incomplete scan instead.
+        try:
+            os.stat(scan_root)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            limitations.append(f"manifest_root_unreadable:{scan_root}")
             continue
         try:
             manifest_files = list(_iter_manifest_files(scan_root))
@@ -334,9 +365,10 @@ def discover_manifests(
             manifests.append(record)
 
     industries_root = root / "plugins" / "industries"
-    unverified = _unverified_sector_packages(
+    unverified, sector_limitations = _unverified_sector_packages(
         industries_root, {str(manifest.get("source", "")) for manifest in manifests}
     )
+    limitations.extend(sector_limitations)
     for package in unverified:
         key = ("sector", str(package.get("id")))
         if key in seen_ids:

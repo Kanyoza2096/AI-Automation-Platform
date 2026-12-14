@@ -744,3 +744,312 @@ def test_catalog_does_not_leak_tenant_connector_inventory(monkeypatch):
     assert "connections" not in serialized
     for entry in body["connectors"].values():
         assert entry["tenant_scope"] == "global_type_catalog"
+
+
+# ── Canonical id collisions never inherit canonical trust ──────────────────
+
+def _discovered(kind: str, identifier: str, **overrides) -> dict:
+    payload = {
+        "kind": kind,
+        "id": identifier,
+        "version": "1.0.0",
+        "owner": "team-collision",
+        "dependencies": [],
+        "_issues": [],
+        "_discovered": True,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_engine_collision_with_execution_authority_is_flagged_not_trusted():
+    registry = build_capability_registry(
+        engine_topology={"engine_a": ("event_bus",)},
+        discovered_manifests=[_discovered("engine", "engine_a", execution_authority=True)],
+        now=_clock,
+    )
+    entry = registry["engines"]["engine_a"]
+
+    assert entry["trust"] == TRUST_TRUSTED  # canonical source trust is unchanged
+    assert entry["canonical_trust"] == TRUST_TRUSTED
+    assert entry["manifest_trust"] == TRUST_UNTRUSTED
+    assert entry["conflict"] is True
+    assert entry["collision"]["conflict"] is True
+    assert "declares_execution_authority" in entry["manifest_issues"]
+    assert any(
+        item == "manifest_id_collision:engine:engine_a:untrusted"
+        for item in registry["discovery"]["conflicts"]
+    )
+    assert registry["can_execute"] is False
+    assert registry["execution_authority_granted"] is False
+
+
+def test_sector_collision_missing_owner_is_malformed_and_conflict_visible():
+    registry = build_capability_registry(
+        sector_manifests={"alpha": _Manifest("alpha")},
+        discovered_manifests=[_discovered("sector", "alpha", owner=None)],
+        now=_clock,
+    )
+    entry = registry["sectors"]["alpha"]
+
+    assert entry["trust"] == TRUST_TRUSTED
+    assert entry["canonical_trust"] == TRUST_TRUSTED
+    assert entry["manifest_trust"] == TRUST_MALFORMED
+    assert entry["conflict"] is True
+    assert "owner_missing" in entry["manifest_issues"]
+    assert "manifest_id_collision:sector:alpha:malformed" in registry["discovery"]["conflicts"]
+
+
+def test_feature_collision_invalid_version_is_malformed_and_conflict_visible():
+    registry = build_capability_registry(
+        capability_catalog={"cap": {"runtime_dependencies_verified": False}},
+        discovered_manifests=[_discovered("feature", "cap", version="not-a-version")],
+        now=_clock,
+    )
+    entry = registry["capabilities"]["cap"]
+
+    assert entry["trust"] == TRUST_TRUSTED
+    assert entry["canonical_trust"] == TRUST_TRUSTED
+    assert entry["manifest_trust"] == TRUST_MALFORMED
+    assert entry["conflict"] is True
+    assert "invalid_version" in entry["manifest_issues"]
+    assert "manifest_id_collision:feature:cap:malformed" in registry["discovery"]["conflicts"]
+
+
+def test_connector_collision_with_execution_authority_is_flagged_not_trusted():
+    connector = {
+        "connector_key": "slack",
+        "provider": "slack",
+        "capabilities": ["message_post"],
+    }
+    registry = build_capability_registry(
+        connector_catalog=[connector],
+        discovered_manifests=[_discovered("connector", "slack", execution_authority=True)],
+        now=_clock,
+    )
+    entry = registry["connectors"]["slack"]
+
+    assert entry["trust"] == TRUST_TRUSTED
+    assert entry["canonical_trust"] == TRUST_TRUSTED
+    assert entry["manifest_trust"] == TRUST_UNTRUSTED
+    assert entry["conflict"] is True
+    assert entry["tenant_scope"] == "global_type_catalog"
+    assert "manifest_id_collision:connector:slack:untrusted" in registry["discovery"]["conflicts"]
+
+
+def test_action_collision_missing_owner_is_malformed_and_conflict_visible():
+    registry = build_capability_registry(
+        action_ids=["thing.do"],
+        discovered_manifests=[_discovered("action", "thing.do", owner=None)],
+        now=_clock,
+    )
+    entry = registry["actions"]["thing.do"]
+
+    assert entry["trust"] == TRUST_TRUSTED
+    assert entry["canonical_trust"] == TRUST_TRUSTED
+    assert entry["manifest_trust"] == TRUST_MALFORMED
+    assert entry["conflict"] is True
+    assert "owner_missing" in entry["manifest_issues"]
+    assert "manifest_id_collision:action:thing.do:malformed" in registry["discovery"]["conflicts"]
+
+
+def test_valid_collision_metadata_is_unverified_and_does_not_raise_conflict():
+    registry = build_capability_registry(
+        engine_topology={"engine_a": ("event_bus",)},
+        discovered_manifests=[_discovered("engine", "engine_a", version="2.0.0")],
+        now=_clock,
+    )
+    entry = registry["engines"]["engine_a"]
+
+    assert entry["trust"] == TRUST_TRUSTED
+    assert entry["manifest_trust"] == TRUST_UNVERIFIED
+    assert entry["conflict"] is False
+    assert entry["declared_manifest"]["version"] == "2.0.0"
+    assert registry["discovery"]["conflicts"] == []
+
+
+# ── Incomplete sector package scans are reported, never clean ──────────────
+
+def _sector_package(root: Path, name: str) -> Path:
+    package = root / "plugins" / "industries" / name
+    package.mkdir(parents=True)
+    (package / "plugin.py").write_text("raise RuntimeError('must not import')\n", encoding="utf-8")
+    return package
+
+
+def test_unreadable_sector_package_root_reports_incomplete_scan(tmp_path, monkeypatch):
+    industries = tmp_path / "plugins" / "industries"
+    _sector_package(tmp_path, "visible")
+    real_iterdir = Path.iterdir
+
+    def guarded(self):
+        if self == industries:
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", guarded)
+
+    result = discover_manifests([tmp_path], repo_root=tmp_path)
+
+    assert result.unverified_packages == ()
+    assert result.scan_complete is False
+    assert any(
+        item.startswith("sector_package_root_unreadable:")
+        for item in result.limitations
+    )
+    # An incomplete scan is never reported as a clean empty inventory.
+    assert result.to_dict()["scan_complete"] is False
+
+
+def test_unreadable_sector_package_child_reports_limitation_but_keeps_others(tmp_path, monkeypatch):
+    industries = tmp_path / "plugins" / "industries"
+    _sector_package(tmp_path, "good")
+    _sector_package(tmp_path, "broken")
+    real_is_dir = Path.is_dir
+
+    def guarded(self):
+        if self.name == "broken" and self.parent == industries:
+            raise PermissionError("denied")
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", guarded)
+
+    result = discover_manifests([tmp_path], repo_root=tmp_path)
+
+    assert result.scan_complete is False
+    assert any(
+        str(item).startswith("sector_package_unreadable:")
+        for item in result.limitations
+    )
+    ids = {package["id"] for package in result.unverified_packages}
+    assert "good" in ids
+    assert "broken" not in ids
+
+
+def test_complete_sector_scan_reports_complete(tmp_path):
+    _sector_package(tmp_path, "only")
+
+    result = discover_manifests([tmp_path], repo_root=tmp_path)
+
+    assert result.scan_complete is True
+    assert result.to_dict()["scan_complete"] is True
+    assert {package["id"] for package in result.unverified_packages} == {"only"}
+
+
+def test_unreadable_manifest_root_reports_incomplete_scan(tmp_path, monkeypatch):
+    import os as os_module
+
+    root = tmp_path / "manifests"
+    root.mkdir()
+    real_stat = os_module.stat
+
+    def guarded(path, *args, **kwargs):
+        if str(path) == str(root):
+            raise PermissionError("denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os_module, "stat", guarded)
+
+    result = discover_manifests([root], repo_root=tmp_path)
+
+    assert result.manifests == ()
+    assert result.scan_complete is False
+    assert any(
+        item.startswith("manifest_root_unreadable:")
+        for item in result.limitations
+    )
+
+
+def test_missing_manifest_root_is_not_reported_as_unreadable(tmp_path):
+    result = discover_manifests([tmp_path / "does-not-exist"], repo_root=tmp_path)
+
+    assert result.scan_complete is True
+    assert not any("unreadable" in item for item in result.limitations)
+
+
+def test_director_snapshot_surfaces_unreadable_sector_root(monkeypatch):
+    from services.director.discovery import repository_root
+
+    industries = repository_root() / "plugins" / "industries"
+    real_iterdir = Path.iterdir
+
+    def guarded(self):
+        if self == industries:
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", guarded)
+
+    director = Director(supabase_client=None)
+    snapshot = director.capability_registry_snapshot()
+
+    assert snapshot["reconcile_status"] == "ok"
+    assert any(
+        item.startswith("sector_package_root_unreadable:")
+        for item in snapshot["discovery"]["limitations"]
+    )
+    assert snapshot["discovery"]["imports_executed"] is False
+
+
+def test_registry_keeps_discovery_limitations_visible(tmp_path, monkeypatch):
+    industries = tmp_path / "plugins" / "industries"
+    _sector_package(tmp_path, "pkg")
+    real_iterdir = Path.iterdir
+
+    def guarded(self):
+        if self == industries:
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", guarded)
+
+    discovery = discover_manifests([tmp_path], repo_root=tmp_path)
+    registry = build_capability_registry(
+        discovered_manifests=discovery.manifests,
+        discovery_limitations=discovery.limitations,
+        now=_clock,
+    )
+
+    assert any(
+        item.startswith("sector_package_root_unreadable:")
+        for item in registry["discovery"]["limitations"]
+    )
+    assert registry["discovery"]["imports_executed"] is False
+    assert registry["discovery"]["read_only"] is True
+
+
+# ── /catalog legacy credential path stays global types only ────────────────
+
+def _legacy_app(monkeypatch, *, master="master-legacy", service=None):
+    monkeypatch.setenv("MASTER_API_TOKEN", master)
+    if service:
+        monkeypatch.setenv("PYTHON_SERVICE_TOKEN", service)
+    else:
+        monkeypatch.delenv("PYTHON_SERVICE_TOKEN", raising=False)
+    director = Director(supabase_client=None)
+    return director, TestClient(create_app(director))
+
+
+def test_catalog_legacy_master_token_without_context_is_global_types_only(monkeypatch):
+    _, client = _legacy_app(monkeypatch)
+
+    response = client.get(
+        "/catalog?workspace_id=ws-any",
+        headers={"Authorization": "Bearer master-legacy"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["catalog_scope"] == "global_type_catalog"
+    assert body["tenant_inventory_included"] is False
+    assert body["read_only"] is True
+    assert body["can_execute"] is False
+    assert "workspace_id" not in json.dumps(body["connectors"])
+
+
+def test_catalog_legacy_without_credentials_is_rejected(monkeypatch):
+    _, client = _legacy_app(monkeypatch)
+
+    response = client.get("/catalog?workspace_id=ws-any")
+
+    assert response.status_code in (401, 403, 503)

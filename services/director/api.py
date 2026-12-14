@@ -4857,25 +4857,31 @@ def create_app(director: Director, *, redis_client=None):
         that is not a platform operator may only name its own workspace.
         """
         await _require_auth(request, credentials)
+        context = getattr(request.state, "request_context", None)
         if workspace_id:
-            context = getattr(request.state, "request_context", None)
-            context_workspace = str(getattr(context, "workspace_id", "") or "") if context else ""
-            platform_operator = bool(
-                context is not None
-                and (
+            # ``workspace_id`` is an access-check scope only. It never selects
+            # or filters inventory: the catalog is always the global, non-tenant
+            # type catalog below.
+            if context is not None:
+                platform_operator = bool(
                     getattr(context, "species_privileges", False)
                     or str(getattr(context, "platform_role", "") or "").lower() == "super_admin"
                 )
-            )
-            if context is not None and not platform_operator and context_workspace != str(workspace_id):
-                raise HTTPException(
-                    status_code=403,
-                    detail="Workspace access denied for catalog scope",
-                )
+                context_workspace = str(getattr(context, "workspace_id", "") or "")
+                if not platform_operator and context_workspace != str(workspace_id):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Workspace access denied for catalog scope",
+                    )
+            # With no request_context the caller authenticated with the legacy
+            # platform master/service credential, which is not workspace bound.
+            # The returned inventory is still global types only.
         snapshot = director.capability_registry_snapshot()
         diff = getattr(director, "_capability_registry_diff", None) or {}
         return {
             **snapshot,
+            "catalog_scope": "global_type_catalog",
+            "tenant_inventory_included": False,
             "diff": diff,
         }
 
