@@ -1270,6 +1270,40 @@ class JobService:
             raise ValueError(f"Cannot fail job {job.job_id} from {job.status.value}")
         return await self._persist_job(job, expected_status=expected_status)
 
+    async def hold_for_reconciliation(
+        self,
+        job: AutomationJob,
+        *,
+        error: str,
+        error_code: str = "CHECKPOINT_HOLD",
+    ) -> AutomationJob:
+        """Park a job in STALE with an explicit hold code.
+
+        This is deliberately not FAILED: the failed-job sweeper only selects
+        FAILED rows, so a checkpoint hold cannot be automatically requeued and
+        re-enter the workflow. The existing stale-recovery paths require
+        different evidence (STALE_JOB / WORKFLOW_FAILED) and will not revive
+        this row.
+        """
+        if job is None:
+            return None
+        if job.status in TERMINAL_STATES:
+            return job
+
+        expected_status = job.status
+        job.last_error = str(error or "checkpoint hold")[:2000]
+        job.last_error_code = str(error_code or "CHECKPOINT_HOLD")
+
+        if job.status == JobStatus.STALE:
+            return await self._persist_job(job, expected_status=JobStatus.STALE)
+
+        if not job.transition_to(JobStatus.STALE):
+            raise ValueError(
+                f"Cannot hold job {job.job_id} from {job.status.value}"
+            )
+        return await self._persist_job(job, expected_status=expected_status)
+
+
     async def _persist_job(
         self,
         job: AutomationJob,

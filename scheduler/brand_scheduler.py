@@ -2012,8 +2012,60 @@ class BrandScheduler:
             "workspace_id": workspace_id,
         }
 
-    def _execute_workflow(self, workflow, wf_kwargs: dict):
-        """Run the workflow with an optional async history store.
+    def _build_workflow_checkpoint(
+        self,
+        *,
+        workflow,
+        automation_job,
+        job_id: str,
+        idempotency_key: Optional[str],
+        wf_kwargs: dict,
+    ):
+        """Build an opt-in checkpoint coordinator for this job.
+
+        Checkpointing is intentionally disabled unless the operator enables
+        it. When enabled, a failure to construct the durable store is a hold,
+        never a silent fallback to step 1.
+        """
+        enabled = os.getenv(
+            "KDO_WORKFLOW_CHECKPOINTS_ENABLED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+        if not enabled or automation_job is None:
+            return None
+
+        from services.workflow_checkpoint_store import (
+            build_workflow_checkpoint_store,
+        )
+        from workflows.checkpointing import (
+            WorkflowCheckpointCoordinator,
+            WorkflowCheckpointHold,
+        )
+
+        try:
+            store = build_workflow_checkpoint_store()
+            return WorkflowCheckpointCoordinator(
+                store=store,
+                workflow_name=getattr(workflow, "name", ""),
+                steps=list(getattr(workflow, "steps", []) or []),
+                automation_job_id=str(getattr(automation_job, "job_id", "") or job_id),
+                automation_job_pk=getattr(automation_job, "id", None),
+                workspace_id=str(getattr(self.brand, "workspace_id", "") or ""),
+                brand_id=str(getattr(self.brand, "id", "") or ""),
+                execution_id=str(wf_kwargs.get("correlation_id") or job_id),
+                idempotency_key=idempotency_key,
+                prior_attempt_count=int(
+                    getattr(automation_job, "attempt_count", 0) or 0
+                ),
+                resume=bool(int(getattr(automation_job, "attempt_count", 0) or 0)),
+            )
+        except Exception as exc:
+            raise WorkflowCheckpointHold(
+                f"Workflow checkpointing is enabled but unavailable: {exc}",
+                code="checkpoint_store_unavailable",
+            ) from exc
+
+    def _execute_workflow(self, workflow, wf_kwargs: dict, checkpoint=None):
+        """Run the workflow with an optional async history store and checkpoint.
 
         v4.6 — RE-INDENTED: this method body was previously de-dented
         to module scope, which raised IndentationError and prevented
@@ -2034,6 +2086,7 @@ class BrandScheduler:
         maybe = workflow.execute_async(
             initial_context=wf_kwargs,
             workflow_history=workflow_history,
+            checkpoint=checkpoint,
         )
         return _run_awaitable_sync(maybe)
 
@@ -2398,7 +2451,15 @@ class BrandScheduler:
                     )
 
             wf_kwargs["_mark_job_published_early"] = _mark_job_published_early
-            result = self._execute_workflow(workflow, wf_kwargs)
+
+            checkpoint = self._build_workflow_checkpoint(
+                workflow=workflow,
+                automation_job=automation_job,
+                job_id=job_id,
+                idempotency_key=idempotency_key,
+                wf_kwargs=wf_kwargs,
+            )
+            result = self._execute_workflow(workflow, wf_kwargs, checkpoint=checkpoint)
 
             # The provider-facing workflow has returned: no external publish
             # operation remains inside this scheduler critical section. Release
@@ -2624,6 +2685,39 @@ class BrandScheduler:
                 return False
 
         except Exception as e:
+            from workflows.checkpointing import WorkflowCheckpointHold
+
+            if isinstance(e, WorkflowCheckpointHold):
+                duration_ms = (time.monotonic() - publish_started) * 1000
+                hold_reason = getattr(e, "reason", str(e))
+                hold_code = getattr(e, "code", "workflow_checkpoint_hold")
+                if automation_job and self._job_service:
+                    try:
+                        _job_call(
+                            self._job_service,
+                            "hold_for_reconciliation",
+                            automation_job,
+                            error=hold_reason,
+                            error_code="CHECKPOINT_HOLD",
+                        )
+                    except Exception as hold_error:
+                        logger.error(
+                            "[%s] job=%s — could not persist checkpoint hold: %s",
+                            self.brand.name, job_id, hold_error,
+                        )
+                self._posts_failed += 1
+                self._metrics.record_publish_failure(duration_ms)
+                self._pipeline_status = {
+                    "status": "held", "current_step": "checkpoint_reconciliation",
+                    "progress": 0, "topic": "", "platforms": [], "job_id": job_id,
+                }
+                logger.error(
+                    "[%s] job=%s CHECKPOINT HOLD — code=%s reason=%s",
+                    self.brand.name, job_id, hold_code, hold_reason,
+                )
+                _release_publish_resources()
+                return False
+
             duration_ms = (time.monotonic() - publish_started) * 1000
             provider_outage = _is_ai_provider_outage({
                 "failed_steps": [{"step": "ai_generation", "error": str(e)}],

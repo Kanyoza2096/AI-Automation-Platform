@@ -269,6 +269,7 @@ class SelectTopicStep(Step):
     publishing the "unconfigured" sentinel text.
     """
     name = "select_topic"
+    checkpoint_context_keys = ("topic", "category")
 
     def __init__(
         self,
@@ -314,6 +315,11 @@ class KnowledgeContextStep(Step):
     """
     name = "knowledge_context"
     continue_on_failure = False
+    checkpoint_context_keys = (
+        "knowledge_context", "knowledge_evidence", "recent_posts",
+        "scripture_context_status", "passage_reference",
+        "translation", "translation_version",
+    )
 
     def __init__(self, brand: "Brand", knowledge_repo=None) -> None:
         self._brand = brand
@@ -820,6 +826,11 @@ class GenerateContentStep(Step):
       context["topic_axis"] for PublishStep to persist.
     """
     name = "generate_content"
+    checkpoint_context_keys = (
+        "content_result", "caption", "media_artifact", "topic_axis",
+        "scripture_reference_alignment", "prompt_sha256",
+        "prompt_policy_version", "evidence_validation", "correlation_id",
+    )
 
     def __init__(
         self,
@@ -1346,6 +1357,11 @@ class GenerateContentStep(Step):
 class ValidateContentStep(Step):
     """Validate content, with one evidence-preserving repair after semantic rejection."""
     name = "validate_content"
+    checkpoint_context_keys = (
+        "caption", "validation_result", "evidence_validation",
+        "semantic_review", "review_result", "content_review_status",
+        "scripture_reference_alignment",
+    )
 
     def __init__(
         self,
@@ -1552,6 +1568,7 @@ class RenderImageStep(Step):
     """Check media readiness. Render already happened in ContentEngine."""
     name = "render_image"
     continue_on_failure = True
+    checkpoint_context_keys = ("media_artifact",)
 
     def __init__(self, content_engine: "ContentEngine") -> None:
         self._engine = content_engine
@@ -1610,6 +1627,8 @@ class PublishStep(Step):
       context["job_id"] on success (best-effort, never fails the publish).
     """
     name = "publish"
+    external_action = True
+    checkpoint_context_keys = ("publish_result", "publish_results")
 
     _SUCCESS_STATUSES = frozenset({"succeeded", "ok", "success", "published"})
     _UNCERTAIN_STATUSES = frozenset({"uncertain", "in_progress", "pending"})
@@ -1618,6 +1637,16 @@ class PublishStep(Step):
         self._registry = registry
         self._brand = brand
         self._container = container
+
+    def checkpoint_idempotency_key(self, context: dict[str, Any]) -> str | None:
+        return (
+            context.get("publish_idempotency_key")
+            or (
+                f"scheduled:{context.get('scheduled_post_id')}"
+                if context.get("scheduled_post_id")
+                else None
+            )
+        )
 
     async def async_run(self, context: dict[str, Any]) -> Any:
         caption = context.get("caption") or context.get(
