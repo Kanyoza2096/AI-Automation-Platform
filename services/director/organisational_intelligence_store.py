@@ -214,6 +214,103 @@ class SupabaseOrganisationalIntelligenceStore:
         )
 
 
+    async def get_cross_domain_certification(
+        self, *, workspace_id: str, mission_id: str
+    ) -> dict[str, Any] | None:
+        result = await self._run(
+            "cross_domain_certification_read",
+            lambda: self._client.table("director_cross_domain_certifications")
+            .select("payload,request_fingerprint,created_by,created_at")
+            .eq("workspace_id", workspace_id)
+            .eq("mission_id", mission_id)
+            .limit(1)
+            .execute(),
+        )
+        rows = list(getattr(result, "data", None) or [])
+        if not rows:
+            return None
+        row = rows[0]
+        payload = row.get("payload")
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(payload, Mapping):
+            return None
+        return {
+            "payload": dict(payload),
+            "request_fingerprint": str(row.get("request_fingerprint") or ""),
+            "created_by": str(row.get("created_by") or ""),
+            "created_at": row.get("created_at"),
+        }
+
+    async def save_cross_domain_certification(
+        self, *, certification_id: str, workspace_id: str, mission_id: str,
+        request_fingerprint: str, certified: bool, payload: Mapping[str, Any],
+        created_by: str,
+    ) -> dict[str, Any]:
+        if (
+            not certification_id or not workspace_id or not mission_id
+            or not created_by or len(request_fingerprint) != 64
+            or any(ch not in "0123456789abcdef" for ch in request_fingerprint)
+            or not isinstance(payload, Mapping)
+        ):
+            raise OrganisationalIntelligenceStoreError(
+                "cross_domain_certification_record_invalid"
+            )
+        row = {
+            "certification_id": certification_id,
+            "workspace_id": workspace_id,
+            "mission_id": mission_id,
+            "request_fingerprint": request_fingerprint,
+            "certified": bool(certified),
+            "payload": dict(payload),
+            "created_by": created_by,
+        }
+        existing = await self.get_cross_domain_certification(
+            workspace_id=workspace_id, mission_id=mission_id
+        )
+        if existing is not None:
+            if existing["request_fingerprint"] == request_fingerprint:
+                return existing
+            raise OrganisationalIntelligenceStoreError(
+                "cross_domain_certification_already_recorded"
+            )
+        try:
+            result = await self._run(
+                "cross_domain_certification_write",
+                lambda: self._client.table("director_cross_domain_certifications")
+                .insert(row)
+                .execute(),
+            )
+            rows = list(getattr(result, "data", None) or [])
+            if rows:
+                return {
+                    "payload": dict(payload),
+                    "request_fingerprint": request_fingerprint,
+                    "created_by": created_by,
+                }
+        except OrganisationalIntelligenceStoreError:
+            existing = await self.get_cross_domain_certification(
+                workspace_id=workspace_id, mission_id=mission_id
+            )
+            if existing is not None and existing["request_fingerprint"] == request_fingerprint:
+                return existing
+            if existing is not None:
+                raise OrganisationalIntelligenceStoreError(
+                    "cross_domain_certification_already_recorded"
+                )
+            raise
+        existing = await self.get_cross_domain_certification(
+            workspace_id=workspace_id, mission_id=mission_id
+        )
+        if existing is not None and existing["request_fingerprint"] == request_fingerprint:
+            return existing
+        raise OrganisationalIntelligenceStoreError(
+            "cross_domain_certification_write_unconfirmed"
+        )
+
     async def get_domain_profile(
         self, *, workspace_id: str, domain_key: str
     ) -> dict[str, Any] | None:
