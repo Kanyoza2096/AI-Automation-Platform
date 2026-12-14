@@ -1,9 +1,10 @@
 # KDO System Testing Engine
 
-Status: local implementation with deterministic contract evidence. Registry
-contract adapters are in-process checks, not whole-KDO live verification.
-Configured PostgreSQL schedule/worker integration is tested locally. This is not
-a production certification, deployment or live-provider verification.
+Status: deployed engine and read-only Command Center integration. The in-process
+scheduler is being added so the existing KDO API process can dispatch and run
+durable testing jobs without a separate Render worker/cron service. Production
+certification remains unavailable until the shared PostgreSQL store and worker
+scope are configured and a live authenticated run is verified.
 
 ## Purpose
 
@@ -16,9 +17,11 @@ system under test:
 2. What is safe to inspect in production without writing anything?
 3. What can be mutated only inside an isolated staging or sandbox environment?
 
-The engine owns its own SQLite database, sandbox root, evidence ledger and run
-queue. It does not share the platform service container, does not import a
-provider adapter and does not start a worker process.
+The engine owns its sandbox root, evidence ledger and run queue. Durable shared
+deployments use the dedicated System Testing PostgreSQL tables. The worker is
+managed by KDO's existing FastAPI lifespan as an in-process background task;
+there is no separate Render worker or paid cron service. It does not import a
+provider adapter or borrow execution authority from the Director.
 
 ## Hard boundaries
 
@@ -41,6 +44,7 @@ provider adapter and does not start a worker process.
 | Whole-KDO component registry and adapters | `services/kdo_system_testing_registry.py` |
 | Independent evidence verifier | `services/kdo_system_testing_verifier.py` |
 | Unattended durable worker | `services/kdo_system_testing_worker.py` |
+| In-process scheduler lifecycle | `services/kdo_system_testing_scheduler.py` |
 | Read-only subsystem probes | `services/kdo_system_testing_integrations.py` |
 | Authenticated MCP adapter | `services/kdo_system_testing_mcp_adapter.py` |
 | HTTP and MCP routes | `routes/kdo_system_testing_routes.py` |
@@ -525,26 +529,32 @@ plus Supabase grants when those roles exist.
 - writes notification records and audit evidence on terminal outcomes;
 - honours the audited pause flag and drains active runs on graceful shutdown.
 
-Start it with `python -m services.kdo_system_testing_worker`. The worker refuses
-to start unless the engine reports `deployment_ready` durable storage; an
-ephemeral SQLite engine is rejected with `worker_requires_durable_storage`.
-`KDO_SYSTEM_TESTING_WORKER_ENABLED` must be explicitly true. The dedicated
-`testing-worker` Procfile entry and `Dockerfile.system-testing-worker` run only
-this module; neither starts the FastAPI app, so they cannot create a duplicate
-API worker. The Docker image defaults `KDO_SYSTEM_TESTING_WORKER_ENABLED=false`
-and requires the operator to opt in. Pausing a worker stops both schedule
-dispatch and queue claims; resuming restores both. Pause/resume writes an actor
-and reason to durable worker-control state and appends audit evidence.
+In production, KDO starts this worker inside the existing API process
+through `services/kdo_system_testing_scheduler.py` and the FastAPI lifespan.
+Set `KDO_SYSTEM_TESTING_SCHEDULER_ENABLED=true` to opt in. The scheduler calls
+the same worker implementation used by the standalone development entrypoint;
+it does not create another Render service, process group or paid cron job.
+The worker refuses to start unless the engine reports `deployment_ready`
+durable storage; ephemeral SQLite is rejected with
+`worker_requires_durable_storage`. Workspace scope is mandatory and tenant
+scope defaults to that workspace, matching the authenticated route's existing
+tenant-resolution rule. PostgreSQL leases, row locking and idempotency keys
+protect schedule dispatch and queue claims if KDO runs more than one instance.
+The scheduler is stopped gracefully during KDO shutdown. Pausing a worker stops
+both schedule dispatch and queue claims; resuming restores both. Pause/resume
+writes an actor and reason to durable worker-control state and appends audit
+evidence. The standalone `python -m services.kdo_system_testing_worker` remains
+available for local development only.
 
 Required environment:
 
 | Variable | Meaning |
 |---|---|
-| `KDO_SYSTEM_TESTING_WORKER_ENABLED=true` | Explicit opt-in; otherwise the process exits without work. |
-| `KDO_SYSTEM_TESTING_WORKER_TENANT_ID` | Tenant scope. No implicit global scope. |
+| `KDO_SYSTEM_TESTING_SCHEDULER_ENABLED=true` | Explicit opt-in for KDO's in-process scheduler. |
+| `KDO_SYSTEM_TESTING_WORKER_TENANT_ID` | Optional tenant scope; defaults to the configured workspace id. |
 | `KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID` | Workspace scope. |
 | `KDO_SYSTEM_TESTING_STORAGE_BACKEND=postgres` | Explicitly selects PostgreSQL; a bare DSN is not auto-detected. |
-| `KDO_ST_DSN` | Durable PostgreSQL DSN (also `KDO_SYSTEM_TESTING_DATABASE_URL`). |
+| `KDO_SYSTEM_TESTING_DATABASE_URL` | Dedicated durable PostgreSQL DSN. `KDO_ST_DSN`, `DATABASE_URL` and `SUPABASE_DB_URL` are explicit fallbacks. |
 | `KDO_SYSTEM_TESTING_WORKER_CONCURRENCY` | Bounded parallelism, 1–32. |
 | `KDO_SYSTEM_TESTING_WORKER_LEASE_SECONDS` | Lease duration, 5–3600. |
 | `KDO_SYSTEM_TESTING_WORKER_RUN_TIMEOUT_SECONDS` | Per-run timeout. |
