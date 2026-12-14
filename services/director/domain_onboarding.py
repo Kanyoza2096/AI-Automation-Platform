@@ -153,7 +153,16 @@ class DomainProfile:
 
 
 class DomainOnboardingService:
-    """Propose, confirm, gap-analyze and shadow-certify one workspace domain."""
+    """Propose, confirm, gap-analyze and shadow-certify one workspace domain.
+
+    Shadow certification is deliberately unavailable unless the caller supplies
+    the shared signed-verification authority and its authoritative evidence
+    registry. Caller-provided PASS booleans are never accepted as proof.
+    """
+
+    def __init__(self, *, verification_authority=None, evidence_registry=None) -> None:
+        self.verification_authority = verification_authority
+        self.evidence_registry = evidence_registry
 
     def propose(
         self,
@@ -246,7 +255,13 @@ class DomainOnboardingService:
             reasons.append("shadow_mission_not_completed")
         if external_actions_authorized:
             reasons.append("shadow_mission_external_actions_forbidden")
-        if not _verification_is_independent_pass(verification):
+        if not _verification_is_independent_pass(
+            verification,
+            authority=self.verification_authority,
+            evidence_registry=self.evidence_registry,
+            workspace_id=profile.workspace_id,
+            mission_id=mission,
+        ):
             reasons.append("shadow_mission_verification_not_independent_pass")
         refs = tuple(
             dict.fromkeys(
@@ -352,13 +367,41 @@ class DomainOnboardingService:
             raise DomainOnboardingError(f"domain_policy_proposal_invalid:{exc}") from exc
 
 
-def _verification_is_independent_pass(verification: Any) -> bool:
-    if verification is None:
+def _verification_is_independent_pass(
+    verification: Any,
+    *,
+    authority: Any = None,
+    evidence_registry: Any = None,
+    workspace_id: str = "",
+    mission_id: str = "",
+) -> bool:
+    from services.director.evidence_verification import VerificationRecord
+
+    if not isinstance(verification, VerificationRecord):
         return False
-    result = str(getattr(verification, "result", "") or "").upper()
-    independent = getattr(verification, "independent", False)
-    evidence_refs = getattr(verification, "evidence_refs", ()) or ()
-    return result == "PASS" and independent is True and bool(evidence_refs)
+    if authority is None or evidence_registry is None:
+        return False
+    if (
+        verification.result != "PASS"
+        or verification.independent is not True
+        or not verification.producer_id
+        or verification.verifier_id == verification.producer_id
+        or verification.workspace_id != workspace_id
+        or verification.mission_id != mission_id
+        or not authority.is_issued(verification)
+    ):
+        return False
+    try:
+        evidence_registry.validate_refs(
+            tuple(verification.evidence_refs),
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            task_id=verification.task_id,
+            checked_evidence_hashes=tuple(verification.checked_evidence_hashes),
+        )
+    except Exception:
+        return False
+    return True
 
 
 __all__ = [
