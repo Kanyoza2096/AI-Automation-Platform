@@ -9,6 +9,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
+from .orchestration.mission_graph_compiler import verify_mission_graph
 
 
 PLAN_SCHEMA = "kdo.director.strategic-plan.v1"
@@ -216,6 +217,31 @@ def verify_strategic_plan(
     dag_errors = _dag_errors(steps)
     errors.extend(dag_errors)
     checks["dependency_graph"] = "fail" if dag_errors else "pass"
+
+    plan_objective = plan.get("objective") if isinstance(plan.get("objective"), Mapping) else {}
+    mission_graph = plan.get("mission_graph")
+    if mission_graph is not None:
+        graph_errors = verify_mission_graph(
+            mission_graph,
+            plan_id=str(plan.get("plan_id", "")),
+            steps=steps,
+            context=context,
+            source_context_fingerprint=str(plan.get("source_context_fingerprint", "")),
+        )
+        if graph_errors and plan.get("source_context_fingerprint") != expected_fingerprint:
+            # The independent context binding already requires replanning. Keep
+            # that stale-state classification distinct from graph tampering.
+            warnings.append("mission_graph_context_changed")
+            checks["mission_graph_integrity"] = "stale"
+        else:
+            errors.extend(graph_errors)
+            checks["mission_graph_integrity"] = "fail" if graph_errors else "pass"
+    elif isinstance(plan_objective.get("intent_context"), Mapping):
+        errors.append("mission_graph_missing_for_compiled_intent")
+        checks["mission_graph_integrity"] = "fail"
+    else:
+        # Preserve verification compatibility for pre-Phase-171 stored plans.
+        checks["mission_graph_integrity"] = "legacy_not_applicable"
 
     capability_context = context.get("capabilities", {})
     catalogue = capability_context.get("items", []) if isinstance(capability_context, Mapping) else []
