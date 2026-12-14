@@ -139,6 +139,20 @@ class StrategicObjectiveBody(BaseModel):
     constraints: list[str] = Field(default_factory=list, max_length=20)
 
 
+class OrganisationalMemoryWriteBody(BaseModel):
+    kind: str = Field(..., pattern="^(context|goal|knowledge|outcome)$")
+    content: str = Field(..., min_length=1, max_length=4000)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    supersedes: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+class OrganisationalGoalWriteBody(BaseModel):
+    metric: str = Field(..., min_length=1, max_length=128)
+    target: float
+    actual: float
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+
+
 class StrategicPlanRevisionBody(BaseModel):
     success_criteria: list[str] = Field(..., min_length=1, max_length=20)
     constraints: list[str] = Field(default_factory=list, max_length=20)
