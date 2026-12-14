@@ -250,3 +250,34 @@ def test_tampered_approval_is_rejected():
 
     assert decision.allowed is False
     assert decision.reason == "governance_insufficient_approvals"
+
+def test_approval_cannot_be_reused_for_different_action_or_risk():
+    authority = GovernanceAuthority()
+    low_risk_request = _request(action="research.analyze", risk="low")
+    approval = authority.approve(
+        request=low_risk_request,
+        approved_by="approver-1",
+        reason="routine analysis reviewed",
+        now=NOW,
+    )
+
+    changed_action = _request(action="content_publish", risk="low")
+    action_decision = authority.decide(
+        request=changed_action,
+        policy=_policy(),
+        approvals=(approval,),
+        now=NOW,
+    )
+    changed_risk = _request(action="research.analyze", risk="critical")
+    risk_decision = authority.decide(
+        request=changed_risk,
+        policy=_policy(),
+        approvals=(approval,),
+        now=NOW,
+    )
+
+    assert action_decision.allowed is False
+    assert action_decision.reason == "governance_insufficient_approvals"
+    assert risk_decision.allowed is False
+    assert risk_decision.reason == "governance_insufficient_approvals"
+
