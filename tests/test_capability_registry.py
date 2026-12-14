@@ -878,18 +878,22 @@ def _sector_package(root: Path, name: str) -> Path:
 
 
 def test_unreadable_sector_package_root_reports_incomplete_scan(tmp_path, monkeypatch):
+    import os as os_module
+
+    scan_root = tmp_path / "manifests"
+    scan_root.mkdir()
     industries = tmp_path / "plugins" / "industries"
     _sector_package(tmp_path, "visible")
-    real_iterdir = Path.iterdir
+    real_stat = os_module.stat
 
-    def guarded(self):
-        if self == industries:
+    def guarded(path, *args, **kwargs):
+        if str(path) == str(industries):
             raise PermissionError("denied")
-        return real_iterdir(self)
+        return real_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "iterdir", guarded)
+    monkeypatch.setattr(os_module, "stat", guarded)
 
-    result = discover_manifests([tmp_path], repo_root=tmp_path)
+    result = discover_manifests([scan_root], repo_root=tmp_path)
 
     assert result.unverified_packages == ()
     assert result.scan_complete is False
@@ -901,20 +905,65 @@ def test_unreadable_sector_package_root_reports_incomplete_scan(tmp_path, monkey
     assert result.to_dict()["scan_complete"] is False
 
 
+def test_missing_sector_package_root_is_not_reported_as_incomplete(tmp_path):
+    scan_root = tmp_path / "manifests"
+    scan_root.mkdir()
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.unverified_packages == ()
+    assert result.scan_complete is True
+    assert not any(
+        item.startswith("sector_package_root_unreadable:")
+        for item in result.limitations
+    )
+
+
+def test_non_directory_sector_package_root_is_not_reported_as_incomplete(tmp_path, monkeypatch):
+    import os as os_module
+
+    scan_root = tmp_path / "manifests"
+    scan_root.mkdir()
+    industries = tmp_path / "plugins" / "industries"
+    industries.parent.mkdir(parents=True)
+    industries.write_text("not a directory\n", encoding="utf-8")
+    real_stat = os_module.stat
+
+    def guarded(path, *args, **kwargs):
+        if str(path) == str(industries):
+            raise NotADirectoryError("not a directory")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os_module, "stat", guarded)
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.unverified_packages == ()
+    assert result.scan_complete is True
+    assert not any(
+        item.startswith("sector_package_root_unreadable:")
+        for item in result.limitations
+    )
+
+
 def test_unreadable_sector_package_child_reports_limitation_but_keeps_others(tmp_path, monkeypatch):
+    import os as os_module
+
+    scan_root = tmp_path / "manifests"
+    scan_root.mkdir()
     industries = tmp_path / "plugins" / "industries"
     _sector_package(tmp_path, "good")
-    _sector_package(tmp_path, "broken")
-    real_is_dir = Path.is_dir
+    broken = _sector_package(tmp_path, "broken")
+    real_stat = os_module.stat
 
-    def guarded(self):
-        if self.name == "broken" and self.parent == industries:
+    def guarded(path, *args, **kwargs):
+        if str(path) == str(broken):
             raise PermissionError("denied")
-        return real_is_dir(self)
+        return real_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "is_dir", guarded)
+    monkeypatch.setattr(os_module, "stat", guarded)
 
-    result = discover_manifests([tmp_path], repo_root=tmp_path)
+    result = discover_manifests([scan_root], repo_root=tmp_path)
 
     assert result.scan_complete is False
     assert any(
@@ -924,6 +973,59 @@ def test_unreadable_sector_package_child_reports_limitation_but_keeps_others(tmp
     ids = {package["id"] for package in result.unverified_packages}
     assert "good" in ids
     assert "broken" not in ids
+
+
+def test_unreadable_sector_package_plugin_reports_limitation(tmp_path, monkeypatch):
+    import os as os_module
+
+    scan_root = tmp_path / "manifests"
+    scan_root.mkdir()
+    package = _sector_package(tmp_path, "pkg")
+    plugin_file = package / "plugin.py"
+    real_stat = os_module.stat
+
+    def guarded(path, *args, **kwargs):
+        if str(path) == str(plugin_file):
+            raise PermissionError("denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os_module, "stat", guarded)
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.scan_complete is False
+    assert any(
+        item.startswith("sector_package_unreadable:")
+        for item in result.limitations
+    )
+    assert result.unverified_packages == ()
+
+
+def test_unreadable_sector_package_manifest_reports_limitation(tmp_path, monkeypatch):
+    import os as os_module
+
+    scan_root = tmp_path / "manifests"
+    scan_root.mkdir()
+    package = _sector_package(tmp_path, "pkg")
+    manifest_file = package / "sector_manifest.json"
+    manifest_file.write_text("{}", encoding="utf-8")
+    real_stat = os_module.stat
+
+    def guarded(path, *args, **kwargs):
+        if str(path) == str(manifest_file):
+            raise PermissionError("denied")
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os_module, "stat", guarded)
+
+    result = discover_manifests([scan_root], repo_root=tmp_path)
+
+    assert result.scan_complete is False
+    assert any(
+        item.startswith("sector_package_unreadable:")
+        for item in result.limitations
+    )
+    assert result.unverified_packages == ()
 
 
 def test_complete_sector_scan_reports_complete(tmp_path):

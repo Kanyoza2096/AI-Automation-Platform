@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -172,22 +173,42 @@ def default_manifest_roots(repo_root: Path | None = None) -> tuple[Path, ...]:
             value = item.strip()
             if value:
                 roots.append(Path(value).expanduser())
-    # De-duplicate while preserving order.
+    # De-duplicate while preserving order. ``realpath`` canonicalises without
+    # requiring the path to exist, so it never disguises an unreadable root as
+    # missing; the guarded scan below reports that separately.
     seen: set[str] = set()
     unique: list[Path] = []
     for path in roots:
-        key = str(path.resolve()) if path.exists() else str(path)
+        key = os.path.realpath(path)
         if key not in seen:
             seen.add(key)
             unique.append(path)
     return tuple(unique)
 
 
+def _stat_path(path: Path) -> os.stat_result | None:
+    """Return ``os.stat(path)``, or ``None`` when the path is genuinely absent.
+
+    ``Path.is_dir()``/``is_file()``/``exists()`` catch ``OSError`` and report
+    ``False``, so an unreadable path looks like a clean miss.  Only
+    ``FileNotFoundError`` and ``NotADirectoryError`` mean "absent / not
+    applicable"; every other ``OSError`` propagates so callers can record an
+    unreadable-path limitation instead of hiding it.
+    """
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
 def _iter_manifest_files(root: Path) -> Iterable[Path]:
-    if root.is_file():
+    root_stat = _stat_path(root)
+    if root_stat is None:
+        return
+    if stat.S_ISREG(root_stat.st_mode):
         yield root
         return
-    if not root.is_dir():
+    if not stat.S_ISDIR(root_stat.st_mode):
         return
     for path in sorted(root.rglob("*.json")):
         if any(part in _SKIP_PARTS for part in path.parts):
@@ -260,7 +281,11 @@ def _unverified_sector_packages(
     errors are returned as limitations rather than swallowed, so a partial scan
     can never be mistaken for a clean, empty inventory.
     """
-    if not industries_root.is_dir():
+    try:
+        root_stat = _stat_path(industries_root)
+    except OSError:
+        return (), (f"sector_package_root_unreadable:{industries_root}",)
+    if root_stat is None or not stat.S_ISDIR(root_stat.st_mode):
         return (), ()
     packages: list[dict[str, Any]] = []
     limitations: list[str] = []
@@ -270,17 +295,25 @@ def _unverified_sector_packages(
         return (), (f"sector_package_root_unreadable:{industries_root}",)
     for child in children:
         try:
-            if not child.is_dir() or child.name.startswith("_") or child.name in _SKIP_PARTS:
+            child_stat = _stat_path(child)
+            if child_stat is None or not stat.S_ISDIR(child_stat.st_mode):
+                continue
+            if child.name.startswith("_") or child.name in _SKIP_PARTS:
                 continue
             plugin_file = child / "plugin.py"
-            if not plugin_file.is_file():
+            plugin_stat = _stat_path(plugin_file)
+            if plugin_stat is None or not stat.S_ISREG(plugin_stat.st_mode):
                 continue
             manifest_files = [
                 child / "sector_manifest.json",
                 child / "manifest.json",
                 child / "plugin_manifest.json",
             ]
-            has_manifest_file = any(path.exists() for path in manifest_files)
+            has_manifest_file = False
+            for manifest_file in manifest_files:
+                if _stat_path(manifest_file) is not None:
+                    has_manifest_file = True
+                    break
         except OSError:
             limitations.append(f"sector_package_unreadable:{child}")
             continue
@@ -337,11 +370,11 @@ def discover_manifests(
         # an unreadable root as a clean skip. Stat directly so a permission or
         # I/O error is reported as an incomplete scan instead.
         try:
-            os.stat(scan_root)
-        except FileNotFoundError:
-            continue
+            root_stat = _stat_path(scan_root)
         except OSError:
             limitations.append(f"manifest_root_unreadable:{scan_root}")
+            continue
+        if root_stat is None:
             continue
         try:
             manifest_files = list(_iter_manifest_files(scan_root))
