@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 from typing import Any, Sequence
 
 
@@ -36,6 +37,20 @@ class GovernanceDenied(PermissionError):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _request_fingerprint(request: "GovernanceRequest") -> str:
+    payload = {
+        "request_id": request.request_id,
+        "workspace_id": request.workspace_id,
+        "action": request.action,
+        "requested_by": request.requested_by,
+        "risk": request.risk,
+        "evidence_refs": sorted(request.evidence_refs),
+        "break_glass": request.break_glass,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _text(value: Any, name: str, *, limit: int = 128) -> str:
@@ -135,6 +150,9 @@ class GovernanceApproval:
     approved_at: datetime
     expires_at: datetime
     reason: str
+    action: str = ""
+    risk: str = ""
+    request_fingerprint: str = ""
 
     def active(self, now: datetime) -> bool:
         if now.tzinfo is None or self.expires_at.tzinfo is None:
@@ -196,6 +214,9 @@ class GovernanceAuthority:
             approved_at=current,
             expires_at=current + timedelta(seconds=ttl_seconds),
             reason=_text(reason, "governance_reason", limit=500),
+            action=request.action,
+            risk=request.risk,
+            request_fingerprint=_request_fingerprint(request),
         )
         self._approvals[approval.approval_id] = approval
         self._audit.append(
@@ -269,6 +290,9 @@ class GovernanceAuthority:
             if self.is_issued(approval)
             and approval.request_id == request.request_id
             and approval.workspace_id == request.workspace_id
+            and approval.action == request.action
+            and approval.risk == request.risk
+            and approval.request_fingerprint == _request_fingerprint(request)
             and approval.active(current)
             and approval.approved_by != request.requested_by
         ]
