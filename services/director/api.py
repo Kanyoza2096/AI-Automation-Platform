@@ -5134,6 +5134,207 @@ def create_app(director: Director, *, redis_client=None):
             "execution_authority_granted": False,
         }
 
+    def _domain_profile_store():
+        from services.supabase import supabase_service
+        from .organisational_intelligence_store import (
+            SupabaseOrganisationalIntelligenceStore,
+        )
+        client = getattr(supabase_service, "service_client", None)
+        if client is None:
+            raise HTTPException(503, "Domain profile storage is unavailable")
+        try:
+            return SupabaseOrganisationalIntelligenceStore(client)
+        except Exception as exc:
+            raise HTTPException(503, "Domain profile storage is unavailable") from exc
+
+    def _domain_onboarding_service(runtime):
+        from .domain_onboarding import DomainOnboardingService
+        return DomainOnboardingService(
+            verification_authority=runtime.verification_authority,
+            evidence_registry=runtime.evidence_registry,
+        )
+
+    @app.post("/domain-onboarding/proposals")
+    async def propose_workspace_domain(
+        body: DomainOnboardingBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Persist a domain proposal; proposal never enables capabilities or execution."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _trusted_human_actor(request)
+        runtime = _get_mission_runtime()
+        available_specialists = []
+        available_capabilities = set()
+        for engine_id, adapter in getattr(runtime.adapters, "_adapters", {}).items():
+            for capability in getattr(adapter, "capabilities", ()) or ():
+                capability_name = str(capability)
+                available_capabilities.add(capability_name)
+                available_specialists.append({
+                    "engine_id": str(engine_id),
+                    "capability": capability_name,
+                })
+        if body.evidence_refs:
+            try:
+                runtime.evidence_registry.validate_refs(
+                    tuple(body.evidence_refs), workspace_id=workspace_id
+                )
+            except Exception as exc:
+                raise HTTPException(422, "Domain provenance evidence is not independently verified") from exc
+        service = _domain_onboarding_service(runtime)
+        try:
+            profile = service.propose(
+                workspace_id=workspace_id,
+                description=body.description,
+                business_type=body.business_type or "",
+                industry=body.industry or "",
+                declared_capabilities=tuple(body.declared_capabilities),
+                available_capabilities=tuple(sorted(available_capabilities)),
+                available_specialists=tuple(available_specialists),
+                evidence_refs=tuple(body.evidence_refs),
+                source="trusted_operator_description",
+            )
+            saved = await _domain_profile_store().create_domain_profile(
+                workspace_id=workspace_id,
+                domain_key=profile.domain_key,
+                profile=profile.to_dict(),
+                updated_by=actor,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "already_exists" in code else 422
+            log.warning("Domain onboarding proposal rejected: %s", type(exc).__name__)
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **saved["profile"],
+            "profile_revision": saved["revision"],
+            "persistence": "confirmed",
+            "execution_authority_granted": False,
+        }
+
+    @app.get("/domain-onboarding/{domain_key}")
+    async def get_workspace_domain_profile(
+        domain_key: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        saved = await _domain_profile_store().get_domain_profile(
+            workspace_id=workspace_id,
+            domain_key=domain_key,
+        )
+        if saved is None:
+            raise HTTPException(404, "Domain profile not found in this workspace")
+        return {
+            **saved["profile"],
+            "profile_revision": saved["revision"],
+            "updated_by": saved["updated_by"],
+            "updated_at": saved.get("updated_at"),
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/domain-onboarding/{domain_key}/confirm")
+    async def confirm_workspace_domain_profile(
+        domain_key: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _trusted_human_actor(request)
+        store = _domain_profile_store()
+        saved = await store.get_domain_profile(
+            workspace_id=workspace_id,
+            domain_key=domain_key,
+        )
+        if saved is None:
+            raise HTTPException(404, "Domain profile not found in this workspace")
+        from .domain_onboarding import DomainOnboardingService, DomainProfile
+        try:
+            profile = DomainProfile.from_dict(saved["profile"])
+            confirmed = DomainOnboardingService().confirm(
+                profile, operator_id=actor
+            )
+            updated = await store.update_domain_profile(
+                workspace_id=workspace_id,
+                domain_key=domain_key,
+                profile=confirmed.to_dict(),
+                expected_revision=saved["revision"],
+                updated_by=actor,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "revision_conflict" in code or "already_confirmed" in code else 422
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **updated["profile"],
+            "profile_revision": updated["revision"],
+            "persistence": "confirmed",
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/domain-onboarding/{domain_key}/shadow-certify")
+    async def certify_workspace_domain_shadow_mission(
+        domain_key: str,
+        body: DomainShadowCertificationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _trusted_human_actor(request)
+        runtime = _get_mission_runtime()
+        saved = await _domain_profile_store().get_domain_profile(
+            workspace_id=workspace_id,
+            domain_key=domain_key,
+        )
+        if saved is None:
+            raise HTTPException(404, "Domain profile not found in this workspace")
+        try:
+            mission = await runtime.store.get_mission(
+                mission_id=body.mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Mission verification state is unavailable") from exc
+        if mission is None:
+            raise HTTPException(404, "Mission not found in this workspace")
+        verification = runtime.evidence_registry.get_verification(body.verification_id)
+        if verification is None:
+            raise HTTPException(404, "Independent verification record not found")
+        from .domain_onboarding import DomainProfile
+        try:
+            profile = DomainProfile.from_dict(saved["profile"])
+            certified = _domain_onboarding_service(runtime).certify_shadow_mission(
+                profile,
+                mission_id=body.mission_id,
+                mission_status=str(mission.get("status") or ""),
+                verification=verification,
+                evidence_refs=tuple(verification.evidence_refs),
+                external_actions_authorized=False,
+            )
+            updated = await _domain_profile_store().update_domain_profile(
+                workspace_id=workspace_id,
+                domain_key=domain_key,
+                profile=certified.to_dict(),
+                expected_revision=saved["revision"],
+                updated_by=actor,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "revision_conflict" in code else 422
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **updated["profile"],
+            "profile_revision": updated["revision"],
+            "persistence": "confirmed",
+            "execution_authority_granted": False,
+            "external_action_authority_granted": False,
+        }
+
     # ── Diagnostics ──────────────────────────────────────────────────
 
     @app.get("/diagnostics")
