@@ -4983,7 +4983,7 @@ def create_app(director: Director, *, redis_client=None):
         """Persist verified organisational memory; caller booleans are never accepted."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        _trusted_human_actor(request)
+        _require_human_workspace_operator(request, workspace_id)
         tenant_id = _trusted_tenant_id(request, workspace_id)
         service = _organisational_intelligence_service()
         from .organisational_intelligence import build_memory_record
@@ -5163,7 +5163,7 @@ def create_app(director: Director, *, redis_client=None):
         """Persist a domain proposal; proposal never enables capabilities or execution."""
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor = _trusted_human_actor(request)
+        actor = _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
         available_specialists = []
         available_capabilities = set()
@@ -5243,7 +5243,7 @@ def create_app(director: Director, *, redis_client=None):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor = _trusted_human_actor(request)
+        actor = _require_human_workspace_operator(request, workspace_id)
         store = _domain_profile_store()
         saved = await store.get_domain_profile(
             workspace_id=workspace_id,
@@ -5284,7 +5284,7 @@ def create_app(director: Director, *, redis_client=None):
     ):
         await _require_auth(request, credentials, write=True)
         workspace_id = await _require_workspace_mission(request)
-        actor = _trusted_human_actor(request)
+        actor = _require_human_workspace_operator(request, workspace_id)
         runtime = _get_mission_runtime()
         saved = await _domain_profile_store().get_domain_profile(
             workspace_id=workspace_id,
