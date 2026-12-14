@@ -394,7 +394,7 @@ def test_director_attaches_compiled_advisory_mission_graph():
     assert plan["execution_started"] is False
 
 
-def test_compiled_intent_plan_cannot_omit_its_mission_graph():
+def test_compiled_intent_plan_carries_its_mission_graph():
     submitted = objective()
     submitted["intent_context"] = valid_intent_context()
     director = Director(
