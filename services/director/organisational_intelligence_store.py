@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 
@@ -293,7 +294,7 @@ class SupabaseOrganisationalIntelligenceStore:
                 "profile": payload,
                 "revision": next_revision,
                 "updated_by": str(updated_by or "")[:200],
-                "updated_at": "now()",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             })
             .eq("workspace_id", workspace_id)
             .eq("domain_key", domain_key)
