@@ -113,6 +113,18 @@ class MultiOrganisationPlatform:
                 now=self._now,
             )
         self._boundary = boundary
+        self._require_durable = bool(require_durable)
+        if self._require_durable:
+            isolation = getattr(self._boundary, "isolation", None)
+            if (
+                identity_authority is None
+                or getattr(identity_authority, "db_path", ":memory:") == ":memory:"
+                or getattr(isolation, "db_path", ":memory:") == ":memory:"
+                or getattr(isolation, "integrity_mode", "") != "hmac_sha256"
+            ):
+                raise MultiOrganisationError(
+                    "durable_identity_and_isolation_authorities_required"
+                )
         self._governor = governor or ResourceGovernor(
             resource_ledger, require_durable=require_durable
         )
@@ -222,6 +234,10 @@ class MultiOrganisationPlatform:
         reason: str,
         ttl_seconds: int = 3600,
     ) -> CrossTenantGrant:
+        if self._require_durable:
+            raise MultiOrganisationError(
+                "durable_cross_tenant_grant_store_unavailable"
+            )
         if isinstance(ttl_seconds, bool) or not 60 <= ttl_seconds <= 7 * 24 * 3600:
             raise MultiOrganisationError("cross_tenant_grant_ttl_invalid")
         if (source_tenant_id, source_workspace_id) == (target_tenant_id, target_workspace_id):
@@ -260,12 +276,44 @@ class MultiOrganisationPlatform:
         )
         return grant
 
-    def authorize_cross_tenant(self, grant_id: str) -> CrossTenantGrant:
+    def authorize_cross_tenant(
+        self,
+        grant_id: str,
+        *,
+        actor_id: str,
+        principal_id: str,
+        session_id: str,
+    ) -> CrossTenantGrant:
         grant = self._grants.get(str(grant_id))
         if grant is None:
             raise CrossTenantAccessDenied("cross_tenant_grant_not_found")
         if not grant.active(self._now()):
             raise CrossTenantAccessDenied("cross_tenant_grant_inactive")
+        context = self._context(
+            grant.source_tenant_id,
+            grant.source_workspace_id,
+            actor_id,
+            principal_id,
+            session_id,
+        )
+        try:
+            self._boundary.authorize_cross_tenant_resource(
+                context,
+                target_tenant_id=grant.target_tenant_id,
+                target_workspace_id=grant.target_workspace_id,
+                resource_type=grant.resource_type,
+                resource_id=grant.resource_id,
+            )
+        except TenantBoundaryError as exc:
+            self._audit.append(
+                {
+                    "event": "organisation.cross_tenant_denied",
+                    "grant_id": grant.grant_id,
+                    "principal_id": principal_id,
+                    "reason": str(exc),
+                }
+            )
+            raise CrossTenantAccessDenied(str(exc)) from exc
         self._audit.append(
             {
                 "event": "organisation.cross_tenant_access",
@@ -273,6 +321,7 @@ class MultiOrganisationPlatform:
                 "source_tenant_id": grant.source_tenant_id,
                 "target_tenant_id": grant.target_tenant_id,
                 "resource_id": grant.resource_id,
+                "principal_id": principal_id,
             }
         )
         return grant
