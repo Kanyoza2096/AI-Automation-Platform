@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 
 import pytest
 
@@ -77,6 +78,15 @@ def _trusted_request():
                     source_type="test",
                     content={"ref": ref},
                     trust_class="verified_primary",
+                    provenance={
+                        "certification_case": {
+                            "case_id": item.case_id,
+                            "domain": item.domain,
+                            "capability": item.capability,
+                            "expected": item.expected,
+                            "actual": item.actual,
+                        }
+                    },
                 )
             )
         verification = build_verification_record(
@@ -110,7 +120,12 @@ def _trusted_request():
                 content={"ref": ref},
                 trust_class="verified_primary",
                 provenance=(
-                    {"accepted_by": unsigned.operator_acceptance_by}
+                    {
+                        "accepted_by": unsigned.operator_acceptance_by,
+                        "acceptance_sha256": "sha256:" + hashlib.sha256(
+                            unsigned.operator_acceptance.strip().encode("utf-8")
+                        ).hexdigest(),
+                    }
                     if ref == unsigned.operator_acceptance_evidence_ref
                     else {}
                 ),
@@ -275,4 +290,29 @@ def test_unsigned_claims_and_unregistered_action_contract_cannot_certify():
     assert "staging_evidence_unverified" in unsigned_result.reasons
     assert contract_result.certified is False
     assert "unverified_or_failed_case" in contract_result.reasons
+
+def test_caller_cannot_change_case_claims_after_signed_evidence():
+    certification, trusted = _trusted_request()
+    tampered = replace(
+        trusted,
+        cases=tuple(
+            replace(item, actual="fabricated_success")
+            if item.case_id == "c1" else item
+            for item in trusted.cases
+        ),
+    )
+    result = certification.certify(tampered)
+    assert result.certified is False
+    assert "unverified_or_failed_case" in result.reasons
+
+
+def test_operator_acceptance_text_must_match_signed_acceptance_evidence():
+    certification, trusted = _trusted_request()
+    tampered = replace(
+        trusted,
+        operator_acceptance="I accept a different release.",
+    )
+    result = certification.certify(tampered)
+    assert result.certified is False
+    assert "operator_acceptance_unverified" in result.reasons
 
