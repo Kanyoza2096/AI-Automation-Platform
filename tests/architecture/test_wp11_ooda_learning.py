@@ -1,7 +1,20 @@
 """WP-11 OODA learning tests."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
+
+from services.director.evidence_verification import (
+    EvidenceRegistry,
+    build_verification_record,
+    evidence_hashes_for_refs,
+)
+from tests.verification_support import (
+    issue_with_authority_key,
+    register_evidence,
+    trusted_authority,
+)
 
 from services.director.ooda_learning import OODACycle, OODALearner, OODALearningError
 
@@ -26,9 +39,45 @@ def cycle(**overrides):
     return OODACycle(**values)
 
 
+def _trusted_cycle(**overrides):
+    candidate = cycle(**overrides)
+    authority, _, _ = trusted_authority("independent-reviewer")
+    registry = EvidenceRegistry(verification_authority=authority)
+    refs = tuple(candidate.evidence_refs)
+    register_evidence(
+        registry,
+        refs,
+        workspace_id=candidate.workspace_id,
+        mission_id=candidate.mission_id,
+        task_id=candidate.task_id,
+    )
+    record = build_verification_record(
+        verification_id=f"verification:{candidate.workspace_id}:{candidate.cycle_id}",
+        workspace_id=candidate.workspace_id,
+        mission_id=candidate.mission_id,
+        task_id=candidate.task_id,
+        verifier_id="independent-reviewer",
+        producer_id="orders-engine",
+        method="independent_review",
+        independent=True,
+        evidence_refs=refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(refs),
+        result="PASS",
+        reason="independent review passed",
+    )
+    signed = issue_with_authority_key(authority, record)
+    registry.add_verification(signed)
+    verified_cycle = replace(candidate, verification=signed)
+    learner = OODALearner(
+        verification_authority=authority,
+        evidence_registry=registry,
+    )
+    return learner, verified_cycle
+
+
 def test_verified_outcome_creates_durable_signal():
-    learner = OODALearner()
-    signal = learner.ingest(cycle())
+    learner, verified_cycle = _trusted_cycle()
+    signal = learner.ingest(verified_cycle)
 
     assert signal is not None
     assert signal.value == 1.0
