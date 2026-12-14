@@ -372,3 +372,34 @@ def test_llm_adapter_reports_provider_failure_as_unavailable_not_validation_erro
 
     with pytest.raises(StrategicPlannerUnavailable, match="llm_strategic_planner_unavailable"):
         adapter(objective=objective(), context=director.strategic_context())
+
+
+def test_director_attaches_compiled_advisory_mission_graph():
+    director = Director(
+        supabase_client=None,
+        strategic_planner=lambda **kwargs: generated_plan(),
+    )
+    plan = director.plan_objective(objective())
+
+    graph = plan["mission_graph"]
+    assert graph["schema_version"] == "kdo.director.mission-graph.v1"
+    assert graph["plan_id"] == plan["plan_id"]
+    assert graph["node_count"] == plan["step_count"]
+    assert graph["edge_count"] == plan["dependency_edge_count"]
+    assert graph["authority"] == "none"
+    assert graph["task_creation_permitted"] is False
+    assert graph["mission_admission_permitted"] is False
+    assert graph["execution_permitted"] is False
+    assert plan["tasks_created"] is False
+    assert plan["execution_started"] is False
+
+
+def test_compiled_intent_plan_cannot_omit_its_mission_graph():
+    submitted = objective()
+    submitted["intent_context"] = valid_intent_context()
+    director = Director(
+        supabase_client=None,
+        strategic_planner=lambda **kwargs: generated_plan(),
+    )
+    plan = director.plan_objective(submitted)
+    assert plan["mission_graph"]["schema_version"] == "kdo.director.mission-graph.v1"
