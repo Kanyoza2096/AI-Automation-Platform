@@ -194,3 +194,45 @@ async def test_runtime_enforces_workspace_cost_budget_before_engine_invocation()
         await _run_approved_task(runtime, store)
     assert adapter.calls == []
 
+@pytest.mark.asyncio
+async def test_runtime_validates_persisted_plan_contract_before_engine_invocation():
+    from services.director.plan_contract import build_plan_contract_for_mission
+
+    store = MemoryMissionStore()
+    registry = AdapterRegistry()
+    adapter = FakeNativeAdapter("content_intelligence", "Should not run.")
+    registry.register(adapter)
+    contract = build_plan_contract_for_mission(
+        plan_id="plan-runtime-test",
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        objective="Research a scoped question.",
+        summary="An advisory research result.",
+        steps=({
+            "step_id": "step-1",
+            "task_id": store.task_id,
+            "capability": "research.analyze",
+            "depends_on": (),
+        },),
+    )
+    store.task["payload"].update({
+        "plan_contract_required": True,
+        "plan_contract": contract.to_dict(),
+        "plan_contract_fingerprint": contract.fingerprint(),
+    })
+    # A modified persisted contract must not be executable under the original
+    # fingerprint, even after normal assignment and operator approval.
+    store.task["payload"]["plan_contract"]["objective"] = "Tampered objective."
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+    )
+
+    with pytest.raises(
+        MissionTransitionRejected,
+        match="mission_plan_contract_invalid:plan_contract_fingerprint_mismatch",
+    ):
+        await _run_approved_task(runtime, store)
+    assert adapter.calls == []
+
