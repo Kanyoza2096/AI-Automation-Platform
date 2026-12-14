@@ -20,6 +20,7 @@ from api.dependencies import (
 )
 from core.request_context import RequestContext
 from core.security.deps import require_auth_context
+from core.authorization import at_least
 from services.kdo_system_testing_engine import (
     MODE_READ_ONLY,
     SystemTestingAuthorizationError,
@@ -75,6 +76,26 @@ def _principal_from_context(
         actor_id=actor_id,
         role=role,
     )
+
+
+async def require_system_testing_operator(request: Request) -> RequestContext:
+    """Resolve the verified human actor before enforcing operator authority.
+
+    KCPG authenticates to FastAPI with a machine credential and supplies the
+    human workspace actor in a signed HMAC envelope. Middleware may already
+    have populated request.state with that machine context, so calling the
+    generic require_workspace_operator dependency first can inspect the wrong
+    principal. require_auth_context explicitly verifies and binds the envelope.
+    Direct human JWT requests remain supported.
+    """
+    ctx = await require_auth_context(request)
+    if getattr(ctx, "principal_type", "") != "human":
+        raise HTTPException(status_code=403, detail="human_workspace_operator_required")
+    if not at_least(getattr(ctx, "role", "viewer"), "operator"):
+        raise HTTPException(status_code=403, detail="workspace_operator_required")
+    if not getattr(ctx, "workspace_id", None) or not getattr(ctx, "principal_id", None):
+        raise HTTPException(status_code=401, detail={"error": "authenticated_workspace_required"})
+    return ctx
 
 
 def _principal_from_operator(ctx: RequestContext) -> TestingPrincipal:
@@ -228,7 +249,7 @@ async def integration_targets(request: Request, ctx: RequestContext = Depends(re
 async def enqueue_run(
     request: Request,
     payload: dict[str, Any] = Body(default_factory=dict),
-    ctx: RequestContext = Depends(require_workspace_operator),
+    ctx: RequestContext = Depends(require_system_testing_operator),
 ) -> dict[str, Any]:
     engine = _engine(request)
     principal = _principal_from_operator(ctx)
