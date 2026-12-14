@@ -252,7 +252,7 @@ def probe_director_mission_admission() -> dict[str, Any]:
         if "policy" not in signature.parameters:
             return _outcome(FAILED, "scheduled_evaluation_missing_policy_parameter")
         policy = {
-            "schema_version": "kdo.director.workspace-admission-policy.v1",
+            "schema_version": "kdo.director.mission-admission-policy.v1",
             "enabled": False,
             "auto_admit_actions": [],
             "approval_modes": {},
