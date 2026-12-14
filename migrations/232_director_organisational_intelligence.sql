@@ -113,3 +113,38 @@ REVOKE ALL ON TABLE public.director_domain_profiles
     FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.director_domain_profiles TO service_role;
 
+-- Append-only certification receipt for cross-domain missions. A mission has
+-- one idempotent certification decision; changed evidence requires a new
+-- mission/revision rather than overwriting a prior audit result.
+CREATE TABLE IF NOT EXISTS public.director_cross_domain_certifications (
+    certification_id    TEXT NOT NULL,
+    workspace_id        TEXT NOT NULL,
+    mission_id           TEXT NOT NULL,
+    request_fingerprint TEXT NOT NULL,
+    certified            BOOLEAN NOT NULL,
+    payload              JSONB NOT NULL,
+    created_by           TEXT NOT NULL,
+    created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (workspace_id, mission_id),
+    CONSTRAINT director_cross_domain_certification_scope_check
+        CHECK (
+            length(btrim(certification_id)) > 0
+            AND length(btrim(workspace_id)) > 0
+            AND length(btrim(mission_id)) > 0
+            AND length(btrim(created_by)) > 0
+        ),
+    CONSTRAINT director_cross_domain_certification_fingerprint_check
+        CHECK (request_fingerprint ~ '^[0-9a-f]{64}$'),
+    CONSTRAINT director_cross_domain_certification_payload_check
+        CHECK (jsonb_typeof(payload) = 'object')
+);
+
+CREATE INDEX IF NOT EXISTS idx_director_cross_domain_certifications_scope_created
+    ON public.director_cross_domain_certifications
+       (workspace_id, created_at DESC);
+
+ALTER TABLE public.director_cross_domain_certifications ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.director_cross_domain_certifications
+    FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.director_cross_domain_certifications TO service_role;
+
