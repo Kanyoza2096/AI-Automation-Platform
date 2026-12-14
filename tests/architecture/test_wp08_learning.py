@@ -28,7 +28,10 @@ def _trusted_observations(*observations):
     registry = EvidenceRegistry(verification_authority=authority)
     trusted = []
     for observation in observations:
-        refs = tuple(observation.evidence_refs)
+        refs = tuple(
+            f"{ref}:{observation.workspace_id}:{observation.mission_id}:{observation.task_id}"
+            for ref in observation.evidence_refs
+        )
         register_evidence(
             registry,
             refs,
@@ -52,7 +55,9 @@ def _trusted_observations(*observations):
         )
         signed = issue_with_authority_key(authority, record)
         registry.add_verification(signed)
-        trusted.append(replace(observation, verification=signed))
+        trusted.append(
+            replace(observation, evidence_refs=refs, verification=signed)
+        )
     return (
         AdaptiveLearningGate(
             min_samples=1,
