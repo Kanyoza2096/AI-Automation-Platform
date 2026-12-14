@@ -84,6 +84,7 @@ class MissionOrchestrationRuntime:
         verification_authority: VerificationAuthority | None = None,
         evidence_registry: EvidenceRegistry | None = None,
         resource_controller: ResourceController | None = None,
+        resource_cost_estimator: Callable[[str, str, int], float] | None = None,
     ) -> None:
         if default_timeout_seconds <= 0:
             raise ValueError("default_timeout_seconds_must_be_positive")
@@ -110,6 +111,7 @@ class MissionOrchestrationRuntime:
         self.advisory_capability_resolver = advisory_capability_resolver
         self.evidence_registry = evidence_registry
         self.resource_controller = resource_controller
+        self.resource_cost_estimator = resource_cost_estimator
         self.execution_authority = execution_authority
         if self.execution_authority is None:
             build_authority = getattr(store, "authority_store", None)
@@ -145,6 +147,7 @@ class MissionOrchestrationRuntime:
         mission_id: str,
         task_id: str,
         estimated_tokens: int,
+        estimated_cost_usd: float,
     ):
         if (
             self.resource_controller is None
@@ -160,7 +163,7 @@ class MissionOrchestrationRuntime:
                 task_id=task_id,
                 tokens=max(0, int(estimated_tokens)),
                 provider_calls=1,
-                cost_usd=0.0,
+                cost_usd=estimated_cost_usd,
                 concurrency=1,
             )
         except ResourceControllerError as exc:
@@ -168,6 +171,31 @@ class MissionOrchestrationRuntime:
         if not admission.allowed:
             raise MissionTransitionRejected(admission.reason)
         return admission.lease
+
+    def _estimate_resource_cost(
+        self,
+        *,
+        engine_id: str,
+        capability: str,
+        estimated_tokens: int,
+        supplied_estimate: float | None = None,
+    ) -> float:
+        if self.resource_controller is None:
+            return 0.0
+        try:
+            estimate = (
+                supplied_estimate
+                if supplied_estimate is not None
+                else self.resource_cost_estimator(engine_id, capability, estimated_tokens)
+                if self.resource_cost_estimator is not None
+                else None
+            )
+            value = float(estimate)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise MissionTransitionRejected("resource_cost_estimate_invalid") from exc
+        if not math.isfinite(value) or value <= 0:
+            raise MissionTransitionRejected("resource_cost_estimate_required")
+        return value
 
     def _release_resource_lease(self, lease: Any) -> None:
         if lease is None or self.resource_controller is None:
@@ -1055,11 +1083,18 @@ class MissionOrchestrationRuntime:
         self.state_machine.ensure_budget_available(
             current, estimated_tokens=0, estimated_provider_calls=1
         )
+        agent_estimated_tokens = int(agent.get("estimated_tokens", 0) or 0)
+        agent_estimated_cost = self._estimate_resource_cost(
+            engine_id=engine_id,
+            capability=capability,
+            estimated_tokens=agent_estimated_tokens,
+        )
         resource_lease = self._admit_resource_lease(
             workspace_id=workspace_id or "",
             mission_id=mission_id,
             task_id=task_id,
-            estimated_tokens=int(agent.get("estimated_tokens", 0) or 0),
+            estimated_tokens=agent_estimated_tokens,
+            estimated_cost_usd=agent_estimated_cost,
         )
 
         context = MissionTaskContext(
@@ -1861,6 +1896,7 @@ class MissionOrchestrationRuntime:
         idempotency_prefix: str,
         correlation_id: str,
         estimated_tokens: int = 1800,
+        estimated_cost_usd: float | None = None,
         timeout_seconds: float | None = None,
         operator_id: str = "director",
     ) -> EngineContribution:
@@ -1928,11 +1964,18 @@ class MissionOrchestrationRuntime:
             estimated_tokens=estimated_tokens,
             estimated_provider_calls=1,
         )
+        task_estimated_cost = self._estimate_resource_cost(
+            engine_id=engine_id,
+            capability=capability,
+            estimated_tokens=estimated_tokens,
+            supplied_estimate=estimated_cost_usd,
+        )
         resource_lease = self._admit_resource_lease(
             workspace_id=workspace_id,
             mission_id=mission_id,
             task_id=task_id,
             estimated_tokens=estimated_tokens,
+            estimated_cost_usd=task_estimated_cost,
         )
 
         # Refuse a previously used attempt identity before task state can be reconsidered.
