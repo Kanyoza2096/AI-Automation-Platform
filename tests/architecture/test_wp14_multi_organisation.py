@@ -55,6 +55,20 @@ def platform(**overrides):
     return subject
 
 
+
+
+def _bind_target_resource(subject, resource_id="mission-1"):
+    subject.bind_resource(
+        tenant_id="tenant-b",
+        workspace_id="ws-b",
+        actor_id="actor-b",
+        principal_id="principal-b",
+        session_id="session-b",
+        resource_type="mission",
+        resource_id=resource_id,
+    )
+
+
 def test_resource_access_is_tenant_fenced():
     subject = platform()
     subject.bind_resource(
@@ -115,6 +129,9 @@ def test_cross_tenant_access_requires_explicit_grant():
             session_id="session-a",
         )
 
+    _bind_target_resource(subject)
+    _bind_target_resource(subject)
+    _bind_target_resource(subject)
     grant = subject.grant_cross_tenant(
         source_tenant_id="tenant-a",
         source_workspace_id="ws-a",
@@ -122,8 +139,11 @@ def test_cross_tenant_access_requires_explicit_grant():
         target_workspace_id="ws-b",
         resource_type="mission",
         resource_id="mission-1",
-        granted_by="operator",
+        granted_by="actor-a",
         reason="shared audit",
+        grantor_actor_id="actor-a",
+        grantor_principal_id="principal-a",
+        grantor_session_id="session-a",
     )
     subject.bind_resource(
         tenant_id="tenant-b",
@@ -157,8 +177,11 @@ def test_expired_cross_tenant_grant_is_denied():
         target_workspace_id="ws-b",
         resource_type="mission",
         resource_id="mission-1",
-        granted_by="operator",
+        granted_by="actor-a",
         reason="temporary",
+        grantor_actor_id="actor-a",
+        grantor_principal_id="principal-a",
+        grantor_session_id="session-a",
         ttl_seconds=60,
     )
     clock[0] = NOW + timedelta(seconds=61)
@@ -181,8 +204,11 @@ def test_revoked_cross_tenant_grant_is_denied():
         target_workspace_id="ws-b",
         resource_type="mission",
         resource_id="mission-1",
-        granted_by="operator",
+        granted_by="actor-a",
         reason="temporary",
+        grantor_actor_id="actor-a",
+        grantor_principal_id="principal-a",
+        grantor_session_id="session-a",
     )
     subject.revoke_cross_tenant(grant.grant_id)
 
@@ -228,8 +254,11 @@ def test_cross_tenant_grant_requires_registered_scopes():
             target_workspace_id="ws-c",
             resource_type="mission",
             resource_id="mission-1",
-            granted_by="operator",
+            granted_by="actor-a",
             reason="shared",
+            grantor_actor_id="actor-a",
+            grantor_principal_id="principal-a",
+            grantor_session_id="session-a",
         )
 
 
@@ -246,6 +275,22 @@ def test_workspace_cannot_be_bound_to_two_tenants():
 
 def test_cross_tenant_grant_requires_verified_source_session_and_bound_target_resource():
     subject = platform()
+    with pytest.raises(CrossTenantAccessDenied, match="resource_scope_unknown"):
+        subject.grant_cross_tenant(
+            source_tenant_id="tenant-a",
+            source_workspace_id="ws-a",
+            target_tenant_id="tenant-b",
+            target_workspace_id="ws-b",
+            resource_type="mission",
+            resource_id="mission-not-bound",
+            granted_by="actor-a",
+            reason="shared audit",
+            grantor_actor_id="actor-a",
+            grantor_principal_id="principal-a",
+            grantor_session_id="session-a",
+        )
+
+    _bind_target_resource(subject, "mission-not-bound")
     grant = subject.grant_cross_tenant(
         source_tenant_id="tenant-a",
         source_workspace_id="ws-a",
@@ -253,26 +298,11 @@ def test_cross_tenant_grant_requires_verified_source_session_and_bound_target_re
         target_workspace_id="ws-b",
         resource_type="mission",
         resource_id="mission-not-bound",
-        granted_by="operator",
+        granted_by="actor-a",
         reason="shared audit",
-    )
-
-    with pytest.raises(CrossTenantAccessDenied, match="resource_scope_unknown"):
-        subject.authorize_cross_tenant(
-            grant.grant_id,
-            actor_id="actor-a",
-            principal_id="principal-a",
-            session_id="session-a",
-        )
-
-    subject.bind_resource(
-        tenant_id="tenant-b",
-        workspace_id="ws-b",
-        actor_id="actor-b",
-        principal_id="principal-b",
-        session_id="session-b",
-        resource_type="mission",
-        resource_id="mission-not-bound",
+        grantor_actor_id="actor-a",
+        grantor_principal_id="principal-a",
+        grantor_session_id="session-a",
     )
     with pytest.raises(CrossTenantAccessDenied, match="session_unknown"):
         subject.authorize_cross_tenant(
@@ -311,7 +341,10 @@ def test_durable_mode_does_not_issue_process_local_cross_tenant_grants():
             target_workspace_id="ws-b",
             resource_type="mission",
             resource_id="mission-1",
-            granted_by="operator",
+            granted_by="actor-a",
             reason="must not be process-local",
+            grantor_actor_id="actor-a",
+            grantor_principal_id="principal-a",
+            grantor_session_id="session-a",
         )
 
