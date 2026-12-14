@@ -147,6 +147,27 @@ class DomainOnboardingBody(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list, max_length=20)
 
 
+class CrossDomainCertificationCaseBody(BaseModel):
+    task_id: str = Field(..., min_length=1, max_length=128)
+    domain_key: str = Field(..., min_length=1, max_length=128)
+    capability: str = Field(..., min_length=1, max_length=128)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    verification_id: str = Field(..., min_length=1, max_length=128)
+    action_contract_ref: Optional[str] = Field(default=None, max_length=128)
+
+
+class CrossDomainCertificationBody(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=128)
+    cases: list[CrossDomainCertificationCaseBody] = Field(..., min_length=1, max_length=12)
+    staging_evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    staging_verification_id: str = Field(..., min_length=1, max_length=128)
+    operator_acceptance: str = Field(..., min_length=8, max_length=1000)
+    operator_acceptance_evidence_ref: str = Field(..., min_length=1, max_length=128)
+    failure_injection: bool = False
+    rollback_evidence_ref: Optional[str] = Field(default=None, max_length=128)
+    rollback_verification_id: Optional[str] = Field(default=None, max_length=128)
+
+
 class DomainShadowCertificationBody(BaseModel):
     mission_id: str = Field(..., min_length=1, max_length=128)
     verification_id: str = Field(..., min_length=1, max_length=128)
