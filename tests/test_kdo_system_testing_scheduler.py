@@ -71,3 +71,22 @@ async def test_scheduler_does_not_start_when_durable_worker_configuration_is_una
         await scheduler.start_system_testing_scheduler()
         build.assert_called_once_with(enabled_override=True)
     assert scheduler.system_testing_scheduler_status()["running"] is False
+
+
+def test_worker_defaults_to_kdo_default_workspace_and_instance_scoped_identity(monkeypatch):
+    from services.kdo_system_testing_worker import build_worker_from_environment
+
+    class DurableEngine:
+        def persistence_posture(self):
+            return {"deployment_ready": True}
+
+    monkeypatch.delenv("KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID", raising=False)
+    monkeypatch.delenv("KDO_SYSTEM_TESTING_WORKER_TENANT_ID", raising=False)
+    monkeypatch.delenv("KDO_SYSTEM_TESTING_WORKER_ID", raising=False)
+    monkeypatch.setenv("DEFAULT_WORKSPACE_ID", "ws-kdo-default")
+    worker = build_worker_from_environment(DurableEngine(), enabled_override=True)
+
+    assert worker is not None
+    assert worker.config.workspace_id == "ws-kdo-default"
+    assert worker.config.tenant_id == "ws-kdo-default"
+    assert worker.config.worker_id.startswith("kdo-system-testing-worker-")
