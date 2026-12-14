@@ -101,7 +101,7 @@ class MultiOrganisationPlatform:
         governor: ResourceGovernor | None = None,
         now: Any = None,
         identity_authority: IdentityAccessHardening | None = None,
-        require_durable: bool = False,
+        require_durable: bool = True,
         resource_ledger: Any = None,
     ) -> None:
         self._now = now or _now
