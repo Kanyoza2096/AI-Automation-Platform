@@ -55,6 +55,33 @@ def test_health_monitor_ignores_only_its_own_metaengine_feedback_cycle():
     assert result["status"] == "healthy"
 
 
+def test_health_monitor_ignores_metaengine_unknown_only_from_health_monitor():
+    from services.health_monitor_service import HealthMonitorService
+
+    monitor = HealthMonitorService(container=None)
+    monitor._checks_completed = 1
+    monitor._last_health_check_time = time.monotonic()
+    monitor._last_health_snapshot = {
+        "Redis": "ok",
+        "Supabase": "ok",
+        "Gemini": "ok",
+        "Plugin:facebook": "ok",
+        "health_monitor": "unknown",
+        "meta_engine": "unknown",
+    }
+    monitor._last_service_diagnostics = {
+        "meta_engine": {
+            "degraded_engines": [],
+            "unknown_engines": ["health_monitor"],
+            "offline_engines": [],
+        }
+    }
+
+    result = monitor.health_check()
+
+    assert result["status"] == "healthy"
+
+
 def test_health_monitor_still_degrades_for_independent_unknown_services():
     from services.health_monitor_service import HealthMonitorService
 
