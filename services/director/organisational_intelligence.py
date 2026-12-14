@@ -61,7 +61,9 @@ class MemoryRecord:
             raise OrganisationalIntelligenceError("memory_kind_invalid")
         if not isinstance(self.verified, bool):
             raise OrganisationalIntelligenceError("memory_verified_flag_invalid")
-        if not all(isinstance(item, str) and item.strip() for item in self.evidence_refs):
+        if not self.evidence_refs or not all(
+            isinstance(item, str) and item.strip() for item in self.evidence_refs
+        ):
             raise OrganisationalIntelligenceError("memory_evidence_refs_invalid")
         expected = "sha256:" + hashlib.sha256(self.content.encode("utf-8")).hexdigest()
         if self.content_hash != expected:
@@ -104,7 +106,11 @@ class GoalOutcome:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise OrganisationalIntelligenceError(f"goal_{name}_invalid")
-        if not all(isinstance(item, str) and item.strip() for item in self.evidence_refs):
+        if not isinstance(self.verified, bool):
+            raise OrganisationalIntelligenceError("goal_verified_flag_invalid")
+        if not self.evidence_refs or not all(
+            isinstance(item, str) and item.strip() for item in self.evidence_refs
+        ):
             raise OrganisationalIntelligenceError("goal_evidence_refs_invalid")
 
     @property
