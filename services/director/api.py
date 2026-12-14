@@ -5356,6 +5356,232 @@ def create_app(director: Director, *, redis_client=None):
             "external_action_authority_granted": False,
         }
 
+    def _registered_action_kernel_contract_refs() -> tuple[str, ...]:
+        refs: set[str] = set()
+        for capability in getattr(director, "capabilities", {}).values():
+            handler = getattr(capability, "action_kernel_handler", None)
+            kernel = getattr(handler, "__self__", None)
+            registered = getattr(kernel, "registered_action_types", None)
+            if callable(registered):
+                refs.update(
+                    str(value).strip()
+                    for value in registered()
+                    if str(value).strip()
+                )
+        return tuple(sorted(refs))
+
+    @app.post("/cross-domain-certifications")
+    async def certify_cross_domain_mission(
+        body: CrossDomainCertificationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Certify an integrated mission from signed task, staging and acceptance evidence."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        store = _domain_profile_store()
+        try:
+            mission = await runtime.store.get_mission(
+                mission_id=body.mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Mission certification state is unavailable") from exc
+        if mission is None:
+            raise HTTPException(404, "Mission not found in this workspace")
+        if str(mission.get("status") or "") not in {"completed", "verified"}:
+            raise HTTPException(409, "Cross-domain certification requires a completed mission")
+
+        from .cross_domain_certification import (
+            CertificationCase,
+            CertificationRequest,
+            CrossDomainCertification,
+        )
+        from .domain_onboarding import DomainProfile
+
+        cases = []
+        canonical_cases = []
+        for item in body.cases:
+            saved_profile = await store.get_domain_profile(
+                workspace_id=workspace_id,
+                domain_key=item.domain_key,
+            )
+            if saved_profile is None:
+                raise HTTPException(409, "Every case requires a persisted workspace domain profile")
+            profile = DomainProfile.from_dict(saved_profile["profile"])
+            if (
+                not profile.supported
+                or not profile.operator_confirmed
+                or profile.capability_gaps
+                or item.capability not in profile.declared_capabilities
+            ):
+                raise HTTPException(409, "Every case requires a confirmed domain with the declared capability")
+            try:
+                task = await runtime.store.get_workspace_task(
+                    task_id=item.task_id,
+                    workspace_id=workspace_id,
+                    mission_id=body.mission_id,
+                )
+            except Exception as exc:
+                raise HTTPException(503, "Mission task certification state is unavailable") from exc
+            if task is None:
+                raise HTTPException(404, "Certification task not found in this mission")
+            task_payload = task.get("payload") if isinstance(task, dict) else None
+            if (
+                str(task.get("status") or "") not in {"completed", "verified"}
+                or not isinstance(task_payload, dict)
+                or str(task_payload.get("capability") or "") != item.capability
+            ):
+                raise HTTPException(409, "Certification case must match a completed mission task and capability")
+            verification = runtime.evidence_registry.get_verification(item.verification_id)
+            if verification is None:
+                raise HTTPException(422, "Case verification record is unavailable")
+            claim = None
+            for ref in item.evidence_refs:
+                evidence = runtime.evidence_registry.get_evidence(ref)
+                provenance = getattr(evidence, "provenance", {}) or {}
+                candidate = provenance.get("certification_case")
+                if isinstance(candidate, dict):
+                    claim = candidate
+                    break
+            if (
+                not isinstance(claim, dict)
+                or str(claim.get("case_id") or "") != item.task_id
+                or str(claim.get("domain") or "") != item.domain_key
+                or str(claim.get("capability") or "") != item.capability
+            ):
+                raise HTTPException(422, "Case evidence does not contain a bound domain/capability outcome")
+            case = CertificationCase(
+                case_id=item.task_id,
+                domain=item.domain_key,
+                capability=item.capability,
+                expected=str(claim.get("expected") or ""),
+                actual=str(claim.get("actual") or ""),
+                verification_result=str(verification.result),
+                independent=bool(verification.independent),
+                evidence_refs=tuple(item.evidence_refs),
+                external_action=bool(item.action_contract_ref),
+                action_contract_ref=item.action_contract_ref,
+                verification=verification,
+            )
+            cases.append(case)
+            canonical_cases.append({
+                "task_id": item.task_id,
+                "domain_key": item.domain_key,
+                "capability": item.capability,
+                "evidence_refs": list(item.evidence_refs),
+                "verification_id": item.verification_id,
+                "action_contract_ref": item.action_contract_ref,
+            })
+
+        staging_verification = runtime.evidence_registry.get_verification(
+            body.staging_verification_id
+        )
+        if staging_verification is None:
+            raise HTTPException(422, "Staging verification record is unavailable")
+        rollback_verification = (
+            runtime.evidence_registry.get_verification(body.rollback_verification_id)
+            if body.rollback_verification_id else None
+        )
+        if body.failure_injection and (
+            not body.rollback_evidence_ref
+            or not rollback_verification
+            or body.rollback_evidence_ref not in body.staging_evidence_refs
+        ):
+            raise HTTPException(422, "Failure-injection certification requires signed rollback evidence")
+        action_contract_refs = _registered_action_kernel_contract_refs()
+        certification = CrossDomainCertification(
+            verification_authority=runtime.verification_authority,
+            evidence_registry=runtime.evidence_registry,
+            action_contract_refs=action_contract_refs,
+        )
+        certification_request = CertificationRequest(
+            workspace_id=workspace_id,
+            mission_id=body.mission_id,
+            cases=tuple(cases),
+            staging_evidence_refs=tuple(body.staging_evidence_refs),
+            operator_acceptance=body.operator_acceptance,
+            rollback_recorded=bool(body.rollback_evidence_ref and rollback_verification),
+            failure_injection=body.failure_injection,
+            staging_verification=staging_verification,
+            operator_acceptance_by=actor,
+            operator_acceptance_evidence_ref=body.operator_acceptance_evidence_ref,
+            rollback_evidence_ref=body.rollback_evidence_ref or "",
+            rollback_verification=rollback_verification,
+        )
+        result = certification.certify(certification_request)
+        canonical_request = {
+            "workspace_id": workspace_id,
+            "mission_id": body.mission_id,
+            "cases": canonical_cases,
+            "staging_evidence_refs": list(body.staging_evidence_refs),
+            "staging_verification_id": body.staging_verification_id,
+            "operator_acceptance_sha256": "sha256:" + hashlib.sha256(
+                body.operator_acceptance.strip().encode("utf-8")
+            ).hexdigest(),
+            "operator_acceptance_evidence_ref": body.operator_acceptance_evidence_ref,
+            "operator_acceptance_by": actor,
+            "failure_injection": body.failure_injection,
+            "rollback_evidence_ref": body.rollback_evidence_ref,
+            "rollback_verification_id": body.rollback_verification_id,
+        }
+        request_fingerprint = hashlib.sha256(
+            json.dumps(canonical_request, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        certification_id = "cert_" + hashlib.sha256(
+            f"{workspace_id}|{body.mission_id}|{request_fingerprint}".encode("utf-8")
+        ).hexdigest()[:32]
+        payload = {
+            **result.to_dict(),
+            "certification_id": certification_id,
+            "request_fingerprint": request_fingerprint,
+            "created_by": actor,
+            "execution_authority_granted": False,
+        }
+        try:
+            saved = await store.save_cross_domain_certification(
+                certification_id=certification_id,
+                workspace_id=workspace_id,
+                mission_id=body.mission_id,
+                request_fingerprint=request_fingerprint,
+                certified=result.certified,
+                payload=payload,
+                created_by=actor,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "already_recorded" in code else 503
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **saved["payload"],
+            "persistence": "confirmed",
+            "created_at": saved.get("created_at"),
+        }
+
+    @app.get("/cross-domain-certifications/{mission_id}")
+    async def get_cross_domain_certification(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        saved = await _domain_profile_store().get_cross_domain_certification(
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+        )
+        if saved is None:
+            raise HTTPException(404, "Cross-domain certification not found in this workspace")
+        return {
+            **saved["payload"],
+            "created_by": saved["created_by"],
+            "created_at": saved.get("created_at"),
+            "persistence": "confirmed",
+        }
+
     # ── Diagnostics ──────────────────────────────────────────────────
 
     @app.get("/diagnostics")
