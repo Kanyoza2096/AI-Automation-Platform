@@ -228,8 +228,14 @@ def verify_strategic_plan(
             context=context,
             source_context_fingerprint=str(plan.get("source_context_fingerprint", "")),
         )
-        errors.extend(graph_errors)
-        checks["mission_graph_integrity"] = "fail" if graph_errors else "pass"
+        if graph_errors and plan.get("source_context_fingerprint") != expected_fingerprint:
+            # The independent context binding already requires replanning. Keep
+            # that stale-state classification distinct from graph tampering.
+            warnings.append("mission_graph_context_changed")
+            checks["mission_graph_integrity"] = "stale"
+        else:
+            errors.extend(graph_errors)
+            checks["mission_graph_integrity"] = "fail" if graph_errors else "pass"
     elif isinstance(plan_objective.get("intent_context"), Mapping):
         errors.append("mission_graph_missing_for_compiled_intent")
         checks["mission_graph_integrity"] = "fail"
