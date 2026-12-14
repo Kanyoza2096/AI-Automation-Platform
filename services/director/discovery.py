@@ -245,7 +245,11 @@ def _unverified_sector_packages(
     if not industries_root.is_dir():
         return ()
     packages: list[dict[str, Any]] = []
-    for child in sorted(industries_root.iterdir()):
+    try:
+        children = sorted(industries_root.iterdir())
+    except OSError:
+        return ()
+    for child in children:
         if not child.is_dir() or child.name.startswith("_") or child.name in _SKIP_PARTS:
             continue
         plugin_file = child / "plugin.py"
@@ -308,7 +312,12 @@ def discover_manifests(
         scanned.append(str(scan_root))
         if not scan_root.exists():
             continue
-        for path in _iter_manifest_files(scan_root):
+        try:
+            manifest_files = list(_iter_manifest_files(scan_root))
+        except OSError:
+            limitations.append(f"manifest_root_unreadable:{scan_root}")
+            continue
+        for path in manifest_files:
             try:
                 record = read_manifest(path)
             except ManifestError as exc:
