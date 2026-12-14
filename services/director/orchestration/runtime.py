@@ -2532,6 +2532,14 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected("verification_authority_unavailable")
         if not self.verification_authority.is_issued(record):
             raise MissionTransitionRejected("verification_not_independently_issued")
+        if self.evidence_registry is None:
+            raise MissionTransitionRejected("verification_evidence_source_unavailable")
+        try:
+            self.evidence_registry.add_verification(record)
+        except (EvidenceContractError, VerificationContractError) as exc:
+            raise MissionTransitionRejected(
+                f"verification_registry_rejected:{exc}"
+            ) from exc
         if not producer_id:
             raise MissionTransitionRejected("verification_producer_identity_unavailable")
         if record.producer_id != producer_id:
@@ -2695,6 +2703,16 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected(
                 "advisory_verification_not_independently_issued"
             )
+        if self.evidence_registry is None:
+            raise MissionTransitionRejected(
+                "advisory_verification_evidence_source_unavailable"
+            )
+        try:
+            self.evidence_registry.add_verification(verification_record)
+        except (EvidenceContractError, VerificationContractError) as exc:
+            raise MissionTransitionRejected(
+                f"advisory_verification_registry_rejected:{exc}"
+            ) from exc
         if not producer_id:
             raise MissionTransitionRejected(
                 "advisory_verification_producer_identity_unavailable"
