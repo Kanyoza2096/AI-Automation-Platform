@@ -4840,6 +4840,21 @@ def create_app(director: Director, *, redis_client=None):
             "total": len(director.observations),
         }
 
+    @app.get("/catalog")
+    async def get_catalog(request: Request, credentials: Optional[HTTPAuthorizationCredentials] = None):
+        """Read-only capability inventory projected from existing sources.
+
+        Reports what exists, its trust classification, evidence freshness and
+        execution binding. It never executes and never grants authority.
+        """
+        await _require_auth(request, credentials)
+        snapshot = director.capability_registry_snapshot()
+        diff = getattr(director, "_capability_registry_diff", None) or {}
+        return {
+            **snapshot,
+            "diff": diff,
+        }
+
     # ── Diagnostics ──────────────────────────────────────────────────
 
     @app.get("/diagnostics")

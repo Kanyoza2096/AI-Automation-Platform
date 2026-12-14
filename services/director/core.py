@@ -456,6 +456,10 @@ def auto_discover_engines(director: "Director", container) -> int:
             )
             report["plugin_observers"].append(str(name))
             discovered += 1
+        # Expose a re-readable provider so the capability registry can detect
+        # sectors added/removed after boot through the same discovery hook.
+        director._sector_manifest_provider = lambda: _read_sector_manifests(plugins)
+        director._sector_manifests = _read_sector_manifests(plugins)
 
     report["discovered_count"] = discovered
     report["missing_export_count"] = len(report["missing_exports"])
@@ -468,6 +472,26 @@ def auto_discover_engines(director: "Director", container) -> int:
         discovered, report["missing_export_count"], report["unsupported_export_count"], report["import_failure_count"], report["factory_failure_count"],
     )
     return discovered
+
+
+def _read_sector_manifests(plugins: Dict[str, Any]) -> Dict[str, Any]:
+    """Read declared sector manifests safely. Never executes plugin code paths."""
+    manifests: Dict[str, Any] = {}
+    if not isinstance(plugins, dict):
+        return manifests
+    for name, plugin in plugins.items():
+        try:
+            get_manifest = getattr(plugin, "get_manifest", None)
+            if callable(get_manifest):
+                manifest = get_manifest()
+                if manifest is not None:
+                    manifests[str(name)] = manifest
+        except Exception as exc:
+            log.debug(
+                "Director: sector manifest unavailable for %s: %s",
+                name, sanitize_error_message(exc),
+            )
+    return manifests
 
 
 def _infer_plugin_sector(name: str) -> Sector:
@@ -492,6 +516,8 @@ class Director:
     MAX_TASKS = 1000
     MAX_CONCURRENT_EXECUTIONS = 5
     DETECTOR_INTERVAL_SECONDS = 6 * 3600
+    CAPABILITY_REGISTRY_MAX_AGE_SECONDS = 300
+    CAPABILITY_REGISTRY_RECONCILE_CYCLES = 30
     PERSISTENT_SUPERVISION_CYCLE_WINDOW_SECONDS = 60
     WORKSPACE_SUPERVISION_MAX_WORKSPACES = 500
     WORKSPACE_SUPERVISION_BATCH_SIZE = 5
@@ -542,6 +568,10 @@ class Director:
         self.capabilities: Dict[str, Capability] = {}
         self.capability_binding_report: Dict[str, str] = {}
         self.capability_binding_at: Optional[str] = None
+        self._sector_manifests: Dict[str, Any] = {}
+        self._capability_registry_snapshot: Optional[dict] = None
+        self._capability_registry_diff: Optional[dict] = None
+        self._capability_registry_cycle_counter: int = 0
         self._authority_fence = None
         self.tasks: Dict[str, Task] = {}
         self.goals: Dict[str, Goal] = {}
@@ -1353,6 +1383,23 @@ class Director:
             try:
                 await self._observe_async()
                 await self._refresh_cognition_mode()
+                # Reuse this loop; the capability registry is a read-only
+                # projection refreshed on a bounded cadence (never a separate
+                # scheduler, never an execution path).
+                self._capability_registry_cycle_counter += 1
+                if (
+                    self._capability_registry_snapshot is None
+                    or self._capability_registry_cycle_counter
+                    >= self.CAPABILITY_REGISTRY_RECONCILE_CYCLES
+                ):
+                    self._capability_registry_cycle_counter = 0
+                    try:
+                        self.reconcile_capability_registry()
+                    except Exception as exc:
+                        log.warning(
+                            "Director: capability registry reconcile failed: %s",
+                            sanitize_error_message(exc),
+                        )
                 # Reuse this loop; both supervision paths are opt-in and have
                 # no independent scheduler, worker, or execution authority.
                 await self._run_persistent_supervision_if_enabled()
@@ -5328,6 +5375,80 @@ class Director:
             "read_only": True,
             "grants_execution_authority": False,
         }
+
+    def capability_registry(self) -> dict:
+        """Project the read-only capability registry from existing sources.
+
+        This is a projection, not a store: it derives the inventory on every
+        call from the engine topology, the observed engines, the registered
+        sector manifests, this Director's capability catalog and the Action
+        Kernel contracts. It never executes, never grants authority and never
+        treats static wiring as runtime health.
+        """
+        from .capability_registry import build_capability_registry
+        from core.engine_topology import CANONICAL_ENGINE_DEPENDENCIES
+
+        sector_manifests = getattr(self, "_sector_manifests", {}) or {}
+        provider = getattr(self, "_sector_manifest_provider", None)
+        if callable(provider):
+            try:
+                sector_manifests = provider() or sector_manifests
+            except Exception as exc:
+                log.debug(
+                    "Director: sector manifest provider failed: %s",
+                    sanitize_error_message(exc),
+                )
+        action_ids: list[str] = []
+        action_contract_lookup = None
+        try:
+            from services.action_kernel import build_default_action_kernel
+
+            kernel = build_default_action_kernel(db=None, allow_in_memory=True)
+            action_ids = list(kernel.registered_action_types())
+            action_contract_lookup = kernel.get_contract_metadata
+        except Exception:
+            action_ids = []
+            action_contract_lookup = None
+
+        return build_capability_registry(
+            engine_topology=CANONICAL_ENGINE_DEPENDENCIES,
+            engine_registry=ENGINE_REGISTRY,
+            sector_manifests=sector_manifests,
+            capability_catalog=self.capability_catalog(),
+            action_ids=action_ids,
+            action_contract_lookup=action_contract_lookup,
+            observations=self.observations,
+            max_age_seconds=self.CAPABILITY_REGISTRY_MAX_AGE_SECONDS,
+        )
+
+    def reconcile_capability_registry(self) -> dict:
+        """Refresh the registry snapshot and report added/removed/updated ids.
+
+        Read-only: it stores the latest snapshot and diff for inspection but
+        never mutates capabilities, permissions or execution state.
+        """
+        from .capability_registry import diff_registries
+
+        snapshot = self.capability_registry()
+        previous = getattr(self, "_capability_registry_snapshot", None)
+        diff = diff_registries(previous, snapshot)
+        self._capability_registry_snapshot = snapshot
+        self._capability_registry_diff = diff
+        if diff.get("changed"):
+            log.info(
+                "Director: capability registry changed (fp=%s) added=%s removed=%s updated=%s",
+                snapshot.get("fingerprint", "")[:12],
+                diff.get("added"), diff.get("removed"), diff.get("updated"),
+            )
+        return diff
+
+    def capability_registry_snapshot(self) -> dict:
+        """Return the last reconciled snapshot, reconciling on first use."""
+        snapshot = getattr(self, "_capability_registry_snapshot", None)
+        if not isinstance(snapshot, dict):
+            self.reconcile_capability_registry()
+            snapshot = getattr(self, "_capability_registry_snapshot", {}) or {}
+        return snapshot
 
     def strategic_context(self, max_age_seconds: int = 300, max_tasks: int = 100) -> dict:
         """Build a bounded, read-only platform context for strategic planning.
