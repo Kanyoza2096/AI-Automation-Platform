@@ -4,6 +4,10 @@ import hashlib
 import json
 import uuid
 from typing import Any, Callable, Mapping
+from .orchestration.mission_graph_compiler import (
+    MissionGraphCompilationError,
+    compile_mission_graph,
+)
 
 
 class StrategicPlanningError(ValueError):
@@ -293,12 +297,24 @@ def build_strategic_plan(*, objective: Mapping[str, Any], context: Mapping[str, 
             "objectives", "capabilities", "missions", "learning", "platform_state"
         )
     }, workspace_provenance=source_provenance)
+    plan_id = f"dplan_{uuid.uuid4().hex[:16]}"
+    try:
+        mission_graph = compile_mission_graph(
+            plan_id=plan_id,
+            steps=steps,
+            context=context,
+            source_context_fingerprint=context_fingerprint,
+        )
+    except MissionGraphCompilationError as exc:
+        raise StrategicPlanningError(f"mission_graph_compilation_failed:{exc}") from exc
+
     return {
         "schema_version": "kdo.director.strategic-plan.v1",
-        "plan_id": f"dplan_{uuid.uuid4().hex[:16]}",
+        "plan_id": plan_id,
         "objective": normalized_objective, "summary": summary.strip(),
         "steps": steps, "step_count": len(steps),
         "dependency_edge_count": sum(len(step["depends_on"]) for step in steps),
+        "mission_graph": mission_graph,
         "source_context_schema_version": context["schema_version"],
         "source_context_generated_at": context.get("generated_at"),
         "source_context_fingerprint": context_fingerprint,
@@ -307,8 +323,9 @@ def build_strategic_plan(*, objective: Mapping[str, Any], context: Mapping[str, 
         "provider_calls_made_by_director": False,
         "governance_required_before_execution": True,
         "limitations": [
-            "A generated plan is a proposal, not an approved decision or executable task graph.",
-            "Capability readiness is descriptive and does not grant runtime permission.",
+            "A generated plan and its mission graph are advisory proposals, not admitted or executable work.",
+            "Capability readiness is a bounded registry snapshot and does not reserve or grant runtime permission.",
+            "Evidence requirements must be satisfied and independently verified before governed admission.",
             "Consequential steps must pass existing governance and Action Kernel admission.",
             "The plan is based on a bounded platform snapshot and may become stale.",
         ],
