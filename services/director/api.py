@@ -19,6 +19,7 @@ import hmac
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from typing import Dict, Mapping, Optional
@@ -975,10 +976,25 @@ def create_app(director: Director, *, redis_client=None):
                 return str(getattr(mode, "value", mode) or "")
 
             resource_controller = None
+            resource_cost_estimator = None
             ledger_path = str(
                 os.environ.get("KDO_DIRECTOR_RESOURCE_LEDGER_PATH") or ""
             ).strip()
             if ledger_path:
+                raw_cost_rate = os.environ.get(
+                    "KDO_DIRECTOR_RESOURCE_COST_PER_1K_TOKENS_USD"
+                )
+                try:
+                    cost_rate = float(raw_cost_rate)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise RuntimeError(
+                        "KDO_DIRECTOR_RESOURCE_COST_PER_1K_TOKENS_USD_required"
+                    ) from exc
+                if not math.isfinite(cost_rate) or cost_rate <= 0:
+                    raise RuntimeError(
+                        "KDO_DIRECTOR_RESOURCE_COST_PER_1K_TOKENS_USD_invalid"
+                    )
+
                 from .resource_controller import ResourceController
                 from .resource_governor import ResourceGovernor, SqliteResourceLedger
 
@@ -987,6 +1003,14 @@ def create_app(director: Director, *, redis_client=None):
                         SqliteResourceLedger(ledger_path), require_durable=True
                     )
                 )
+
+                def resource_cost_estimator(
+                    engine_id: str, capability: str, estimated_tokens: int
+                ) -> float:
+                    # Operator-configured conservative blended rate. A provider-
+                    # specific estimator can replace this callback when model
+                    # routing exposes trusted per-model pricing metadata.
+                    return cost_rate * max(1, int(estimated_tokens)) / 1000.0
             from .evidence_verification import (
                 EvidenceRegistry,
                 VerificationAuthority,
@@ -1020,6 +1044,7 @@ def create_app(director: Director, *, redis_client=None):
                 task_state_callback=_sync_task_state,
                 advisory_capability_resolver=_resolve_capability_mode,
                 resource_controller=resource_controller,
+                resource_cost_estimator=resource_cost_estimator,
                 verification_authority=verification_authority,
                 evidence_registry=evidence_registry,
             )
