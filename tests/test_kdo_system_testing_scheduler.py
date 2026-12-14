@@ -10,8 +10,24 @@ import pytest
 from services import kdo_system_testing_scheduler as scheduler
 
 
+class FakeEngine:
+    def __init__(self, schedules=None) -> None:
+        self.schedules = list(schedules or [])
+        self.created = None
+
+    def list_schedules(self, principal):
+        return list(self.schedules)
+
+    def upsert_schedule(self, principal, **kwargs):
+        self.created = kwargs
+        self.schedules.append({"schedule_id": kwargs["schedule_id"], **kwargs})
+        return self.schedules[-1]
+
+
 class FakeWorker:
-    def __init__(self) -> None:
+    def __init__(self, engine=None) -> None:
+        self.engine = engine or FakeEngine()
+        self.principal = object()
         self.config = SimpleNamespace(
             worker_id="test-worker",
             workspace_id="ws-test",
@@ -57,6 +73,13 @@ async def test_scheduler_runs_worker_inside_app_lifecycle_and_stops_cleanly(monk
         assert state["enabled"] is True
         assert state["running"] is True
         assert state["worker_id"] == "test-worker"
+        assert worker.engine.created == {
+            "schedule_id": scheduler.DEFAULT_SCHEDULE_ID,
+            "suite": "whole_kdo",
+            "mode": "read_only",
+            "interval_seconds": scheduler.DEFAULT_SCHEDULE_INTERVAL_SECONDS,
+            "enabled": True,
+        }
 
         await scheduler.stop_system_testing_scheduler()
 
@@ -90,3 +113,19 @@ def test_worker_defaults_to_kdo_default_workspace_and_instance_scoped_identity(m
     assert worker.config.workspace_id == "ws-kdo-default"
     assert worker.config.tenant_id == "ws-kdo-default"
     assert worker.config.worker_id.startswith("kdo-system-testing-worker-")
+
+
+def test_default_schedule_preserves_existing_operator_schedule():
+    existing = {
+        "schedule_id": scheduler.DEFAULT_SCHEDULE_ID,
+        "suite": "local_contract",
+        "mode": "read_only",
+        "interval_seconds": 86400,
+        "enabled": False,
+    }
+    worker = FakeWorker(engine=FakeEngine([existing]))
+
+    result = scheduler._ensure_default_schedule(worker)
+
+    assert result == existing
+    assert worker.engine.created is None
