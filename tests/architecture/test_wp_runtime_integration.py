@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import copy
 
 import pytest
 
@@ -15,7 +16,11 @@ from services.director.orchestration.state_machine import MissionTransitionRejec
 from services.director.resource_controller import ResourceController
 from services.director.resource_governor import ResourceLimits
 from tests.test_director_mission_runtime import FakeNativeAdapter, MemoryMissionStore
-from tests.verification_support import issue_with_authority_key, trusted_authority
+from tests.verification_support import (
+    issue_with_authority_key,
+    register_evidence,
+    trusted_authority,
+)
 
 
 APPROVED_AT = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc)
@@ -235,4 +240,134 @@ async def test_runtime_validates_persisted_plan_contract_before_engine_invocatio
     ):
         await _run_approved_task(runtime, store)
     assert adapter.calls == []
+
+class LearningMemoryMissionStore(MemoryMissionStore):
+    def __init__(self):
+        super().__init__()
+        self.learning_state = {}
+        self.learning_updates = {}
+        self.ooda_signals = {}
+        self.learning_observations = {}
+
+    async def list_adaptive_learning_state(self, *, workspace_id):
+        return tuple(
+            copy.deepcopy(value) for (scope, _), value in self.learning_state.items()
+            if scope == workspace_id
+        )
+
+    async def list_adaptive_learning_updates(self, *, workspace_id, limit=500):
+        return tuple(
+            copy.deepcopy(value) for value in self.learning_updates.values()
+            if value.get("workspace_id") == workspace_id
+        )[:limit]
+
+    async def list_ooda_learning_signals(self, *, workspace_id, limit=500):
+        return tuple(
+            copy.deepcopy(value) for value in self.ooda_signals.values()
+            if value.get("workspace_id") == workspace_id
+        )[:limit]
+
+    async def record_adaptive_learning_observation(self, payload):
+        key = (
+            payload["workspace_id"], payload["mission_id"],
+            payload["task_id"], payload["verification_id"],
+        )
+        if key in self.learning_observations:
+            return False
+        self.learning_observations[key] = copy.deepcopy(dict(payload))
+        return True
+
+    async def save_adaptive_learning_state(
+        self, *, workspace_id, learning_key, value, sample_count, confidence
+    ):
+        self.learning_state[(workspace_id, learning_key)] = {
+            "workspace_id": workspace_id,
+            "learning_key": learning_key,
+            "value": value,
+            "sample_count": sample_count,
+            "confidence": confidence,
+        }
+        return True
+
+    async def save_adaptive_learning_update(self, payload):
+        self.learning_updates[payload["update_id"]] = copy.deepcopy(dict(payload))
+        return True
+
+    async def save_ooda_learning_signal(self, payload):
+        self.ooda_signals[payload["signal_id"]] = copy.deepcopy(dict(payload))
+        return True
+
+
+@pytest.mark.asyncio
+async def test_signed_task_verification_flows_into_persistent_wp08_and_wp11_learning_once():
+    store = LearningMemoryMissionStore()
+    store.task["payload"]["capability"] = "research.analyze"
+    registry = AdapterRegistry()
+    registry.register(FakeNativeAdapter("content_intelligence", "Evidence summary."))
+    authority, _, _ = trusted_authority("independent-reviewer")
+    evidence_registry = EvidenceRegistry(verification_authority=authority)
+    runtime = MissionOrchestrationRuntime(
+        store=store,
+        adapters=registry,
+        task_state_callback=lambda *args: None,
+        verification_authority=authority,
+        evidence_registry=evidence_registry,
+    )
+    await _run_approved_task(runtime, store)
+    task_result = store.row["state_snapshot"]["task_results"][store.task_id]
+    evidence_refs = tuple(task_result.get("evidence_refs") or ())
+    assert evidence_refs
+    register_evidence(
+        evidence_registry,
+        evidence_refs,
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+    )
+    verification = build_verification_record(
+        verification_id="learning-verification-1",
+        workspace_id=store.workspace_id,
+        mission_id=store.mission_id,
+        task_id=store.task_id,
+        verifier_id="independent-reviewer",
+        producer_id=str(task_result.get("engine_id") or ""),
+        method="independent_review",
+        independent=True,
+        evidence_refs=evidence_refs,
+        checked_evidence_hashes=evidence_hashes_for_refs(evidence_refs),
+        result="PASS",
+        reason="independent task outcome review",
+    )
+    verification = issue_with_authority_key(authority, verification)
+
+    await runtime.verify_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        verification_ref=verification.verification_id,
+        actor_id="operator-1",
+        idempotency_key="learning-verify-once",
+        correlation_id="learning-correlation",
+        verification=verification,
+    )
+
+    assert len(store.learning_observations) == 1
+    assert len(store.ooda_signals) == 1
+    state = next(iter(store.learning_state.values()))
+    assert state["sample_count"] == 1
+
+    # Replaying the same signed verification cannot inflate the learning sample.
+    await runtime.verify_task(
+        mission_id=store.mission_id,
+        workspace_id=store.workspace_id,
+        task_id=store.task_id,
+        verification_ref=verification.verification_id,
+        actor_id="operator-1",
+        idempotency_key="learning-verify-once",
+        correlation_id="learning-correlation",
+        verification=verification,
+    )
+    assert len(store.learning_observations) == 1
+    assert len(store.ooda_signals) == 1
+    assert next(iter(store.learning_state.values()))["sample_count"] == 1
 
