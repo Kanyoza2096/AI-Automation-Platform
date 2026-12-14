@@ -72,7 +72,8 @@ def compile_mission_graph(
         raise MissionGraphCompilationError("mission_graph_context_invalid")
     if context.get("authority") != "none":
         raise MissionGraphCompilationError("mission_graph_context_authority_invalid")
-    if not isinstance(source_context_fingerprint, str) or len(source_context_fingerprint) != 64:
+    if (not isinstance(source_context_fingerprint, str) or len(source_context_fingerprint) != 64
+            or any(char not in "0123456789abcdef" for char in source_context_fingerprint)):
         raise MissionGraphCompilationError("mission_graph_context_fingerprint_invalid")
     if not isinstance(steps, (list, tuple)) or not 2 <= len(steps) <= 6:
         raise MissionGraphCompilationError("mission_graph_step_count_invalid")
