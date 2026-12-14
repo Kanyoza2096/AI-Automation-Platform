@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hmac
 import hashlib
 import json
@@ -5662,7 +5662,7 @@ def create_app(director: Director, *, redis_client=None):
         except ValueError as exc:
             raise HTTPException(422, "expires_at must be an ISO-8601 timestamp") from exc
         now = datetime.now(timezone.utc)
-        if expires_at.tzinfo is None or not now < expires_at <= now + __import__("datetime").timedelta(days=90):
+        if expires_at.tzinfo is None or not now < expires_at <= now + timedelta(days=90):
             raise HTTPException(422, "expires_at must be in the next 90 days and include a timezone")
         policy = {
             "level": body.level,
