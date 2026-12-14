@@ -735,12 +735,17 @@ def _renewal_challenge(*, uri="https://kdo.example/director/workload/session-ren
 
 
 def _renewal_receipt(**overrides):
+    from datetime import datetime, timedelta, timezone
+
     receipt = {
         "status": "active",
         "workspace_id": "workspace-a",
         "agent_id": "director-agent-a",
         "session_id": "wds-new",
         "environment": "production",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat(),
+        "key_expires_at": None,
+        "session_reused": False,
         "granted_scopes": ["director:read", "director:dispatch", "director:swarm"],
         "authority_added": False,
         "renewal_source": "director_workload_self_renewal",
@@ -826,6 +831,34 @@ def test_director_client_does_not_renew_for_unrelated_403():
     assert calls == ["/director/workload/nonce"]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        "director_workload_http_rejected:/director/workload/nonce:401:no_active_registered_workload_grant",
+        "director_workload_http_rejected:/director/workload/nonce:502:no_active_registered_workload_grant",
+        "director_workload_http_rejected:/director/workload/nonce:502:non_json_html_response",
+        "director_workload_http_rejected:/director/workload/nonce:403:no_active_registered_workload_grant_extra",
+    ],
+)
+def test_director_client_does_not_treat_gateway_401_403_502_as_expired_session(error):
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    calls = []
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        calls.append(path)
+        raise DirectorWorkloadDispatchError(error)
+
+    client._post = fake_post
+    with pytest.raises(DirectorWorkloadDispatchError):
+        client._access_token()
+    assert calls == ["/director/workload/nonce"]
+
+
 def test_director_client_renews_at_most_once_then_fails_closed():
     client = DirectorWorkloadClient(
         origin="https://kdo.example",
@@ -895,8 +928,17 @@ def test_director_client_rejects_untrusted_renewal_endpoint(uri):
         {"workspace_id": "workspace-b"},
         {"agent_id": "director-other"},
         {"granted_scopes": ["director:read", "director:swarm", "director:publish"]},
+        {"granted_scopes": ["director:read", "director:swarm"]},
         {"authority_added": True},
         {"status": "inactive"},
+        {"session_id": ""},
+        {"environment": ""},
+        {"key_expires_at": "2099-01-01T00:00:00+00:00"},
+        {"expires_at": None},
+        {"expires_at": "not-a-timestamp"},
+        {"expires_at": "2000-01-01T00:00:00+00:00"},
+        {"renewal_source": "other"},
+        {"session_reused": "yes"},
     ],
 )
 def test_director_client_rejects_invalid_renewal_response(overrides):
@@ -1292,7 +1334,7 @@ def test_session_manager_starts_by_default_and_shutdown_hook_stops_it(monkeypatc
 
 
 def test_client_observes_session_expiry_from_token_and_renewal_responses():
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
 
     observed = []
     client = DirectorWorkloadClient(
@@ -1302,8 +1344,9 @@ def test_client_observes_session_expiry_from_token_and_renewal_responses():
         private_key_b64=_seed_b64(),
         session_observer=observed.append,
     )
-    token_expiry = "2026-12-14T00:00:00+00:00"
-    renewal_expiry = "2026-12-14T08:00:00+00:00"
+    now = datetime.now(timezone.utc)
+    token_expiry = (now + timedelta(hours=1)).isoformat()
+    renewal_expiry = (now + timedelta(hours=8)).isoformat()
 
     def fake_post(path, body, *, authorization=None, proof=None):
         if path == "/director/workload/nonce":
@@ -1337,6 +1380,20 @@ def test_client_observes_session_expiry_from_token_and_renewal_responses():
     expected_renewal = datetime.fromisoformat(renewal_expiry).timestamp()
     assert client.session_expires_at == expected_renewal
     assert observed[-1] == expected_renewal
+
+
+def test_session_manager_advancing_expiry_schedules_far_future_wakeup():
+    now = 1_800_000_000.0
+    expiry = now + 120
+    client = _FakeSessionClient(expiry, next_expiry=now + 8 * 3600)
+    manager = _manager(client)
+    assert manager.ensure_session(now=now) is False
+    assert manager.ensure_session(now=expiry) is True
+    # A renewed session must move the renewal schedule with the new expiry;
+    # the thread only wakes at the bounded idle poll interval.
+    assert manager._renew_at is not None
+    assert manager._renew_at > expiry + 6 * 3600
+    assert manager.next_wakeup_delay(now=expiry + 1) == manager.max_sleep_seconds
 
 
 def test_session_manager_next_wakeup_does_not_busy_loop_during_min_interval():

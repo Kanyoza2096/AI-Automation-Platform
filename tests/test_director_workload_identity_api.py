@@ -12,6 +12,58 @@ from services.director.workload_identity_api import (
 
 
 @pytest.mark.parametrize(
+    ("path", "root_path", "expected"),
+    [
+        ("/workload/session-renewal", "", ""),
+        ("/director/workload/session-renewal", "", "/director"),
+        ("/director/workload/session-renewal", "/director", "/director"),
+        ("/api/director/workload/session-renewal", "/api/director", "/api/director"),
+        ("/other/workload/session-renewal", "", ""),
+    ],
+)
+def test_external_mount_prefix_matches_gateway_and_mount_forms(path, root_path, expected):
+    from services.director.workload_identity_api import _external_mount_prefix
+
+    class Request:
+        scope = {"root_path": root_path}
+        url = SimpleNamespace(path=path)
+
+    assert _external_mount_prefix(Request()) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026-12-14T10:00:00Z", datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)),
+        ("2026-12-14T10:00:00+02:00", datetime(2026, 12, 14, 8, 0, tzinfo=timezone.utc)),
+        (datetime(2026, 12, 14, 10, 0), datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)),
+        ("not-a-timestamp", None),
+        (None, None),
+    ],
+)
+def test_workload_timestamp_normalization(value, expected):
+    from services.director.workload_identity_api import _as_utc_datetime
+
+    assert _as_utc_datetime(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"environment": "production"}, {"environment": "production"}),
+        ('{"environment": "production"}', {"environment": "production"}),
+        ('["production"]', None),
+        ("not-json", None),
+        (None, None),
+    ],
+)
+def test_workload_json_object_normalization(value, expected):
+    from services.director.workload_identity_api import _json_object
+
+    assert _json_object(value) == expected
+
+
+@pytest.mark.parametrize(
     ("method", "path", "expected"),
     [
         ("GET", "/missions", "director:read"),
@@ -991,6 +1043,7 @@ def test_engineering_session_renewal_challenge_is_machine_key_scoped_not_human_a
                     "declared_capabilities": ["engineering:execute_build"],
                 },
                 "key": {
+                    "workspace_id": "workspace-a", "agent_id": "engineering-worker-a",
                     "status": "active", "key_thumbprint": thumbprint,
                     "public_jwk": jwk, "valid_from": datetime.now(timezone.utc) - timedelta(minutes=1),
                     "expires_at": datetime.now(timezone.utc) + timedelta(days=2),
@@ -1056,6 +1109,7 @@ def test_engineering_session_renewal_challenge_rejects_revoked_key(monkeypatch):
                     "declared_capabilities": ["engineering:execute_build"],
                 },
                 "key": {
+                    "workspace_id": "workspace-a", "agent_id": "engineering-worker-a",
                     "status": "active", "key_thumbprint": thumbprint,
                     "public_jwk": jwk, "valid_from": datetime.now(timezone.utc) - timedelta(minutes=1),
                     "expires_at": datetime.now(timezone.utc) + timedelta(days=2),
@@ -1293,6 +1347,8 @@ def _director_self_renewal_repository(*, identity=None, key_expiry=None, key_sta
             self.inserted_session = None
             self.audit = []
             self.retired = []
+            self.extended = []
+            self.live_state = live if isinstance(live, list) else None
 
         def execute(self, sql, params=None):
             self.statements.append((sql, params))
@@ -1307,7 +1363,12 @@ def _director_self_renewal_repository(*, identity=None, key_expiry=None, key_sta
             elif "FROM public.agent_workload_sessions" in sql and "expires_at <= now()" in sql:
                 self.current = ("all", [(sid,) for sid in (expired or [])])
             elif "UPDATE public.agent_workload_sessions" in sql:
-                self.retired.append(params)
+                if "SET expires_at" in sql:
+                    self.extended.append(params)
+                    if self.live_state is not None and len(self.live_state) == 1:
+                        self.live_state[0] = (params[3], params[0], params[5])
+                else:
+                    self.retired.append(params)
                 self.rowcount = 1
             elif "INSERT INTO public.agent_workload_sessions" in sql:
                 self.inserted_session = params
@@ -1371,11 +1432,48 @@ def test_director_self_renewal_repository_rotates_session_with_machine_actor_and
     assert any("FROM public.agent_workload_key_bindings" in sql and "FOR UPDATE" in sql for sql, _ in cursor.statements)
 
 
-def test_director_self_renewal_repository_reuses_live_session_for_concurrent_renewal():
+def test_director_self_renewal_repository_extends_live_session_before_expiry():
     from core.director_workload_identity import public_jwk_thumbprint
 
     jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
-    live_expiry = _dt.now(_tz.utc) + _td(hours=4)
+    live_expiry = _dt.now(_tz.utc) + _td(minutes=30)
+    repository, cursor, _ = _director_self_renewal_repository(
+        live=[("ws-live", live_expiry, "production")]
+    )
+    result = repository.renew_director_workload_session(
+        workspace_id="workspace-a", agent_id="director-a",
+        key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+        environment="production", session_id="wds-racing", session_ttl_seconds=28800,
+    )
+    assert result["reused"] is False
+    assert result["session_id"] == "ws-live"
+    assert result["expires_at"] > live_expiry
+    assert result["key_expires_at"] is None
+    # The session id is preserved so already-issued tokens keep their sid binding.
+    assert cursor.inserted_session is None
+    assert not cursor.retired
+    assert len(cursor.extended) == 1
+    assert cursor.extended[0][0] == result["expires_at"]
+    assert cursor.extended[0][3] == "ws-live"
+    renewed = [
+        params for sql, params in cursor.audit
+        if "'director_workload_session_renewed'" in sql
+    ]
+    assert len(renewed) == 1
+    details = _json.loads(renewed[0][4])
+    assert details["session_id"] == "ws-live"
+    assert details["session_id_preserved"] is True
+    assert details["session_rotated"] is False
+    assert details["previous_expires_at"] == live_expiry.isoformat()
+    assert details["expires_at"] == result["expires_at"].isoformat()
+    assert details["authority_added"] is False
+
+
+def test_director_self_renewal_repository_reuses_already_extended_live_session():
+    from core.director_workload_identity import public_jwk_thumbprint
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    live_expiry = _dt.now(_tz.utc) + _td(hours=8) - _td(seconds=60)
     repository, cursor, _ = _director_self_renewal_repository(
         live=[("ws-live", live_expiry, "production")]
     )
@@ -1386,8 +1484,107 @@ def test_director_self_renewal_repository_reuses_live_session_for_concurrent_ren
     )
     assert result["reused"] is True
     assert result["session_id"] == "ws-live"
-    assert cursor.inserted_session is None
+    assert result["expires_at"] == live_expiry
+    assert not cursor.extended
     assert not cursor.audit
+    assert cursor.inserted_session is None
+
+
+def test_director_self_renewal_repository_serialized_second_renewal_reuses_first_extension():
+    from core.director_workload_identity import public_jwk_thumbprint
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    live_expiry = _dt.now(_tz.utc) + _td(minutes=30)
+    live = [("ws-live", live_expiry, "production")]
+    repository, cursor, _ = _director_self_renewal_repository(live=live)
+    first = repository.renew_director_workload_session(
+        workspace_id="workspace-a", agent_id="director-a",
+        key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+        environment="production", session_id="wds-first", session_ttl_seconds=28800,
+    )
+    second = repository.renew_director_workload_session(
+        workspace_id="workspace-a", agent_id="director-a",
+        key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+        environment="production", session_id="wds-second", session_ttl_seconds=28800,
+    )
+    assert first["reused"] is False
+    assert second["reused"] is True
+    assert first["session_id"] == second["session_id"] == "ws-live"
+    assert second["expires_at"] == first["expires_at"]
+    # Only the first call extended the row and wrote the renewal audit.
+    assert len(cursor.extended) == 1
+    assert len(cursor.audit) == 1
+    assert cursor.inserted_session is None
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        [("ws-1", "2099-01-01T00:00:00+00:00", "production"),
+         ("ws-2", "2099-01-01T00:00:00+00:00", "production")],
+        [("ws-live", "2099-01-01T00:00:00+00:00", "staging")],
+        [("ws-live", "not-a-timestamp", "production")],
+    ],
+)
+def test_director_self_renewal_repository_rejects_ambiguous_or_invalid_live_session(live):
+    from core.director_workload_identity import public_jwk_thumbprint
+    from services.v71_19_agent_registry_postgres_repository import RegistryRecordConflict
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    repository, cursor, _ = _director_self_renewal_repository(live=live)
+    with _pytest.raises(RegistryRecordConflict):
+        repository.renew_director_workload_session(
+            workspace_id="workspace-a", agent_id="director-a",
+            key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+            environment="production", session_id="wds-new", session_ttl_seconds=28800,
+        )
+    assert not cursor.extended
+    assert cursor.inserted_session is None
+
+
+def test_director_self_renewal_repository_parses_string_key_valid_from():
+    from core.director_workload_identity import public_jwk_thumbprint
+    from services.v71_19_agent_registry_postgres_repository import RegistryRecordConflict
+
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": "A" * 43}
+    repository, cursor, _ = _director_self_renewal_repository(
+        key_valid_from=(_dt.now(_tz.utc) - _td(minutes=1)).isoformat()
+    )
+    result = repository.renew_director_workload_session(
+        workspace_id="workspace-a", agent_id="director-a",
+        key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+        environment="production", session_id="wds-new", session_ttl_seconds=28800,
+    )
+    assert result["reused"] is False
+    assert cursor.inserted_session is not None
+
+    repository, cursor, _ = _director_self_renewal_repository(
+        key_valid_from=(_dt.now(_tz.utc) + _td(minutes=5)).isoformat()
+    )
+    with _pytest.raises(RegistryRecordConflict, match="not yet valid"):
+        repository.renew_director_workload_session(
+            workspace_id="workspace-a", agent_id="director-a",
+            key_thumbprint=public_jwk_thumbprint(jwk), public_jwk=jwk,
+            environment="production", session_id="wds-new", session_ttl_seconds=28800,
+        )
+    assert cursor.inserted_session is None
+
+
+def test_director_session_expiry_extension_migration_is_bounded_and_audited():
+    from pathlib import Path
+
+    migration = Path(
+        "migrations/229_director_workload_session_expiry_extension.sql"
+    ).read_text()
+    assert (
+        "GRANT UPDATE (expires_at) ON TABLE public.agent_workload_sessions"
+        in migration
+    )
+    assert "app.session_renewal_reason" in migration
+    assert "NEW.expires_at > OLD.expires_at" in migration
+    assert "NEW.expires_at <= now() + interval '12 hours 5 minutes'" in migration
+    assert "NEW.expires_at > now()" in migration
+    assert "one-way revocation, key lifetime promotion, or bounded session expiry extension" in migration
 
 
 @pytest.mark.parametrize(
@@ -1762,7 +1959,7 @@ def test_director_session_renewal_succeeds_with_registered_key_proof(monkeypatch
     )
     store.issue_nonce(
         key_thumbprint=public_jwk_thumbprint(jwk),
-        session_id="director-renewal:director-a",
+        session_id="director-renewal:workspace-a:director-a",
         purpose="session_renewal", nonce="renewal-nonce", ttl_seconds=60,
     )
     response = _client_for(module).post(
@@ -1796,7 +1993,7 @@ def test_director_session_renewal_rejects_nonce_replay(monkeypatch):
     )
     store.issue_nonce(
         key_thumbprint=public_jwk_thumbprint(jwk),
-        session_id="director-renewal:director-a",
+        session_id="director-renewal:workspace-a:director-a",
         purpose="session_renewal", nonce="replay-nonce", ttl_seconds=60,
     )
     client = _client_for(module)
@@ -1823,7 +2020,7 @@ def test_director_session_renewal_rejects_method_or_uri_mismatch(monkeypatch, mi
     proof = _sign_renewal_proof(private, jwk, nonce="mismatch-nonce", **kwargs)
     store.issue_nonce(
         key_thumbprint=public_jwk_thumbprint(jwk),
-        session_id="director-renewal:director-a",
+        session_id="director-renewal:workspace-a:director-a",
         purpose="session_renewal", nonce="mismatch-nonce", ttl_seconds=60,
     )
     response = _client_for(module).post(
@@ -1849,7 +2046,7 @@ def test_director_session_renewal_rejects_proof_signed_by_a_different_key(monkey
     )
     store.issue_nonce(
         key_thumbprint=public_jwk_thumbprint(jwk),
-        session_id="director-renewal:director-a",
+        session_id="director-renewal:workspace-a:director-a",
         purpose="session_renewal", nonce="wrong-key-nonce", ttl_seconds=60,
     )
     response = _client_for(module).post(
@@ -1900,7 +2097,7 @@ def test_director_session_renewal_fails_closed_when_registry_unavailable(monkeyp
     )
     store.issue_nonce(
         key_thumbprint=public_jwk_thumbprint(jwk),
-        session_id="director-renewal:director-a",
+        session_id="director-renewal:workspace-a:director-a",
         purpose="session_renewal", nonce="reg-nonce", ttl_seconds=60,
     )
     response = _client_for(module).post(
@@ -1930,7 +2127,7 @@ def test_director_session_renewal_rejects_revoked_or_altered_registry_state(monk
     )
     store.issue_nonce(
         key_thumbprint=public_jwk_thumbprint(jwk),
-        session_id="director-renewal:director-a",
+        session_id="director-renewal:workspace-a:director-a",
         purpose="session_renewal", nonce="conflict-nonce", ttl_seconds=60,
     )
     response = _client_for(module).post(
@@ -1955,3 +2152,307 @@ def test_director_session_renewal_rejects_ttl_above_contract():
         },
     )
     assert response.status_code == 422
+
+
+class _DirectorRegistryState:
+    """Minimal stateful DB double for the real registry repository methods."""
+
+    IDENTITY_COLUMNS = [
+        "workspace_id", "agent_id", "name", "purpose", "agent_class", "version",
+        "status", "declared_capabilities", "metadata", "identity_fingerprint",
+    ]
+    KEY_COLUMNS = [
+        "workspace_id", "agent_id", "key_id", "key_thumbprint", "public_jwk",
+        "status", "valid_from", "expires_at", "revoked_at",
+    ]
+    PERMISSION_COLUMNS = [
+        "permission_id", "workspace_id", "agent_id", "capability", "effect",
+        "scope_json", "version", "permission_fingerprint",
+    ]
+    SESSION_COLUMNS = [
+        "workspace_id", "agent_id", "session_id", "key_thumbprint", "environment",
+        "status", "valid_from", "expires_at", "revoked_at",
+    ]
+
+    def __init__(self, *, identity, key, permissions, sessions):
+        self.identity = identity
+        self.key = key
+        self.permissions = permissions
+        self.sessions = sessions
+        self.audit = []
+
+
+class _StatefulDirectorCursor:
+    def __init__(self, state):
+        self.state = state
+        self.description = []
+        self._rows = []
+        self.rowcount = 0
+
+    def _set(self, columns, rows):
+        self.description = [SimpleNamespace(name=name) for name in columns]
+        self._rows = list(rows)
+        self.rowcount = len(self._rows)
+
+    def execute(self, sql, params=None):
+        normalized = " ".join(str(sql).split())
+        state = self.state
+        if "FROM public.agent_identities" in normalized:
+            self._set(state.IDENTITY_COLUMNS, [state.identity])
+        elif "FROM public.agent_workload_key_bindings" in normalized:
+            if "workspace_id, agent_id, key_id" in normalized:
+                self._set(
+                    state.KEY_COLUMNS,
+                    [tuple(state.key[column] for column in state.KEY_COLUMNS)],
+                )
+            else:
+                self._set(
+                    ["key_id", "key_thumbprint", "public_jwk", "status", "valid_from", "expires_at", "revoked_at"],
+                    [(
+                        state.key["key_id"], state.key["key_thumbprint"], state.key["public_jwk"],
+                        state.key["status"], state.key["valid_from"],
+                        state.key["expires_at"], state.key["revoked_at"],
+                    )],
+                )
+        elif "FROM public.agent_capability_permissions" in normalized:
+            if "permission_id" in normalized:
+                self._set(
+                    state.PERMISSION_COLUMNS,
+                    [tuple(item[column] for column in state.PERMISSION_COLUMNS) for item in state.permissions],
+                )
+            else:
+                self._set(
+                    ["capability", "effect", "scope_json"],
+                    [(item["capability"], item["effect"], item["scope_json"]) for item in state.permissions],
+                )
+        elif "FROM public.agent_workload_sessions" in normalized:
+            if "valid_from" in normalized:
+                self._set(
+                    state.SESSION_COLUMNS,
+                    [(
+                        item["workspace_id"], item["agent_id"], item["session_id"],
+                        item["key_thumbprint"], item["environment"], item["status"],
+                        item["valid_from"], item["expires_at"], item["revoked_at"],
+                    ) for item in state.sessions if item["status"] == "active"],
+                )
+            elif "expires_at > now()" in normalized:
+                now = _dt.now(_tz.utc)
+                self._set(
+                    ["session_id", "expires_at", "environment"],
+                    [(item["session_id"], item["expires_at"], item["environment"])
+                     for item in state.sessions
+                     if item["status"] == "active" and item["revoked_at"] is None
+                     and item["expires_at"] > now],
+                )
+            elif "expires_at <= now()" in normalized:
+                now = _dt.now(_tz.utc)
+                self._set(
+                    ["session_id"],
+                    [(item["session_id"],) for item in state.sessions
+                     if item["status"] == "active" and item["revoked_at"] is None
+                     and item["expires_at"] <= now],
+                )
+        elif "UPDATE public.agent_workload_sessions SET expires_at" in normalized:
+            target, workspace, agent, session_id, thumbprint, environment = params
+            matches = [
+                item for item in state.sessions
+                if item["workspace_id"] == workspace and item["agent_id"] == agent
+                and item["session_id"] == session_id and item["key_thumbprint"] == thumbprint
+                and item["environment"] == environment and item["status"] == "active"
+                and item["revoked_at"] is None and item["expires_at"] > _dt.now(_tz.utc)
+            ]
+            for item in matches:
+                item["expires_at"] = target
+            self.rowcount = len(matches)
+        elif "UPDATE public.agent_workload_sessions SET revoked_at" in normalized:
+            workspace, agent, session_id = params
+            matches = [
+                item for item in state.sessions
+                if item["workspace_id"] == workspace and item["agent_id"] == agent
+                and item["session_id"] == session_id and item["status"] == "active"
+                and item["revoked_at"] is None
+            ]
+            for item in matches:
+                item["status"] = "revoked"
+                item["revoked_at"] = _dt.now(_tz.utc)
+            self.rowcount = len(matches)
+        elif "INSERT INTO public.agent_workload_sessions" in normalized:
+            workspace, agent, session_id, thumbprint, environment, expires_at, created_by, reason = params
+            if any(item["session_id"] == session_id for item in state.sessions):
+                self.rowcount = 0
+            else:
+                state.sessions.append({
+                    "workspace_id": workspace, "agent_id": agent, "session_id": session_id,
+                    "key_thumbprint": thumbprint, "environment": environment, "status": "active",
+                    "valid_from": _dt.now(_tz.utc), "expires_at": expires_at,
+                    "revoked_at": None, "created_by": created_by, "creation_reason": reason,
+                })
+                self.rowcount = 1
+        elif "INSERT INTO public.agent_workload_identity_audit" in normalized:
+            state.audit.append((normalized, params))
+            self.rowcount = 1
+        elif normalized.startswith("SELECT set_config"):
+            self.rowcount = 1
+        else:
+            raise AssertionError(f"unexpected registry SQL: {normalized}")
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_director_renewal_router_repository_and_client_contract(monkeypatch, expired):
+    import base64
+    import io
+    from contextlib import contextmanager
+    from urllib.error import HTTPError
+    from urllib.parse import urlsplit
+
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from core.director_workload_identity import public_jwk_thumbprint
+    from services.director import workload_identity_api as module
+    from services.director_workload_identity_client import DirectorWorkloadClient
+    from services.v71_19_agent_registry_postgres_repository import PostgresAgentRegistryRepository
+
+    private, jwk = _new_director_key()
+    thumbprint = public_jwk_thumbprint(jwk)
+    identity = _director_identity()
+    now = _dt.now(_tz.utc)
+    live_expiry = now - _td(hours=1) if expired else now + _td(minutes=30)
+    state = _DirectorRegistryState(
+        identity=(
+            identity.workspace_id, identity.agent_id, identity.name, identity.purpose,
+            identity.agent_class, identity.version, identity.status.value,
+            list(identity.declared_capabilities), dict(identity.metadata),
+            identity.identity_fingerprint,
+        ),
+        key={
+            "workspace_id": identity.workspace_id, "agent_id": identity.agent_id,
+            "key_id": "wk-runtime", "key_thumbprint": thumbprint, "public_jwk": jwk,
+            "status": "active", "valid_from": now - _td(minutes=1),
+            "expires_at": None, "revoked_at": None,
+        },
+        permissions=[
+            {
+                "permission_id": "perm_" + capability,
+                "workspace_id": identity.workspace_id,
+                "agent_id": identity.agent_id,
+                "capability": capability,
+                "effect": "allow",
+                "scope_json": {"environment": "production"},
+                "version": "1",
+                "permission_fingerprint": "",
+            }
+            for capability in identity.declared_capabilities
+        ],
+        sessions=[{
+            "workspace_id": identity.workspace_id, "agent_id": identity.agent_id,
+            "session_id": "ws-live", "key_thumbprint": thumbprint,
+            "environment": "production", "status": "active",
+            "valid_from": now - _td(hours=1), "expires_at": live_expiry,
+            "revoked_at": None,
+        }],
+    )
+    cursor = _StatefulDirectorCursor(state)
+
+    class Repository(PostgresAgentRegistryRepository):
+        @contextmanager
+        def _transaction(self, workspace_id):
+            assert workspace_id == identity.workspace_id
+            yield cursor
+
+    repository = object.__new__(Repository)
+    store = _MemoryReplayStore()
+    runtime = {
+        "replay_store": store, "environment": "production",
+        "public_origin": "https://kdo.example",
+    }
+    monkeypatch.setattr(module, "_runtime_for_request", lambda _request: runtime)
+    monkeypatch.setattr(module, "_registry_for_request", lambda _request: repository)
+
+    app = FastAPI(root_path="/director")
+    module.install_director_workload_identity(app, redis_client=object())
+    test_client = TestClient(app)
+
+    class _Response:
+        def __init__(self, response):
+            self.response = response
+
+        def read(self, size=-1):
+            return self.response.content[:size] if size >= 0 else self.response.content
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, timeout=None):
+        parsed = urlsplit(request.full_url)
+        assert parsed.path.startswith("/director/")
+        local_path = parsed.path[len("/director"):]
+        response = test_client.request(
+            request.get_method(),
+            local_path,
+            content=request.data,
+            headers={key: value for key, value in request.header_items()},
+        )
+        if response.status_code >= 400:
+            raise HTTPError(
+                request.full_url, response.status_code, "rejected", {},
+                io.BytesIO(response.content),
+            )
+        return _Response(response)
+
+    monkeypatch.setattr("services.director_workload_identity_client.urlopen", fake_urlopen)
+
+    seed = base64.urlsafe_b64encode(
+        private.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    ).rstrip(b"=").decode("ascii")
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id=identity.workspace_id,
+        agent_id=identity.agent_id,
+        private_key_b64=seed,
+        mount_path="/director",
+    )
+    client.renew_session()
+
+    assert client.session_expires_at is not None
+    assert client.session_expires_at > now.timestamp()
+    assert state.key["expires_at"] is None
+    assert any(
+        "'director_workload_session_renewed'" in sql or
+        "'director_workload_session_expired_on_renewal'" in sql
+        for sql, _ in state.audit
+    )
+    if expired:
+        assert len(state.sessions) == 2
+        old = next(item for item in state.sessions if item["session_id"] == "ws-live")
+        assert old["status"] == "revoked"
+        assert old["revoked_at"] is not None
+        renewed = next(item for item in state.sessions if item["session_id"] != "ws-live")
+        assert renewed["status"] == "active"
+        assert any(
+            "'director_workload_session_expired_on_renewal'" in sql
+            for sql, _ in state.audit
+        )
+    else:
+        assert len(state.sessions) == 1
+        renewed = state.sessions[0]
+        assert renewed["session_id"] == "ws-live"
+    assert renewed["expires_at"] == _dt.fromtimestamp(client.session_expires_at, tz=_tz.utc)
+    assert renewed["environment"] == "production"
+    assert renewed["key_thumbprint"] == thumbprint

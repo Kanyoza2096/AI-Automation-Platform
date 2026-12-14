@@ -152,17 +152,7 @@ class DirectorWorkloadClient:
 
     def _observe_session_expiry(self, value: Any) -> None:
         """Record the registry session expiry when the server reports it."""
-        expiry: float | None = None
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            expiry = float(value)
-        elif isinstance(value, str) and value.strip():
-            try:
-                parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
-                expiry = parsed.timestamp()
-            except ValueError:
-                expiry = None
+        expiry = self._parse_session_expiry(value)
         if expiry is None:
             return
         self.session_expires_at = expiry
@@ -172,6 +162,21 @@ class DirectorWorkloadClient:
             except Exception:
                 # Observability must never break authentication.
                 pass
+
+    @staticmethod
+    def _parse_session_expiry(value: Any) -> float | None:
+        """Parse a registry session expiry without accepting ambiguous values."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        if isinstance(value, str) and value.strip():
+            try:
+                parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        return None
 
     @classmethod
     def from_environment(cls, *, workspace_id: str) -> "DirectorWorkloadClient":
@@ -304,8 +309,13 @@ class DirectorWorkloadClient:
 
     @staticmethod
     def _is_expired_session_error(exc: Exception) -> bool:
-        """True only for the registry's specific no-active-session rejection."""
-        return str(exc).endswith(":no_active_registered_workload_grant")
+        """True only for the registry's 403 no-active-session rejection."""
+        return bool(
+            re.search(
+                r":403:no_active_registered_workload_grant$",
+                str(exc),
+            )
+        )
 
     def _issue_token(self, identity: Mapping[str, Any]) -> str:
         challenge = self._post(self._endpoint("/workload/nonce"), identity)
@@ -377,20 +387,30 @@ class DirectorWorkloadClient:
             },
         )
         scopes = set(result.get("granted_scopes") or [])
+        expiry = self._parse_session_expiry(result.get("expires_at"))
+        expected_scopes = {"director:read", "director:dispatch", "director:swarm"}
         if (
             result.get("status") != "active"
             or result.get("workspace_id") != self.workspace_id
             or result.get("agent_id") != self.agent_id
-            or not {"director:read", "director:swarm"}.issubset(scopes)
-            or not scopes.issubset({"director:read", "director:dispatch", "director:swarm"})
+            or not isinstance(result.get("session_id"), str)
+            or not result.get("session_id").strip()
+            or not isinstance(result.get("environment"), str)
+            or not result.get("environment").strip()
+            or scopes != expected_scopes
+            or result.get("key_expires_at") is not None
             or result.get("authority_added") is not False
+            or result.get("renewal_source") != "director_workload_self_renewal"
+            or not isinstance(result.get("session_reused"), bool)
+            or expiry is None
+            or expiry <= self.clock()
         ):
             raise DirectorWorkloadDispatchError(
                 "director_workload_session_renewal_response_invalid"
             )
         self._token = None
         self._token_expires_at = 0
-        self._observe_session_expiry(result.get("expires_at"))
+        self._observe_session_expiry(expiry)
 
     def renew_session(self) -> None:
         """Public, lock-serialized session renewal for the proactive scheduler."""

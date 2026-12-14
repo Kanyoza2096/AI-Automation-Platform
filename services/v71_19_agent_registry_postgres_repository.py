@@ -31,6 +31,24 @@ class RegistryRecordConflict(RegistryPersistenceUnavailable):
     """Raised when a create/update conflicts with an existing registry version."""
 
 
+def _coerce_utc_datetime(value: Any):
+    """Normalize psycopg/PostgREST timestamp values to an aware UTC datetime."""
+    from datetime import datetime, timezone
+
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 class PostgresAgentRegistryRepository:
     """Small transactional repository for the existing V71 identity/grant tables."""
 
@@ -939,7 +957,7 @@ class PostgresAgentRegistryRepository:
         public_jwk: Mapping[str, Any], environment: str, session_id: str,
         session_ttl_seconds: int = 28800,
     ) -> dict[str, Any]:
-        """Rotate only the bounded Director session after registered-key proof.
+        """Renew only the bounded Director session after registered-key proof.
 
         The caller has already proven possession of the exact registered
         Director Ed25519 key. This method revalidates the active identity,
@@ -1020,16 +1038,11 @@ class PostgresAgentRegistryRepository:
              key_expiry, key_revoked) = keys[0]
             if isinstance(stored_jwk, str):
                 stored_jwk = json.loads(stored_jwk)
-            if isinstance(key_valid_from, str):
-                key_valid_from = datetime.fromisoformat(
-                    key_valid_from.replace("Z", "+00:00")
-                )
-            if isinstance(key_valid_from, datetime) and key_valid_from.tzinfo is None:
-                key_valid_from = key_valid_from.replace(tzinfo=timezone.utc)
+            key_valid_from = _coerce_utc_datetime(key_valid_from)
             now = datetime.now(timezone.utc)
             if (
                 key_status != "active" or key_revoked is not None
-                or not isinstance(key_valid_from, datetime)
+                or key_valid_from is None
                 or key_valid_from > now
                 or key_expiry is not None
                 or stored_thumbprint != thumbprint
@@ -1085,10 +1098,66 @@ class PostgresAgentRegistryRepository:
                     raise RegistryRecordConflict(
                         "active Director session is ambiguous or environment-mismatched"
                     )
+                live_session_id = str(live[0][0])
+                live_expiry = _coerce_utc_datetime(live[0][1])
+                if not live_session_id or live_expiry is None:
+                    raise RegistryRecordConflict(
+                        "active Director session has an invalid expiry or identifier"
+                    )
+                target_expiry = now + timedelta(seconds=ttl)
+                # Reuse a session that is already at least as long as this
+                # renewal would make it. This keeps concurrent renewals from
+                # extending the same row repeatedly while preserving the
+                # session id bound into issued tokens.
+                reuse_grace = timedelta(seconds=min(300, max(1, ttl // 4)))
+                if live_expiry >= target_expiry - reuse_grace:
+                    return {
+                        "session_id": live_session_id, "key_id": key_id,
+                        "expires_at": live_expiry, "environment": env,
+                        "key_expires_at": None, "reused": True,
+                    }
+
+                extension_reason = (
+                    "Director workload session expiry extended after registered-key proof"
+                )
+                cursor.execute(
+                    "SELECT set_config('app.actor_id', %s, true), "
+                    "set_config('app.session_renewal_reason', %s, true)",
+                    (actor, extension_reason),
+                )
+                cursor.execute(
+                    """UPDATE public.agent_workload_sessions SET expires_at = %s
+                        WHERE workspace_id = %s AND agent_id = %s AND session_id = %s
+                          AND key_thumbprint = %s AND environment = %s
+                          AND status = 'active' AND revoked_at IS NULL AND expires_at > now()""",
+                    (target_expiry, workspace, agent, live_session_id, thumbprint, env),
+                )
+                if cursor.rowcount != 1:
+                    raise RegistryRecordConflict(
+                        "active Director session expiry could not be extended"
+                    )
+                cursor.execute(
+                    """INSERT INTO public.agent_workload_identity_audit
+                       (workspace_id, agent_id, actor_id, event_type, reason, details)
+                       VALUES (%s, %s, %s, 'director_workload_session_renewed', %s, %s::jsonb)""",
+                    (workspace, agent, actor, extension_reason,
+                     self._json({"session_id": live_session_id, "key_id": key_id,
+                                 "key_thumbprint": thumbprint, "environment": env,
+                                 "previous_expires_at": live_expiry.isoformat(),
+                                 "expires_at": target_expiry.isoformat(),
+                                 "session_ttl_seconds": ttl,
+                                 "granted_scopes": sorted(required_capabilities),
+                                 "renewal_source": "director_workload_self_renewal",
+                                 "actor_type": "workload",
+                                 "authority_added": False,
+                                 "key_expiry_unchanged": True,
+                                 "session_rotated": False,
+                                 "session_id_preserved": True})),
+                )
                 return {
-                    "session_id": live[0][0], "key_id": key_id,
-                    "expires_at": live[0][1], "environment": env,
-                    "key_expires_at": None, "reused": True,
+                    "session_id": live_session_id, "key_id": key_id,
+                    "expires_at": target_expiry, "environment": env,
+                    "key_expires_at": None, "reused": False,
                 }
 
             cursor.execute(
