@@ -82,3 +82,34 @@ REVOKE ALL ON TABLE public.director_organisational_goals
 
 GRANT ALL ON TABLE public.director_organisational_memory TO service_role;
 GRANT ALL ON TABLE public.director_organisational_goals TO service_role;
+
+-- Domain onboarding profiles are durable workspace proposals. Confirmation is
+-- an accountable human attestation; shadow certification remains evidence-
+-- gated and never grants execution authority.
+CREATE TABLE IF NOT EXISTS public.director_domain_profiles (
+    workspace_id    TEXT NOT NULL,
+    domain_key      TEXT NOT NULL,
+    profile         JSONB NOT NULL,
+    revision        INTEGER NOT NULL DEFAULT 1,
+    updated_by      TEXT NOT NULL DEFAULT '',
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (workspace_id, domain_key),
+    CONSTRAINT director_domain_profiles_scope_check
+        CHECK (
+            length(btrim(workspace_id)) > 0
+            AND length(btrim(domain_key)) > 0
+        ),
+    CONSTRAINT director_domain_profiles_revision_check
+        CHECK (revision >= 1),
+    CONSTRAINT director_domain_profiles_payload_check
+        CHECK (jsonb_typeof(profile) = 'object')
+);
+
+CREATE INDEX IF NOT EXISTS idx_director_domain_profiles_workspace_updated
+    ON public.director_domain_profiles (workspace_id, updated_at DESC);
+
+ALTER TABLE public.director_domain_profiles ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.director_domain_profiles
+    FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.director_domain_profiles TO service_role;
+
