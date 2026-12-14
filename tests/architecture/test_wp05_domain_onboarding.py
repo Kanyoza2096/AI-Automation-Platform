@@ -53,7 +53,10 @@ def _trusted_verification(workspace_id="ws-1", mission_id="shadow-1"):
         mission_id=mission_id,
         task_id="task-1",
     )
-    verification = issue_with_authority_key(authority, _verification())
+    verification = issue_with_authority_key(
+        authority,
+        _verification(workspace_id=workspace_id, mission_id=mission_id),
+    )
     registry.add_verification(verification)
     return authority, registry, verification
 
