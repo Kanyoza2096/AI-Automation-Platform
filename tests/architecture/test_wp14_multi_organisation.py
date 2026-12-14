@@ -130,8 +130,6 @@ def test_cross_tenant_access_requires_explicit_grant():
         )
 
     _bind_target_resource(subject)
-    _bind_target_resource(subject)
-    _bind_target_resource(subject)
     grant = subject.grant_cross_tenant(
         source_tenant_id="tenant-a",
         source_workspace_id="ws-a",
@@ -170,6 +168,7 @@ def test_expired_cross_tenant_grant_is_denied():
     )
     subject.register(tenant_id="tenant-a", workspace_id="ws-a", policy_version="v1")
     subject.register(tenant_id="tenant-b", workspace_id="ws-b", policy_version="v1")
+    _bind_target_resource(subject)
     grant = subject.grant_cross_tenant(
         source_tenant_id="tenant-a",
         source_workspace_id="ws-a",
@@ -197,6 +196,7 @@ def test_expired_cross_tenant_grant_is_denied():
 
 def test_revoked_cross_tenant_grant_is_denied():
     subject = platform()
+    _bind_target_resource(subject)
     grant = subject.grant_cross_tenant(
         source_tenant_id="tenant-a",
         source_workspace_id="ws-a",
@@ -213,7 +213,12 @@ def test_revoked_cross_tenant_grant_is_denied():
     subject.revoke_cross_tenant(grant.grant_id)
 
     with pytest.raises(CrossTenantAccessDenied, match="cross_tenant_grant_inactive"):
-        subject.authorize_cross_tenant(grant.grant_id)
+        subject.authorize_cross_tenant(
+            grant.grant_id,
+            actor_id="actor-a",
+            principal_id="principal-a",
+            session_id="session-a",
+        )
 
 
 def test_budgets_are_independent_per_tenant():
