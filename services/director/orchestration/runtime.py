@@ -190,6 +190,8 @@ class MissionOrchestrationRuntime:
                 if self.resource_cost_estimator is not None
                 else None
             )
+            if estimate is None:
+                raise MissionTransitionRejected("resource_cost_estimate_required")
             value = float(estimate)
         except (TypeError, ValueError, OverflowError) as exc:
             raise MissionTransitionRejected("resource_cost_estimate_invalid") from exc
