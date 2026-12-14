@@ -885,13 +885,38 @@ class HealthMonitorService:
                 "stats": stats,
             }
 
-        unknown = stats.get("services_unknown", 0)
-        if unknown:
-            healthy = stats.get("services_healthy", 0)
+        # Do not let this monitor's own cached verdict make its next
+        # verdict unknown. MetaEngine is a downstream aggregate that includes
+        # HealthMonitor; suppress it only when HealthMonitor is its sole
+        # degraded engine and MetaEngine reports no independent unknown/offline
+        # engines. All other unknown observations remain visible and degrade
+        # this service as before.
+        unknown_names = [
+            name for name, state in snapshot.items()
+            if state == "unknown" and name != "health_monitor"
+        ]
+        meta_diagnostics = self._last_service_diagnostics.get("meta_engine", {})
+        if "meta_engine" in unknown_names and isinstance(meta_diagnostics, dict):
+            degraded_engines = set(meta_diagnostics.get("degraded_engines") or [])
+            unknown_engines = set(meta_diagnostics.get("unknown_engines") or [])
+            offline_engines = set(meta_diagnostics.get("offline_engines") or [])
+            if (
+                degraded_engines <= {"health_monitor"}
+                and not unknown_engines
+                and not offline_engines
+            ):
+                unknown_names.remove("meta_engine")
+
+        if unknown_names:
+            healthy = sum(
+                1 for name, state in snapshot.items()
+                if state == "ok" and name != "meta_engine"
+            )
             return {
                 "status": "unknown" if healthy == 0 else "degraded",
                 "reason": "unverified service observations",
-                "unknown_services": unknown,
+                "unknown_services": len(unknown_names),
+                "unknown_service_names": sorted(unknown_names),
                 "stats": stats,
             }
 
