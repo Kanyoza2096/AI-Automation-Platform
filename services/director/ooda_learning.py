@@ -211,6 +211,40 @@ class OODALearner:
         self._by_cycle[cycle.cycle_id] = signal.signal_id
         return signal
 
+    def restore_signals(
+        self, records: Sequence[Mapping[str, Any]]
+    ) -> None:
+        """Restore durable OODA signals without manufacturing new observations."""
+        for raw in records or ():
+            if not isinstance(raw, Mapping):
+                continue
+            try:
+                signal = LearningSignal(
+                    signal_id=str(raw.get("signal_id") or ""),
+                    cycle_id=str(raw.get("cycle_id") or ""),
+                    workspace_id=str(raw.get("workspace_id") or ""),
+                    mission_id=str(raw.get("mission_id") or ""),
+                    task_id=str(raw.get("task_id") or ""),
+                    capability=str(raw.get("capability") or ""),
+                    value=float(raw.get("value")),
+                    evidence_refs=tuple(
+                        str(value) for value in (raw.get("evidence_refs") or ())
+                    ),
+                    recorded_at=str(raw.get("recorded_at") or _now()),
+                    schema_version=str(
+                        raw.get("schema_version") or "kdo.ooda-learning-signal.v1"
+                    ),
+                )
+            except Exception as exc:
+                raise OODALearningError("persisted_ooda_signal_invalid") from exc
+            if not 0.0 <= signal.value <= 1.0:
+                raise OODALearningError("persisted_ooda_signal_value_invalid")
+            existing_id = self._by_cycle.get(signal.cycle_id)
+            if existing_id and existing_id != signal.signal_id:
+                raise OODALearningError("persisted_ooda_cycle_identity_conflict")
+            self._signals[signal.signal_id] = signal
+            self._by_cycle[signal.cycle_id] = signal.signal_id
+
     def signals_for(self, workspace_id: str) -> tuple[LearningSignal, ...]:
         return tuple(
             signal
