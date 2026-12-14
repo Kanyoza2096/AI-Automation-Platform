@@ -2059,8 +2059,16 @@ class BrandScheduler:
                 resume=bool(int(getattr(automation_job, "attempt_count", 0) or 0)),
             )
         except Exception as exc:
+            from core.redaction import sanitize_error_message
+
+            logger.warning(
+                "[%s] Workflow checkpoint setup failed: %s",
+                self.brand.name,
+                sanitize_error_message(exc, max_len=500),
+            )
             raise WorkflowCheckpointHold(
-                f"Workflow checkpointing is enabled but unavailable: {exc}",
+                "Workflow checkpointing is enabled but unavailable "
+                "(checkpoint_store_unavailable)",
                 code="checkpoint_store_unavailable",
             ) from exc
 

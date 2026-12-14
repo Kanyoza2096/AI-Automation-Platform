@@ -23,6 +23,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any, Optional
 
+from core.redaction import sanitize_error_message
 from models.workflow_checkpoint import (
     CheckpointStatus,
     ExternalActionState,
@@ -89,6 +90,14 @@ _NON_RESTORABLE_REASONS = frozenset(
     }
 )
 
+_SAFE_CODE_RE = re.compile(r"[^A-Za-z0-9_.:-]")
+
+
+def _safe_code(value: Any, default: str) -> str:
+    """Return a bounded stable diagnostic code safe for storage and APIs."""
+    text = _SAFE_CODE_RE.sub("_", str(value or ""))[:80].strip("_")
+    return text or default
+
 
 class WorkflowCheckpointHold(RuntimeError):
     """Raised when the safe action is to hold, never to replay."""
@@ -101,9 +110,11 @@ class WorkflowCheckpointHold(RuntimeError):
         detail: Optional[dict[str, Any]] = None,
         checkpoint: Optional[WorkflowCheckpoint] = None,
     ) -> None:
+        safe_code = _safe_code(code, "workflow_checkpoint_hold")
         super().__init__(reason)
-        self.reason = str(reason or code)[:2000]
-        self.code = str(code or "workflow_checkpoint_hold")
+        # Reasons may originate near provider responses; never retain raw text.
+        self.reason = sanitize_error_message(reason, max_len=500) or safe_code
+        self.code = safe_code
         self.detail = dict(detail or {})
         self.checkpoint = checkpoint
 
@@ -606,8 +617,12 @@ class WorkflowCheckpointCoordinator:
                 workflow_name=self._workflow_name,
             )
         except CheckpointStoreError as exc:
+            logger.warning(
+                "Workflow checkpoint store unavailable during prepare: %s",
+                sanitize_error_message(exc, max_len=500),
+            )
             raise WorkflowCheckpointHold(
-                f"checkpoint_store_unavailable:{exc}",
+                "Checkpoint store unavailable (checkpoint_store_unavailable)",
                 code="checkpoint_store_unavailable",
             ) from exc
 
@@ -654,8 +669,12 @@ class WorkflowCheckpointCoordinator:
                         code="checkpoint_concurrent_advance",
                     )
             except CheckpointStoreError as exc:
+                logger.warning(
+                    "Workflow checkpoint create failed: %s",
+                    sanitize_error_message(exc, max_len=500),
+                )
                 raise WorkflowCheckpointHold(
-                    f"checkpoint_create_failed:{exc}",
+                    "Checkpoint create failed (checkpoint_store_unavailable)",
                     code="checkpoint_store_unavailable",
                 ) from exc
 
@@ -682,9 +701,10 @@ class WorkflowCheckpointCoordinator:
                 checkpoint=existing,
             )
         if existing.status == CheckpointStatus.HELD:
+            safe_code = _safe_code(existing.hold_code or "checkpoint_held", "checkpoint_held")
             raise WorkflowCheckpointHold(
-                existing.hold_reason or "Checkpoint is held for reconciliation",
-                code=existing.hold_code or "checkpoint_held",
+                f"Checkpoint is held for reconciliation ({safe_code})",
+                code=safe_code,
                 checkpoint=existing,
             )
         if existing.is_ambiguous_in_flight():
@@ -699,7 +719,7 @@ class WorkflowCheckpointCoordinator:
             payload = existing.step_outputs.get(name)
             if isinstance(payload, dict) and payload.get("_checkpoint_restorable") is False:
                 await self._hold(
-                    f"Completed step '{name}' cannot be restored without replaying it",
+                    f"Completed step '{_safe_code(name, 'step')}' cannot be restored without replaying it",
                     code="checkpoint_not_restorable",
                     detail={"step": name},
                     checkpoint=existing,
@@ -717,7 +737,7 @@ class WorkflowCheckpointCoordinator:
         if existing.current_step_state == StepExecutionState.FAILED:
             if not bool(getattr(step, "checkpoint_resumable", True)):
                 await self._hold(
-                    f"Step '{step.name}' is marked non-resumable",
+                    f"Step '{_safe_code(step.name, 'step')}' is marked non-resumable",
                     code="step_not_resumable",
                     detail={"step": step.name},
                     checkpoint=existing,
@@ -885,8 +905,14 @@ class WorkflowCheckpointCoordinator:
         step_result: Any,
     ) -> None:
         checkpoint = self._require_checkpoint()
-        error = str(getattr(step_result, "error", "") or "")[:2000]
-        error_code = str(getattr(step_result, "error_code", "") or "step_failed")
+        error_code = _safe_code(
+            getattr(step_result, "error_code", "") or "step_failed",
+            "step_failed",
+        )
+        step_label = _safe_code(step.name, "step")
+        # Never persist raw exception text: it may contain credentials,
+        # signed URLs, captions, or provider response payloads.
+        error = f"step '{step_label}' failed (code={error_code})"
 
         external = bool(getattr(step, "external_action", False))
         external_state = ExternalActionState.NONE.value
@@ -946,7 +972,7 @@ class WorkflowCheckpointCoordinator:
             )
             if hold:
                 fields["hold_reason"] = (
-                    f"External-action step '{step.name}' failed without proof "
+                    f"External-action step '{step_label}' failed without proof "
                     "that no side effect occurred"
                 )
                 fields["hold_code"] = "external_action_ambiguous"
@@ -1001,10 +1027,16 @@ class WorkflowCheckpointCoordinator:
                 try:
                     context[key] = _restore_value(value)
                 except Exception as exc:
+                    logger.warning(
+                        "Workflow checkpoint context restore failed: step=%s key=%s error=%s",
+                        _safe_code(name, "step"),
+                        _safe_code(key, "key"),
+                        sanitize_error_message(exc, max_len=500),
+                    )
                     await self._hold(
-                        f"Checkpoint context for step '{name}' cannot be restored: {exc}",
+                        f"Checkpoint context for step '{_safe_code(name, 'step')}' cannot be restored (checkpoint_restore_failed)",
                         code="checkpoint_restore_failed",
-                        detail={"step": name, "key": key},
+                        detail={"step": _safe_code(name, "step"), "key": _safe_code(key, "key")},
                         checkpoint=checkpoint,
                     )
         if checkpoint.completed_steps:
@@ -1031,15 +1063,22 @@ class WorkflowCheckpointCoordinator:
                 fields=fields,
             )
         except CheckpointConflict as exc:
+            safe_code = _safe_code(code, "checkpoint_conflict")
+            logger.warning("Workflow checkpoint CAS conflict: code=%s", safe_code)
             raise WorkflowCheckpointHold(
-                f"Checkpoint compare-and-set conflict: {exc}",
-                code=code,
+                f"Checkpoint compare-and-set conflict ({safe_code})",
+                code=safe_code,
                 checkpoint=checkpoint,
             ) from exc
         except CheckpointStoreError as exc:
+            safe_code = _safe_code(store_code, "checkpoint_store_unavailable")
+            logger.warning(
+                "Workflow checkpoint store unavailable: %s",
+                sanitize_error_message(exc, max_len=500),
+            )
             raise WorkflowCheckpointHold(
-                f"Checkpoint store unavailable: {exc}",
-                code=store_code,
+                f"Checkpoint store unavailable ({safe_code})",
+                code=safe_code,
                 checkpoint=checkpoint,
             ) from exc
 
@@ -1051,6 +1090,8 @@ class WorkflowCheckpointCoordinator:
         detail: Optional[dict[str, Any]] = None,
         checkpoint: Optional[WorkflowCheckpoint] = None,
     ) -> None:
+        safe_code = _safe_code(code, "workflow_checkpoint_hold")
+        generic_reason = f"Workflow checkpoint held ({safe_code})"
         target = checkpoint or self._checkpoint
         if target is not None and target.status not in {
             CheckpointStatus.COMPLETED,
@@ -1058,10 +1099,10 @@ class WorkflowCheckpointCoordinator:
         }:
             fields = {
                 "status": CheckpointStatus.HELD.value,
-                "hold_reason": str(reason)[:2000],
-                "hold_code": str(code),
-                "last_error": str(reason)[:2000],
-                "last_error_code": str(code),
+                "hold_reason": generic_reason,
+                "hold_code": safe_code,
+                "last_error": generic_reason,
+                "last_error_code": safe_code,
             }
             try:
                 target = await self._store.cas_update(
@@ -1072,11 +1113,13 @@ class WorkflowCheckpointCoordinator:
                 self._checkpoint = target
             except Exception as exc:
                 logger.warning(
-                    "Workflow checkpoint hold could not be persisted: %s", exc
+                    "Workflow checkpoint hold could not be persisted: %s",
+                    sanitize_error_message(exc, max_len=500),
                 )
+        logger.warning("Workflow checkpoint held: code=%s", safe_code)
         raise WorkflowCheckpointHold(
-            reason,
-            code=code,
+            generic_reason,
+            code=safe_code,
             detail=detail,
             checkpoint=target,
         )

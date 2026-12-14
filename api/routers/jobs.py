@@ -71,8 +71,10 @@ async def get_job_checkpoint(
             return _err(f"Job '{job_id}' not found", 404)
 
         workspace_id = auth_workspace_id_var.get()
-        if workspace_id and job.workspace_id and job.workspace_id != workspace_id:
-            return _err(f"Job '{job_id}' not found", 404)
+        if not workspace_id:
+            return _err("Workspace authentication required", 403)
+        if not job.workspace_id or job.workspace_id != workspace_id:
+            return _err(f"Job '{job_id}' not found", 404)  # Mask existence
 
         try:
             store = build_workflow_checkpoint_store()

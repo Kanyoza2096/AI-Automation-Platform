@@ -153,16 +153,29 @@ failed-job sweeper behavior is changed.
 
 ## Operational visibility
 
-`GET /api/v1/jobs/{job_id}/checkpoint` returns bounded checkpoint summaries:
+`GET /api/v1/jobs/{job_id}/checkpoint` requires a concrete authenticated
+workspace binding. If the binding is missing it fails closed with `403`; a job
+whose workspace does not match the binding is masked as `404`.
+
+It returns bounded checkpoint summaries:
 
 - cursor, status, version, attempt count
 - completed step count and step count
 - external-action state names
-- hold reason/code and last error/code
+- stable `hold_code` / `last_error_code` and `has_error_diagnostics`
 - `legacy_job_without_checkpoint` when a started job has no checkpoint
 
-It never returns `step_outputs`, context values, captions, evidence text, or
-provider credentials.
+It never returns `step_outputs`, context values, captions, evidence text,
+provider credentials, raw exception text, `hold_reason`, or `last_error`.
+
+## Diagnostics
+
+Stored `last_error` / `hold_reason` values are generic, sanitized diagnostics,
+never raw exception payloads. Step failures persist only a stable error code and
+a message of the form `step '<name>' failed (code=<code>)`. Hold persistence uses
+`Workflow checkpoint held (<code>)`. Diagnostic codes are bounded to a safe
+character set before storage. Raw exception text is not persisted because it can
+contain credentials, signed URLs, captions, or provider response payloads.
 
 ## Dependency on PR #761
 

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 from copy import deepcopy
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -559,3 +561,274 @@ async def test_hold_for_reconciliation_uses_stale_not_failed():
     assert held.last_error_code == "CHECKPOINT_HOLD"
     assert client.tables["automation_jobs"][0]["status"] == JobStatus.STALE.value
     assert client.tables["automation_jobs"][0]["last_error_code"] == "CHECKPOINT_HOLD"
+
+
+class LeakyFailureStep(Step):
+    name = "leaky_failure"
+
+    async def async_run(self, context: dict):
+        raise StepFailure(
+            "caption: private caption text; token sk-1234567890abcdef; "
+            "Authorization: Bearer abcdefghijklmnop; "
+            "https://cdn.example.test/image.png?token=supersecret&sig=abc; "
+            "provider_response={'secret': 'provider-value'}",
+            code="leaky_failure",
+        )
+
+
+@pytest.mark.asyncio
+async def test_step_error_diagnostics_are_generic_and_do_not_leak_secrets():
+    workflow = CheckpointTestWorkflow([LeakyFailureStep()])
+    store = WorkflowCheckpointStore(allow_in_memory=True)
+
+    result = await workflow.execute_async(
+        {}, checkpoint=_coordinator(store, workflow)
+    )
+    assert result.success is False
+
+    checkpoint = await _load(store)
+    assert checkpoint.last_error_code == "leaky_failure"
+    assert checkpoint.last_error == "step 'leaky_failure' failed (code=leaky_failure)"
+
+    stored = json.dumps(checkpoint.to_db_dict())
+    summary = json.dumps(checkpoint.to_summary_dict())
+    for forbidden in (
+        "sk-1234567890abcdef",
+        "Bearer abcdefghijklmnop",
+        "token=supersecret",
+        "private caption text",
+        "provider_response",
+    ):
+        assert forbidden not in stored
+        assert forbidden not in summary
+    assert "last_error" not in checkpoint.to_summary_dict()
+    assert "hold_reason" not in checkpoint.to_summary_dict()
+
+
+@pytest.mark.asyncio
+async def test_hold_diagnostics_are_generic_and_do_not_leak_secrets():
+    calls: dict[str, int] = {}
+    workflow = CheckpointTestWorkflow([CountingStep("step1", calls)])
+    store = WorkflowCheckpointStore(allow_in_memory=True)
+    coordinator = _coordinator(store, workflow)
+    await coordinator.prepare({})
+
+    with pytest.raises(WorkflowCheckpointHold) as exc:
+        await coordinator._hold(
+            "caption private; token sk-1234567890abcdef; "
+            "https://cdn.example.test/x?token=supersecret&sig=abc",
+            code="test_hold",
+        )
+
+    assert exc.value.code == "test_hold"
+    assert "sk-1234567890abcdef" not in exc.value.reason
+    assert "token=supersecret" not in exc.value.reason
+    assert "private" not in exc.value.reason
+
+    checkpoint = await _load(store)
+    assert checkpoint.hold_code == "test_hold"
+    assert checkpoint.hold_reason == "Workflow checkpoint held (test_hold)"
+    assert checkpoint.last_error == "Workflow checkpoint held (test_hold)"
+    assert checkpoint.last_error_code == "test_hold"
+
+    summary = checkpoint.to_summary_dict()
+    assert "hold_reason" not in summary
+    assert "last_error" not in summary
+    serialized = json.dumps(summary)
+    assert "sk-1234567890abcdef" not in serialized
+    assert "token=supersecret" not in serialized
+    assert "private" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_two_workers_resume_existing_failed_checkpoint_only_one_advances():
+    calls: dict[str, int] = {}
+    steps = [
+        CountingStep("step1", calls),
+        CountingStep("step2", calls),
+        CountingStep("step3", calls),
+    ]
+    workflow = CheckpointTestWorkflow(steps)
+    store = WorkflowCheckpointStore(allow_in_memory=True)
+    step_order = ["step1", "step2", "step3"]
+    fingerprint = hashlib.sha256("|".join(step_order).encode()).hexdigest()
+
+    await store.create(
+        WorkflowCheckpoint(
+            automation_job_id=JOB_ID,
+            workspace_id=WORKSPACE_ID,
+            brand_id=BRAND_ID,
+            workflow_name=workflow.name,
+            workflow_fingerprint=fingerprint,
+            step_order=step_order,
+            completed_steps=["step1"],
+            last_completed_step="step1",
+            last_completed_index=0,
+            next_step="step2",
+            next_step_index=1,
+            current_step_state=StepExecutionState.FAILED,
+            status=CheckpointStatus.IN_PROGRESS,
+            step_outputs={
+                "step1": {
+                    "output": {"step": "step1"},
+                    "context": {},
+                    "_checkpoint_restorable": True,
+                }
+            },
+        )
+    )
+
+    results = await asyncio.gather(
+        workflow.execute_async(
+            {},
+            checkpoint=_coordinator(
+                store, workflow, prior_attempt_count=1, resume=True
+            ),
+        ),
+        workflow.execute_async(
+            {},
+            checkpoint=_coordinator(
+                store, workflow, prior_attempt_count=1, resume=True
+            ),
+        ),
+        return_exceptions=True,
+    )
+
+    holds = [item for item in results if isinstance(item, WorkflowCheckpointHold)]
+    successes = [item for item in results if isinstance(item, WorkflowResult)]
+    assert len(holds) == 1
+    assert len(successes) == 1
+    assert calls == {"step2": 1, "step3": 1}
+
+    checkpoint = await _load(store)
+    assert checkpoint.status == CheckpointStatus.COMPLETED
+
+
+class _FakeJob:
+    job_id = JOB_ID
+    workspace_id = WORKSPACE_ID
+    status = JobStatus.RUNNING
+    attempt_count = 1
+    started_at = datetime.now(timezone.utc)
+
+
+class _FakeJobService:
+    def __init__(self, job):
+        self.job = job
+
+    def find_by_id(self, job_id):
+        return self.job if job_id == self.job.job_id else None
+
+
+class _FakeContainer:
+    def __init__(self, job_service):
+        self.job_service = job_service
+
+    def try_resolve(self, _service_type):
+        return self.job_service
+
+
+def _fake_route_container():
+    return _FakeContainer(_FakeJobService(_FakeJob()))
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_route_fails_closed_without_workspace_binding(monkeypatch):
+    from api.routers.jobs import get_job_checkpoint
+    from api.support import auth_workspace_id_var
+
+    store = WorkflowCheckpointStore(allow_in_memory=True)
+    monkeypatch.setattr(
+        "services.workflow_checkpoint_store.build_workflow_checkpoint_store",
+        lambda **_: store,
+    )
+
+    token = auth_workspace_id_var.set(None)
+    try:
+        response = await get_job_checkpoint(
+            JOB_ID, container=_fake_route_container(), _auth=True
+        )
+    finally:
+        auth_workspace_id_var.reset(token)
+
+    assert response.status_code == 403
+    body = json.loads(response.body)
+    assert body["ok"] is False
+    assert "workspace" in body["error"].lower()
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_route_rejects_mismatched_workspace(monkeypatch):
+    from api.routers.jobs import get_job_checkpoint
+    from api.support import auth_workspace_id_var
+
+    store = WorkflowCheckpointStore(allow_in_memory=True)
+    monkeypatch.setattr(
+        "services.workflow_checkpoint_store.build_workflow_checkpoint_store",
+        lambda **_: store,
+    )
+
+    token = auth_workspace_id_var.set("workspace-b")
+    try:
+        response = await get_job_checkpoint(
+            JOB_ID, container=_fake_route_container(), _auth=True
+        )
+    finally:
+        auth_workspace_id_var.reset(token)
+
+    assert response.status_code == 404
+    body = json.loads(response.body)
+    assert body["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_route_summary_excludes_raw_diagnostics(monkeypatch):
+    from api.routers.jobs import get_job_checkpoint
+    from api.support import auth_workspace_id_var
+
+    store = WorkflowCheckpointStore(allow_in_memory=True)
+    monkeypatch.setattr(
+        "services.workflow_checkpoint_store.build_workflow_checkpoint_store",
+        lambda **_: store,
+    )
+    await store.create(
+        WorkflowCheckpoint(
+            automation_job_id=JOB_ID,
+            workspace_id=WORKSPACE_ID,
+            brand_id=BRAND_ID,
+            workflow_name="checkpoint_test_workflow",
+            workflow_fingerprint="fingerprint",
+            step_order=["step1"],
+            next_step="step1",
+            status=CheckpointStatus.HELD,
+            hold_code="test_hold",
+            hold_reason="sk-1234567890abcdef private caption token=supersecret",
+            last_error_code="test_error",
+            last_error="Bearer abcdefghijklmnop token=supersecret",
+        )
+    )
+
+    token = auth_workspace_id_var.set(WORKSPACE_ID)
+    try:
+        response = await get_job_checkpoint(
+            JOB_ID, container=_fake_route_container(), _auth=True
+        )
+    finally:
+        auth_workspace_id_var.reset(token)
+
+    assert response.status_code == 200
+    body = json.loads(response.body)
+    assert body["count"] == 1
+    summary = body["checkpoints"][0]
+    assert summary["hold_code"] == "test_hold"
+    assert summary["last_error_code"] == "test_error"
+    assert "hold_reason" not in summary
+    assert "last_error" not in summary
+    serialized = json.dumps(body)
+    for forbidden in (
+        "sk-1234567890abcdef",
+        "Bearer abcdefghijklmnop",
+        "token=supersecret",
+        "private caption",
+    ):
+        assert forbidden not in serialized

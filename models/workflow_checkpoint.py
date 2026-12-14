@@ -83,6 +83,9 @@ class WorkflowCheckpoint(BaseModel):
     external_action_state: dict[str, str] = Field(default_factory=dict)
 
     # ── Hold / diagnostics ──────────────────────────────────────────────
+    # These are generic, sanitized diagnostics for internal reconciliation.
+    # They are never raw exception payloads and are not exposed by the
+    # operational summary API.
     hold_reason: Optional[str] = Field(default=None)
     hold_code: Optional[str] = Field(default=None)
     last_error: Optional[str] = Field(default=None)
@@ -198,7 +201,7 @@ class WorkflowCheckpoint(BaseModel):
         return self.model_dump(mode="json")
 
     def to_summary_dict(self) -> dict[str, Any]:
-        """Return bounded operational visibility without step content."""
+        """Return bounded operational visibility without content or raw errors."""
         external_states = {
             str(name): str(state)
             for name, state in self.external_action_state.items()
@@ -223,10 +226,9 @@ class WorkflowCheckpoint(BaseModel):
             "completed_step_count": len(self.completed_steps),
             "step_count": len(self.step_order),
             "external_action_state": external_states,
-            "hold_reason": self.hold_reason,
             "hold_code": self.hold_code,
-            "last_error": self.last_error,
             "last_error_code": self.last_error_code,
+            "has_error_diagnostics": bool(self.hold_code or self.last_error_code),
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
             "checkpointed_at": self.checkpointed_at.isoformat(),
