@@ -139,6 +139,19 @@ class StrategicObjectiveBody(BaseModel):
     constraints: list[str] = Field(default_factory=list, max_length=20)
 
 
+class DomainOnboardingBody(BaseModel):
+    description: str = Field(..., min_length=1, max_length=50000)
+    business_type: Optional[str] = Field(default=None, max_length=128)
+    industry: Optional[str] = Field(default=None, max_length=128)
+    declared_capabilities: list[str] = Field(default_factory=list, max_length=64)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=20)
+
+
+class DomainShadowCertificationBody(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=128)
+    verification_id: str = Field(..., min_length=1, max_length=128)
+
+
 class OrganisationalMemoryWriteBody(BaseModel):
     kind: str = Field(..., pattern="^(context|goal|knowledge|outcome)$")
     content: str = Field(..., min_length=1, max_length=4000)
