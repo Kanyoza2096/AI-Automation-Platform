@@ -18,6 +18,9 @@ from services.kdo_system_testing_worker import (
 
 logger = logging.getLogger("kdo.system_testing.scheduler")
 
+DEFAULT_SCHEDULE_ID = "kdo-system-testing-default-whole-kdo"
+DEFAULT_SCHEDULE_INTERVAL_SECONDS = 6 * 60 * 60
+
 _scheduler_task: asyncio.Task | None = None
 _worker: KdoSystemTestingWorker | None = None
 
@@ -26,6 +29,37 @@ def _enabled() -> bool:
     return os.getenv("KDO_SYSTEM_TESTING_SCHEDULER_ENABLED", "").strip().lower() in {
         "1", "true", "yes", "on",
     }
+
+
+def _ensure_default_schedule(worker: KdoSystemTestingWorker) -> dict[str, Any]:
+    """Create one recurring read-only whole-KDO schedule if none exists.
+
+    An existing schedule is never overwritten or re-enabled: operator changes
+    to cadence or pause state remain authoritative.
+    """
+    engine = worker.engine
+    principal = worker.principal
+    schedules = engine.list_schedules(principal)
+    existing = next(
+        (item for item in schedules if item.get("schedule_id") == DEFAULT_SCHEDULE_ID),
+        None,
+    )
+    if existing is not None:
+        return existing
+    created = engine.upsert_schedule(
+        principal,
+        schedule_id=DEFAULT_SCHEDULE_ID,
+        suite="whole_kdo",
+        mode="read_only",
+        interval_seconds=DEFAULT_SCHEDULE_INTERVAL_SECONDS,
+        enabled=True,
+    )
+    logger.info(
+        "system_testing_default_schedule_created schedule_id=%s interval_seconds=%s",
+        DEFAULT_SCHEDULE_ID,
+        DEFAULT_SCHEDULE_INTERVAL_SECONDS,
+    )
+    return created
 
 
 async def start_system_testing_scheduler() -> None:
@@ -53,6 +87,18 @@ async def start_system_testing_scheduler() -> None:
     if worker is None:
         logger.warning("system_testing_scheduler_not_started worker_unavailable")
         return
+
+    try:
+        _ensure_default_schedule(worker)
+    except Exception as exc:
+        # Do not prevent the worker from draining already-enqueued runs, but
+        # never claim that recurring scheduling is ready if schedule creation
+        # or inspection failed.
+        logger.error(
+            "system_testing_default_schedule_unavailable error_class=%s reason=%s",
+            type(exc).__name__,
+            str(exc)[:180],
+        )
 
     _worker = worker
     _scheduler_task = asyncio.create_task(
