@@ -108,6 +108,161 @@ class MissionRuntimeStore:
             "updated_at": record.get("updated_at"),
         }
 
+    async def list_adaptive_learning_state(
+        self, *, workspace_id: str
+    ) -> tuple[dict[str, Any], ...]:
+        if not str(workspace_id or "").strip():
+            raise ValueError("learning_workspace_required")
+        result = await self._execute(
+            "list Director adaptive learning state",
+            lambda: self._store.supabase.table("director_adaptive_learning_state")
+            .select("workspace_id,learning_key,value,sample_count,confidence,updated_at")
+            .eq("workspace_id", workspace_id)
+            .order("updated_at", desc=False)
+            .limit(500)
+            .execute(),
+        )
+        return tuple(dict(row) for row in (getattr(result, "data", None) or []))
+
+    async def save_adaptive_learning_state(
+        self, *, workspace_id: str, learning_key: str, value: float,
+        sample_count: int, confidence: float,
+    ) -> bool:
+        if (
+            not str(workspace_id or "").strip()
+            or not str(learning_key or "").strip()
+            or not 0.0 <= float(value) <= 1.0
+            or isinstance(sample_count, bool) or int(sample_count) < 0
+            or not 0.0 <= float(confidence) <= 1.0
+        ):
+            raise ValueError("adaptive_learning_state_invalid")
+        result = await self._execute(
+            "persist Director adaptive learning state",
+            lambda: self._store.supabase.table("director_adaptive_learning_state")
+            .upsert({
+                "workspace_id": workspace_id,
+                "learning_key": learning_key,
+                "value": float(value),
+                "sample_count": int(sample_count),
+                "confidence": float(confidence),
+                "updated_at": datetime.now().astimezone().isoformat(),
+            }, on_conflict="workspace_id,learning_key")
+            .execute(),
+        )
+        return result is not None
+
+    async def list_adaptive_learning_updates(
+        self, *, workspace_id: str, limit: int = 500
+    ) -> tuple[dict[str, Any], ...]:
+        if not str(workspace_id or "").strip() or not 1 <= int(limit) <= 1000:
+            raise ValueError("adaptive_learning_update_query_invalid")
+        result = await self._execute(
+            "list Director adaptive learning updates",
+            lambda: self._store.supabase.table("director_adaptive_learning_updates")
+            .select("payload")
+            .eq("workspace_id", workspace_id)
+            .order("applied_at", desc=False)
+            .limit(int(limit))
+            .execute(),
+        )
+        return tuple(
+            dict(row["payload"]) for row in (getattr(result, "data", None) or [])
+            if isinstance(row.get("payload"), Mapping)
+        )
+
+    async def save_adaptive_learning_update(
+        self, payload: Mapping[str, Any]
+    ) -> bool:
+        value = dict(payload)
+        workspace_id = str(value.get("workspace_id") or "").strip()
+        update_id = str(value.get("update_id") or "").strip()
+        if not workspace_id or not update_id:
+            raise ValueError("adaptive_learning_update_identity_required")
+        row = {
+            "workspace_id": workspace_id,
+            "update_id": update_id,
+            "payload": value,
+            "applied_at": value.get("applied_at") or datetime.now().astimezone().isoformat(),
+        }
+        result = await self._store._execute_with_retry(
+            "persist Director adaptive learning update",
+            lambda: self._store.supabase.table("director_adaptive_learning_updates")
+            .insert(row)
+            .execute(),
+        )
+        if result is not None:
+            return True
+        existing = await self._store._execute_with_retry(
+            "reconcile Director adaptive learning update",
+            lambda: self._store.supabase.table("director_adaptive_learning_updates")
+            .select("payload")
+            .eq("workspace_id", workspace_id)
+            .eq("update_id", update_id)
+            .limit(1)
+            .execute(),
+        )
+        rows = getattr(existing, "data", None) or []
+        if rows and rows[0].get("payload") == value:
+            return True
+        raise MissionRuntimeStoreError("adaptive_learning_update_persistence_unconfirmed")
+
+    async def list_ooda_learning_signals(
+        self, *, workspace_id: str, limit: int = 500
+    ) -> tuple[dict[str, Any], ...]:
+        if not str(workspace_id or "").strip() or not 1 <= int(limit) <= 1000:
+            raise ValueError("ooda_learning_signal_query_invalid")
+        result = await self._execute(
+            "list Director OODA learning signals",
+            lambda: self._store.supabase.table("director_ooda_learning_signals")
+            .select("payload")
+            .eq("workspace_id", workspace_id)
+            .order("recorded_at", desc=False)
+            .limit(int(limit))
+            .execute(),
+        )
+        return tuple(
+            dict(row["payload"]) for row in (getattr(result, "data", None) or [])
+            if isinstance(row.get("payload"), Mapping)
+        )
+
+    async def save_ooda_learning_signal(
+        self, payload: Mapping[str, Any]
+    ) -> bool:
+        value = dict(payload)
+        workspace_id = str(value.get("workspace_id") or "").strip()
+        signal_id = str(value.get("signal_id") or "").strip()
+        cycle_id = str(value.get("cycle_id") or "").strip()
+        if not workspace_id or not signal_id or not cycle_id:
+            raise ValueError("ooda_learning_signal_identity_required")
+        row = {
+            "workspace_id": workspace_id,
+            "signal_id": signal_id,
+            "cycle_id": cycle_id,
+            "payload": value,
+            "recorded_at": value.get("recorded_at") or datetime.now().astimezone().isoformat(),
+        }
+        result = await self._store._execute_with_retry(
+            "persist Director OODA learning signal",
+            lambda: self._store.supabase.table("director_ooda_learning_signals")
+            .insert(row)
+            .execute(),
+        )
+        if result is not None:
+            return True
+        existing = await self._store._execute_with_retry(
+            "reconcile Director OODA learning signal",
+            lambda: self._store.supabase.table("director_ooda_learning_signals")
+            .select("payload")
+            .eq("workspace_id", workspace_id)
+            .eq("signal_id", signal_id)
+            .limit(1)
+            .execute(),
+        )
+        rows = getattr(existing, "data", None) or []
+        if rows and rows[0].get("payload") == value:
+            return True
+        raise MissionRuntimeStoreError("ooda_learning_signal_persistence_unconfirmed")
+
     async def _execute(self, operation: str, fn):
         result = await self._store._execute_with_retry(operation, fn)
         if result is None:
