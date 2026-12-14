@@ -108,6 +108,49 @@ class MissionRuntimeStore:
             "updated_at": record.get("updated_at"),
         }
 
+    async def record_adaptive_learning_observation(
+        self, payload: Mapping[str, Any]
+    ) -> bool:
+        value = dict(payload)
+        workspace_id = str(value.get("workspace_id") or "").strip()
+        mission_id = str(value.get("mission_id") or "").strip()
+        task_id = str(value.get("task_id") or "").strip()
+        verification_id = str(value.get("verification_id") or "").strip()
+        observation_id = str(value.get("observation_id") or "").strip()
+        if not all((workspace_id, mission_id, task_id, verification_id, observation_id)):
+            raise ValueError("adaptive_learning_observation_identity_required")
+        row = {
+            "workspace_id": workspace_id,
+            "observation_id": observation_id,
+            "mission_id": mission_id,
+            "task_id": task_id,
+            "verification_id": verification_id,
+            "payload": value,
+        }
+        result = await self._store._execute_with_retry(
+            "record Director verified learning observation",
+            lambda: self._store.supabase.table("director_adaptive_learning_observations")
+            .insert(row)
+            .execute(),
+        )
+        if result is not None:
+            return True
+        existing = await self._store._execute_with_retry(
+            "reconcile Director verified learning observation",
+            lambda: self._store.supabase.table("director_adaptive_learning_observations")
+            .select("payload")
+            .eq("workspace_id", workspace_id)
+            .eq("mission_id", mission_id)
+            .eq("task_id", task_id)
+            .eq("verification_id", verification_id)
+            .limit(1)
+            .execute(),
+        )
+        rows = getattr(existing, "data", None) or []
+        if rows and rows[0].get("payload") == value:
+            return False
+        raise MissionRuntimeStoreError("adaptive_learning_observation_persistence_unconfirmed")
+
     async def list_adaptive_learning_state(
         self, *, workspace_id: str
     ) -> tuple[dict[str, Any], ...]:
