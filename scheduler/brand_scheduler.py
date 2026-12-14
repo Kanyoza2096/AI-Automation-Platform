@@ -1449,11 +1449,13 @@ class BrandScheduler:
                         job_id=f"dlq_check_{entry.get('id')}",
                         source="dead_letter_retry",
                     )
-                    if slot_signal == "SLOT_TERMINAL":
+                    if slot_signal in {"SLOT_TERMINAL", "SLOT_DELEGATED"}:
                         self._dead_letter_queue.ack(entry)
                         logger.info(
-                            "[%s] Dead letter entry %s resolved by terminal slot; acked",
-                            self.brand.name, entry.get("id"),
+                            "[%s] Dead letter entry %s resolved by %s slot; acked",
+                            self.brand.name,
+                            entry.get("id"),
+                            "Director handoff" if slot_signal == "SLOT_DELEGATED" else "terminal",
                         )
                         continue
                     if slot_signal == "STALE_HELD":
@@ -1876,6 +1878,13 @@ class BrandScheduler:
                 )
                 return existing, idempotency_key
 
+            if existing.status == JobStatus.DELEGATED:
+                logger.info(
+                    "[%s] job=%s — slot already handed to Director as job %s",
+                    self.brand.name, job_id, existing.id,
+                )
+                return None, "SLOT_DELEGATED"
+
             if existing.status == JobStatus.CREATED:
                 recover_created = getattr(
                     self._job_service,
@@ -2224,7 +2233,7 @@ class BrandScheduler:
                     )
                     if automation_job is None and idempotency_key is None:
                         return False
-                    if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD", "CREATED_HELD"}:
+                    if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "SLOT_DELEGATED", "STALE_HELD", "CREATED_HELD"}:
                         return False
                     delegation_enabled = _director_delegation_enabled_for_brand(
                         getattr(self.brand, "id", None)
