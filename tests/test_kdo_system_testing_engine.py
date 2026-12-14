@@ -82,10 +82,12 @@ def mcp_headers(
 
 def test_catalog_is_complete_unique_and_partitioned(engine):
     catalog = engine.catalog()
-    assert catalog["total"] == 31
-    assert catalog["by_mode"] == {"read_only": 25, "staging_mutation": 6}
+    assert catalog["total"] == 41
+    assert catalog["by_mode"] == {"read_only": 35, "staging_mutation": 6}
     identifiers = [test["test_id"] for test in catalog["tests"]]
     assert len(identifiers) == len(set(identifiers))
+    tiers = {test["tier"] for test in catalog["tests"]}
+    assert tiers == {"local_contract", "whole_kdo"}
     for test in catalog["tests"]:
         assert test["name"]
         assert test["category"]

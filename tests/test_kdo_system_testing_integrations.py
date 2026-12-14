@@ -378,7 +378,7 @@ def test_engine_integration_probes_are_read_only_and_separate(tmp_path):
     try:
         before = engine.evidence.head(tenant_id="tenant-1", workspace_id="ws-1")
         catalog = engine.catalog()
-        assert catalog["total"] == 31
+        assert catalog["total"] == 41
         assert catalog["integrations"]["included_in_local_certification"] is False
 
         probes = engine.run_integration_probes(principal)

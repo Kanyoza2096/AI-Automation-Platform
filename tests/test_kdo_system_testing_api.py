@@ -159,7 +159,7 @@ def test_catalog_diagnostics_and_health(engine):
     client = make_client(engine)
     catalog = client.get(f"{BASE}/catalog")
     assert catalog.status_code == 200
-    assert catalog.json()["total"] == 31
+    assert catalog.json()["total"] == 41
 
     diagnostics = client.post(f"{BASE}/diagnostics")
     assert diagnostics.status_code == 200
@@ -299,7 +299,7 @@ def test_mcp_endpoint_authentication_and_tools(engine, monkeypatch):
         headers=mcp_headers(token),
     )
     assert tools.status_code == 200
-    assert len(tools.json()["result"]["tools"]) == 11
+    assert len(tools.json()["result"]["tools"]) == 17
 
     health = client.post(
         f"{BASE}/mcp",
@@ -662,3 +662,125 @@ def test_ephemeral_engine_returns_503_and_mcp_unavailable(tmp_path, monkeypatch)
         assert "ephemeral_storage" in result["structuredContent"]["error"]["message"]
     finally:
         ephemeral.close()
+
+
+def test_liveness_registry_and_worker_state(engine):
+    client = make_client(engine)
+    liveness = client.get(f"{BASE}/liveness")
+    assert liveness.status_code == 200
+    assert liveness.json()["status"] == "alive"
+
+    registry = client.get(f"{BASE}/registry")
+    assert registry.status_code == 200
+    assert registry.json()["validation"]["valid"] is True
+
+    worker = client.get(f"{BASE}/worker")
+    assert worker.status_code == 200
+    assert worker.json()["read_only"] is True
+    assert "queue" in worker.json()
+
+
+def test_discover_labels_live_probes_and_audits_opt_in(engine, monkeypatch):
+    monkeypatch.delenv("KDO_SYSTEM_TESTING_LIVE_PROBES", raising=False)
+    client = make_client(engine)
+
+    contract_only = client.post(f"{BASE}/discover")
+    assert contract_only.status_code == 200
+    assert contract_only.json()["live_integration_included"] is False
+    assert contract_only.json()["whole_kdo_live_verified"] is False
+
+    with_live = client.post(f"{BASE}/discover?include_live=true")
+    assert with_live.status_code == 200
+    body = with_live.json()
+    assert body["live_integration_included"] is True
+    assert body["whole_kdo_live_verified"] is False
+    live = [item for item in body["results"] if item["scope"] == "integration"]
+    assert live and all(item["status"] == "not_tested" for item in live)
+    from services.kdo_system_testing_engine import TestingPrincipal
+
+    principal = TestingPrincipal(
+        tenant_id="ws-1",
+        workspace_id="ws-1",
+        actor_id="operator@example.test",
+        role="operator",
+    )
+    events = engine.list_evidence(principal, run_id="live-probe")
+    assert any(item["event_type"] == "live_probe_executed" for item in events)
+
+
+def test_schedule_lifecycle_and_authorization(engine):
+    client = make_client(engine)
+    created = client.post(
+        f"{BASE}/schedules",
+        json={"interval_seconds": 3600, "suite": "local_contract"},
+    )
+    assert created.status_code == 200
+    schedule_id = created.json()["schedule_id"]
+
+    listed = client.get(f"{BASE}/schedules")
+    assert listed.status_code == 200
+    assert listed.json()["count"] == 1
+
+    paused = client.patch(
+        f"{BASE}/schedules/{schedule_id}", json={"enabled": False}
+    )
+    assert paused.status_code == 200
+    assert paused.json()["enabled"] is False
+
+    denied = make_client(engine, operator=False)
+    assert denied.post(f"{BASE}/schedules", json={"interval_seconds": 3600}).status_code == 403
+
+    deleted = client.delete(f"{BASE}/schedules/{schedule_id}")
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+
+
+def test_worker_pause_resume_and_verify_run(engine):
+    client = make_client(engine)
+    assert client.post(f"{BASE}/worker/pause", json={"reason": "test"}).status_code == 200
+    assert client.get(f"{BASE}/worker").json()["paused"] is True
+    assert client.post(f"{BASE}/worker/resume").status_code == 200
+    assert client.get(f"{BASE}/worker").json()["paused"] is False
+
+    run = engine.enqueue_run(
+        engine._normalize_principal(
+            __import__("services.kdo_system_testing_engine", fromlist=["TestingPrincipal"]).TestingPrincipal(
+                tenant_id="ws-1", workspace_id="ws-1", actor_id="operator@example.test", role="operator"
+            )
+        ),
+        test_ids=["catalog.uniqueness"],
+    )["run"]
+    execute = client.post(f"{BASE}/runs/{run['run_id']}/execute", json={})
+    assert execute.status_code == 200
+    verified = client.get(f"{BASE}/runs/{run['run_id']}/verify")
+    assert verified.status_code == 200
+    assert verified.json()["outcome"] == "passed"
+
+
+def test_certification_verify_gate(engine):
+    client = make_client(engine)
+    certified = client.post(f"{BASE}/certify", json={})
+    assert certified.status_code == 200
+    manifest = certified.json()
+    gate = client.post(f"{BASE}/certify/verify", json={"manifest": manifest})
+    assert gate.status_code == 200
+    assert gate.json()["allowed"] is True
+    tampered = dict(manifest)
+    tampered["passed"] = tampered["passed"] + 1
+    rejected = client.post(f"{BASE}/certify/verify", json={"manifest": tampered})
+    assert rejected.status_code == 200
+    assert rejected.json()["allowed"] is False
+
+
+def test_director_advisory_endpoint_is_read_only(engine):
+    client = make_client(engine)
+    certified = client.post(f"{BASE}/certify", json={})
+    manifest = certified.json()
+    advisory = client.post(f"{BASE}/director/advisory", json={"manifest": manifest})
+    assert advisory.status_code == 200
+    body = advisory.json()
+    assert body["outcome"] == "passed"
+    assert body["authority"] == "none"
+    assert body["can_execute"] is False
+    assert body["can_authorize"] is False
+    assert body["advisory_only"] is True

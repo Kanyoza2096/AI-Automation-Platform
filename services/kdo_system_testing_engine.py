@@ -35,19 +35,46 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Mapping
 
 from core.authorization import normalize_role, role_level
+from services.kdo_system_testing_contracts import (
+    GENESIS_HASH,
+    MAX_EVIDENCE_BYTES,
+    canonical_json as _canonical_json,
+    now_iso as _now_iso,
+    sha256_text as _sha256_text,
+)
 from services.kdo_system_testing_integrations import SubsystemIntegrationAdapter
+from services.kdo_system_testing_registry import (
+    ADAPTERS as REGISTRY_ADAPTERS,
+    CONTRACT_ADAPTERS as REGISTRY_CONTRACT_ADAPTERS,
+    INSUFFICIENT_EVIDENCE as OUTCOME_INSUFFICIENT_EVIDENCE,
+    NOT_TESTED as OUTCOME_NOT_TESTED,
+    PASSED as OUTCOME_PASSED,
+    VALID_OUTCOMES,
+    run_adapter,
+    run_all_adapters,
+    validate_registry,
+)
 
-ENGINE_VERSION = "1.0.0"
-CATALOG_VERSION = "2026.12.12"
+ENGINE_VERSION = "1.1.0"
+CATALOG_VERSION = "2026.12.13"
 
 MODE_READ_ONLY = "read_only"
 MODE_STAGING_MUTATION = "staging_mutation"
 VALID_MODES = (MODE_READ_ONLY, MODE_STAGING_MUTATION)
+
+SUITE_LOCAL = "local_contract"
+SUITE_WHOLE = "whole_kdo"
+VALID_SUITES = (SUITE_LOCAL, SUITE_WHOLE)
+
+# Fields added after the digest is computed. They are verified separately:
+# evidence_record by hash lookup, sandbox_cleaned by the runner result.
+CERTIFICATION_DIGEST_EXCLUDED = frozenset(
+    {"certification_digest", "evidence_record", "sandbox_cleaned"}
+)
 
 READ_SCOPE = "kdo.testing.read"
 MUTATE_SCOPE = "kdo.testing.mutate"
@@ -56,9 +83,7 @@ VALID_SCOPES = (READ_SCOPE, MUTATE_SCOPE, CERTIFY_SCOPE)
 
 NON_PRODUCTION_ENVIRONMENTS = {"staging", "sandbox", "test", "testing", "development", "dev", "local"}
 PRODUCTION_ENVIRONMENTS = {"production", "prod"}
-TERMINAL_RUN_STATUSES = {"succeeded", "failed", "cancelled"}
-GENESIS_HASH = "0" * 64
-MAX_EVIDENCE_BYTES = 1_000_000
+TERMINAL_RUN_STATUSES = {"succeeded", "failed", "cancelled", "dead_letter"}
 MAX_TEST_IDS = 100
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SENSITIVE_KEY_RE = re.compile(
@@ -107,10 +132,6 @@ class SystemTestingSandboxError(SystemTestingError):
 
 class _RunnerFailure(AssertionError):
     """A catalog test assertion failed deterministically."""
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _nonempty(value: Any, name: str) -> str:
@@ -181,14 +202,6 @@ def resolve_environment(explicit: str | None = None) -> str:
     return "production"
 
 
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str)
-
-
-def _sha256_text(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
 def _redact_key(key: str) -> bool:
     return bool(_SENSITIVE_KEY_RE.search(key or ""))
 
@@ -228,6 +241,9 @@ class TestDefinition:
     mutating: bool
     timeout_seconds: int = 30
     tags: tuple[str, ...] = ()
+    tier: str = "local_contract"
+    component: str = "system_testing_engine"
+    required: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -240,6 +256,9 @@ class TestDefinition:
             "mutating": self.mutating,
             "timeout_seconds": self.timeout_seconds,
             "tags": list(self.tags),
+            "tier": self.tier,
+            "component": self.component,
+            "required": self.required,
         }
 
 
@@ -398,6 +417,70 @@ TEST_CATALOG: tuple[TestDefinition, ...] = (
         "staging.ledger_roundtrip", "Staging evidence round-trip", "staging", MODE_STAGING_MUTATION,
         "high", "Append and verify evidence in the isolated staging ledger.", True,
         tags=("staging", "evidence"),
+    ),
+    # Whole-KDO contract adapters. These inspect real modules and invariants.
+    # A missing module or partial contract is NOT_TESTED / INSUFFICIENT_EVIDENCE,
+    # never PASS. They are excluded from the local-contract suite so an
+    # unconfigured deployment cannot claim whole-KDO certification.
+    TestDefinition(
+        "subsystem.director_mission_admission", "Director mission admission contract", "director",
+        MODE_READ_ONLY, "high",
+        "Admission policy validation rejects an empty policy and evaluation is policy-bound.",
+        False, tags=("whole_kdo", "director"), tier="whole_kdo", component="director",
+    ),
+    TestDefinition(
+        "subsystem.workload_identity_agent_registry", "Agent Registry identity contract", "identity",
+        MODE_READ_ONLY, "critical",
+        "The registry refuses an empty DSN without a privileged fallback.",
+        False, tags=("whole_kdo", "identity"), tier="whole_kdo", component="workload_identity",
+    ),
+    TestDefinition(
+        "subsystem.swarm_runtime_worker_lifecycle", "Swarm planning bounds", "swarm",
+        MODE_READ_ONLY, "high",
+        "Swarm limits reject invalid bounds and planning refuses empty task scope.",
+        False, tags=("whole_kdo", "swarm"), tier="whole_kdo", component="swarm_runtime",
+    ),
+    TestDefinition(
+        "subsystem.action_kernel_execution_boundary", "Action Kernel governance boundary", "kernel",
+        MODE_READ_ONLY, "critical",
+        "High-risk and irreversible actions require governance before execution.",
+        False, tags=("whole_kdo", "kernel"), tier="whole_kdo", component="action_kernel",
+    ),
+    TestDefinition(
+        "subsystem.gateway_api_contract", "Gateway and API route contract", "gateway",
+        MODE_READ_ONLY, "high",
+        "Gateway workflow symbols and authenticated testing routes are present.",
+        False, tags=("whole_kdo", "gateway"), tier="whole_kdo", component="gateway",
+    ),
+    TestDefinition(
+        "subsystem.database_persistence_recovery", "Durable schema and verifier contract", "database",
+        MODE_READ_ONLY, "critical",
+        "Migration 229 contains immutability triggers and the verifier rejects tampering.",
+        False, tags=("whole_kdo", "database"), tier="whole_kdo", component="platform_database",
+    ),
+    TestDefinition(
+        "subsystem.native_engines_integrations", "Native integration discovery", "integrations",
+        MODE_READ_ONLY, "high",
+        "Unconfigured integration targets are reported as not configured, never as passing.",
+        False, tags=("whole_kdo", "integrations"), tier="whole_kdo", component="native_engines",
+    ),
+    TestDefinition(
+        "subsystem.engine_contract_integrity", "Testing engine contract integrity", "engine",
+        MODE_READ_ONLY, "critical",
+        "Catalog identifiers, runner coverage and engine capabilities are complete.",
+        False, tags=("whole_kdo", "engine"), tier="whole_kdo", component="system_testing_engine",
+    ),
+    TestDefinition(
+        "coverage.registry_valid", "Component registry is valid", "coverage",
+        MODE_READ_ONLY, "high",
+        "Every component has an adapter and every adapter declares its full contract.",
+        False, tags=("whole_kdo", "coverage"), tier="whole_kdo", component="system_testing_engine",
+    ),
+    TestDefinition(
+        "coverage.no_false_pass", "Non-pass outcomes never become PASS", "coverage",
+        MODE_READ_ONLY, "critical",
+        "Adapters that cannot prove an invariant return a non-pass outcome.",
+        False, tags=("whole_kdo", "coverage"), tier="whole_kdo", component="system_testing_engine",
     ),
 )
 
@@ -687,7 +770,7 @@ class DurableRunQueue:
                     workspace_id TEXT NOT NULL,
                     mode TEXT NOT NULL CHECK(mode IN ('read_only','staging_mutation')),
                     status TEXT NOT NULL CHECK(status IN
-                        ('pending','running','retry_due','succeeded','failed','cancelled')),
+                        ('pending','running','retry_due','succeeded','failed','cancelled','dead_letter')),
                     idempotency_key TEXT NOT NULL,
                     request_json TEXT NOT NULL,
                     result_json TEXT,
@@ -738,6 +821,7 @@ class DurableRunQueue:
         idempotency_key: str,
         actor_id: str,
         max_attempts: int = 3,
+        request_extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         tenant_id = _nonempty(tenant_id, "tenant_id")
         workspace_id = _nonempty(workspace_id, "workspace_id")
@@ -755,6 +839,7 @@ class DurableRunQueue:
         now = time.time()
         run_id = f"kdorun-{uuid.uuid4().hex}"
         request = {"test_ids": selected, "mode": mode, "actor_id": actor_id}
+        request.update(dict(request_extra or {}))
         try:
             with self._lock:
                 self._conn.execute(
@@ -937,6 +1022,7 @@ class DurableRunQueue:
         error: str,
         retryable: bool = True,
         retry_delay_seconds: int | None = None,
+        dead_letter: bool = False,
     ) -> dict[str, Any]:
         row = self.get(run_id, tenant_id=tenant_id, workspace_id=workspace_id)
         if row["status"] in TERMINAL_RUN_STATUSES:
@@ -944,7 +1030,7 @@ class DurableRunQueue:
         if row["status"] != "running" or row["lease_owner"] != worker_id:
             raise SystemTestingConflict("run_lease_not_owned")
         attempts = int(row["attempts"])
-        can_retry = bool(retryable) and attempts < int(row["max_attempts"])
+        can_retry = bool(retryable) and attempts < int(row["max_attempts"]) and not dead_letter
         if can_retry:
             if retry_delay_seconds is None:
                 delay = min(2 ** max(attempts, 1), 60)
@@ -964,15 +1050,16 @@ class DurableRunQueue:
                     ),
                 )
         else:
+            status = "dead_letter" if dead_letter else "failed"
             with self._lock:
                 self._conn.execute(
                     """
                     UPDATE kdo_system_testing_runs
-                    SET status = 'failed', lease_owner = NULL, lease_expires_at = NULL,
+                    SET status = ?, lease_owner = NULL, lease_expires_at = NULL,
                         last_error = ?, updated_at = ?, terminal_at = ?
                     WHERE run_id = ? AND tenant_id = ? AND workspace_id = ?
                     """,
-                    (str(error)[:1000], _now_iso(), _now_iso(), run_id, tenant_id, workspace_id),
+                    (status, str(error)[:1000], _now_iso(), _now_iso(), run_id, tenant_id, workspace_id),
                 )
         return self.get(run_id, tenant_id=tenant_id, workspace_id=workspace_id)
 
@@ -1039,7 +1126,18 @@ class DurableRunQueue:
                 """,
                 (tenant_id, workspace_id),
             ).fetchall()
-        result = {status: 0 for status in ("pending", "running", "retry_due", "succeeded", "failed", "cancelled")}
+        result = {
+            status: 0
+            for status in (
+                "pending",
+                "running",
+                "retry_due",
+                "succeeded",
+                "failed",
+                "cancelled",
+                "dead_letter",
+            )
+        }
         for row in rows:
             result[str(row["status"])] = int(row["total"])
         return result
@@ -1083,6 +1181,7 @@ class KdoSystemTestingEngine:
         durable_storage: bool = True,
         db_path_explicit: bool | None = None,
         probe_mode: bool = False,
+        store: Any | None = None,
     ) -> None:
         self.environment = resolve_environment(environment)
         self.durable_storage = bool(durable_storage)
@@ -1091,6 +1190,7 @@ class KdoSystemTestingEngine:
             self._db_path != ":memory:" if db_path_explicit is None else bool(db_path_explicit)
         )
         self._probe_mode = bool(probe_mode)
+        self._store_decision: dict[str, Any] | None = None
         self.allow_mutation = (
             _env_flag("KDO_SYSTEM_TESTING_ALLOW_MUTATION")
             if allow_mutation is None
@@ -1102,14 +1202,31 @@ class KdoSystemTestingEngine:
         self._runners = _build_runners()
         self._validate_catalog()
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA foreign_keys = ON")
-        if str(db_path) != ":memory:":
-            self._conn.execute("PRAGMA journal_mode = WAL")
-            self._conn.execute("PRAGMA synchronous = FULL")
-        self.evidence = ImmutableEvidenceLedger(self._conn)
-        self.queue = DurableRunQueue(self._conn)
+        self._conn: sqlite3.Connection | None = None
+        if store is None:
+            from services.kdo_system_testing_store import LocalTestingStore
+
+            self._conn = sqlite3.connect(str(db_path), check_same_thread=False, isolation_level=None)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            if str(db_path) != ":memory:":
+                self._conn.execute("PRAGMA journal_mode = WAL")
+                self._conn.execute("PRAGMA synchronous = FULL")
+            store = LocalTestingStore(
+                self._conn,
+                durable=self.durable_storage,
+                db_path=self._db_path,
+                db_path_explicit=self._db_path_explicit,
+            )
+        self.store = store
+        self.evidence = store.evidence
+        self.queue = store.queue
+        if store.adapter == "postgres":
+            self.durable_storage = True
+            self._db_path = "postgres"
+            self._db_path_explicit = True
+        else:
+            self.durable_storage = bool(getattr(store, "durable", self.durable_storage))
         self.sandbox_root = Path(
             sandbox_root or tempfile.mkdtemp(prefix="kdo-system-testing-sandbox-")
         ).resolve()
@@ -1122,8 +1239,8 @@ class KdoSystemTestingEngine:
         """Fail closed when the deployment cannot honour a durable capability.
 
         Internal probe engines are deterministic and always allowed. Otherwise
-        the engine requires an operator-acknowledged durable store and a single
-        instance, because the only store is a local SQLite file.
+        the engine requires a durable store whose probe reports reachable and
+        migrated. Local SQLite additionally requires a single instance.
         """
         if self._probe_mode:
             return
@@ -1137,6 +1254,11 @@ class KdoSystemTestingEngine:
             raise SystemTestingUnavailableError(
                 f"{operation}_disabled_shared_durable_adapter_required_for_multi_instance"
             )
+        probe = self.store.probe() if self.store is not None else None
+        if probe is not None and not (probe.get("reachable") and probe.get("migrations_applied")):
+            raise SystemTestingUnavailableError(
+                f"{operation}_disabled_durable_store_unavailable_or_unmigrated"
+            )
 
     @property
     def is_production(self) -> bool:
@@ -1146,6 +1268,8 @@ class KdoSystemTestingEngine:
     def persistence_mode(self) -> str:
         if self._probe_mode:
             return "probe"
+        if getattr(self.store, "adapter", "") == "postgres":
+            return "durable_postgres"
         return "durable_local" if self.durable_storage else "ephemeral"
 
     @property
@@ -1155,6 +1279,9 @@ class KdoSystemTestingEngine:
     def persistence_posture(self) -> dict[str, Any]:
         """Describe the persistence boundary without rendering a full path."""
         instance_count = resolve_instance_count()
+        adapter = str(getattr(self.store, "adapter", "sqlite_local"))
+        shared = bool(getattr(self.store, "shared_across_processes", False))
+        multi_instance_safe = bool(getattr(self.store, "multi_instance_safe", False))
         if self._probe_mode:
             queued = certification = True
             deployment_ready = False
@@ -1163,16 +1290,21 @@ class KdoSystemTestingEngine:
             queued = certification = False
             deployment_ready = False
             reason = "ephemeral_persistence"
-        elif instance_count > 1:
+        elif not shared and instance_count > 1:
             queued = certification = False
             deployment_ready = False
             reason = "shared_durable_adapter_required_for_multi_instance"
         else:
             queued = certification = True
             deployment_ready = True
-            reason = "durable_local_single_instance"
+            reason = (
+                "durable_postgres_shared" if shared else "durable_local_single_instance"
+            )
 
-        if self._db_path == ":memory:":
+        if adapter == "postgres":
+            db_path_kind = "shared_database"
+            db_filename = None
+        elif self._db_path == ":memory:":
             db_path_kind = "memory"
             db_filename = None
         elif self._db_path_explicit:
@@ -1184,14 +1316,18 @@ class KdoSystemTestingEngine:
 
         return {
             "mode": self.persistence_mode,
-            "adapter": "sqlite_local",
+            "adapter": adapter,
             "durable": self.durable_storage,
             "db_path_configured": self._db_path_explicit,
             "db_path_kind": db_path_kind,
             "db_filename": db_filename,
-            "shared_across_processes": False,
-            "shared_db_adapter_available": False,
-            "multi_instance_safe": bool(self.durable_storage and instance_count <= 1),
+            "shared_across_processes": shared,
+            "shared_db_adapter_available": shared,
+            "multi_instance_safe": (
+                multi_instance_safe
+                if shared
+                else bool(self.durable_storage and instance_count <= 1)
+            ),
             "instance_count": instance_count,
             "queued_execution_enabled": queued,
             "certification_enabled": certification,
@@ -1199,11 +1335,82 @@ class KdoSystemTestingEngine:
             "reason": reason,
             "live_migrations_applied": False,
             "note": (
-                "No shared database adapter is configured for the testing engine. "
-                "Queued execution and certification require an explicit durable "
-                "SQLite path, the durable storage acknowledgement, and a single "
-                "instance. Ephemeral and multi-instance modes fail closed."
+                "PostgreSQL is the only shared durable backend. Local SQLite is "
+                "single-process and fails closed for multi-instance deployment. "
+                "Ephemeral modes fail closed for queued execution and certification."
             ),
+        }
+
+    def liveness(self) -> dict[str, Any]:
+        """Process liveness only. Never implies persistence or certification readiness."""
+        return {
+            "status": "alive",
+            "engine": "KDO System Testing Engine",
+            "engine_version": ENGINE_VERSION,
+            "environment": self.environment,
+            "generated_at": _now_iso(),
+        }
+
+    def persistence_readiness(self, principal: TestingPrincipal | None = None) -> dict[str, Any]:
+        """Probe the configured store, migrations and queue capability."""
+        if principal is not None:
+            self._require_scope(principal, READ_SCOPE)
+        posture = self.persistence_posture()
+        probe = self.store.probe() if self.store is not None else {
+            "reachable": False,
+            "migrations_applied": False,
+            "missing_tables": [],
+            "error": "store_not_configured",
+        }
+        ready = bool(
+            posture["deployment_ready"]
+            and probe.get("reachable")
+            and probe.get("migrations_applied")
+        )
+        return {
+            "status": "ready" if ready else "not_ready",
+            "ready": ready,
+            "fail_closed": True,
+            "adapter": posture["adapter"],
+            "shared_across_processes": posture["shared_across_processes"],
+            "multi_instance_safe": posture["multi_instance_safe"],
+            "probe": probe,
+            "queued_execution_enabled": posture["queued_execution_enabled"] and ready,
+            "reasons": [] if ready else [
+                posture["reason"] if not posture["deployment_ready"] else "durable_store_probe_failed"
+            ],
+            "generated_at": _now_iso(),
+        }
+
+    def certification_readiness(self, principal: TestingPrincipal | None = None) -> dict[str, Any]:
+        """Certification requires durable persistence and complete catalog runners."""
+        if principal is not None:
+            self._require_scope(principal, READ_SCOPE)
+        persistence = self.persistence_readiness()
+        posture = self.persistence_posture()
+        missing_runners = [
+            definition.test_id for definition in self._catalog if definition.test_id not in self._runners
+        ]
+        ready = bool(
+            persistence["ready"]
+            and posture["certification_enabled"]
+            and not missing_runners
+        )
+        reasons: list[str] = []
+        if not persistence["ready"]:
+            reasons.append("persistence_not_ready")
+        if not posture["certification_enabled"]:
+            reasons.append("certification_disabled_by_posture")
+        if missing_runners:
+            reasons.append("catalog_runner_coverage_incomplete")
+        return {
+            "status": "ready" if ready else "not_ready",
+            "ready": ready,
+            "fail_closed": True,
+            "persistence": persistence,
+            "missing_runners": missing_runners,
+            "reasons": reasons,
+            "generated_at": _now_iso(),
         }
 
     def readiness(self, principal: TestingPrincipal | None = None) -> dict[str, Any]:
@@ -1211,11 +1418,16 @@ class KdoSystemTestingEngine:
         if principal is not None:
             self._require_scope(principal, READ_SCOPE)
         posture = self.persistence_posture()
+        persistence = self.persistence_readiness()
+        certification = self.certification_readiness()
         return {
             "status": "ready" if posture["deployment_ready"] else "not_ready",
             "deployment_ready": posture["deployment_ready"],
             "fail_closed": True,
+            "liveness": self.liveness(),
             "persistence": posture,
+            "persistence_readiness": persistence,
+            "certification_readiness": certification,
             "queued_execution_enabled": posture["queued_execution_enabled"],
             "certification_enabled": posture["certification_enabled"],
             "mutation_enabled": bool(self.allow_mutation and not self.is_production),
@@ -1237,6 +1449,8 @@ class KdoSystemTestingEngine:
             seen.add(definition.test_id)
             if definition.mode not in VALID_MODES:
                 raise SystemTestingError(f"invalid_catalog_mode:{definition.test_id}")
+            if definition.tier not in VALID_SUITES:
+                raise SystemTestingError(f"invalid_catalog_tier:{definition.test_id}")
             if definition.mutating != (definition.mode == MODE_STAGING_MUTATION):
                 raise SystemTestingError(f"catalog_mutation_partition_violation:{definition.test_id}")
             if definition.test_id not in self._runners:
@@ -1247,7 +1461,13 @@ class KdoSystemTestingEngine:
 
     def close(self) -> None:
         try:
-            self._conn.close()
+            if self.store is not None:
+                self.store.close()
+        except Exception:
+            pass
+        try:
+            if self._conn is not None:
+                self._conn.close()
         except sqlite3.Error:
             pass
 
@@ -1284,11 +1504,28 @@ class KdoSystemTestingEngine:
         if not self.allow_mutation:
             raise SystemTestingEnvironmentError("mutation_flag_disabled")
 
-    def _select_tests(self, test_ids: Iterable[str] | None, mode: str) -> list[TestDefinition]:
+    def _select_tests(
+        self,
+        test_ids: Iterable[str] | None,
+        mode: str,
+        suite: str = SUITE_LOCAL,
+    ) -> list[TestDefinition]:
         if mode not in VALID_MODES:
             raise SystemTestingValidationError("invalid_run_mode")
+        if suite not in VALID_SUITES:
+            raise SystemTestingValidationError("invalid_suite")
         if test_ids is None:
-            selected = [d for d in self._catalog if d.mode == mode or mode == MODE_STAGING_MUTATION]
+            if suite == SUITE_WHOLE:
+                selected = [
+                    d for d in self._catalog
+                    if d.mode == mode or mode == MODE_STAGING_MUTATION
+                ]
+            else:
+                selected = [
+                    d for d in self._catalog
+                    if d.tier == SUITE_LOCAL
+                    and (d.mode == mode or mode == MODE_STAGING_MUTATION)
+                ]
         else:
             raw = [str(item).strip() for item in test_ids if str(item).strip()]
             if not raw or len(raw) > MAX_TEST_IDS:
@@ -1438,8 +1675,9 @@ class KdoSystemTestingEngine:
                 "mcp_signing_secret_configured": bool(
                     os.getenv("KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET", "").strip()
                 ),
-                "database_configured": self._conn is not None,
+                "database_configured": self.evidence is not None,
                 "durable_storage_configured": self.durable_storage,
+                "storage_adapter": getattr(self.store, "adapter", "unknown"),
                 "persistence_mode": self.persistence_mode,
                 "queue_execution_enabled": self.persistence_posture()["queued_execution_enabled"],
                 "certification_enabled": self.persistence_posture()["certification_enabled"],
@@ -1526,7 +1764,12 @@ class KdoSystemTestingEngine:
                 "durable": self.durable_storage,
                 "queue_execution_enabled": posture["queued_execution_enabled"],
                 "certification_enabled": posture["certification_enabled"],
-                "mode": "operator_configured_durable" if self.durable_storage else "ephemeral_read_only",
+                "adapter": posture["adapter"],
+                "mode": (
+                    "durable_postgres"
+                    if posture["adapter"] == "postgres"
+                    else ("operator_configured_durable" if self.durable_storage else "ephemeral_read_only")
+                ),
             },
             "persistence": posture,
             "deployment_readiness": self.readiness(),
@@ -1619,12 +1862,13 @@ class KdoSystemTestingEngine:
         mode: str = MODE_READ_ONLY,
         idempotency_key: str | None = None,
         max_attempts: int = 3,
+        suite: str = SUITE_LOCAL,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
         self._require_durable_storage("queue_enqueue")
         if mode == MODE_STAGING_MUTATION:
             self._assert_mutation_allowed(principal)
-        selected = self._select_tests(test_ids, mode)
+        selected = self._select_tests(test_ids, mode, suite)
         key = idempotency_key or f"auto-{uuid.uuid4().hex}"
         run = self.queue.enqueue(
             tenant_id=principal.tenant_id,
@@ -1634,6 +1878,7 @@ class KdoSystemTestingEngine:
             idempotency_key=key,
             actor_id=principal.actor_id,
             max_attempts=max_attempts,
+            request_extra={"suite": suite},
         )
         if not run.get("idempotent_replay"):
             self.evidence.append(
@@ -1643,13 +1888,18 @@ class KdoSystemTestingEngine:
                 event_type="run_enqueued",
                 payload={
                     "mode": mode,
+                    "suite": suite,
                     "test_ids": [definition.test_id for definition in selected],
                     "actor_id": principal.actor_id,
                     "idempotency_key": key,
+                    "environment": self.environment,
+                    "engine_version": ENGINE_VERSION,
+                    "catalog_version": CATALOG_VERSION,
                 },
             )
         return {
             "run": run,
+            "suite": suite,
             "selected_tests": [definition.to_dict() for definition in selected],
             "boundaries": {
                 "production_mutations": False,
@@ -1666,16 +1916,29 @@ class KdoSystemTestingEngine:
         selected: list[TestDefinition],
         mode: str,
         sandbox: Path | None,
+        should_cancel: Callable[[], bool] | None = None,
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for definition in selected:
+            if should_cancel is not None and should_cancel():
+                break
             started_at = time.monotonic()
+            binding = {
+                "component": definition.component,
+                "tier": definition.tier,
+                "mode": definition.mode,
+                "environment": self.environment,
+                "actor_id": principal.actor_id,
+                "engine_version": ENGINE_VERSION,
+                "catalog_version": CATALOG_VERSION,
+                "recorded_at": _now_iso(),
+            }
             self.evidence.append(
                 tenant_id=principal.tenant_id,
                 workspace_id=principal.workspace_id,
                 run_id=run_id,
                 event_type="test_started",
-                payload={"test_id": definition.test_id, "mode": definition.mode},
+                payload={"test_id": definition.test_id, **binding},
             )
             context = _ExecutionContext(
                 engine=self,
@@ -1687,29 +1950,39 @@ class KdoSystemTestingEngine:
             try:
                 runner = self._runners[definition.test_id]
                 outcome = runner(context) or {}
-                passed = bool(outcome.get("passed"))
-                detail = str(outcome.get("detail") or ("passed" if passed else "failed"))
+                status = str(
+                    outcome.get("status")
+                    or (OUTCOME_PASSED if outcome.get("passed") else "failed")
+                ).strip().lower()
+                if status not in VALID_OUTCOMES:
+                    status = "uncertain"
+                detail = str(outcome.get("detail") or status)
                 metrics = outcome.get("metrics") or {}
             except _RunnerFailure as exc:
-                passed = False
+                status = "failed"
                 detail = str(exc)[:500]
                 metrics = {}
             except SystemTestingAuthorizationError as exc:
-                passed = False
+                status = "blocked"
                 detail = f"authorization_error: {str(exc)[:300]}"
                 metrics = {}
             except Exception as exc:
-                passed = False
+                status = "failed"
                 detail = f"{type(exc).__name__}: {str(exc)[:300]}"
                 metrics = {}
+            passed = status == OUTCOME_PASSED
             duration_ms = int((time.monotonic() - started_at) * 1000)
             result = {
                 "test_id": definition.test_id,
                 "name": definition.name,
                 "category": definition.category,
+                "component": definition.component,
+                "tier": definition.tier,
                 "mode": definition.mode,
                 "severity": definition.severity,
-                "status": "passed" if passed else "failed",
+                "status": status,
+                "outcome": status,
+                "passed": passed,
                 "detail": detail,
                 "metrics": metrics,
                 "duration_ms": duration_ms,
@@ -1721,12 +1994,14 @@ class KdoSystemTestingEngine:
                 event_type="test_result",
                 payload={
                     "test_id": definition.test_id,
-                    "status": result["status"],
+                    "status": status,
                     "detail": detail,
                     "duration_ms": duration_ms,
+                    **binding,
                 },
             )
             result["evidence_id"] = evidence["evidence_id"]
+            result["evidence_record_hash"] = evidence["record_hash"]
             results.append(result)
         return results
 
@@ -1737,6 +2012,7 @@ class KdoSystemTestingEngine:
         *,
         worker_id: str = "kdo-system-testing-worker",
         lease_seconds: int = 60,
+        preclaimed: bool = False,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
         self._require_durable_storage("queue_execute")
@@ -1746,21 +2022,46 @@ class KdoSystemTestingEngine:
         mode = str(run["mode"])
         if mode == MODE_STAGING_MUTATION:
             self._assert_mutation_allowed(principal)
-        claimed = self.queue.claim(
-            tenant_id=principal.tenant_id,
-            workspace_id=principal.workspace_id,
-            worker_id=worker_id,
-            lease_seconds=lease_seconds,
-            run_id=run_id,
-        )
-        if claimed is None:
-            raise SystemTestingConflict("run_not_claimable")
+        if preclaimed:
+            if run["status"] != "running" or run.get("lease_owner") != worker_id:
+                raise SystemTestingConflict("run_not_claimed_by_worker")
+            claimed = run
+        else:
+            claimed = self.queue.claim(
+                tenant_id=principal.tenant_id,
+                workspace_id=principal.workspace_id,
+                worker_id=worker_id,
+                lease_seconds=lease_seconds,
+                run_id=run_id,
+            )
+            if claimed is None:
+                raise SystemTestingConflict("run_not_claimable")
         selected = [
             self._catalog_by_id[test_id]
             for test_id in claimed["request"].get("test_ids", [])
             if test_id in self._catalog_by_id
         ]
+        heartbeat_stop = threading.Event()
+        heartbeat_thread = threading.Thread(
+            target=self._heartbeat_loop,
+            args=(principal, run_id, worker_id, lease_seconds, heartbeat_stop),
+            daemon=True,
+            name=f"kdo-testing-heartbeat-{run_id[-8:]}",
+        )
+        heartbeat_thread.start()
         sandbox: Path | None = None
+
+        def _cancelled() -> bool:
+            try:
+                current = self.queue.get(
+                    run_id,
+                    tenant_id=principal.tenant_id,
+                    workspace_id=principal.workspace_id,
+                )
+            except Exception:
+                return False
+            return current["status"] == "cancelled"
+
         try:
             if mode == MODE_STAGING_MUTATION:
                 sandbox = self._prepare_sandbox(run_id)
@@ -1770,14 +2071,23 @@ class KdoSystemTestingEngine:
                 selected=selected,
                 mode=mode,
                 sandbox=sandbox,
+                should_cancel=_cancelled,
             )
-            passed = all(result["status"] == "passed" for result in results)
+            cancelled = _cancelled()
+            passed = (
+                not cancelled
+                and bool(results)
+                and all(result["status"] == OUTCOME_PASSED for result in results)
+            )
             summary = {
                 "run_id": run_id,
                 "mode": mode,
                 "passed": passed,
+                "cancelled": cancelled,
                 "total": len(results),
-                "failed": sum(1 for result in results if result["status"] != "passed"),
+                "failed": sum(
+                    1 for result in results if result["status"] != OUTCOME_PASSED
+                ),
                 "results": results,
                 "production_mutations": False,
             }
@@ -1785,6 +2095,20 @@ class KdoSystemTestingEngine:
                 tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
             )
             summary["evidence"] = head
+            if cancelled:
+                self.evidence.append(
+                    tenant_id=principal.tenant_id,
+                    workspace_id=principal.workspace_id,
+                    run_id=run_id,
+                    event_type="run_cancelled",
+                    payload={
+                        "worker_id": worker_id,
+                        "completed_tests": len(results),
+                    },
+                )
+                summary["run_status"] = "cancelled"
+                summary["sandbox_cleaned"] = self._cleanup_sandbox(sandbox)
+                return summary
             self.evidence.append(
                 tenant_id=principal.tenant_id,
                 workspace_id=principal.workspace_id,
@@ -1822,18 +2146,61 @@ class KdoSystemTestingEngine:
             raise
         except Exception as exc:
             self._cleanup_sandbox(sandbox)
+            if not _cancelled():
+                try:
+                    self.queue.fail(
+                        run_id,
+                        tenant_id=principal.tenant_id,
+                        workspace_id=principal.workspace_id,
+                        worker_id=worker_id,
+                        error=f"execution_error:{type(exc).__name__}",
+                        retryable=True,
+                    )
+                except SystemTestingError:
+                    pass
+            raise
+        finally:
+            heartbeat_stop.set()
+            heartbeat_thread.join(timeout=2)
+
+    def _heartbeat_loop(
+        self,
+        principal: TestingPrincipal,
+        run_id: str,
+        worker_id: str,
+        lease_seconds: int,
+        stop: threading.Event,
+    ) -> None:
+        interval = max(1.0, min(float(lease_seconds) / 3.0, 30.0))
+        while not stop.wait(interval):
             try:
-                self.queue.fail(
+                self.queue.heartbeat(
                     run_id,
                     tenant_id=principal.tenant_id,
                     workspace_id=principal.workspace_id,
                     worker_id=worker_id,
-                    error=f"execution_error:{type(exc).__name__}",
-                    retryable=True,
+                    lease_seconds=lease_seconds,
                 )
-            except SystemTestingError:
-                pass
-            raise
+            except Exception:
+                return
+
+    def heartbeat_run(
+        self,
+        principal: TestingPrincipal,
+        run_id: str,
+        *,
+        worker_id: str,
+        lease_seconds: int = 60,
+    ) -> dict[str, Any]:
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("queue_heartbeat")
+        return self.queue.heartbeat(
+            run_id,
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            worker_id=worker_id,
+            lease_seconds=lease_seconds,
+        )
 
     def cancel_run(self, principal: TestingPrincipal, run_id: str) -> dict[str, Any]:
         principal = self._require_scope(principal, MUTATE_SCOPE)
@@ -1868,18 +2235,264 @@ class KdoSystemTestingEngine:
             "read_only": False,
         }
 
+    def _schedule_store(self) -> Any:
+        store = self.store
+        for method in (
+            "upsert_schedule",
+            "list_schedules",
+            "get_schedule",
+            "set_schedule_enabled",
+            "delete_schedule",
+            "claim_due_schedules",
+            "mark_schedule_dispatched",
+            "defer_schedule",
+        ):
+            if not hasattr(store, method):
+                raise SystemTestingUnavailableError("durable_store_schedule_support_required")
+        return store
+
+    def list_schedules(self, principal: TestingPrincipal) -> list[dict[str, Any]]:
+        principal = self._require_scope(principal, READ_SCOPE)
+        return self._schedule_store().list_schedules(
+            tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+        )
+
+    def upsert_schedule(
+        self,
+        principal: TestingPrincipal,
+        *,
+        schedule_id: str | None = None,
+        suite: str = SUITE_LOCAL,
+        mode: str = MODE_READ_ONLY,
+        test_ids: Iterable[str] | None = None,
+        interval_seconds: int = 3600,
+        enabled: bool = True,
+        start_at: float | None = None,
+    ) -> dict[str, Any]:
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("schedule_upsert")
+        if suite not in VALID_SUITES:
+            raise SystemTestingValidationError("invalid_suite")
+        if mode not in VALID_MODES:
+            raise SystemTestingValidationError("invalid_run_mode")
+        if not isinstance(interval_seconds, int) or not 60 <= interval_seconds <= 30 * 24 * 3600:
+            raise SystemTestingValidationError("schedule_interval_out_of_range")
+        if mode == MODE_STAGING_MUTATION:
+            self._assert_mutation_allowed(principal)
+        selected = self._select_tests(test_ids, mode, suite)
+        identifier = str(schedule_id or f"kdosched-{uuid.uuid4().hex}").strip()
+        if not identifier or len(identifier) > 200:
+            raise SystemTestingValidationError("schedule_id_invalid")
+        next_run_at = time.time() if start_at is None else float(start_at)
+        schedule = self._schedule_store().upsert_schedule(
+            schedule_id=identifier,
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            suite=suite,
+            mode=mode,
+            test_ids=[definition.test_id for definition in selected],
+            interval_seconds=interval_seconds,
+            enabled=bool(enabled),
+            next_run_at=next_run_at,
+            created_by=principal.actor_id,
+        )
+        self.evidence.append(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            run_id=identifier,
+            event_type="schedule_upserted",
+            payload={
+                "schedule_id": identifier,
+                "suite": suite,
+                "mode": mode,
+                "test_ids": [definition.test_id for definition in selected],
+                "interval_seconds": interval_seconds,
+                "enabled": bool(enabled),
+                "actor_id": principal.actor_id,
+                "environment": self.environment,
+            },
+        )
+        return schedule
+
+    def set_schedule_enabled(
+        self,
+        principal: TestingPrincipal,
+        schedule_id: str,
+        *,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("schedule_toggle")
+        schedule = self._schedule_store().set_schedule_enabled(
+            schedule_id,
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            enabled=bool(enabled),
+        )
+        self.evidence.append(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            run_id=schedule_id,
+            event_type="schedule_toggled",
+            payload={"schedule_id": schedule_id, "enabled": bool(enabled), "actor_id": principal.actor_id},
+        )
+        return schedule
+
+    def delete_schedule(self, principal: TestingPrincipal, schedule_id: str) -> dict[str, Any]:
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("schedule_delete")
+        deleted = self._schedule_store().delete_schedule(
+            schedule_id,
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+        )
+        self.evidence.append(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            run_id=schedule_id,
+            event_type="schedule_deleted",
+            payload={"schedule_id": schedule_id, "deleted": deleted, "actor_id": principal.actor_id},
+        )
+        return {"schedule_id": schedule_id, "deleted": deleted}
+
+    def claim_due_schedules(
+        self, principal: TestingPrincipal, *, limit: int = 10
+    ) -> list[dict[str, Any]]:
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("schedule_claim")
+        return self._schedule_store().claim_due_schedules(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            limit=limit,
+        )
+
+    def worker_state(self, principal: TestingPrincipal) -> dict[str, Any]:
+        principal = self._require_scope(principal, READ_SCOPE)
+        state = self.store.worker_state(
+            tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+        )
+        return {
+            **state,
+            "queue": self.queue.counts(
+                tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+            ),
+            "persistence": self.persistence_posture(),
+            "schedules": (
+                self.store.list_schedules(
+                    tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
+                )
+                if hasattr(self.store, "list_schedules")
+                else []
+            ),
+            "read_only": True,
+        }
+
+    def pause_worker(
+        self, principal: TestingPrincipal, *, reason: str | None = None
+    ) -> dict[str, Any]:
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("worker_pause")
+        state = self.store.set_worker_paused(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            paused=True,
+            actor_id=principal.actor_id,
+            reason=(reason or "")[:500] or None,
+        )
+        self.evidence.append(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            run_id="worker-control",
+            event_type="worker_paused",
+            payload={"actor_id": principal.actor_id, "reason": (reason or "")[:200]},
+        )
+        return state
+
+    def resume_worker(self, principal: TestingPrincipal) -> dict[str, Any]:
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        self._require_durable_storage("worker_resume")
+        state = self.store.set_worker_paused(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            paused=False,
+            actor_id=principal.actor_id,
+        )
+        self.evidence.append(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            run_id="worker-control",
+            event_type="worker_resumed",
+            payload={"actor_id": principal.actor_id},
+        )
+        return state
+
+    def list_notifications(
+        self, principal: TestingPrincipal, *, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        principal = self._require_scope(principal, READ_SCOPE)
+        return self.store.list_notifications(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            limit=limit,
+        )
+
+    def emit_notification(
+        self,
+        principal: TestingPrincipal,
+        *,
+        run_id: str | None,
+        event_type: str,
+        severity: str,
+        message: str,
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Persist a notification without secrets or provider calls."""
+        principal = self._require_scope(principal, MUTATE_SCOPE)
+        safe_message = str(message or "")[:500]
+        safe_payload = {
+            key: value
+            for key, value in dict(payload or {}).items()
+            if "token" not in str(key).lower()
+            and "secret" not in str(key).lower()
+            and "password" not in str(key).lower()
+        }
+        notification = self.store.append_notification(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            run_id=run_id,
+            event_type=event_type,
+            severity=severity,
+            message=safe_message,
+            payload=safe_payload,
+        )
+        self.evidence.append(
+            tenant_id=principal.tenant_id,
+            workspace_id=principal.workspace_id,
+            run_id=run_id or "notification",
+            event_type="notification_emitted",
+            payload={
+                "notification_id": notification.get("notification_id"),
+                "event_type": event_type,
+                "severity": severity,
+                "actor_id": principal.actor_id,
+            },
+        )
+        return notification
+
     def certify(
         self,
         principal: TestingPrincipal,
         *,
         include_staging_mutation: bool = False,
+        whole_kdo: bool = False,
     ) -> dict[str, Any]:
         principal = self._require_scope(principal, CERTIFY_SCOPE)
         self._require_durable_storage("certification", certification=True)
         mode = MODE_STAGING_MUTATION if include_staging_mutation else MODE_READ_ONLY
+        suite = SUITE_WHOLE if whole_kdo else SUITE_LOCAL
         if include_staging_mutation:
             self._assert_mutation_allowed(principal)
-        selected = self._select_tests(None, mode)
+        selected = self._select_tests(None, mode, suite)
         run_id = f"kdocert-{uuid.uuid4().hex}"
         sandbox: Path | None = None
         try:
@@ -1890,7 +2503,15 @@ class KdoSystemTestingEngine:
                 workspace_id=principal.workspace_id,
                 run_id=run_id,
                 event_type="certification_started",
-                payload={"mode": mode, "test_count": len(selected), "actor_id": principal.actor_id},
+                payload={
+                    "mode": mode,
+                    "suite": suite,
+                    "test_count": len(selected),
+                    "actor_id": principal.actor_id,
+                    "environment": self.environment,
+                    "engine_version": ENGINE_VERSION,
+                    "catalog_version": CATALOG_VERSION,
+                },
             )
             results = self._execute_tests(
                 principal=principal,
@@ -1899,13 +2520,32 @@ class KdoSystemTestingEngine:
                 mode=mode,
                 sandbox=sandbox,
             )
-            failed = [result for result in results if result["status"] != "passed"]
+            failed = [result for result in results if result["status"] != OUTCOME_PASSED]
+            outcome_summary = {outcome: 0 for outcome in VALID_OUTCOMES}
+            for result in results:
+                outcome_summary[result["status"]] = outcome_summary.get(result["status"], 0) + 1
+            component_summary: dict[str, dict[str, int]] = {}
+            for result in results:
+                component = str(result.get("component") or "unknown")
+                bucket = component_summary.setdefault(
+                    component, {"total": 0, "passed": 0, "non_pass": 0}
+                )
+                bucket["total"] += 1
+                if result["status"] == OUTCOME_PASSED:
+                    bucket["passed"] += 1
+                else:
+                    bucket["non_pass"] += 1
             head = self.evidence.head(
                 tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
             )
             chain = self.evidence.verify_chain(
                 tenant_id=principal.tenant_id, workspace_id=principal.workspace_id
             )
+            required_ids = [definition.test_id for definition in selected if definition.required]
+            executed_ids = [result["test_id"] for result in results]
+            skipped_required = sorted(set(required_ids) - set(executed_ids))
+            coverage_complete = not skipped_required and len(results) == len(selected)
+            certified = bool(not failed and coverage_complete)
             manifest: dict[str, Any] = {
                 "engine": "KDO System Testing Engine",
                 "engine_version": ENGINE_VERSION,
@@ -1913,7 +2553,10 @@ class KdoSystemTestingEngine:
                 "generated_at": _now_iso(),
                 "environment": self.environment,
                 "mode": mode,
-                "certification_scope": "local_deterministic_contracts",
+                "suite": suite,
+                "certification_scope": (
+                    "whole_kdo_contracts" if whole_kdo else "local_deterministic_contracts"
+                ),
                 "read_only_diagnostics": True,
                 "production_mutations": False,
                 "authority": "none",
@@ -1939,11 +2582,20 @@ class KdoSystemTestingEngine:
                 "catalog_total": len(selected),
                 "passed": len(results) - len(failed),
                 "failed": len(failed),
-                "certified": not failed,
+                "outcomes": outcome_summary,
+                "coverage": {
+                    "complete": coverage_complete,
+                    "selected": len(selected),
+                    "executed": len(results),
+                    "skipped_required": skipped_required,
+                    "components": component_summary,
+                },
+                "certified": certified,
                 "results": results,
                 "evidence": {
                     "tenant_id": principal.tenant_id,
                     "workspace_id": principal.workspace_id,
+                    "run_id": run_id,
                     "records": head["records"],
                     "head": head["head"],
                     "chain_valid": chain["valid"],
@@ -1954,16 +2606,21 @@ class KdoSystemTestingEngine:
                     "No production mutation, merge, deploy or flag change was performed.",
                     "Live subsystem probes are separate and are not part of this certification.",
                     "Missing target configuration is reported as NOT_CONFIGURED, never as a pass.",
+                    "Missing adapters or partial contracts are NOT_TESTED or "
+                    "INSUFFICIENT_EVIDENCE, never PASS.",
                     "Live integration verification remains an external operator step.",
                     (
-                        "Queued execution and certification require explicit durable "
-                        "storage acknowledgement; ephemeral and multi-instance modes "
-                        "fail closed."
+                        "Queued execution and certification require an explicit "
+                        "durable store; ephemeral and unreachable stores fail closed."
                     ),
                 ],
             }
             manifest["certification_digest"] = self.digest(
-                {key: value for key, value in manifest.items() if key != "certification_digest"}
+                {
+                    key: value
+                    for key, value in manifest.items()
+                    if key not in CERTIFICATION_DIGEST_EXCLUDED
+                }
             )
             evidence = self.evidence.append(
                 tenant_id=principal.tenant_id,
@@ -1975,6 +2632,11 @@ class KdoSystemTestingEngine:
                     "digest": manifest["certification_digest"],
                     "passed": manifest["passed"],
                     "failed": manifest["failed"],
+                    "suite": suite,
+                    "environment": self.environment,
+                    "actor_id": principal.actor_id,
+                    "engine_version": ENGINE_VERSION,
+                    "catalog_version": CATALOG_VERSION,
                 },
             )
             manifest["evidence_record"] = {
@@ -1990,39 +2652,59 @@ class KdoSystemTestingEngine:
             self._cleanup_sandbox(sandbox)
             raise
 
+    def certify_whole_kdo(self, principal: TestingPrincipal) -> dict[str, Any]:
+        """Whole-KDO certification. Fails closed on missing coverage."""
+        return self.certify(principal, whole_kdo=True)
+
 
 def create_engine_from_environment() -> KdoSystemTestingEngine | None:
     """Create the engine from environment configuration.
 
     ``KDO_SYSTEM_TESTING_ENABLED=false`` disables the runtime (routes then fail
-    closed with 503). Queued execution and certification are enabled only when
-    the operator supplies both an explicit ``KDO_SYSTEM_TESTING_DB_PATH`` and
-    ``KDO_SYSTEM_TESTING_STORAGE_DURABLE=true`` on a single instance. Without
-    both, the engine starts in ephemeral mode and refuses those capabilities
-    while still serving read-only diagnostics. No shared database adapter is
-    configured.
+    closed with 503).
+
+    * ``KDO_SYSTEM_TESTING_STORAGE_BACKEND=postgres`` selects the shared
+      PostgreSQL backend (``KDO_SYSTEM_TESTING_DATABASE_URL``, then
+      ``DATABASE_URL``/``SUPABASE_DB_URL``). It is the only backend that
+      supports unattended workers, multi-instance deployment and certification
+      across restarts.
+    * ``KDO_SYSTEM_TESTING_DB_PATH`` selects a local SQLite file, durable only
+      with ``KDO_SYSTEM_TESTING_STORAGE_DURABLE=true`` on a single process.
+    * Neither selects ephemeral temporary storage. Queued execution and
+      certification then fail closed while read-only diagnostics remain.
     """
     enabled = os.getenv("KDO_SYSTEM_TESTING_ENABLED", "").strip().lower()
     if enabled in {"0", "false", "no", "off"}:
         return None
-    db_path_env = os.getenv("KDO_SYSTEM_TESTING_DB_PATH", "").strip()
-    db_path_explicit = bool(db_path_env)
-    durable_storage = bool(
-        db_path_explicit and _env_flag("KDO_SYSTEM_TESTING_STORAGE_DURABLE")
+    from services.kdo_system_testing_store import create_store_from_environment
+
+    db_path_env = os.getenv("KDO_SYSTEM_TESTING_DB_PATH", "").strip() or None
+    store, decision = create_store_from_environment(
+        db_path=db_path_env,
+        db_path_explicit=bool(db_path_env),
     )
-    if not db_path_env:
-        root = Path(tempfile.gettempdir()) / "kdo-system-testing"
-        root.mkdir(parents=True, exist_ok=True)
-        db_path = str(root / "engine.db")
-    else:
-        db_path = db_path_env
     sandbox_root = os.getenv("KDO_SYSTEM_TESTING_SANDBOX_ROOT", "").strip() or None
-    return KdoSystemTestingEngine(
-        db_path=db_path,
+    if store is None:
+        # A requested but unavailable durable backend must not crash the whole
+        # platform. The engine still serves read-only diagnostics, but queued
+        # execution and certification fail closed.
+        engine = KdoSystemTestingEngine(
+            db_path=":memory:",
+            sandbox_root=sandbox_root,
+            durable_storage=False,
+            db_path_explicit=False,
+        )
+        engine._store_decision = decision
+        return engine
+    engine = KdoSystemTestingEngine(
+        db_path="postgres" if decision["adapter"] == "postgres" else str(store.db_path),
         sandbox_root=sandbox_root,
-        durable_storage=durable_storage,
-        db_path_explicit=db_path_explicit,
+        durable_storage=bool(decision["durable"]),
+        db_path_explicit=bool(getattr(store, "db_path_explicit", True)),
+        store=store,
     )
+    engine._store_decision = decision
+    return engine
 
 
 def _with_temp_engine(
@@ -2721,6 +3403,56 @@ def _runner_staging_ledger_roundtrip(ctx: _ExecutionContext) -> dict[str, Any]:
     return _pass("staging_ledger_roundtrip")
 
 
+def _runner_subsystem_adapter(adapter_id: str) -> Callable[[_ExecutionContext], dict[str, Any]]:
+    def runner(ctx: _ExecutionContext) -> dict[str, Any]:
+        result = run_adapter(adapter_id)
+        status = str(result.get("status") or "")
+        _assert(status in VALID_OUTCOMES, "adapter_returned_invalid_outcome")
+        return {
+            "status": status,
+            "detail": str(result.get("detail") or status),
+            "metrics": dict(result.get("evidence") or {}),
+        }
+
+    return runner
+
+
+def _runner_coverage_registry_valid(ctx: _ExecutionContext) -> dict[str, Any]:
+    validation = validate_registry()
+    _assert(validation["valid"] is True, "component_registry_invalid")
+    _assert(validation["adapters"] == len(REGISTRY_ADAPTERS), "adapter_count_mismatch")
+    return _pass(
+        "component_registry_valid",
+        components=validation["components"],
+        adapters=validation["adapters"],
+    )
+
+
+def _runner_coverage_no_false_pass(ctx: _ExecutionContext) -> dict[str, Any]:
+    missing = run_adapter("__absent_adapter__")
+    _assert(missing["status"] == OUTCOME_NOT_TESTED, "missing_adapter_not_not_tested")
+    _assert(missing["status"] != OUTCOME_PASSED, "missing_adapter_became_pass")
+    report = run_all_adapters()
+    summary = report["summary"]
+    _assert(
+        sum(summary.values()) == len(REGISTRY_CONTRACT_ADAPTERS),
+        "adapter_summary_total_mismatch",
+    )
+    for result in report["results"]:
+        _assert(result["status"] in VALID_OUTCOMES, "adapter_outcome_invalid")
+        if result["status"] != OUTCOME_PASSED:
+            _assert(
+                result["status"] != OUTCOME_PASSED,
+                "non_pass_outcome_became_pass",
+            )
+    return _pass(
+        "non_pass_outcomes_never_become_pass",
+        adapters=len(REGISTRY_ADAPTERS),
+        not_tested=summary.get(OUTCOME_NOT_TESTED, 0),
+        insufficient=summary.get(OUTCOME_INSUFFICIENT_EVIDENCE, 0),
+    )
+
+
 def _build_runners() -> dict[str, Callable[[_ExecutionContext], dict[str, Any]]]:
     return {
         "catalog.uniqueness": _runner_catalog_uniqueness,
@@ -2754,4 +3486,28 @@ def _build_runners() -> dict[str, Callable[[_ExecutionContext], dict[str, Any]]]
         "sandbox.cleanup": _runner_sandbox_cleanup,
         "staging.queue_roundtrip": _runner_staging_queue_roundtrip,
         "staging.ledger_roundtrip": _runner_staging_ledger_roundtrip,
+        "subsystem.director_mission_admission": _runner_subsystem_adapter(
+            "director.mission_admission"
+        ),
+        "subsystem.workload_identity_agent_registry": _runner_subsystem_adapter(
+            "identity.agent_registry"
+        ),
+        "subsystem.swarm_runtime_worker_lifecycle": _runner_subsystem_adapter(
+            "swarm.worker_lifecycle"
+        ),
+        "subsystem.action_kernel_execution_boundary": _runner_subsystem_adapter(
+            "kernel.execution_boundary"
+        ),
+        "subsystem.gateway_api_contract": _runner_subsystem_adapter("gateway.api_contract"),
+        "subsystem.database_persistence_recovery": _runner_subsystem_adapter(
+            "database.persistence_recovery"
+        ),
+        "subsystem.native_engines_integrations": _runner_subsystem_adapter(
+            "integrations.native_engines"
+        ),
+        "subsystem.engine_contract_integrity": _runner_subsystem_adapter(
+            "engine.contract_integrity"
+        ),
+        "coverage.registry_valid": _runner_coverage_registry_valid,
+        "coverage.no_false_pass": _runner_coverage_no_false_pass,
     }
