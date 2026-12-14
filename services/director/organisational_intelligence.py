@@ -215,6 +215,171 @@ class OrganisationalIntelligence:
         )
 
 
+class PersistentOrganisationalIntelligence:
+    """Evidence-gated organisational memory backed by the canonical durable store."""
+
+    def __init__(
+        self,
+        *,
+        store: Any,
+        evidence_registry: EvidenceRegistry | None,
+    ) -> None:
+        if store is None:
+            raise OrganisationalIntelligenceError("memory_persistence_store_required")
+        self._store = store
+        self._evidence_registry = evidence_registry
+
+    def _validate_evidence(
+        self, refs: tuple[str, ...], *, workspace_id: str, kind: str
+    ) -> None:
+        if self._evidence_registry is None:
+            raise OrganisationalIntelligenceError(
+                f"{kind}_verification_authority_unavailable"
+            )
+        try:
+            self._evidence_registry.validate_refs(refs, workspace_id=workspace_id)
+        except EvidenceContractError as exc:
+            raise OrganisationalIntelligenceError(
+                f"{kind}_evidence_invalid:{exc}"
+            ) from exc
+
+    @staticmethod
+    def _memory(payload: Mapping[str, Any]) -> MemoryRecord:
+        return MemoryRecord(
+            record_id=str(payload.get("record_id") or ""),
+            tenant_id=str(payload.get("tenant_id") or ""),
+            workspace_id=str(payload.get("workspace_id") or ""),
+            kind=str(payload.get("kind") or ""),
+            content=str(payload.get("content") or ""),
+            content_hash=str(payload.get("content_hash") or ""),
+            evidence_refs=tuple(str(value) for value in (payload.get("evidence_refs") or ())),
+            verified=payload.get("verified") is True,
+            created_at=str(payload.get("created_at") or _now()),
+            supersedes=payload.get("supersedes"),
+            schema_version=str(payload.get("schema_version") or MEMORY_SCHEMA),
+        )
+
+    @staticmethod
+    def _goal(payload: Mapping[str, Any]) -> GoalOutcome:
+        return GoalOutcome(
+            goal_id=str(payload.get("goal_id") or ""),
+            tenant_id=str(payload.get("tenant_id") or ""),
+            workspace_id=str(payload.get("workspace_id") or ""),
+            metric=str(payload.get("metric") or ""),
+            target=payload.get("target"),
+            actual=payload.get("actual"),
+            evidence_refs=tuple(str(value) for value in (payload.get("evidence_refs") or ())),
+            verified=payload.get("verified") is True,
+            recorded_at=str(payload.get("recorded_at") or _now()),
+            schema_version=str(payload.get("schema_version") or GOAL_SCHEMA),
+        )
+
+    async def write(self, record: MemoryRecord) -> MemoryRecord:
+        if not isinstance(record, MemoryRecord):
+            raise OrganisationalIntelligenceError("memory_record_required")
+        if record.verified is not True:
+            raise OrganisationalIntelligenceError(
+                "memory_write_requires_verified_evidence"
+            )
+        self._validate_evidence(
+            record.evidence_refs, workspace_id=record.workspace_id, kind="memory"
+        )
+        if record.supersedes:
+            prior = await self._store.get_memory(
+                record_id=record.supersedes,
+                tenant_id=record.tenant_id,
+                workspace_id=record.workspace_id,
+            )
+            if prior is None:
+                raise OrganisationalIntelligenceError(
+                    "memory_superseded_record_not_found"
+                )
+        try:
+            await self._store.save_memory(record.to_dict())
+        except Exception as exc:
+            raise OrganisationalIntelligenceError(
+                "memory_persistence_unconfirmed"
+            ) from exc
+        return record
+
+    async def read(
+        self, *, record_id: str, tenant_id: str, workspace_id: str
+    ) -> MemoryRecord:
+        payload = await self._store.get_memory(
+            record_id=str(record_id),
+            tenant_id=str(tenant_id),
+            workspace_id=str(workspace_id),
+        )
+        if payload is None:
+            raise OrganisationalIntelligenceError("memory_record_not_found")
+        record = self._memory(payload)
+        if record.tenant_id != str(tenant_id) or record.workspace_id != str(workspace_id):
+            raise MemoryAccessDenied("memory_cross_workspace_denied")
+        return record
+
+    async def query(
+        self, *, tenant_id: str, workspace_id: str, kind: str | None = None,
+        limit: int = 100,
+    ) -> tuple[MemoryRecord, ...]:
+        if kind is not None and kind not in MEMORY_KINDS:
+            raise OrganisationalIntelligenceError("memory_kind_invalid")
+        if not str(tenant_id or "").strip() or not str(workspace_id or "").strip():
+            raise OrganisationalIntelligenceError("memory_tenant_workspace_required")
+        payloads = await self._store.list_memory(
+            tenant_id=str(tenant_id),
+            workspace_id=str(workspace_id),
+            kind=kind,
+            limit=limit,
+        )
+        records = tuple(self._memory(payload) for payload in payloads)
+        if any(
+            item.tenant_id != str(tenant_id)
+            or item.workspace_id != str(workspace_id)
+            for item in records
+        ):
+            raise MemoryAccessDenied("memory_cross_workspace_denied")
+        return records
+
+    async def record_goal(self, outcome: GoalOutcome) -> GoalOutcome:
+        if not isinstance(outcome, GoalOutcome):
+            raise OrganisationalIntelligenceError("goal_outcome_required")
+        if outcome.verified is not True:
+            raise OrganisationalIntelligenceError(
+                "goal_write_requires_verified_evidence"
+            )
+        self._validate_evidence(
+            outcome.evidence_refs,
+            workspace_id=outcome.workspace_id,
+            kind="goal",
+        )
+        try:
+            await self._store.save_goal(outcome.to_dict())
+        except Exception as exc:
+            raise OrganisationalIntelligenceError(
+                "goal_persistence_unconfirmed"
+            ) from exc
+        return outcome
+
+    async def goals(
+        self, *, tenant_id: str, workspace_id: str, limit: int = 100
+    ) -> tuple[GoalOutcome, ...]:
+        if not str(tenant_id or "").strip() or not str(workspace_id or "").strip():
+            raise OrganisationalIntelligenceError("goal_tenant_workspace_required")
+        payloads = await self._store.list_goals(
+            tenant_id=str(tenant_id),
+            workspace_id=str(workspace_id),
+            limit=limit,
+        )
+        outcomes = tuple(self._goal(payload) for payload in payloads)
+        if any(
+            item.tenant_id != str(tenant_id)
+            or item.workspace_id != str(workspace_id)
+            for item in outcomes
+        ):
+            raise MemoryAccessDenied("goal_cross_workspace_denied")
+        return outcomes
+
+
 def build_memory_record(
     *,
     record_id: str,
@@ -246,5 +411,6 @@ __all__ = [
     "MemoryRecord",
     "OrganisationalIntelligence",
     "OrganisationalIntelligenceError",
+    "PersistentOrganisationalIntelligence",
     "build_memory_record",
 ]
