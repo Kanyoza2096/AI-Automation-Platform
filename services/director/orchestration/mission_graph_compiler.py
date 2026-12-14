@@ -143,7 +143,7 @@ def compile_mission_graph(
         enabled = capability.get("enabled") is True
         handler_bound = capability.get("handler_bound") is True
         proposal_capable = capability.get("proposal_capable") is True
-        capability_ready = enabled and handler_bound
+        capability_ready = enabled and handler_bound and proposal_capable
         if not capability_ready:
             unresolved_capabilities.append(capability_name)
 
