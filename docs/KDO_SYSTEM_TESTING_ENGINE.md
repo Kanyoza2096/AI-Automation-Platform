@@ -536,9 +536,10 @@ the same worker implementation used by the standalone development entrypoint;
 it does not create another Render service, process group or paid cron job.
 The worker refuses to start unless the engine reports `deployment_ready`
 durable storage; ephemeral SQLite is rejected with
-`worker_requires_durable_storage`. Workspace scope is mandatory and tenant
-scope defaults to that workspace, matching the authenticated route's existing
-tenant-resolution rule. PostgreSQL leases, row locking and idempotency keys
+`worker_requires_durable_storage`. Workspace scope is mandatory: the explicit worker workspace setting takes
+precedence, then KDO's existing `DEFAULT_WORKSPACE_ID` is used. Tenant scope
+defaults to that workspace, matching the authenticated route's existing
+tenant-resolution rule. Worker identity is unique per Render instance/process. PostgreSQL leases, row locking and idempotency keys
 protect schedule dispatch and queue claims if KDO runs more than one instance.
 The scheduler is stopped gracefully during KDO shutdown. Pausing a worker stops
 both schedule dispatch and queue claims; resuming restores both. Pause/resume
@@ -552,7 +553,7 @@ Required environment:
 |---|---|
 | `KDO_SYSTEM_TESTING_SCHEDULER_ENABLED=true` | Explicit opt-in for KDO's in-process scheduler. |
 | `KDO_SYSTEM_TESTING_WORKER_TENANT_ID` | Optional tenant scope; defaults to the configured workspace id. |
-| `KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID` | Workspace scope. |
+| `KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID` | Optional explicit workspace override; otherwise uses KDO's `DEFAULT_WORKSPACE_ID`. |
 | `KDO_SYSTEM_TESTING_STORAGE_BACKEND=postgres` | Explicitly selects PostgreSQL; a bare DSN is not auto-detected. |
 | `KDO_SYSTEM_TESTING_DATABASE_URL` | Dedicated durable PostgreSQL DSN. `KDO_ST_DSN`, `DATABASE_URL` and `SUPABASE_DB_URL` are explicit fallbacks. |
 | `KDO_SYSTEM_TESTING_WORKER_CONCURRENCY` | Bounded parallelism, 1–32. |
