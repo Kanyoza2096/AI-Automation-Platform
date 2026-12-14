@@ -2350,9 +2350,9 @@ class MissionOrchestrationRuntime:
             ):
                 return
 
-            cycle_id = (
-                f"{mission_id}:{task_id}:{verification.verification_id}"
-            )
+            cycle_id = "ooda:" + hashlib.sha256(
+                f"{mission_id}|{task_id}|{verification.verification_id}".encode("utf-8")
+            ).hexdigest()[:40]
             observation_id = "observation:" + hashlib.sha256(
                 f"{workspace_id}|{cycle_id}".encode("utf-8")
             ).hexdigest()[:32]
@@ -2746,6 +2746,12 @@ class MissionOrchestrationRuntime:
             },
             evidence_refs=evidence_refs,
         )
+        if workspace_id is not None:
+            await self._record_verified_learning(
+                verification=verification_record,
+                task_id=task_id,
+                task_result=contribution,
+            )
         if auto_complete and workspace_id is not None:
             return await self._derive_completion_after_verification(
                 mission_id=mission_id,
