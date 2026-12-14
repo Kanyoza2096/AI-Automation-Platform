@@ -2549,7 +2549,11 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected("verification_evidence_source_unavailable")
         try:
             self.evidence_registry.add_verification(record)
-        except (EvidenceContractError, VerificationContractError) as exc:
+        except EvidenceContractError as exc:
+            raise MissionTransitionRejected(
+                f"verification_evidence_invalid:{exc}"
+            ) from exc
+        except VerificationContractError as exc:
             raise MissionTransitionRejected(
                 f"verification_registry_rejected:{exc}"
             ) from exc
@@ -2724,7 +2728,11 @@ class MissionOrchestrationRuntime:
             )
         try:
             self.evidence_registry.add_verification(verification_record)
-        except (EvidenceContractError, VerificationContractError) as exc:
+        except EvidenceContractError as exc:
+            raise MissionTransitionRejected(
+                f"advisory_verification_evidence_invalid:{exc}"
+            ) from exc
+        except VerificationContractError as exc:
             raise MissionTransitionRejected(
                 f"advisory_verification_registry_rejected:{exc}"
             ) from exc
