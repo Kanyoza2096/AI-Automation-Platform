@@ -1951,6 +1951,30 @@ class MissionOrchestrationRuntime:
         capability = str(assignment.get("capability") or "")
         if capability not in adapter.capabilities:
             raise MissionTransitionRejected("assigned_engine_capability_unavailable")
+        if task_payload.get("plan_contract_required") is True:
+            from ..plan_contract import (
+                PlanContractError,
+                validate_plan_contract_for_task,
+            )
+            try:
+                validate_plan_contract_for_task(
+                    task_payload.get("plan_contract"),
+                    expected_fingerprint=str(
+                        task_payload.get("plan_contract_fingerprint") or ""
+                    ),
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    capability=capability,
+                    depends_on=tuple(
+                        str(value)
+                        for value in (task_payload.get("depends_on") or [])
+                    ),
+                )
+            except PlanContractError as exc:
+                raise MissionTransitionRejected(
+                    "mission_plan_contract_invalid:" + str(exc)
+                ) from exc
         await self.workspace_authorization.require(
             boundary="execute",
             workspace_id=workspace_id,
