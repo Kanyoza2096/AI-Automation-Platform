@@ -18,7 +18,7 @@ from api.dependencies import (
 )
 from core.request_context import RequestContext
 from core.security.deps import require_auth_context
-from routes.kdo_system_testing_routes import router
+from routes.kdo_system_testing_routes import router, require_system_testing_operator
 from services.kdo_system_testing_engine import KdoSystemTestingEngine
 from services.kdo_system_testing_integrations import SubsystemIntegrationAdapter
 
@@ -53,6 +53,23 @@ def make_client(engine, *, operator=True):
         )
 
     app.dependency_overrides[require_auth_context] = fake_auth_context
+    if operator:
+        async def fake_system_testing_operator(request: Request) -> RequestContext:
+            return RequestContext(
+                principal_id=request.headers.get("x-test-user", "operator@example.test"),
+                workspace_id=request.headers.get("x-test-workspace", "ws-1"),
+                role=request.headers.get("x-test-role", "operator"),
+                principal_type="human",
+                auth_method="supabase_jwt",
+            )
+
+        app.dependency_overrides[require_system_testing_operator] = fake_system_testing_operator
+    else:
+        async def denied_system_testing_operator(request: Request) -> RequestContext:
+            raise HTTPException(status_code=403, detail="operator_required")
+
+        app.dependency_overrides[require_system_testing_operator] = denied_system_testing_operator
+
     if operator:
         async def fake_operator(request: Request) -> RequestContext:
             return RequestContext(
@@ -784,3 +801,61 @@ def test_director_advisory_endpoint_is_read_only(engine):
     assert body["can_execute"] is False
     assert body["can_authorize"] is False
     assert body["advisory_only"] is True
+
+
+def test_system_testing_operator_dependency_resolves_gateway_human_context(monkeypatch):
+    """A pre-bound KCPG machine context must not mask its signed human actor."""
+    import asyncio
+    import routes.kdo_system_testing_routes as module
+
+    machine_context = RequestContext(
+        principal_id="kcpg-service",
+        workspace_id="machine-workspace",
+        role="viewer",
+        principal_type="machine",
+        auth_method="python_service",
+    )
+    human_context = RequestContext(
+        principal_id="owner-user",
+        workspace_id="ws-owner",
+        role="owner",
+        principal_type="human",
+        auth_method="supabase_jwt",
+        metadata={"authority_source": "verified_kcpg_hmac"},
+    )
+    request = type("RequestStub", (), {"state": type("State", (), {"request_context": machine_context})()})()
+    calls = {"count": 0}
+
+    async def resolve_signed_human(_request):
+        calls["count"] += 1
+        return human_context
+
+    monkeypatch.setattr(module, "require_auth_context", resolve_signed_human)
+    resolved = asyncio.run(module.require_system_testing_operator(request))
+    assert calls["count"] == 1
+    assert resolved is human_context
+    assert resolved.principal_id == "owner-user"
+
+
+def test_system_testing_operator_dependency_rejects_viewer():
+    import asyncio
+    from types import SimpleNamespace
+    from routes.kdo_system_testing_routes import require_system_testing_operator
+
+    viewer = RequestContext(
+        principal_id="viewer-user", workspace_id="ws-1", role="viewer",
+        principal_type="human", auth_method="supabase_jwt",
+    )
+    async def resolve_viewer(_request):
+        return viewer
+
+    import routes.kdo_system_testing_routes as module
+    original = module.require_auth_context
+    module.require_auth_context = resolve_viewer
+    try:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(require_system_testing_operator(SimpleNamespace(state=SimpleNamespace())))
+        assert exc.value.status_code == 403
+        assert exc.value.detail == "workspace_operator_required"
+    finally:
+        module.require_auth_context = original
