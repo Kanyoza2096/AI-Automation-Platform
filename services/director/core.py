@@ -3342,12 +3342,57 @@ class Director:
                 "payload": task_payload,
             })
 
+        from .plan_contract import build_plan_contract_for_mission
+
+        contract_steps = []
+        for step in steps:
+            step_id = str(step["step_id"])
+            contract_steps.append({
+                "step_id": step_id,
+                "task_id": step_to_task[step_id],
+                "capability": str(step.get("capability") or ""),
+                "depends_on": [
+                    step_to_task[str(dep)]
+                    for dep in (step.get("depends_on") or [])
+                ],
+                "evidence_refs": list(step.get("evidence_refs") or []),
+            })
+        objective_text = str(
+            plan.get("objective", {}).get("description")
+            or plan.get("objective", {}).get("title")
+            or plan.get("summary")
+            or plan_id
+        ).strip()
+        plan_contract = build_plan_contract_for_mission(
+            plan_id=str(plan_id),
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+            objective=objective_text,
+            summary=str(plan.get("summary") or objective_text),
+            steps=contract_steps,
+            constraints=(
+                plan.get("objective", {}).get("constraints") or []
+                if isinstance(plan.get("objective"), dict) else []
+            ),
+            limitations=plan.get("limitations") or [],
+        )
+        plan_contract_payload = plan_contract.to_dict()
+        plan_contract_fingerprint = plan_contract.fingerprint()
+        for row in persisted_rows:
+            payload = row.get("payload")
+            if not isinstance(payload, dict):
+                raise RuntimeError("mission_plan_contract_task_payload_invalid")
+            payload["plan_contract_required"] = True
+            payload["plan_contract"] = plan_contract_payload
+            payload["plan_contract_fingerprint"] = plan_contract_fingerprint
+
         request_fingerprint = hashlib.sha256(json.dumps({
             "workspace_id": workspace_id,
             "plan_id": plan_id,
             "source_collaboration_run_id": source_collaboration_run_id,
             "source_collaboration_provenance_sha256": source_provenance_sha256,
             "plan_fingerprint": plan.get("source_context_fingerprint"),
+            "plan_contract_fingerprint": plan_contract_fingerprint,
             "step_parameters": step_parameters,
             "task_ids": [task.id for task in tasks],
         }, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
@@ -3412,6 +3457,8 @@ class Director:
             "workspace_id": workspace_id,
             "task_ids": [task.id for task in tasks],
             "tasks": [safe(asdict(task)) for task in tasks],
+            "plan_contract": plan_contract_payload,
+            "plan_contract_fingerprint": plan_contract_fingerprint,
             "replayed": bool(receipt.get("replayed")),
             "staged_by": str(actor or "operator")[:100],
             "authority": "none",
