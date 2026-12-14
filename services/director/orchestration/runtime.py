@@ -112,6 +112,19 @@ class MissionOrchestrationRuntime:
         self.evidence_registry = evidence_registry
         self.resource_controller = resource_controller
         self.resource_cost_estimator = resource_cost_estimator
+        from ..adaptive_learning import AdaptiveLearningGate
+        from ..ooda_learning import OODALearner
+
+        self.adaptive_learning = AdaptiveLearningGate(
+            verification_authority=self._verification_authority,
+            evidence_registry=self.evidence_registry,
+        )
+        self.ooda_learner = OODALearner(
+            verification_authority=self._verification_authority,
+            evidence_registry=self.evidence_registry,
+        )
+        self._learning_hydrated_workspaces: set[str] = set()
+        self._learning_hydration_lock = asyncio.Lock()
         self.execution_authority = execution_authority
         if self.execution_authority is None:
             build_authority = getattr(store, "authority_store", None)
