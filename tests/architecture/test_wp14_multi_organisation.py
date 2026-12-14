@@ -108,7 +108,12 @@ def test_unverified_identity_is_denied():
 def test_cross_tenant_access_requires_explicit_grant():
     subject = platform()
     with pytest.raises(CrossTenantAccessDenied, match="cross_tenant_grant_not_found"):
-        subject.authorize_cross_tenant("grant:missing")
+        subject.authorize_cross_tenant(
+            "grant:missing",
+            actor_id="actor-a",
+            principal_id="principal-a",
+            session_id="session-a",
+        )
 
     grant = subject.grant_cross_tenant(
         source_tenant_id="tenant-a",
@@ -120,7 +125,21 @@ def test_cross_tenant_access_requires_explicit_grant():
         granted_by="operator",
         reason="shared audit",
     )
-    assert subject.authorize_cross_tenant(grant.grant_id) == grant
+    subject.bind_resource(
+        tenant_id="tenant-b",
+        workspace_id="ws-b",
+        actor_id="actor-b",
+        principal_id="principal-b",
+        session_id="session-b",
+        resource_type="mission",
+        resource_id="mission-1",
+    )
+    assert subject.authorize_cross_tenant(
+        grant.grant_id,
+        actor_id="actor-a",
+        principal_id="principal-a",
+        session_id="session-a",
+    ) == grant
     assert subject.audit[-1]["event"] == "organisation.cross_tenant_access"
 
 
@@ -145,7 +164,12 @@ def test_expired_cross_tenant_grant_is_denied():
     clock[0] = NOW + timedelta(seconds=61)
 
     with pytest.raises(CrossTenantAccessDenied, match="cross_tenant_grant_inactive"):
-        subject.authorize_cross_tenant(grant.grant_id)
+        subject.authorize_cross_tenant(
+            grant.grant_id,
+            actor_id="actor-a",
+            principal_id="principal-a",
+            session_id="session-a",
+        )
 
 
 def test_revoked_cross_tenant_grant_is_denied():
@@ -219,3 +243,75 @@ def test_workspace_cannot_be_bound_to_two_tenants():
             workspace_id="ws-a",
             policy_version="v1",
         )
+
+def test_cross_tenant_grant_requires_verified_source_session_and_bound_target_resource():
+    subject = platform()
+    grant = subject.grant_cross_tenant(
+        source_tenant_id="tenant-a",
+        source_workspace_id="ws-a",
+        target_tenant_id="tenant-b",
+        target_workspace_id="ws-b",
+        resource_type="mission",
+        resource_id="mission-not-bound",
+        granted_by="operator",
+        reason="shared audit",
+    )
+
+    with pytest.raises(CrossTenantAccessDenied, match="resource_scope_unknown"):
+        subject.authorize_cross_tenant(
+            grant.grant_id,
+            actor_id="actor-a",
+            principal_id="principal-a",
+            session_id="session-a",
+        )
+
+    subject.bind_resource(
+        tenant_id="tenant-b",
+        workspace_id="ws-b",
+        actor_id="actor-b",
+        principal_id="principal-b",
+        session_id="session-b",
+        resource_type="mission",
+        resource_id="mission-not-bound",
+    )
+    with pytest.raises(CrossTenantAccessDenied, match="session_unknown"):
+        subject.authorize_cross_tenant(
+            grant.grant_id,
+            actor_id="actor-a",
+            principal_id="principal-a",
+            session_id="forged-session",
+        )
+
+
+def test_durable_mode_fails_closed_without_persistent_identity_and_isolation():
+    with pytest.raises(
+        MultiOrganisationError,
+        match="durable_identity_and_isolation_authorities_required",
+    ):
+        MultiOrganisationPlatform(
+            identity_authority=_identity_authority(),
+            require_durable=True,
+        )
+
+
+def test_durable_mode_does_not_issue_process_local_cross_tenant_grants():
+    # Durable identity and isolation must be configured before this mode can
+    # construct; this test uses a non-durable platform and asserts the guard is
+    # explicit whenever a deployment requests durable-only grant semantics.
+    subject = platform()
+    subject._require_durable = True
+    with pytest.raises(
+        MultiOrganisationError,
+        match="durable_cross_tenant_grant_store_unavailable",
+    ):
+        subject.grant_cross_tenant(
+            source_tenant_id="tenant-a",
+            source_workspace_id="ws-a",
+            target_tenant_id="tenant-b",
+            target_workspace_id="ws-b",
+            resource_type="mission",
+            resource_id="mission-1",
+            granted_by="operator",
+            reason="must not be process-local",
+        )
+
