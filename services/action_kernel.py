@@ -1509,7 +1509,7 @@ class ActionKernel:
 
 
 def build_default_action_kernel(
-    db=None, *, allow_in_memory: bool = False, plugin=None, it_repository=None, render_adapter=None, finance_repository=None, stripe_adapter=None, crm_repository=None, twilio_adapter=None, education_repository=None, healthcare_repository=None, commerce_repository=None, github_adapter=None, manufacturing_repository=None, jira_adapter=None, government_repository=None, government_notification_repository=None, finance_statement_repository=None, energy_repository=None, marketing_repository=None, cybersecurity_repository=None, supply_chain_repository=None, agriculture_repository=None
+    db=None, *, allow_in_memory: bool = False, plugin=None, it_repository=None, render_adapter=None, finance_repository=None, stripe_adapter=None, crm_repository=None, twilio_adapter=None, education_repository=None, healthcare_repository=None, commerce_repository=None, github_adapter=None, manufacturing_repository=None, jira_adapter=None, government_repository=None, government_notification_repository=None, finance_statement_repository=None, energy_repository=None, marketing_repository=None, cybersecurity_repository=None, supply_chain_repository=None, agriculture_repository=None, autonomy_policy_resolver=None
 ) -> ActionKernel:
     """Register the first governed business-action family (CRM)."""
     from plugins.industries.crm.plugin import CRMPlugin
@@ -1554,7 +1554,35 @@ def build_default_action_kernel(
             promoted["object_id"] = object_id
         return promoted
 
-    kernel = ActionKernel(db, allow_in_memory=allow_in_memory)
+    kernel = ActionKernel(
+        db,
+        allow_in_memory=allow_in_memory,
+        autonomy_policy_resolver=autonomy_policy_resolver,
+    )
+    if autonomy_policy_resolver is None and db is not None:
+        from services.director.controlled_autonomy_store import (
+            ControlledAutonomyStoreError,
+            SupabaseControlledAutonomyPolicyStore,
+        )
+        autonomy_store = SupabaseControlledAutonomyPolicyStore(db)
+
+        async def _resolve_workspace_autonomy_policy(workspace_id: str):
+            try:
+                return await autonomy_store.get(workspace_id)
+            except ControlledAutonomyStoreError as exc:
+                # Before migration 234 is applied, no autonomy policy table
+                # exists. Preserve the existing Action Kernel DecisionGate;
+                # once the table exists, any other read failure fails closed.
+                message = str(exc).lower()
+                if (
+                    "pgrst205" in message
+                    or "42p01" in message
+                    or "does not exist" in message
+                ):
+                    return None
+                raise
+
+        kernel.autonomy_policy_resolver = _resolve_workspace_autonomy_policy
 
     # ── IT deployment bridge (dependency-injected; never auto-discovers credentials) ──
     if it_repository is not None and render_adapter is not None:
