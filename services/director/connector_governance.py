@@ -169,19 +169,19 @@ class ConnectorGovernance:
             return ConnectorDecision(False, "connector_connection_mismatch", invocation.invocation_id), ""
         if contract.connector_key != invocation.connector_key:
             return ConnectorDecision(False, "connector_contract_mismatch", invocation.invocation_id), ""
-        if registered.state in {
-            ConnectionState.SUSPENDED,
-            ConnectionState.REVOKED,
-            ConnectionState.DEGRADED,
-        }:
-            return ConnectorDecision(False, "connector_connection_not_usable", invocation.invocation_id), ""
+        if registered.state != ConnectionState.EXECUTION_ENABLED:
+            return ConnectorDecision(False, "connector_execution_not_enabled", invocation.invocation_id), ""
+        if registered.autonomy_mode != AutonomyMode.EXECUTE:
+            return ConnectorDecision(False, "connector_execution_not_enabled", invocation.invocation_id), ""
+        if not contract.certified:
+            return ConnectorDecision(False, "connector_execution_requires_certification", invocation.invocation_id), ""
         if invocation.action not in contract.outbound_actions:
             return ConnectorDecision(False, "connector_action_not_declared", invocation.invocation_id), ""
         if invocation.action not in registered.granted_capabilities:
             return ConnectorDecision(False, "connector_capability_not_granted", invocation.invocation_id), ""
-        if registered.autonomy_mode == AutonomyMode.EXECUTE and not contract.certified:
-            return ConnectorDecision(False, "connector_execution_requires_certification", invocation.invocation_id), ""
-        risk = contract.risk_by_action.get(invocation.action, invocation.risk)
+        risk = contract.risk_by_action.get(invocation.action)
+        if risk not in {"low", "medium", "high", "critical"}:
+            return ConnectorDecision(False, "connector_action_risk_not_declared", invocation.invocation_id), ""
         if risk in {"high", "critical"}:
             if not invocation.approval_ids:
                 return ConnectorDecision(
