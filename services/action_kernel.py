@@ -1231,6 +1231,8 @@ class ActionKernel:
         if callable(self.autonomy_policy_resolver):
             try:
                 policy_data = self.autonomy_policy_resolver(intent.workspace_id)
+                if inspect.isawaitable(policy_data):
+                    policy_data = await policy_data
                 if policy_data is not None:
                     from datetime import datetime
                     from services.director.controlled_autonomy import (
