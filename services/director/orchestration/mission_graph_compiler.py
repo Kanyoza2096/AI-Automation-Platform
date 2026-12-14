@@ -30,7 +30,7 @@ def _canonical_hash(value: Any) -> str:
 
 def _bounded_evidence_ids(context: Mapping[str, Any]) -> set[str]:
     # Reuse the exact prompt-safe evidence projection used by plan validation.
-    from .planning import _planner_context
+    from ..planning import _planner_context
 
     bounded = _planner_context(context)
     evidence = bounded.get("evidence", {})
