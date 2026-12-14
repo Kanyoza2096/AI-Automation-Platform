@@ -37,7 +37,9 @@ def _identity_authority():
 
 def platform(**overrides):
     subject = MultiOrganisationPlatform(
-        now=lambda: NOW, identity_authority=_identity_authority()
+        now=lambda: NOW,
+        identity_authority=_identity_authority(),
+        require_durable=False,
     )
     for tenant_id, workspace_id in (("tenant-a", "ws-a"), ("tenant-b", "ws-b")):
         subject.register(
@@ -164,7 +166,9 @@ def test_cross_tenant_access_requires_explicit_grant():
 def test_expired_cross_tenant_grant_is_denied():
     clock = [NOW]
     subject = MultiOrganisationPlatform(
-        now=lambda: clock[0], identity_authority=_identity_authority()
+        now=lambda: clock[0],
+        identity_authority=_identity_authority(),
+        require_durable=False,
     )
     subject.register(tenant_id="tenant-a", workspace_id="ws-a", policy_version="v1")
     subject.register(tenant_id="tenant-b", workspace_id="ws-b", policy_version="v1")
@@ -352,4 +356,11 @@ def test_durable_mode_does_not_issue_process_local_cross_tenant_grants():
             grantor_principal_id="principal-a",
             grantor_session_id="session-a",
         )
+
+def test_multi_organisation_defaults_to_durable_fail_closed_mode():
+    with pytest.raises(
+        MultiOrganisationError,
+        match="durable_identity_and_isolation_authorities_required",
+    ):
+        MultiOrganisationPlatform()
 
