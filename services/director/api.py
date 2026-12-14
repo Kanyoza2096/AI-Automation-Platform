@@ -147,6 +147,21 @@ class DomainOnboardingBody(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list, max_length=20)
 
 
+class ControlledAutonomyPolicyBody(BaseModel):
+    level: str = Field(..., pattern="^L[0-3]$")
+    risk_ceiling: str = Field(..., pattern="^(low|medium|high|critical)$")
+    policy_version: str = Field(..., min_length=1, max_length=128)
+    expires_at: str = Field(..., min_length=20, max_length=64)
+    enabled: bool = True
+    allowed_actions: list[str] = Field(..., min_length=1, max_length=100)
+    expected_revision: Optional[int] = Field(default=None, ge=1)
+
+
+class ControlledAutonomyRevokeBody(BaseModel):
+    expected_revision: int = Field(..., ge=1)
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
 class CrossDomainCertificationCaseBody(BaseModel):
     task_id: str = Field(..., min_length=1, max_length=128)
     domain_key: str = Field(..., min_length=1, max_length=128)
