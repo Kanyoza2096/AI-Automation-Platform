@@ -216,3 +216,22 @@ def test_due_manual_job_query_is_workspace_scoped():
     assert service.calls[0]["workspace_id"] == "workspace-a"
     assert service.calls[0]["workflow_type"] == WorkflowType.MANUAL_PUBLISH
     assert service.calls[0]["source"] == "manual"
+
+def test_delegated_slot_is_not_recreated_or_retried():
+    delegated = make_job(status=JobStatus.DELEGATED)
+    scheduler, service = make_scheduler([])
+    service.find_by_idempotency_key = Mock(return_value=delegated)
+
+    job, signal = scheduler._get_or_create_automation_job(
+        brand_id="brand-a",
+        workspace_id="workspace-a",
+        slot_date=delegated.scheduled_for.date().isoformat(),
+        slot_hour=delegated.scheduled_for.hour,
+        job_id="pub_due_slot",
+        source="dead_letter_retry",
+    )
+
+    assert job is None
+    assert signal == "SLOT_DELEGATED"
+    service.find_by_idempotency_key.assert_called_once()
+
