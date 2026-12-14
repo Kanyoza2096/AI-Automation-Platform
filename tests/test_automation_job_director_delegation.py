@@ -1,5 +1,3 @@
-from datetime import datetime, timezone
-
 from models.automation_job import (
     ACTIVE_STATES,
     TERMINAL_STATES,
