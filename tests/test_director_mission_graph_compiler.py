@@ -170,3 +170,60 @@ def test_graph_verification_detects_tampering_and_registry_drift():
         context=changed_context,
         source_context_fingerprint="a" * 64,
     ) == ["mission_graph_snapshot_or_integrity_mismatch"]
+
+
+def test_plan_verifier_recompiles_graph_against_fresh_registry_snapshot():
+    from datetime import datetime, timezone
+    from services.director.plan_verifier import _fingerprint, verify_strategic_plan
+
+    now = datetime.now(timezone.utc)
+    context = {
+        "schema_version": "kdo.director.strategic-context.v1",
+        "generated_at": now.isoformat(),
+        "authority": "none",
+        "scope": {"type": "platform", "workspace_id": None},
+        "health_summary": {"status": "nominal"},
+        "evidence": {"facts": [], "inferences": [], "unknowns": [], "conflicts": []},
+        "objectives": {"items": []},
+        "capabilities": {
+            "items": [
+                {"name": "inspect_service", "sector": "self", "enabled": True, "handler_bound": True, "proposal_capable": True, "authority": "suggest", "risk": "low"},
+                {"name": "review_evidence", "sector": "self", "enabled": True, "handler_bound": True, "proposal_capable": True, "authority": "suggest", "risk": "low"},
+            ]
+        },
+        "missions": {"recent_tasks": []},
+        "learning": {"capabilities": {}},
+        "platform_state": {"capabilities": [
+            {"capability_id": "inspect_service", "readiness": "healthy"},
+            {"capability_id": "review_evidence", "readiness": "healthy"},
+        ]},
+    }
+    steps = _steps()
+    fingerprint = _fingerprint(context)
+    graph = compile_mission_graph(
+        plan_id="dplan_verifier",
+        steps=steps,
+        context=context,
+        source_context_fingerprint=fingerprint,
+    )
+    plan = {
+        "schema_version": "kdo.director.strategic-plan.v1",
+        "plan_id": "dplan_verifier",
+        "objective": {"objective_id": "obj_verifier", "success_criteria": ["The evidence supports the conclusion."]},
+        "steps": steps,
+        "source_context_fingerprint": fingerprint,
+        "source_context_generated_at": context["generated_at"],
+        "mission_graph": graph,
+        "authority": "none",
+        "advisory_only": True,
+        "execution_started": False,
+        "tasks_created": False,
+    }
+
+    report = verify_strategic_plan(plan, context, now=now)
+    assert report["checks"]["mission_graph_integrity"] == "pass"
+
+    plan["mission_graph"]["nodes"][0]["capability"] = "untrusted_capability"
+    report = verify_strategic_plan(plan, context, now=now)
+    assert report["checks"]["mission_graph_integrity"] == "fail"
+    assert "mission_graph_snapshot_or_integrity_mismatch" in report["errors"]
