@@ -1440,10 +1440,25 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("personal Gmail cleanup scheduler failed to start")
 
+    # The System Testing Engine's durable worker is managed inside this KDO
+    # process. PostgreSQL leases/idempotency coordinate instances; no separate
+    # Render worker or paid cron service is needed.
+    try:
+        from services.kdo_system_testing_scheduler import start_system_testing_scheduler
+        await start_system_testing_scheduler()
+    except Exception:
+        logger.exception("KDO System Testing Engine scheduler failed to start")
+
     # ── YIELD: hand control to the application ──
     try:
         yield
     finally:
+        try:
+            from services.kdo_system_testing_scheduler import stop_system_testing_scheduler
+            await stop_system_testing_scheduler()
+        except Exception:
+            logger.exception("KDO System Testing Engine scheduler failed to stop")
+
         try:
             from services.failed_job_sweep_scheduler import stop_failed_job_sweep_scheduler
             await stop_failed_job_sweep_scheduler()

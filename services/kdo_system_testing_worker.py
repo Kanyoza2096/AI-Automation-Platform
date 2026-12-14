@@ -404,16 +404,26 @@ class KdoSystemTestingWorker:
 
 def build_worker_from_environment(
     engine: KdoSystemTestingEngine | None = None,
+    *,
+    enabled_override: bool | None = None,
 ) -> KdoSystemTestingWorker | None:
     """Create a worker from environment configuration.
 
-    ``KDO_SYSTEM_TESTING_WORKER_ENABLED`` must be true. The tenant and
-    workspace are required; there is no implicit global scope.
+    The standalone process honours ``KDO_SYSTEM_TESTING_WORKER_ENABLED``.
+    KDO's in-process scheduler may pass ``enabled_override=True`` after
+    independently checking ``KDO_SYSTEM_TESTING_SCHEDULER_ENABLED``.
+    Workspace scope is mandatory. Tenant defaults to workspace, matching the
+    authenticated route's ``_tenant_for`` fallback; there is no global scope.
     """
     import os
 
-    enabled = os.getenv("KDO_SYSTEM_TESTING_WORKER_ENABLED", "").strip().lower()
-    if enabled not in {"1", "true", "yes", "on"}:
+    if enabled_override is None:
+        enabled = os.getenv("KDO_SYSTEM_TESTING_WORKER_ENABLED", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+    else:
+        enabled = bool(enabled_override)
+    if not enabled:
         return None
     if engine is None:
         from services.kdo_system_testing_engine import create_engine_from_environment
@@ -427,11 +437,21 @@ def build_worker_from_environment(
             "worker_requires_durable_storage:"
             f"{posture.get('reason') or 'unknown'}"
         )
+    workspace_id = (
+        os.getenv("KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID", "").strip()
+        or os.getenv("DEFAULT_WORKSPACE_ID", "").strip()
+    )
+    tenant_id = os.getenv("KDO_SYSTEM_TESTING_WORKER_TENANT_ID", "").strip() or workspace_id
+    instance_id = os.getenv("RENDER_INSTANCE_ID", "").strip() or str(os.getpid())
+    worker_id = (
+        os.getenv("KDO_SYSTEM_TESTING_WORKER_ID", "").strip()
+        or f"kdo-system-testing-worker-{instance_id}"
+    )
     config = WorkerConfig(
-        tenant_id=os.getenv("KDO_SYSTEM_TESTING_WORKER_TENANT_ID", "").strip(),
-        workspace_id=os.getenv("KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID", "").strip(),
+        tenant_id=tenant_id,
+        workspace_id=workspace_id,
         actor_id=os.getenv("KDO_SYSTEM_TESTING_WORKER_ACTOR_ID", "kdo-system-testing-worker").strip(),
-        worker_id=os.getenv("KDO_SYSTEM_TESTING_WORKER_ID", "kdo-system-testing-worker-1").strip(),
+        worker_id=worker_id,
         concurrency=int(os.getenv("KDO_SYSTEM_TESTING_WORKER_CONCURRENCY", "2")),
         lease_seconds=int(os.getenv("KDO_SYSTEM_TESTING_WORKER_LEASE_SECONDS", "60")),
         poll_interval_seconds=float(os.getenv("KDO_SYSTEM_TESTING_WORKER_POLL_SECONDS", "1")),
