@@ -241,6 +241,7 @@ class ActionKernel:
 
     def __init__(
         self, db=None, *, allow_in_memory: bool = False, decision_gate=None,
+        autonomy_policy_resolver=None,
     ):
         self.db = db
         self.allow_in_memory = allow_in_memory
@@ -250,6 +251,9 @@ class ActionKernel:
             from core.decision_gate import decision_gate as shared_decision_gate
             decision_gate = shared_decision_gate
         self.decision_gate = decision_gate
+        self.autonomy_policy_resolver = autonomy_policy_resolver
+        from services.director.controlled_autonomy import ControlledAutonomy
+        self.controlled_autonomy = ControlledAutonomy()
         if db is not None and callable(getattr(self.decision_gate, "set_supabase", None)):
             self.decision_gate.set_supabase(db)
         self._contracts: dict[str, ActionContract] = {}
@@ -1220,6 +1224,85 @@ class ActionKernel:
         intent_id = "act_" + hashlib.sha256(
             f"{intent.workspace_id}|{intent.idempotency_key}".encode()
         ).hexdigest()[:24]
+
+        # Optional WP-12 autonomy policy is a preflight ceiling only. The
+        # existing Action Kernel DecisionGate remains the sole approval and
+        # authorization authority for governed actions.
+        if callable(self.autonomy_policy_resolver):
+            try:
+                policy_data = self.autonomy_policy_resolver(intent.workspace_id)
+                if policy_data is not None:
+                    from datetime import datetime
+                    from services.director.controlled_autonomy import (
+                        AutonomyPolicy,
+                        AutonomyRequest,
+                    )
+                    if not isinstance(policy_data, Mapping):
+                        raise ValueError("autonomy_policy_payload_invalid")
+                    policy_payload = policy_data.get("policy", policy_data)
+                    if not isinstance(policy_payload, Mapping):
+                        raise ValueError("autonomy_policy_payload_invalid")
+                    expires_at_raw = policy_payload.get("expires_at")
+                    expires_at = (
+                        expires_at_raw
+                        if isinstance(expires_at_raw, datetime)
+                        else datetime.fromisoformat(
+                            str(expires_at_raw or "").replace("Z", "+00:00")
+                        )
+                    )
+                    if expires_at.tzinfo is None:
+                        raise ValueError("autonomy_policy_expiry_timezone_required")
+                    policy = AutonomyPolicy(
+                        workspace_id=intent.workspace_id,
+                        level=str(policy_payload.get("level") or ""),
+                        policy_version=str(policy_payload.get("policy_version") or ""),
+                        risk_ceiling=str(policy_payload.get("risk_ceiling") or ""),
+                        expires_at=expires_at,
+                        revoked=policy_payload.get("revoked") is True,
+                        enabled=policy_payload.get("enabled") is True,
+                    )
+                    request = AutonomyRequest(
+                        request_id=intent_id,
+                        workspace_id=intent.workspace_id,
+                        mission_id=str(intent.parameters.get("mission_id") or "direct-action"),
+                        task_id=str(intent.parameters.get("task_id") or intent_id),
+                        action=intent.action_type,
+                        risk=contract.risk_level,
+                        requested_by=str(intent.source or "unknown"),
+                        evidence_refs=tuple(
+                            str(value) for value in
+                            (intent.parameters.get("evidence_refs") or ())
+                        ),
+                    )
+                    decision = self.controlled_autonomy.preflight(
+                        request,
+                        policy=policy,
+                        allowed_actions=tuple(policy_data.get("allowed_actions") or ()),
+                    )
+                    if not decision.allowed:
+                        return ActionResult(
+                            status="governance_required",
+                            action_type=intent.action_type,
+                            execution_id="",
+                            intent_id="",
+                            output={
+                                "code": "autonomy_policy_denied",
+                                "autonomy_decision": decision.to_dict(),
+                            },
+                        ).to_dict()
+            except Exception as exc:
+                logger.warning(
+                    "Controlled autonomy preflight unavailable: action=%s reason=%s",
+                    intent.action_type,
+                    type(exc).__name__,
+                )
+                return ActionResult(
+                    status="governance_required",
+                    action_type=intent.action_type,
+                    execution_id="",
+                    intent_id="",
+                    output={"code": "autonomy_policy_unavailable"},
+                ).to_dict()
 
         governed = (
             contract.requires_approval
