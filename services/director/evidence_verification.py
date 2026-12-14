@@ -660,6 +660,16 @@ class EvidenceRegistry:
         self._verifications.append(record)
         return record
 
+    def get_verification(self, verification_id: str) -> VerificationRecord | None:
+        """Return a verification record by its stable ID; callers still re-check issuance."""
+        key = str(verification_id or "").strip()
+        if not key:
+            return None
+        return next(
+            (item for item in self._verifications if item.verification_id == key),
+            None,
+        )
+
     def get_evidence(self, evidence_id: str) -> EvidenceRecord | None:
         return self._evidence.get(str(evidence_id or "").strip())
 
