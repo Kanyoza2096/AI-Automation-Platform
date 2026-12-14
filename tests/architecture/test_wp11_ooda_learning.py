@@ -102,17 +102,17 @@ def test_non_independent_outcome_creates_no_signal():
 
 
 def test_replay_does_not_double_count():
-    learner = OODALearner()
-    first = learner.ingest(cycle())
-    second = learner.ingest(cycle())
+    learner, verified_cycle = _trusted_cycle()
+    first = learner.ingest(verified_cycle)
+    second = learner.ingest(verified_cycle)
 
     assert first == second
     assert len(learner.signals_for("ws-a")) == 1
 
 
 def test_proposal_requires_review_before_activation():
-    learner = OODALearner()
-    signal = learner.ingest(cycle())
+    learner, verified_cycle = _trusted_cycle()
+    signal = learner.ingest(verified_cycle)
     proposal = learner.propose(
         signal_id=signal.signal_id,
         change="increase planning weight",
@@ -138,8 +138,8 @@ def test_proposal_requires_review_before_activation():
 
 
 def test_rejected_proposal_cannot_activate():
-    learner = OODALearner()
-    signal = learner.ingest(cycle())
+    learner, verified_cycle = _trusted_cycle()
+    signal = learner.ingest(verified_cycle)
     proposal = learner.propose(signal_id=signal.signal_id, change="change")
     learner.review(
         proposal_id=proposal.proposal_id,
@@ -153,8 +153,8 @@ def test_rejected_proposal_cannot_activate():
 
 
 def test_active_proposal_can_be_rolled_back():
-    learner = OODALearner()
-    signal = learner.ingest(cycle())
+    learner, verified_cycle = _trusted_cycle()
+    signal = learner.ingest(verified_cycle)
     proposal = learner.propose(signal_id=signal.signal_id, change="change")
     learner.review(
         proposal_id=proposal.proposal_id,
