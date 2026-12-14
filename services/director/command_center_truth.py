@@ -133,12 +133,12 @@ class CommandCenterReadModel:
             return truth
         if payload is None:
             truth = self._build(workspace, name, "UNAVAILABLE", source_value, None, None, refs, None, "payload_missing")
-            self._sections[name] = truth
+            self._sections[(workspace, name)] = truth
             return truth
         observed = _parse(observed_at)
         if observed is None:
             truth = self._build(workspace, name, "UNKNOWN", source_value, None, None, refs, payload, "observed_at_missing")
-            self._sections[name] = truth
+            self._sections[(workspace, name)] = truth
             return truth
         age = max(0, int((self._now() - observed).total_seconds()))
         if age > max_age_seconds:
@@ -165,7 +165,7 @@ class CommandCenterReadModel:
                 payload,
                 "source_fresh",
             )
-        self._sections[name] = truth
+        self._sections[(workspace, name)] = truth
         return truth
 
     def _build(
