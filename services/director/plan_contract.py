@@ -254,6 +254,129 @@ def bounded_replan(
     )
 
 
+def build_plan_contract_for_mission(
+    *,
+    plan_id: str,
+    workspace_id: str,
+    mission_id: str,
+    objective: str,
+    summary: str,
+    steps: Sequence[Mapping[str, Any]],
+    constraints: Sequence[str] = (),
+    limitations: Sequence[str] = (),
+    max_replans: int = 1,
+) -> PlanContract:
+    """Bind an advisory strategic plan to its admitted mission task identities."""
+    if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)) or not steps:
+        raise PlanContractError("plan_steps_required")
+    normalized_steps: list[PlanStep] = []
+    evidence_refs: list[str] = []
+    for item in steps:
+        if not isinstance(item, Mapping):
+            raise PlanContractError("plan_step_invalid")
+        step_id = str(item.get("step_id") or "").strip()
+        task_id = str(item.get("task_id") or "").strip()
+        capability = str(item.get("capability") or "").strip()
+        dependencies = item.get("depends_on") or ()
+        if not isinstance(dependencies, (list, tuple)):
+            raise PlanContractError("plan_step_dependencies_invalid")
+        normalized_steps.append(
+            PlanStep(
+                step_id=step_id,
+                task_id=task_id,
+                capability=capability,
+                depends_on=tuple(str(value) for value in dependencies),
+            )
+        )
+        refs = item.get("evidence_refs") or ()
+        if not isinstance(refs, (list, tuple)) or any(
+            not isinstance(value, str) or not value.strip() for value in refs
+        ):
+            raise PlanContractError("plan_step_evidence_refs_invalid")
+        evidence_refs.extend(str(value).strip() for value in refs)
+    if len({step.step_id for step in normalized_steps}) != len(normalized_steps):
+        raise PlanContractError("plan_step_ids_not_unique")
+    if len({step.task_id for step in normalized_steps}) != len(normalized_steps):
+        raise PlanContractError("plan_task_ids_not_unique")
+    assumptions = tuple(
+        str(value).strip() for value in constraints if str(value).strip()
+    ) or ("The admitted task graph is based on the current Director context snapshot.",)
+    uncertainty = tuple(
+        str(value).strip() for value in limitations if str(value).strip()
+    ) or ("The source context may become stale before task execution.",)
+    # The strategic planner does not yet emit calibrated probabilities. Keep
+    # the forecast explicitly neutral rather than presenting an invented score.
+    forecast = PlanForecast(
+        expected_outcome=str(summary or objective).strip(),
+        confidence=0.5,
+        assumptions=assumptions,
+        uncertainty=uncertainty + (
+            "Confidence is an uncalibrated neutral placeholder, not a measured probability.",
+        ),
+        evidence_refs=tuple(dict.fromkeys(evidence_refs)),
+    )
+    return PlanContract(
+        plan_id=plan_id,
+        workspace_id=workspace_id,
+        mission_id=mission_id,
+        objective=objective,
+        steps=tuple(normalized_steps),
+        forecast=forecast,
+        max_replans=max_replans,
+        decision_memory_influence=decision_memory_influence(None),
+    )
+
+
+def validate_plan_contract_for_task(
+    payload: Mapping[str, Any],
+    *,
+    expected_fingerprint: str,
+    workspace_id: str,
+    mission_id: str,
+    task_id: str,
+    capability: str,
+    depends_on: Sequence[str],
+) -> bool:
+    """Verify the persisted plan contract and the exact task assignment it binds."""
+    if not isinstance(payload, Mapping):
+        raise PlanContractError("plan_contract_payload_invalid")
+    contract = dict(payload)
+    if contract.get("schema_version") != PLAN_SCHEMA:
+        raise PlanContractError("plan_contract_schema_invalid")
+    if contract.get("execution_authority_granted") is not False:
+        raise PlanContractError("plan_contract_authority_invalid")
+    if (
+        str(contract.get("workspace_id") or "") != str(workspace_id)
+        or str(contract.get("mission_id") or "") != str(mission_id)
+    ):
+        raise PlanContractError("plan_contract_scope_mismatch")
+    steps = contract.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise PlanContractError("plan_contract_steps_invalid")
+    matching = [
+        item for item in steps
+        if isinstance(item, Mapping) and str(item.get("task_id") or "") == str(task_id)
+    ]
+    if len(matching) != 1:
+        raise PlanContractError("plan_contract_task_binding_invalid")
+    step = matching[0]
+    if (
+        str(step.get("capability") or "") != str(capability)
+        or tuple(str(value) for value in (step.get("depends_on") or ()))
+        != tuple(str(value) for value in depends_on)
+    ):
+        raise PlanContractError("plan_contract_assignment_mismatch")
+    canonical = dict(contract)
+    canonical.pop("created_at", None)
+    encoded = json.dumps(
+        canonical, sort_keys=True, separators=(",", ":"), default=str
+    )
+    actual = "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    if actual != str(expected_fingerprint or ""):
+        raise PlanContractError("plan_contract_fingerprint_mismatch")
+    return True
+
+
 def decision_memory_influence(match: Any) -> dict[str, Any]:
     """Turn a DecisionMemory match into an explicit, non-authoritative influence record."""
     sample_count = int(getattr(match, "sample_count", 0) or 0)
@@ -280,5 +403,7 @@ __all__ = [
     "ReplanDecision",
     "ReplanTrigger",
     "bounded_replan",
+    "build_plan_contract_for_mission",
     "decision_memory_influence",
+    "validate_plan_contract_for_task",
 ]
