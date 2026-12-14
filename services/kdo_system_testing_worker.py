@@ -437,13 +437,21 @@ def build_worker_from_environment(
             "worker_requires_durable_storage:"
             f"{posture.get('reason') or 'unknown'}"
         )
-    workspace_id = os.getenv("KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID", "").strip()
+    workspace_id = (
+        os.getenv("KDO_SYSTEM_TESTING_WORKER_WORKSPACE_ID", "").strip()
+        or os.getenv("DEFAULT_WORKSPACE_ID", "").strip()
+    )
     tenant_id = os.getenv("KDO_SYSTEM_TESTING_WORKER_TENANT_ID", "").strip() or workspace_id
+    instance_id = os.getenv("RENDER_INSTANCE_ID", "").strip() or str(os.getpid())
+    worker_id = (
+        os.getenv("KDO_SYSTEM_TESTING_WORKER_ID", "").strip()
+        or f"kdo-system-testing-worker-{instance_id}"
+    )
     config = WorkerConfig(
         tenant_id=tenant_id,
         workspace_id=workspace_id,
         actor_id=os.getenv("KDO_SYSTEM_TESTING_WORKER_ACTOR_ID", "kdo-system-testing-worker").strip(),
-        worker_id=os.getenv("KDO_SYSTEM_TESTING_WORKER_ID", "kdo-system-testing-worker-1").strip(),
+        worker_id=worker_id,
         concurrency=int(os.getenv("KDO_SYSTEM_TESTING_WORKER_CONCURRENCY", "2")),
         lease_seconds=int(os.getenv("KDO_SYSTEM_TESTING_WORKER_LEASE_SECONDS", "60")),
         poll_interval_seconds=float(os.getenv("KDO_SYSTEM_TESTING_WORKER_POLL_SECONDS", "1")),
