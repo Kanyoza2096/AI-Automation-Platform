@@ -1493,11 +1493,14 @@ class BrandScheduler:
                 self._dead_letter_queue.reschedule(entry, str(e))
 
     def _process_queued_automation_jobs(self, limit: int = 50) -> int:
-        """Drain due, brand-scoped scheduled jobs returned to QUEUED.
+        """Archive abandoned QUEUED scheduled jobs; never replay a workflow.
 
-        The database retry cascade only changes lifecycle state; it does not
-        execute jobs. This consumer re-enters the existing idempotent workflow
-        path so a queued slot is resumed rather than abandoned after its hour.
+        A QUEUED scheduled job that never started has no persisted step
+        checkpoint, so executing it would replay the pipeline from scratch.
+        This consumer therefore applies only the established recovery-archive
+        policy: archive and remove a zero-attempt, never-started, aged job when
+        no durable dispatch evidence exists, and hold otherwise. Returns the
+        number of rows archived.
         """
         if not self._job_service:
             return 0
@@ -1538,7 +1541,7 @@ class BrandScheduler:
             return value.astimezone(timezone.utc)
 
         candidates = sorted(queued_jobs or [], key=_queue_order)
-        accepted = 0
+        archived_count = 0
 
         for job in candidates:
             try:
@@ -1589,26 +1592,35 @@ class BrandScheduler:
                     continue
 
                 logger.info(
-                    "[%s] Resuming overdue queued job %s for slot %s %02d:00 UTC",
+                    "[%s] Checking overdue queued job %s for slot %s %02d:00 UTC",
                     self.brand.name,
                     getattr(job, "job_id", "?"),
                     slot_date.isoformat(),
                     slot_hour,
                 )
-                if self._trigger_workflow(
-                    source="queued_retry",
-                    today=slot_date,
-                    hour=slot_hour,
-                    existing_job=job,
-                ):
-                    accepted += 1
+                archived = _job_call(
+                    self._job_service,
+                    "archive_abandoned_unstarted_job",
+                    job_id=str(getattr(job, "job_id", "") or ""),
+                    brand_id=str(self.brand.id),
+                    workspace_id=workspace_id,
+                    idempotency_key=key,
+                    expected_status=JobStatus.QUEUED,
+                )
+                if archived:
+                    archived_count += 1
+                else:
+                    logger.warning(
+                        "[%s] Queued job %s held for reconciliation; not executed",
+                        self.brand.name, getattr(job, "job_id", "?"),
+                    )
             except Exception as exc:
                 logger.error(
-                    "[%s] Queued job processing failed for %s: %s",
+                    "[%s] Queued job cleanup failed for %s: %s",
                     self.brand.name, getattr(job, "job_id", "?"), exc,
                 )
 
-        return accepted
+        return archived_count
 
     def _process_queued_manual_jobs(self, limit: int = 25) -> int:
         """Execute persisted manual jobs outside the HTTP request lifecycle."""
@@ -1801,7 +1813,6 @@ class BrandScheduler:
     def _get_or_create_automation_job(
         self, brand_id: str, workspace_id: str, slot_date: str,
         slot_hour: int, job_id: str, source: str = "scheduled",
-        allow_create: bool = True,
     ) -> tuple[Optional[AutomationJob], Optional[str]]:
         """Find or create the automation job for a slot.
 
@@ -1811,6 +1822,10 @@ class BrandScheduler:
           (None, "SLOT_TERMINAL")  — slot has already resolved to a
                                      terminal state; caller should ack
                                      any DLQ entry that pointed here
+          (None, "CREATED_HELD")   — abandoned CREATED row could not be
+                                     archived safely; hold for review
+          (None, "QUEUED_HELD")    — QUEUED row is never re-executed here;
+                                     the queued-job drain archives it
 
         v4.6 — TERMINAL SLOT SIGNAL:
           PUBLISHED and FAILED are terminal. Reusing a PUBLISHED job
@@ -1872,42 +1887,41 @@ class BrandScheduler:
                 return None, None
 
             if existing.status == JobStatus.QUEUED:
-                logger.info(
-                    "[%s] job=%s — reusing QUEUED job %s",
-                    self.brand.name, job_id, existing.id,
+                # A queued scheduled job has no persisted step checkpoint, so
+                # running it would replay the workflow from scratch. Hold the
+                # slot; the queued-job drain archives it under the recovery
+                # archive policy instead of executing it.
+                logger.warning(
+                    "[%s] job=%s — QUEUED slot held for archive; not executing",
+                    self.brand.name, job_id,
                 )
-                return existing, idempotency_key
+                return None, "QUEUED_HELD"
 
             if existing.status == JobStatus.CREATED:
-                recover_created = getattr(
+                archive_created = getattr(
                     self._job_service,
-                    "recover_unstarted_created_scheduled_job",
+                    "archive_abandoned_unstarted_job",
                     None,
                 )
-                if source == "scheduled" and callable(recover_created):
-                    recovered_job = _job_call(
+                if source == "scheduled" and callable(archive_created):
+                    archived = _job_call(
                         self._job_service,
-                        "recover_unstarted_created_scheduled_job",
+                        "archive_abandoned_unstarted_job",
                         job_id=str(getattr(existing, "job_id", "") or ""),
                         brand_id=str(brand_id),
                         workspace_id=str(workspace_id),
                         idempotency_key=idempotency_key,
+                        expected_status=JobStatus.CREATED,
                     )
-                    if (
-                        recovered_job
-                        and getattr(recovered_job, "status", None) == JobStatus.QUEUED
-                        and str(getattr(recovered_job, "job_id", "")) == str(getattr(existing, "job_id", ""))
-                        and str(getattr(recovered_job, "brand_id", "")) == str(brand_id)
-                        and str(getattr(recovered_job, "workspace_id", "")) == str(workspace_id)
-                        and str(getattr(recovered_job, "idempotency_key", "")) == idempotency_key
-                    ):
+                    if archived:
                         logger.warning(
-                            "[%s] job=%s — evidence-gated abandoned CREATED job requeued as the same slot",
+                            "[%s] job=%s — abandoned CREATED job archived as a "
+                            "terminal slot; no workflow executed",
                             self.brand.name, job_id,
                         )
-                        return recovered_job, idempotency_key
+                        return None, "SLOT_TERMINAL"
                 logger.warning(
-                    "[%s] job=%s — CREATED slot held; no safe recovery proof or recovery race lost",
+                    "[%s] job=%s — CREATED slot held; no safe terminal proof or archive race lost",
                     self.brand.name, job_id,
                 )
                 return None, "CREATED_HELD"
@@ -1962,17 +1976,6 @@ class BrandScheduler:
             logger.info(
                 "[%s] job=%s — slot already claimed (status=%s) by %s",
                 self.brand.name, job_id, existing.status.value, existing.id,
-            )
-            return None, None
-
-        if not allow_create:
-            # A queued-retry caller already observed a durable QUEUED row. If
-            # that row is gone, the slot is ambiguous: creating a replacement
-            # would fabricate a job outside the original lineage, so hold.
-            logger.warning(
-                "[%s] job=%s — no durable row to resume for source=%s; "
-                "refusing to create",
-                self.brand.name, job_id, source,
             )
             return None, None
 
@@ -2234,18 +2237,14 @@ class BrandScheduler:
                     automation_job, idempotency_key = self._get_or_create_automation_job(
                         brand_id=self.brand.id, workspace_id=workspace_id,
                         slot_date=slot_date, slot_hour=hour, job_id=job_id, source=source,
-                        allow_create=source != "queued_retry",
                     )
                     if automation_job is None and idempotency_key is None:
                         return False
-                    if automation_job is None and idempotency_key in {"SLOT_TERMINAL", "STALE_HELD", "CREATED_HELD"}:
+                    if automation_job is None and idempotency_key in {
+                        "SLOT_TERMINAL", "STALE_HELD", "CREATED_HELD",
+                        "QUEUED_HELD",
+                    }:
                         return False
-                    # Bind the workflow (and therefore the publish action's
-                    # automation_job_id lineage) to the durable row this call
-                    # actually resolved. queued_retry supplies only the slot, so
-                    # the generated placeholder must never leak past here.
-                    if automation_job is not None and getattr(automation_job, "job_id", None):
-                        job_id = str(automation_job.job_id)
                     delegation_enabled = _director_delegation_enabled_for_brand(
                         getattr(self.brand, "id", None)
                     )

@@ -29,8 +29,8 @@ on:
       - "tests/test_dead_letter_queue_reliability.py"
       - "tests/test_job_service_recovery_archive_lookup.py"
       - "tests/test_job_service_safe_stale_recovery.py"
-      - "tests/test_created_job_recovery_postgrest.py"
-      - "tests/test_queued_drain_resumes_existing_job.py"
+      - "tests/test_abandoned_job_archive_postgrest.py"
+      - "tests/test_queued_drain_archives_without_execution.py"
       - "tests/test_scheduler_retry_classification.py"
       - "tests/test_knowledge_repository_workspace_scope.py"
       - "tests/test_knowledge_repository_fail_closed.py"
@@ -86,8 +86,8 @@ jobs:
           tests/test_dead_letter_queue_reliability.py
           tests/test_job_service_recovery_archive_lookup.py
           tests/test_job_service_safe_stale_recovery.py
-          tests/test_created_job_recovery_postgrest.py
-          tests/test_queued_drain_resumes_existing_job.py
+          tests/test_abandoned_job_archive_postgrest.py
+          tests/test_queued_drain_archives_without_execution.py
           tests/test_scheduler_retry_classification.py
           tests/test_knowledge_repository_workspace_scope.py
           tests/test_knowledge_repository_fail_closed.py

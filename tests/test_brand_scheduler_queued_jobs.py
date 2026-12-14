@@ -7,9 +7,15 @@ from scheduler.brand_scheduler import BrandScheduler
 
 
 class FakeJobService:
-    def __init__(self, jobs):
+    def __init__(self, jobs, archive_result=True):
         self.jobs = jobs
         self.calls = []
+        self.archive_calls = []
+        self.archive_result = archive_result
+
+    def archive_abandoned_unstarted_job(self, **kwargs):
+        self.archive_calls.append(kwargs)
+        return {"job_id": kwargs.get("job_id"), "archived": True} if self.archive_result else None
 
     def find_by_brand(
         self, brand_id, status=None, limit=50, *, oldest_first=False,
@@ -65,13 +71,13 @@ def make_scheduler(jobs):
     return scheduler, service
 
 
-def test_due_queued_scheduled_job_is_resumed_through_idempotent_slot():
+def test_due_queued_scheduled_job_is_archived_not_resumed():
     job = make_job()
     scheduler, service = make_scheduler([job])
 
-    accepted = scheduler._process_queued_automation_jobs()
+    archived = scheduler._process_queued_automation_jobs()
 
-    assert accepted == 1
+    assert archived == 1
     assert service.calls == [{
         "brand_id": "brand-a",
         "status": JobStatus.QUEUED,
@@ -81,11 +87,14 @@ def test_due_queued_scheduled_job_is_resumed_through_idempotent_slot():
         "workflow_type": None,
         "source": None,
     }]
-    scheduler._trigger_workflow.assert_called_once()
-    kwargs = scheduler._trigger_workflow.call_args.kwargs
-    assert kwargs["source"] == "queued_retry"
-    assert kwargs["today"].isoformat() == job.scheduled_for.date().isoformat()
-    assert kwargs["hour"] == job.scheduled_for.hour
+    scheduler._trigger_workflow.assert_not_called()
+    assert service.archive_calls == [{
+        "job_id": job.job_id,
+        "brand_id": "brand-a",
+        "workspace_id": "workspace-a",
+        "idempotency_key": job.idempotency_key,
+        "expected_status": JobStatus.QUEUED,
+    }]
 
 
 def test_future_queued_job_is_not_started_early():
@@ -94,6 +103,7 @@ def test_future_queued_job_is_not_started_early():
 
     assert scheduler._process_queued_automation_jobs() == 0
     scheduler._trigger_workflow.assert_not_called()
+    assert _.archive_calls == []
 
 
 def test_wrong_workspace_or_non_scheduled_jobs_are_not_consumed():
@@ -104,6 +114,7 @@ def test_wrong_workspace_or_non_scheduled_jobs_are_not_consumed():
 
     assert scheduler._process_queued_automation_jobs() == 0
     scheduler._trigger_workflow.assert_not_called()
+    assert _.archive_calls == []
 
 
 def test_invalid_slot_key_is_ignored():
@@ -112,14 +123,17 @@ def test_invalid_slot_key_is_ignored():
 
     assert scheduler._process_queued_automation_jobs() == 0
     scheduler._trigger_workflow.assert_not_called()
+    assert _.archive_calls == []
 
 
-def test_unaccepted_workflow_is_not_counted_as_resumed():
-    scheduler, _ = make_scheduler([make_job()])
-    scheduler._trigger_workflow.return_value = False
+def test_held_queued_job_is_not_counted_as_archived():
+    job = make_job()
+    scheduler, service = make_scheduler([job])
+    service.archive_result = False
 
     assert scheduler._process_queued_automation_jobs() == 0
-    scheduler._trigger_workflow.assert_called_once()
+    scheduler._trigger_workflow.assert_not_called()
+    assert len(service.archive_calls) == 1
 
 
 def test_missing_job_service_is_a_noop():
@@ -139,18 +153,13 @@ def test_missing_job_service_is_a_noop():
 def test_workflow_is_not_executed_when_job_transition_to_running_fails():
     job = make_job()
     scheduler, service = make_scheduler([job])
-    service.find_by_idempotency_key = Mock(return_value=job)
     service.transition = Mock(side_effect=RuntimeError("database unavailable"))
     scheduler._trigger_workflow = BrandScheduler._trigger_workflow.__get__(
         scheduler, BrandScheduler
     )
     scheduler._container = Mock()
 
-    assert scheduler._trigger_workflow(
-        source="queued_retry",
-        today=job.scheduled_for.date(),
-        hour=job.scheduled_for.hour,
-    ) is False
+    assert scheduler._trigger_workflow(source="manual", existing_job=job) is False
     service.transition.assert_called_once()
     scheduler._container.resolve.assert_not_called()
 

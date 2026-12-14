@@ -68,10 +68,20 @@ class FakeQuery:
         self.filters = []
         self.limit_value = None
         self.update_values = None
+        self.insert_values = None
+        self.delete_mode = False
         self.selected = "*"
 
     def select(self, columns):
         self.selected = columns
+        return self
+
+    def insert(self, values):
+        self.insert_values = deepcopy(values)
+        return self
+
+    def delete(self):
+        self.delete_mode = True
         return self
 
     def eq(self, key, value):
@@ -92,6 +102,17 @@ class FakeQuery:
 
     def execute(self):
         rows = self.client.tables.setdefault(self.table_name, [])
+
+        if self.insert_values is not None:
+            if self.table_name == "automation_job_recovery_archive" and any(
+                row.get("job_id") == self.insert_values.get("job_id") for row in rows
+            ):
+                error = RuntimeError("duplicate key value violates unique constraint")
+                error.code = "23505"
+                raise error
+            rows.append(deepcopy(self.insert_values))
+            return SimpleNamespace(data=[deepcopy(self.insert_values)])
+
         matches = []
         for row in rows:
             ok = True
@@ -115,13 +136,15 @@ class FakeQuery:
         ):
             return SimpleNamespace(data=[])
 
-        if (
-            self.update_values is not None
-            and self.table_name == "automation_jobs"
-            and self.update_values.get("status") == JobStatus.QUEUED.value
-            and self.client.simulate_created_cas_miss
-        ):
-            return SimpleNamespace(data=[])
+        if self.delete_mode:
+            if (
+                self.table_name == "automation_jobs"
+                and self.client.simulate_delete_cas_miss
+            ):
+                return SimpleNamespace(data=[])
+            for row in list(matches):
+                rows.remove(row)
+            return SimpleNamespace(data=[deepcopy(row) for row in matches])
 
         if self.update_values is not None:
             for row in matches:
@@ -138,10 +161,11 @@ class FakeSupabase:
             "publish_outbox": deepcopy(outbox or []),
             "action_outbox": [],
             "external_execution_ledger": [],
+            "automation_job_recovery_archive": [],
         }
         self.calls = []
         self.simulate_retry_cas_miss = False
-        self.simulate_created_cas_miss = False
+        self.simulate_delete_cas_miss = False
 
     def table(self, name):
         self.calls.append(name)
@@ -292,28 +316,45 @@ def test_idempotency_lookup_rejects_partial_tenant_scope():
         ))
 
 
-def _recover_created(client, **overrides):
+def _archive_unstarted(client, **overrides):
     service = JobService(supabase_client=client)
     args = {
         "job_id": BASE_CREATED_JOB["job_id"],
         "brand_id": BASE_CREATED_JOB["brand_id"],
         "workspace_id": BASE_CREATED_JOB["workspace_id"],
         "idempotency_key": BASE_CREATED_JOB["idempotency_key"],
+        "expected_status": JobStatus.CREATED,
     }
     args.update(overrides)
-    return asyncio.run(service.recover_unstarted_created_scheduled_job(**args))
+    return asyncio.run(service.archive_abandoned_unstarted_job(**args))
 
 
-def test_stale_zero_attempt_created_scheduled_job_is_cas_requeued():
+def test_zero_attempt_created_job_is_archived_not_requeued():
     client = FakeSupabase(job=BASE_CREATED_JOB)
-    recovered = _recover_created(client)
+    archived = _archive_unstarted(client)
 
-    assert recovered is not None
-    assert recovered.status == JobStatus.QUEUED
-    assert recovered.job_id == BASE_CREATED_JOB["job_id"]
-    assert recovered.idempotency_key == BASE_CREATED_JOB["idempotency_key"]
-    assert client.tables["automation_jobs"][0]["attempt_count"] == 0
-    assert client.tables["automation_jobs"][0]["started_at"] is None
+    assert archived is not None
+    assert archived["archived"] is True
+    assert archived["status"] == JobStatus.CREATED.value
+    assert archived["archive_reason"] == "abandoned_unstarted_created"
+    # The live row is removed and never moved to QUEUED/RUNNING.
+    assert client.tables["automation_jobs"] == []
+    assert client.tables["automation_job_recovery_archive"][0]["job_id"] == BASE_CREATED_JOB["job_id"]
+    assert client.tables["automation_job_recovery_archive"][0]["archive_reason"] == "abandoned_unstarted_created"
+    assert client.calls.count("automation_job_recovery_archive") == 1
+
+
+def test_zero_attempt_queued_job_is_archived_not_executed():
+    job = deepcopy(BASE_CREATED_JOB)
+    job["status"] = "QUEUED"
+    client = FakeSupabase(job=job)
+
+    archived = _archive_unstarted(client, expected_status=JobStatus.QUEUED)
+
+    assert archived is not None
+    assert archived["archive_reason"] == "abandoned_unstarted_queued"
+    assert client.tables["automation_jobs"] == []
+    assert client.tables["automation_job_recovery_archive"][0]["archive_reason"] == "abandoned_unstarted_queued"
 
 
 @pytest.mark.parametrize("changes", [
@@ -331,8 +372,9 @@ def test_created_job_with_execution_evidence_or_wrong_type_is_held(changes):
     job.update(deepcopy(changes))
     client = FakeSupabase(job=job)
 
-    assert _recover_created(client) is None
+    assert _archive_unstarted(client) is None
     assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+    assert client.tables["automation_job_recovery_archive"] == []
 
 
 def test_created_job_with_publish_outbox_receipt_is_held():
@@ -343,8 +385,9 @@ def test_created_job_with_publish_outbox_receipt_is_held():
         "workspace_id": BASE_CREATED_JOB["workspace_id"],
     }])
 
-    assert _recover_created(client) is None
+    assert _archive_unstarted(client) is None
     assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+    assert client.tables["automation_job_recovery_archive"] == []
 
 
 def test_created_job_with_action_kernel_intent_is_held():
@@ -356,24 +399,28 @@ def test_created_job_with_action_kernel_intent_is_held():
         "parameters->>automation_job_id": BASE_CREATED_JOB["job_id"],
     })
 
-    assert _recover_created(client) is None
+    assert _archive_unstarted(client) is None
     assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+    assert client.tables["automation_job_recovery_archive"] == []
 
 
-def test_created_job_compare_and_set_race_is_held():
+def test_created_job_delete_race_holds_even_after_archive_insert():
     client = FakeSupabase(job=BASE_CREATED_JOB)
-    client.simulate_created_cas_miss = True
+    client.simulate_delete_cas_miss = True
 
-    assert _recover_created(client) is None
+    assert _archive_unstarted(client) is None
     assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+    # The snapshot was written first; the live row is untouched.
+    assert len(client.tables["automation_job_recovery_archive"]) == 1
 
 
-def test_created_job_recovery_requires_exact_workspace_and_brand():
+def test_created_job_archive_requires_exact_workspace_and_brand():
     client = FakeSupabase(job=BASE_CREATED_JOB)
 
-    assert _recover_created(client, workspace_id="workspace-b") is None
-    assert _recover_created(client, brand_id="brand-b") is None
+    assert _archive_unstarted(client, workspace_id="workspace-b") is None
+    assert _archive_unstarted(client, brand_id="brand-b") is None
     assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+    assert client.tables["automation_job_recovery_archive"] == []
 
 
 def test_created_job_with_action_kernel_idempotency_record_is_held():
@@ -384,8 +431,9 @@ def test_created_job_with_action_kernel_idempotency_record_is_held():
         "idempotency_key": BASE_CREATED_JOB["idempotency_key"],
     })
 
-    assert _recover_created(client) is None
+    assert _archive_unstarted(client) is None
     assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+    assert client.tables["automation_job_recovery_archive"] == []
 
 
 def test_created_job_with_external_execution_ledger_record_is_held():
@@ -397,5 +445,6 @@ def test_created_job_with_external_execution_ledger_record_is_held():
         "status": "succeeded",
     })
 
-    assert _recover_created(client) is None
+    assert _archive_unstarted(client) is None
     assert client.tables["automation_jobs"][0]["status"] == "CREATED"
+    assert client.tables["automation_job_recovery_archive"] == []
