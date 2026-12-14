@@ -901,8 +901,8 @@ class HealthMonitorService:
             unknown_engines = set(meta_diagnostics.get("unknown_engines") or [])
             offline_engines = set(meta_diagnostics.get("offline_engines") or [])
             if (
-                degraded_engines <= {"health_monitor"}
-                and not unknown_engines
+                (unknown_engines | degraded_engines) <= {"health_monitor"}
+                and (unknown_engines or degraded_engines)
                 and not offline_engines
             ):
                 unknown_names.remove("meta_engine")
