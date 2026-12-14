@@ -169,6 +169,12 @@ class ConnectorGovernance:
             return ConnectorDecision(False, "connector_connection_mismatch", invocation.invocation_id), ""
         if contract.connector_key != invocation.connector_key:
             return ConnectorDecision(False, "connector_contract_mismatch", invocation.invocation_id), ""
+        if registered.state in {
+            ConnectionState.SUSPENDED,
+            ConnectionState.REVOKED,
+            ConnectionState.DEGRADED,
+        }:
+            return ConnectorDecision(False, "connector_connection_not_usable", invocation.invocation_id), ""
         if registered.state != ConnectionState.EXECUTION_ENABLED:
             return ConnectorDecision(False, "connector_execution_not_enabled", invocation.invocation_id), ""
         if registered.autonomy_mode != AutonomyMode.EXECUTE:
