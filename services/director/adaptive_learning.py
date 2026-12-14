@@ -61,6 +61,7 @@ class LearningObservation:
     evidence_refs: tuple[str, ...]
     observed_at: str = field(default_factory=_now)
     authority: str = "none"
+    verification: Any = None
 
     def __post_init__(self) -> None:
         _text(self.workspace_id, "learning_workspace_id")
@@ -150,16 +151,57 @@ class _Value:
 class AdaptiveLearningGate:
     """Bounded, reversible learning over verified outcomes."""
 
-    def __init__(self, *, min_samples: int = 2, max_step: float = 0.25) -> None:
+    def __init__(
+        self,
+        *,
+        min_samples: int = 2,
+        max_step: float = 0.25,
+        verification_authority: Any = None,
+        evidence_registry: Any = None,
+    ) -> None:
         if isinstance(min_samples, bool) or not isinstance(min_samples, int) or min_samples < 1:
             raise LearningGateError("learning_min_samples_invalid")
         if not 0.0 < float(max_step) <= 1.0:
             raise LearningGateError("learning_max_step_invalid")
         self.min_samples = min_samples
         self.max_step = float(max_step)
+        self.verification_authority = verification_authority
+        self.evidence_registry = evidence_registry
         self._values: dict[tuple[str, str], _Value] = {}
         self._updates: list[LearningUpdate] = []
         self._quarantine: list[dict[str, Any]] = []
+
+    def _has_trusted_evidence(self, observation: LearningObservation) -> bool:
+        from services.director.evidence_verification import VerificationRecord
+
+        verification = observation.verification
+        if not isinstance(verification, VerificationRecord):
+            return False
+        if self.verification_authority is None or self.evidence_registry is None:
+            return False
+        if (
+            verification.result != "PASS"
+            or verification.independent is not True
+            or not verification.producer_id
+            or verification.verifier_id == verification.producer_id
+            or verification.workspace_id != observation.workspace_id
+            or verification.mission_id != observation.mission_id
+            or verification.task_id != observation.task_id
+            or not set(observation.evidence_refs).issubset(set(verification.evidence_refs))
+            or not self.verification_authority.is_issued(verification)
+        ):
+            return False
+        try:
+            self.evidence_registry.validate_refs(
+                tuple(observation.evidence_refs),
+                workspace_id=observation.workspace_id,
+                mission_id=observation.mission_id,
+                task_id=observation.task_id,
+                checked_evidence_hashes=tuple(verification.checked_evidence_hashes),
+            )
+        except Exception:
+            return False
+        return True
 
     def observe(
         self,
@@ -172,7 +214,7 @@ class AdaptiveLearningGate:
         key = _text(key, "learning_key", limit=128)
         if key in PROTECTED_KEYS:
             raise LearningGateError("learning_protected_key_rejected")
-        if not observation.admissible():
+        if not observation.admissible() or not self._has_trusted_evidence(observation):
             self._quarantine.append(
                 {
                     "observation": observation.to_dict(),
