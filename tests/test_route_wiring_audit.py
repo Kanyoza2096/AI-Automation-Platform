@@ -112,7 +112,7 @@ def test_all_router_modules_are_accounted_for_by_main_bootstrap():
         "api.outbox_routes", "api.report_routes", "api.slo_routes", "api.observability_routes", "api.web_intelligence",
         "api.health_unified", "api.content_intelligence_automation", "routes.council_routes", "routes.circulation_routes", "routes.pulse_routes",
         "routes.sensor_routes", "routes.production_runtime_routes", "routes.autonomous_workforce_bridge_routes", "routes.runtime_wiring_routes",
-        "routes.legacy_runtime_fencing_routes", "routes.workforce_execution_routes", "routes.business_onboarding_routes", "routes.command_center_routes", "routes.sector_pack_routes",
+        "routes.legacy_runtime_fencing_routes", "routes.workforce_execution_routes", "routes.business_onboarding_routes", "routes.command_center_routes", "routes.operational_attention_routes", "routes.sector_pack_routes",
         "api.website_integrations", "routes.connector_fabric_routes", "routes.failure_recovery_routes",
         "routes.tenant_health_observation_routes",
         "routes.ai_control_plane_routes", "routes.kdo_engineering_console", "routes.kdo_system_testing_routes", "routes.growthbridge_article_console", "routes.species_routes",
