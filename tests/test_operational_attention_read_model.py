@@ -302,3 +302,25 @@ def test_severity_ordering_puts_critical_first():
     severities = [item["severity"] for item in payload["items"]]
     rank = {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}
     assert severities == sorted(severities, key=lambda value: -rank[value])
+
+
+def test_unlinked_decision_has_no_governed_approval_endpoint():
+    sources = sample_sources()
+    sources.decisions.append(
+        {
+            "decision_id": "d3",
+            "workspace_id": "ws-1",
+            "action_name": "archive_record",
+            "approved": False,
+            "risk_level": "low",
+            "created_at": (NOW - timedelta(seconds=5)).isoformat(),
+        }
+    )
+    model = OperationalAttentionReadModel("ws-1", caller_role="operator", now=NOW)
+    item = next(i for i in model.items(sources) if i.source.reference_id == "d3")
+    assert item.action_permissions.governed_endpoint is None
+    assert item.metadata["readEndpoint"] == "/api/v1/decisions/d3"
+
+    entry = next(e for e in model.decision_queue(sources) if e.authoritative_id == "d3")
+    assert entry.governed_endpoint is None
+    assert entry.metadata["readEndpoint"] == "/api/v1/decisions/d3"

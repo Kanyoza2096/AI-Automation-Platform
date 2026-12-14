@@ -237,7 +237,8 @@ fingerprint of the source row. `freshness.state` is `FRESH`, `AGING`, `STALE`,
   "governedAuthority": "KCPG_GATEWAY",
   "freshness": {"state": "FRESH", "ttlSeconds": 900, ...},
   "secondApprovalAuthorityCreated": false,
-  "actionAuthorityGranted": false
+  "actionAuthorityGranted": false,
+  "metadata": {"readEndpoint": "/api/v1/decisions/d1"}
 }
 ```
 
@@ -245,12 +246,16 @@ Source types:
 
 | Source type | Authoritative table | Governed endpoint |
 | --- | --- | --- |
-| `governed_decision` | `decisions` | KCPG action-intent approval or decision read |
+| `governed_decision` | `decisions` | KCPG action-intent approval when a linked intent exists; otherwise `null` |
 | `director_task_approval` | `director_tasks` | `POST /director/tasks/{task_id}/approve` |
 
 The queue is a read model. It does not create a new approval authority, does
 not add blanket dual approval, and does not bypass existing governed endpoints.
 `secondApprovalAuthorityCreated` is always `false`.
+
+A decision without a linked action intent has `governedEndpoint: null`. Its
+`metadata.readEndpoint` points at the existing decision read endpoint, which is
+evidence only and never an approval authority.
 
 ---
 

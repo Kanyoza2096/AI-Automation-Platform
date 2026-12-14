@@ -251,10 +251,13 @@ class OperationalAttentionReadModel:
                 if row.get("outcome") or row.get("outcome_at"):
                     continue
                 intent_id = str((outbox or {}).get("intent_id") or "").strip()
+                # A decision without a linked action intent has no governed
+                # approval endpoint. The decision read endpoint is evidence,
+                # not an approval authority.
                 endpoint = (
                     f"/control-plane/action-intents/{intent_id}/approve"
                     if intent_id
-                    else f"/api/v1/decisions/{decision_id}"
+                    else None
                 )
                 items.append(
                     self._item(
@@ -276,7 +279,10 @@ class OperationalAttentionReadModel:
                             "decision_id": decision_id, "approved": False, "risk": risk,
                             "action_name": action_name,
                         },
-                        metadata=_safe_metadata(row),
+                        metadata={
+                            **_safe_metadata(row),
+                            "readEndpoint": f"/api/v1/decisions/{decision_id}",
+                        },
                     )
                 )
                 continue
@@ -680,7 +686,7 @@ class OperationalAttentionReadModel:
             endpoint = (
                 f"/control-plane/action-intents/{intent_id}/approve"
                 if intent_id
-                else f"/api/v1/decisions/{decision_id}"
+                else None
             )
             entry = DecisionQueueEntry(
                 entry_id=f"dq:decision:{decision_id}",
@@ -696,7 +702,10 @@ class OperationalAttentionReadModel:
                 governed_endpoint=endpoint,
                 governed_authority="KCPG_GATEWAY",
                 freshness=compute_freshness(row.get("created_at"), 900, now=self.now),
-                metadata={"correlationId": row.get("correlation_id")},
+                metadata={
+                    "correlationId": row.get("correlation_id"),
+                    "readEndpoint": f"/api/v1/decisions/{decision_id}",
+                },
             )
             entries.setdefault(entry.entry_id, entry)
 
