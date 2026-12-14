@@ -6,6 +6,7 @@ import pytest
 from services.director.domain_onboarding import (
     DomainOnboardingError,
     DomainOnboardingService,
+    DomainProfile,
     UNSUPPORTED_DOMAIN_REASON,
 )
 from services.director.evidence_verification import (
@@ -250,4 +251,30 @@ def test_shadow_certification_rejects_signed_evidence_from_another_workspace():
 
     assert result.shadow_certification.certified is False
     assert "shadow_mission_verification_not_independent_pass" in result.shadow_certification.reasons
+
+def test_domain_profile_durable_round_trip_preserves_operator_and_certification_state():
+    service = DomainOnboardingService()
+    profile = _profile(
+        service,
+        declared_capabilities=("research.analyze",),
+        available_capabilities=("research.analyze",),
+    )
+    confirmed = service.confirm(profile, operator_id="operator-1")
+    authority, registry, signed_verification = _trusted_verification()
+    certified = DomainOnboardingService(
+        verification_authority=authority,
+        evidence_registry=registry,
+    ).certify_shadow_mission(
+        confirmed,
+        mission_id="shadow-1",
+        mission_status="completed",
+        verification=signed_verification,
+    )
+
+    restored = DomainProfile.from_dict(certified.to_dict())
+    assert restored == certified
+    assert restored.operator_confirmed is True
+    assert restored.shadow_certification is not None
+    assert restored.shadow_certification.certified is True
+    assert restored.to_dict()["execution_authority_granted"] is False
 
