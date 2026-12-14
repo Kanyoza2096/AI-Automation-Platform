@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
 from typing import Any, Mapping, Sequence
 
 
@@ -204,7 +203,7 @@ def compile_mission_graph(
             ),
             "source_evidence_refs": normalized_refs,
             "evidence_requirements": evidence_requirements,
-            "evidence_status": "referenced" if normalized_refs else "evidence_pending",
+            "evidence_status": "source_references_attached" if normalized_refs else "evidence_pending",
             "authority": "none",
         })
 
