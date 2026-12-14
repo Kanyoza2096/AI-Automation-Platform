@@ -322,3 +322,48 @@ def test_high_risk_action_rejects_approval_without_explicit_scope():
 
     assert decision.allowed is False
     assert decision.reason == "connector_approval_invalid"
+
+def test_observe_only_connection_cannot_authorize_outbound_action():
+    governance = ConnectorGovernance()
+    governance.register(
+        _contract(),
+        _connection(
+            state=ConnectionState.OBSERVE_ONLY,
+            autonomy_mode=AutonomyMode.OBSERVE,
+        ),
+    )
+
+    decision = governance.authorize(_invocation())
+
+    assert decision.allowed is False
+    assert decision.reason == "connector_execution_not_enabled"
+
+
+def test_uncertified_connector_cannot_authorize_even_if_action_is_granted():
+    governance = ConnectorGovernance()
+    governance.register(
+        _contract(certified=False),
+        _connection(
+            state=ConnectionState.OBSERVE_ONLY,
+            autonomy_mode=AutonomyMode.OBSERVE,
+        ),
+    )
+
+    decision = governance.authorize(_invocation())
+
+    assert decision.allowed is False
+    assert decision.reason == "connector_execution_not_enabled"
+
+
+def test_missing_action_risk_classification_cannot_fall_back_to_caller_risk():
+    governance = ConnectorGovernance()
+    governance.register(
+        _contract(risk_by_action={}),
+        _connection(),
+    )
+
+    decision = governance.authorize(_invocation(risk="low"))
+
+    assert decision.allowed is False
+    assert decision.reason == "connector_action_risk_not_declared"
+
