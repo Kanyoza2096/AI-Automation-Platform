@@ -16,6 +16,7 @@ from services.director.organisational_intelligence import (
     MemoryRecord,
     OrganisationalIntelligence,
     OrganisationalIntelligenceError,
+    PersistentOrganisationalIntelligence,
     build_memory_record,
 )
 from tests.verification_support import issue_with_authority_key, trusted_authority
@@ -314,3 +315,118 @@ def test_evidence_registry_without_authority_fails_closed():
         match="evidence_registry_verification_authority_unavailable",
     ):
         registry.add_verification(record)
+
+class PersistentMemoryStore:
+    def __init__(self):
+        self.records = {}
+        self.goals_by_id = {}
+
+    async def get_memory(self, *, record_id, tenant_id, workspace_id):
+        value = self.records.get((workspace_id, record_id))
+        if value and value.get("tenant_id") == tenant_id:
+            return dict(value)
+        return None
+
+    async def save_memory(self, payload):
+        key = (payload["workspace_id"], payload["record_id"])
+        prior = self.records.get(key)
+        if prior is not None and prior != payload:
+            raise ValueError("idempotency_conflict")
+        self.records[key] = dict(payload)
+        return dict(payload)
+
+    async def list_memory(self, *, tenant_id, workspace_id, kind=None, limit=100):
+        values = [
+            dict(value) for (scope, _), value in self.records.items()
+            if scope == workspace_id
+            and value.get("tenant_id") == tenant_id
+            and (kind is None or value.get("kind") == kind)
+        ]
+        return tuple(values[:limit])
+
+    async def get_goal(self, *, goal_id, tenant_id, workspace_id):
+        value = self.goals_by_id.get((workspace_id, goal_id))
+        if value and value.get("tenant_id") == tenant_id:
+            return dict(value)
+        return None
+
+    async def save_goal(self, payload):
+        key = (payload["workspace_id"], payload["goal_id"])
+        prior = self.goals_by_id.get(key)
+        if prior is not None and prior != payload:
+            raise ValueError("idempotency_conflict")
+        self.goals_by_id[key] = dict(payload)
+        return dict(payload)
+
+    async def list_goals(self, *, tenant_id, workspace_id, limit=100):
+        values = [
+            dict(value) for (scope, _), value in self.goals_by_id.items()
+            if scope == workspace_id and value.get("tenant_id") == tenant_id
+        ]
+        return tuple(values[:limit])
+
+
+@pytest.mark.asyncio
+async def test_persistent_memory_survives_service_recreation_and_remains_workspace_scoped():
+    store = PersistentMemoryStore()
+    first_process = PersistentOrganisationalIntelligence(
+        store=store, evidence_registry=_registry()
+    )
+    written = await first_process.write(record())
+
+    second_process = PersistentOrganisationalIntelligence(
+        store=store, evidence_registry=_registry()
+    )
+    restored = await second_process.read(
+        record_id=written.record_id,
+        tenant_id="tenant-a",
+        workspace_id="ws-a",
+    )
+    assert restored == written
+    assert await second_process.query(
+        tenant_id="tenant-a", workspace_id="ws-a"
+    ) == (written,)
+    assert await second_process.query(
+        tenant_id="tenant-a", workspace_id="ws-b"
+    ) == ()
+
+
+@pytest.mark.asyncio
+async def test_persistent_memory_rejects_unverified_or_unregistered_evidence():
+    subject = PersistentOrganisationalIntelligence(
+        store=PersistentMemoryStore(), evidence_registry=_registry()
+    )
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_write_requires_verified_evidence",
+    ):
+        await subject.write(record(verified=False))
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid",
+    ):
+        await subject.write(record(evidence_refs=("not-registered",)))
+
+
+@pytest.mark.asyncio
+async def test_persistent_goal_outcomes_require_signed_evidence_and_survive_recreation():
+    store = PersistentMemoryStore()
+    first_process = PersistentOrganisationalIntelligence(
+        store=store, evidence_registry=_registry()
+    )
+    saved = await first_process.record_goal(goal())
+
+    second_process = PersistentOrganisationalIntelligence(
+        store=store, evidence_registry=_registry()
+    )
+    restored = await second_process.goals(
+        tenant_id="tenant-a", workspace_id="ws-a"
+    )
+    assert restored == (saved,)
+    assert restored[0].achieved is True
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="goal_write_requires_verified_evidence",
+    ):
+        await second_process.record_goal(goal(verified=False))
+
