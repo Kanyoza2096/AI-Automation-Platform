@@ -232,6 +232,9 @@ class MultiOrganisationPlatform:
         resource_id: str,
         granted_by: str,
         reason: str,
+        grantor_actor_id: str,
+        grantor_principal_id: str,
+        grantor_session_id: str,
         ttl_seconds: int = 3600,
     ) -> CrossTenantGrant:
         if self._require_durable:
@@ -248,6 +251,25 @@ class MultiOrganisationPlatform:
         ):
             if key not in self._tenants:
                 raise MultiOrganisationError("cross_tenant_grant_scope_not_registered")
+        source_context = self._context(
+            source_tenant_id,
+            source_workspace_id,
+            grantor_actor_id,
+            grantor_principal_id,
+            grantor_session_id,
+        )
+        if str(granted_by).strip() != source_context.actor_id:
+            raise CrossTenantAccessDenied("cross_tenant_grantor_identity_mismatch")
+        try:
+            self._boundary.authorize_cross_tenant_resource(
+                source_context,
+                target_tenant_id=target_tenant_id,
+                target_workspace_id=target_workspace_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+            )
+        except TenantBoundaryError as exc:
+            raise CrossTenantAccessDenied(str(exc)) from exc
         current = self._now()
         grant = CrossTenantGrant(
             grant_id="grant:" + hashlib.sha256(
