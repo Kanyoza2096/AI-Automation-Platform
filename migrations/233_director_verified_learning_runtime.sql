@@ -68,3 +68,34 @@ REVOKE ALL ON TABLE public.director_ooda_learning_signals
 GRANT ALL ON TABLE public.director_adaptive_learning_state TO service_role;
 GRANT ALL ON TABLE public.director_adaptive_learning_updates TO service_role;
 GRANT ALL ON TABLE public.director_ooda_learning_signals TO service_role;
+
+-- Deduplicate learning observations by the exact signed verification identity.
+-- A sample is recorded once; a failed persistence attempt may drop a learning
+-- sample, but can never inflate the sample count through retries.
+CREATE TABLE IF NOT EXISTS public.director_adaptive_learning_observations (
+    workspace_id    TEXT NOT NULL,
+    observation_id  TEXT NOT NULL,
+    mission_id      TEXT NOT NULL,
+    task_id         TEXT NOT NULL,
+    verification_id TEXT NOT NULL,
+    payload         JSONB NOT NULL,
+    recorded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (workspace_id, observation_id),
+    UNIQUE (workspace_id, mission_id, task_id, verification_id),
+    CONSTRAINT director_adaptive_learning_observations_scope_check
+        CHECK (
+            length(btrim(workspace_id)) > 0
+            AND length(btrim(observation_id)) > 0
+            AND length(btrim(mission_id)) > 0
+            AND length(btrim(task_id)) > 0
+            AND length(btrim(verification_id)) > 0
+        ),
+    CONSTRAINT director_adaptive_learning_observations_payload_check
+        CHECK (jsonb_typeof(payload) = 'object')
+);
+
+ALTER TABLE public.director_adaptive_learning_observations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.director_adaptive_learning_observations
+    FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.director_adaptive_learning_observations TO service_role;
+
