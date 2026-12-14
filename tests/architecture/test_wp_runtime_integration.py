@@ -339,6 +339,7 @@ async def test_signed_task_verification_flows_into_persistent_wp08_and_wp11_lear
         reason="independent task outcome review",
     )
     verification = issue_with_authority_key(authority, verification)
+    evidence_registry.add_verification(verification)
 
     await runtime.verify_task(
         mission_id=store.mission_id,
