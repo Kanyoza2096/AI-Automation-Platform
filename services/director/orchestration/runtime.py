@@ -665,7 +665,7 @@ class MissionOrchestrationRuntime:
                 "status": str(item.get("status") or "")[:32],
                 "engine_id": str(item.get("engine_id") or "")[:100],
                 "capability": str(item.get("capability") or "")[:120],
-                "summary": str(item.get("summary") or "")[:400],
+                "summary": str(item.get("summary") or "")[:4000],
                 "findings": [
                     str(value).strip()[:180]
                     for value in (item.get("findings") or [])[:2]
@@ -782,7 +782,7 @@ class MissionOrchestrationRuntime:
                 "status": "advisory_completed",
                 "engine_id": engine_id,
                 "capability": capability,
-                "summary": str(grant.get("summary") or entry.get("summary") or "")[:400],
+                "summary": str(grant.get("summary") or entry.get("summary") or "")[:4000],
                 "findings": _items(grant.get("findings"), 2),
                 "recommendations": _items(grant.get("recommendations"), 1),
                 "limitations": _items(grant.get("limitations"), 1),
@@ -805,6 +805,7 @@ class MissionOrchestrationRuntime:
         )
         if task_specialist not in {
             ("content_intelligence", "research.analyze"),
+            ("knowledge_base", "knowledge.retrieve_brand_material"),
             ("content_drafting", "content.draft_text"),
         }:
             return []
@@ -906,6 +907,7 @@ class MissionOrchestrationRuntime:
         )
         if task_specialist in {
             ("content_intelligence", "research.analyze"),
+            ("knowledge_base", "knowledge.retrieve_brand_material"),
             ("content_drafting", "content.draft_text"),
         }:
             current = await self.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
