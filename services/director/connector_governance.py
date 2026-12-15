@@ -111,6 +111,51 @@ class ConnectorDecision:
 
 
 class ConnectorGovernance:
+    @staticmethod
+    def classify_action_risk(contract: ConnectorContract, action: str) -> str:
+        """Return only the risk declared by the registered connector contract."""
+        if not isinstance(contract, ConnectorContract):
+            raise ConnectorGovernanceError("connector_contract_required")
+        action_name = str(action or "").strip()
+        if not action_name or action_name not in contract.outbound_actions:
+            raise ConnectorGovernanceError("connector_action_not_declared")
+        risk = contract.risk_by_action.get(action_name)
+        if risk not in {"low", "medium", "high", "critical"}:
+            raise ConnectorGovernanceError("connector_action_risk_not_declared")
+        return str(risk)
+
+    @staticmethod
+    def validate_bound_connection(
+        *,
+        contract: ConnectorContract,
+        connection: IntegrationConnection,
+        workspace_id: str,
+        action: str,
+        capability: str | None = None,
+    ) -> str:
+        """Stateless WP-15 check for the exact V69 runtime binding."""
+        workspace = str(workspace_id or "").strip()
+        if (
+            not isinstance(connection, IntegrationConnection)
+            or connection.workspace_id != workspace
+            or contract.connector_key != connection.connector_key
+        ):
+            raise ConnectorGovernanceError("connector_connection_mismatch")
+        if not contract.tenant_scoped:
+            raise ConnectorGovernanceError("connector_not_tenant_scoped")
+        if connection.state != ConnectionState.EXECUTION_ENABLED:
+            raise ConnectorGovernanceError("connector_execution_not_enabled")
+        if connection.autonomy_mode != AutonomyMode.EXECUTE:
+            raise ConnectorGovernanceError("connector_execution_not_enabled")
+        if not contract.certified:
+            raise ConnectorGovernanceError("connector_execution_requires_certification")
+        capability_name = str(capability or action or "").strip()
+        if not contract.supports(capability_name):
+            raise ConnectorGovernanceError("connector_capability_not_declared")
+        if not connection.has_capability(capability_name):
+            raise ConnectorGovernanceError("connector_capability_not_granted")
+        return ConnectorGovernance.classify_action_risk(contract, action)
+
     def __init__(
         self, *, approval_authority: ConnectorApprovalAuthority | None = None
     ) -> None:
@@ -185,8 +230,9 @@ class ConnectorGovernance:
             return ConnectorDecision(False, "connector_action_not_declared", invocation.invocation_id), ""
         if invocation.action not in registered.granted_capabilities:
             return ConnectorDecision(False, "connector_capability_not_granted", invocation.invocation_id), ""
-        risk = contract.risk_by_action.get(invocation.action)
-        if risk not in {"low", "medium", "high", "critical"}:
+        try:
+            risk = self.classify_action_risk(contract, invocation.action)
+        except ConnectorGovernanceError:
             return ConnectorDecision(False, "connector_action_risk_not_declared", invocation.invocation_id), ""
         if risk in {"high", "critical"}:
             if not invocation.approval_ids:
