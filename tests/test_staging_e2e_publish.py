@@ -47,3 +47,39 @@ async def test_publish_worker_fails_closed_when_job_workspace_missing():
     result = await publish_job_task("job-1", container=container)
     assert result["ok"] is False
     assert result["error"] == "workspace_required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["scheduled", "manual"])
+async def test_publish_worker_does_not_mint_authority_from_job_source(source):
+    """Trigger metadata alone must never become a DIRECTOR_AUTO decision."""
+    from unittest.mock import MagicMock, AsyncMock, patch
+    from services.publish_worker import publish_job_task
+
+    job = MagicMock(
+        workspace_id="ws-safe",
+        brand_id="brand-safe",
+        decision_id=None,
+        topic="topic",
+        platform="facebook",
+        source=source,
+        idempotency_key="job-key",
+        result={"caption": "caption", "decision_id": None},
+    )
+    job_service = MagicMock()
+    job_service.find_by_id = AsyncMock(return_value=job)
+    container = MagicMock()
+    container.try_resolve.return_value = job_service
+
+    with patch(
+        "services.publish_orchestration.execute_governed_publish",
+        new_callable=AsyncMock,
+    ) as publish:
+        result = await publish_job_task("job-safe", container=container)
+
+    assert result == {
+        "ok": False,
+        "job_id": "job-safe",
+        "error": "decision_required",
+    }
+    publish.assert_not_awaited()
