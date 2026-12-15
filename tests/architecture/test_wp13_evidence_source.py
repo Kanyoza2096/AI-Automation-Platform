@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from services.director.evidence_verification import (
+    EvidenceContractError,
     EvidenceRegistry,
     VerificationAuthority,
     build_verification_record,
@@ -141,7 +142,7 @@ async def test_wp13_evidence_hydrator_does_not_register_cross_task_refs(monkeypa
     )
     assert result.connected is True
     assert result.registered_refs == ()
-    with pytest.raises(Exception):
+    with pytest.raises(EvidenceContractError, match="evidence_ref_unknown"):
         registry.validate_refs(
             ("evidence:fb",),
             workspace_id="ws-a",
