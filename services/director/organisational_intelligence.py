@@ -48,6 +48,7 @@ class MemoryRecord:
     mission_id: str
     task_id: str
     kind: str
+    content: str
     content_hash: str
     evidence_refs: tuple[str, ...]
     verified: bool
@@ -423,6 +424,7 @@ def build_memory_record(
     mission_id: str,
     task_id: str,
     kind: str,
+    content: str,
     evidence_refs: tuple[str, ...],
     verified: bool,
     supersedes: str | None = None,
