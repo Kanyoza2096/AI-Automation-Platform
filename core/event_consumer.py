@@ -159,7 +159,18 @@ class EventConsumer:
             self._handle_backup_failure(payload)
 
         elif event_name == "engine_alert" and payload.get("status") == "critical":
-            self._handle_critical_alert(payload)
+            if not self._handle_critical_alert(
+                payload,
+                event_id=event_id,
+                source=source,
+                created_at=event.get("created_at"),
+            ):
+                logger.warning(
+                    "Director incident intake retained for retry event_id=%s",
+                    event_id,
+                )
+                self._release_event_claim(event_id)
+                return
 
         elif event_name == "trend_detected":
             self._handle_trend(payload)
@@ -705,32 +716,71 @@ class EventConsumer:
             })
             self._failure_counts[key] = 0  # Reset after escalation
 
-    def _handle_critical_alert(self, payload: Dict[str, Any]) -> None:
-        """Critical alert — apply cooldown and escalate."""
-        engine = payload.get("engine", "unknown")
+    def _handle_critical_alert(
+        self,
+        payload: Dict[str, Any],
+        *,
+        event_id: Any = None,
+        source: str = "unknown",
+        created_at: Any = None,
+    ) -> bool:
+        """Hand a critical platform alert to Director's durable incident workflow.
 
-        # Cooldown check
+        Cooldown applies only to notifications. It must never suppress mission
+        admission or prevent a failed intake from being retried.
+        """
+        try:
+            from services.director.incident_response import (
+                dispatch_engine_alert_investigation,
+            )
+
+            result = asyncio.run(
+                dispatch_engine_alert_investigation(
+                    payload=payload,
+                    event_id=event_id,
+                    source=source,
+                    created_at=created_at,
+                )
+            )
+        except ValueError as exc:
+            # Malformed/untrusted event: reject and acknowledge rather than
+            # allowing a poison event to block the durable inbox forever.
+            logger.warning("Rejecting malformed critical engine alert: %s", exc)
+            return True
+        except Exception:
+            logger.exception("Director incident investigation intake failed")
+            return False
+
+        if not isinstance(result, dict) or result.get("accepted") is not True:
+            logger.warning("Director incident investigation was not durably accepted")
+            return False
+
+        incident = result.get("incident") or {}
+        engine = str(incident.get("engine") or "unknown")
+        logger.critical(
+            "Director incident investigation accepted incident_id=%s mission_id=%s engine=%s specialists=%s",
+            incident.get("incident_id"),
+            result.get("mission_id"),
+            engine,
+            result.get("specialists_dispatched", 0),
+        )
+
+        # Notification throttling is deliberately downstream of durable intake.
         now = time.monotonic()
         last_alert = self._last_alert_time.get(engine, 0)
-
-        if now - last_alert < self.CRITICAL_ALERT_COOLDOWN:
-            logger.debug(f"Alert cooldown active for {engine} — skipping")
-            return
-
-        self._last_alert_time[engine] = now
-        logger.critical(f"🚨 CRITICAL: {engine} — {payload.get('message', '')}")
-
-        # Escalate via Telegram
-        try:
-            from services.email_service import email_service
-            email_service.send_telegram(
-                f"🚨 <b>CRITICAL ALERT</b>\n"
-                f"Engine: {engine}\n"
-                f"Message: {payload.get('message', '')}\n"
-                f"<i>{datetime.now(timezone.utc).strftime('%H:%M UTC')}</i>"
-            )
-        except Exception:
-            pass
+        if now - last_alert >= self.CRITICAL_ALERT_COOLDOWN:
+            self._last_alert_time[engine] = now
+            try:
+                from services.email_service import email_service
+                email_service.send_telegram(
+                    f"🚨 <b>CRITICAL INCIDENT — DIRECTOR INVESTIGATING</b>\\n"
+                    f"Engine: {engine}\\n"
+                    f"Mission: {result.get('mission_id')}\\n"
+                    f"<i>{datetime.now(timezone.utc).strftime('%H:%M UTC')}</i>"
+                )
+            except Exception:
+                logger.debug("Critical incident notification unavailable", exc_info=True)
+        return True
 
     def _handle_trend(self, payload: Dict[str, Any]) -> None:
         """Trend detected — feed to ConditionEngine."""
