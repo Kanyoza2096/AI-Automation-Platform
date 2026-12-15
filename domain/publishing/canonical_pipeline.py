@@ -333,6 +333,7 @@ async def run_canonical_publish(
     brand: Optional[Any] = None,
     automation_job_id: Optional[str] = None,
     idempotency_key: Optional[str] = None,
+    correlation_id: Optional[str] = None,
     execution_managed: bool = False,
     image_url: Optional[str] = None,
     image_bytes: Optional[bytes] = None,
@@ -344,7 +345,7 @@ async def run_canonical_publish(
     from core.decision_gate import DecisionGateError, decision_gate
     from core.metabolism import MetabolismError
 
-    trace = PipelineTrace()
+    trace = PipelineTrace(correlation_id=str(correlation_id or "").strip() or uuid.uuid4().hex)
     ws = (workspace_id or "").strip()
     if not ws:
         return {
