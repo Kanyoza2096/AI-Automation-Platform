@@ -790,6 +790,14 @@ class ScheduledMissionProposalProcessor:
         brand: Mapping[str, Any],
         workspace_adapters: Sequence[Mapping[str, Any]],
     ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+        # Do not even expose internet-research specialists to the scheduled
+        # brand-content planner. The validator below independently rejects
+        # any attempt to reintroduce that engine/capability pair.
+        workspace_adapters = tuple(
+            item for item in workspace_adapters
+            if str(item.get("engine_id") or "") != "content_intelligence"
+            and "research.analyze" not in set(item.get("capabilities") or [])
+        )
         gateway = await self._gateway()
         prompt_data = {
             "request": {
