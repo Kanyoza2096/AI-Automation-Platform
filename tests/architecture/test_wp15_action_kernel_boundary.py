@@ -156,3 +156,83 @@ async def test_connector_boundary_rejects_resolver_that_claims_execution_authori
         assert calls == []
     finally:
         clear_request_context()
+
+
+
+@pytest.mark.asyncio
+async def test_durable_outbox_revalidates_signed_requester_before_provider_handler(monkeypatch):
+    monkeypatch.setenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY", "test-key-material-that-is-at-least-32-bytes")
+    clear_request_context()
+    set_request_context(_context())
+    try:
+        observed = []
+
+        def authorize(invocation):
+            observed.append(invocation)
+            return SimpleNamespace(
+                allowed=True,
+                reason="connector_authorized",
+                execution_authority_granted=False,
+            )
+
+        kernel, executor, calls = _kernel(authorizer=authorize)
+        accepted = await kernel.enqueue(
+            workspace_id="workspace-wp15",
+            action_type="wp15_connector_publish",
+            parameters={
+                "caption": "queued",
+                "_kdo_connector_requester": {"principal_id": "forged"},
+            },
+            risk_level="medium",
+            idempotency_key="wp15-durable-requester",
+        )
+        assert accepted["accepted"] is True
+        row = kernel._memory_intents[accepted["intent_id"]]
+        assert row["parameters"]["_kdo_connector_requester"]["principal_id"] == "authenticated-operator-7"
+
+        result = await kernel.process_outbox_row(row)
+
+        assert result["status"] == "succeeded"
+        assert executor.calls == 1
+        assert len(observed) == 1
+        assert observed[0].requested_by == "authenticated-operator-7"
+        assert len(calls) == 1
+        assert "_kdo_connector_requester" not in calls[0][0]
+        assert "_kdo_connector_requester" not in calls[0][1].parameters
+    finally:
+        clear_request_context()
+
+
+@pytest.mark.asyncio
+async def test_durable_outbox_rejects_tampered_requester_snapshot_before_handler(monkeypatch):
+    monkeypatch.setenv("KDO_ACTION_REQUESTER_CONTEXT_HMAC_KEY", "test-key-material-that-is-at-least-32-bytes")
+    clear_request_context()
+    set_request_context(_context())
+    try:
+        observed = []
+
+        def authorize(invocation):
+            observed.append(invocation)
+            return SimpleNamespace(allowed=True, execution_authority_granted=False)
+
+        kernel, executor, calls = _kernel(authorizer=authorize)
+        accepted = await kernel.enqueue(
+            workspace_id="workspace-wp15",
+            action_type="wp15_connector_publish",
+            parameters={"caption": "queued"},
+            risk_level="medium",
+            idempotency_key="wp15-tampered-requester",
+        )
+        row = kernel._memory_intents[accepted["intent_id"]]
+        row["parameters"]["_kdo_connector_requester"]["principal_id"] = "attacker"
+
+        result = await kernel.process_outbox_row(row)
+
+        assert result["status"] == "approval_required"
+        assert result["output"]["code"] == "connector_governance_denied"
+        assert "signature_invalid" in result["output"]["reason"]
+        assert executor.calls == 0
+        assert observed == []
+        assert calls == []
+    finally:
+        clear_request_context()
