@@ -20,13 +20,16 @@ class TenantFacebookCompositionError(ValueError):
 
 
 class TenantFacebookConnectorFactory:
-    def __init__(self, *, facebook_service: Any, ledger: Any) -> None:
+    def __init__(
+        self, *, facebook_service: Any, ledger: Any, decision_gate: Any = None
+    ) -> None:
         if facebook_service is None:
             raise TenantFacebookCompositionError("facebook_service_required")
         if ledger is None:
             raise TenantFacebookCompositionError("execution_ledger_required")
         self._facebook_service = facebook_service
         self._ledger = ledger
+        self._decision_gate = decision_gate
 
     def build_gateway(
         self,
@@ -93,6 +96,7 @@ class TenantFacebookConnectorFactory:
             contract=contract,
             registry=registry,
             governed=governed,
+            decision_gate=self._decision_gate,
             brand_id=binding.brand_id,
             social_account_id=binding.account_id,
         )

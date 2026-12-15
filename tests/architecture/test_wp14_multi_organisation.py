@@ -11,7 +11,12 @@ from services.director.multi_organisation import (
     MultiOrganisationPlatform,
 )
 from services.director.resource_governor import ResourceLimits, ResourceRequest
+from services.v82_tenant_workspace_isolation import TenantWorkspaceIsolation
 from services.v83_identity_access_hardening import IdentityAccessHardening
+from services.director.tenant_boundary import (
+    DirectorTenantBoundary,
+    IdentityAccessVerifier,
+)
 
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
@@ -33,6 +38,87 @@ def _identity_authority():
             SESSION_EXPIRY,
         )
     return authority
+
+
+
+
+class MemoryMultiOrganisationStore:
+    """Durable-store contract test double shared by recreated platform instances."""
+
+    def __init__(self):
+        self.workspaces = {}
+        self.grants = {}
+        self.audit_records = []
+
+    def list_workspaces(self):
+        return tuple(dict(value) for value in self.workspaces.values())
+
+    def register_workspace(self, *, tenant_id, workspace_id, policy_version, registered_by):
+        key = (tenant_id, workspace_id)
+        prior = self.workspaces.get(key)
+        row = {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "policy_version": policy_version,
+            "enabled": True,
+            "registered_by": registered_by,
+        }
+        if prior is not None and prior != row:
+            raise ValueError("workspace_conflict")
+        if any(
+            value["workspace_id"] == workspace_id and value["tenant_id"] != tenant_id
+            for value in self.workspaces.values()
+        ):
+            raise ValueError("workspace_tenant_conflict")
+        self.workspaces[key] = row
+        return dict(row)
+
+    def create_grant(self, grant):
+        row = {**dict(grant), "revoked_at": None, "revoked_by": None, "revocation_reason": None}
+        prior = self.grants.get(row["grant_id"])
+        if prior is not None and prior != row:
+            raise ValueError("grant_idempotency_conflict")
+        self.grants[row["grant_id"]] = row
+        return dict(row)
+
+    def get_grant(self, grant_id):
+        row = self.grants.get(grant_id)
+        return dict(row) if row is not None else None
+
+    def revoke_grant(self, *, grant_id, revoked_by, reason):
+        row = self.grants.get(grant_id)
+        if row is None:
+            raise ValueError("grant_not_found")
+        if row["revoked_at"] is None:
+            row = {
+                **row,
+                "revoked_at": NOW.isoformat(),
+                "revoked_by": revoked_by,
+                "revocation_reason": reason,
+            }
+            self.grants[grant_id] = row
+        return dict(row)
+
+    def record_audit(self, event):
+        self.audit_records.append(dict(event))
+
+    def list_audit(self, *, workspace_id, limit=200):
+        rows = [
+            dict(item) for item in self.audit_records
+            if item.get("source_workspace_id") == workspace_id
+            or item.get("target_workspace_id") == workspace_id
+            or item.get("workspace_id") == workspace_id
+        ]
+        return tuple(rows[:limit])
+
+
+def _durable_boundary(authority):
+    isolation = TenantWorkspaceIsolation(":memory:")
+    return DirectorTenantBoundary(
+        isolation,
+        identity_verifier=IdentityAccessVerifier(authority),
+        now=lambda: NOW,
+    )
 
 
 def platform(**overrides):
@@ -214,7 +300,13 @@ def test_revoked_cross_tenant_grant_is_denied():
         grantor_principal_id="principal-a",
         grantor_session_id="session-a",
     )
-    subject.revoke_cross_tenant(grant.grant_id)
+    subject.revoke_cross_tenant(
+        grant.grant_id,
+        actor_id="actor-a",
+        principal_id="principal-a",
+        session_id="session-a",
+        reason="operator revoked grant",
+    )
 
     with pytest.raises(CrossTenantAccessDenied, match="cross_tenant_grant_inactive"):
         subject.authorize_cross_tenant(
@@ -333,15 +425,13 @@ def test_durable_mode_fails_closed_without_persistent_identity_and_isolation():
         )
 
 
-def test_durable_mode_does_not_issue_process_local_cross_tenant_grants():
-    # Durable identity and isolation must be configured before this mode can
-    # construct; this test uses a non-durable platform and asserts the guard is
-    # explicit whenever a deployment requests durable-only grant semantics.
+def test_durable_cross_tenant_grants_fail_closed_without_persistent_store():
     subject = platform()
     subject._require_durable = True
+
     with pytest.raises(
         MultiOrganisationError,
-        match="durable_cross_tenant_grant_store_unavailable",
+        match="durable_cross_tenant_grant_store_required",
     ):
         subject.grant_cross_tenant(
             source_tenant_id="tenant-a",
@@ -363,4 +453,88 @@ def test_multi_organisation_defaults_to_durable_fail_closed_mode():
         match="durable_identity_and_isolation_authorities_required",
     ):
         MultiOrganisationPlatform()
+
+def test_cross_tenant_grant_survives_platform_recreation_and_revocation_is_durable():
+    authority = _identity_authority()
+    boundary = _durable_boundary(authority)
+    store = MemoryMultiOrganisationStore()
+
+    first = MultiOrganisationPlatform(
+        boundary=boundary,
+        identity_authority=authority,
+        now=lambda: NOW,
+        require_durable=False,
+        grant_store=store,
+    )
+    for tenant, workspace, actor, principal, session in (
+        ("tenant-a", "ws-a", "actor-a", "principal-a", "session-a"),
+        ("tenant-b", "ws-b", "actor-b", "principal-b", "session-b"),
+    ):
+        first.register_authenticated(
+            tenant_id=tenant,
+            workspace_id=workspace,
+            policy_version="v1",
+            actor_id=actor,
+            principal_id=principal,
+            session_id=session,
+        )
+    first.bind_resource(
+        tenant_id="tenant-b",
+        workspace_id="ws-b",
+        actor_id="actor-b",
+        principal_id="principal-b",
+        session_id="session-b",
+        resource_type="mission",
+        resource_id="mission-persisted",
+    )
+    grant = first.grant_cross_tenant(
+        source_tenant_id="tenant-a",
+        source_workspace_id="ws-a",
+        target_tenant_id="tenant-b",
+        target_workspace_id="ws-b",
+        resource_type="mission",
+        resource_id="mission-persisted",
+        granted_by="actor-a",
+        reason="shared verified audit",
+        grantor_actor_id="actor-a",
+        grantor_principal_id="principal-a",
+        grantor_session_id="session-a",
+    )
+
+    # Recreate the platform object while retaining only the durable authority,
+    # isolation binding and grant store. Its process-local grant cache is empty.
+    restarted = MultiOrganisationPlatform(
+        boundary=boundary,
+        identity_authority=authority,
+        now=lambda: NOW,
+        require_durable=False,
+        grant_store=store,
+    )
+    assert restarted.authorize_cross_tenant(
+        grant.grant_id,
+        actor_id="actor-a",
+        principal_id="principal-a",
+        session_id="session-a",
+    ) == grant
+
+    revoked = restarted.revoke_cross_tenant(
+        grant.grant_id,
+        actor_id="actor-a",
+        principal_id="principal-a",
+        session_id="session-a",
+        reason="workspace owner revoked the grant",
+    )
+    assert revoked.revoked is True
+    assert store.get_grant(grant.grant_id)["revoked_at"] is not None
+    with pytest.raises(CrossTenantAccessDenied, match="cross_tenant_grant_inactive"):
+        restarted.authorize_cross_tenant(
+            grant.grant_id,
+            actor_id="actor-a",
+            principal_id="principal-a",
+            session_id="session-a",
+        )
+    assert any(
+        item.get("event") == "organisation.cross_tenant_revoked"
+        for item in store.audit_records
+    )
 

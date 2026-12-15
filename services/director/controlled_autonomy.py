@@ -168,6 +168,45 @@ class ControlledAutonomy:
         )
         return revoked
 
+    def preflight(
+        self,
+        request: AutonomyRequest,
+        *,
+        policy: AutonomyPolicy,
+        allowed_actions: Sequence[str],
+        now: datetime | None = None,
+    ) -> AutonomyDecision:
+        """Apply autonomy ceilings while leaving approvals to the canonical Action Kernel.
+
+        This method never accepts or evaluates approval objects. A permitted
+        high-risk action still has to pass ActionKernel's existing DecisionGate
+        and durable approval-consumption boundary.
+        """
+        current = now or _now()
+        if not isinstance(policy, AutonomyPolicy):
+            return self._decision(False, "autonomy_policy_missing", request, "L0")
+        if policy.workspace_id != request.workspace_id:
+            return self._decision(False, "autonomy_policy_scope_mismatch", request, policy.level)
+        if not policy.enabled:
+            return self._decision(False, "autonomy_policy_disabled", request, policy.level)
+        if policy.revoked:
+            return self._decision(False, "autonomy_revoked", request, policy.level)
+        if current >= policy.expires_at:
+            return self._decision(False, "autonomy_policy_expired", request, policy.level)
+        actions = frozenset(
+            str(item).strip() for item in allowed_actions if str(item).strip()
+        )
+        if request.action not in actions:
+            return self._decision(False, "autonomy_action_not_allowlisted", request, policy.level)
+        if not policy.allows(request.risk):
+            return self._decision(False, "autonomy_risk_exceeds_policy", request, policy.level)
+        return self._decision(
+            True,
+            "autonomy_policy_allows_action_kernel_governance",
+            request,
+            policy.level,
+        )
+
     def decide(
         self,
         request: AutonomyRequest,

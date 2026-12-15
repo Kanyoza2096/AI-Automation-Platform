@@ -21,8 +21,10 @@ client-supplied X-Workspace-ID alone.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 import logging
 import uuid
 from dataclasses import dataclass, field
@@ -94,6 +96,9 @@ class AuthIdentity:
     credential_purpose: str = "workspace_api"
     resource_constraints: dict = field(default_factory=dict)
     error: str = ""
+    tenant_id: Optional[str] = None
+    session_id: Optional[str] = None
+    session_expires_at: Optional[str] = None
 
     def has_permission(self, permission: str) -> bool:
         is_human_platform_grant = (
@@ -205,6 +210,42 @@ class SpeciesAuth:
 
         return AuthIdentity(valid=False, error="Invalid credentials")
 
+    @staticmethod
+    def _verified_supabase_session_claims(token: str, user_id: str) -> dict[str, Any]:
+        """Read session claims only after Supabase get_user has validated the JWT."""
+        try:
+            parts = str(token or "").split(".")
+            if len(parts) != 3:
+                return {}
+            segment = parts[1]
+            decoded = base64.urlsafe_b64decode(
+                segment + ("=" * (-len(segment) % 4))
+            )
+            claims = json.loads(decoded.decode("utf-8"))
+            if not isinstance(claims, dict):
+                return {}
+            # Supabase's get_user(token) is the signature/expiry validation
+            # authority. Still bind the decoded subject to that validated user.
+            if str(claims.get("sub") or "") != str(user_id or ""):
+                return {}
+            session_id = str(claims.get("session_id") or "").strip()
+            expires_at = claims.get("exp")
+            if (
+                not session_id
+                or isinstance(expires_at, bool)
+                or not isinstance(expires_at, (int, float))
+            ):
+                return {}
+            expiry = datetime.fromtimestamp(float(expires_at), timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                return {}
+            return {
+                "session_id": session_id,
+                "session_expires_at": expiry.isoformat(),
+            }
+        except Exception:
+            return {}
+
     def _validate_supabase_jwt(self, token: str, client, requested_workspace_id: Optional[str] = None) -> AuthIdentity:
         try:
             user_resp = client.auth.get_user(token)
@@ -214,6 +255,18 @@ class SpeciesAuth:
             email = user_resp.user.email or ""
             user_id = getattr(user_resp.user, "id", None) or ""
             workspace_id, membership_role = self._resolve_workspace_for_email(client, email, user_id, requested_workspace_id=requested_workspace_id)
+            session_claims = self._verified_supabase_session_claims(token, str(user_id))
+            app_metadata = getattr(user_resp.user, "app_metadata", None)
+            if not isinstance(app_metadata, dict):
+                app_metadata = {}
+            # Supabase app_metadata is server-managed; user_metadata is
+            # deliberately excluded because the user can modify it.
+            tenant_id = str(app_metadata.get("tenant_id") or "").strip()
+            if not tenant_id:
+                # Until an organisation mapping is explicitly provisioned,
+                # a workspace is its own tenant. This is conservative and
+                # prevents unrelated workspaces from being silently grouped.
+                tenant_id = "workspace:" + str(workspace_id)
 
             normalized_role = normalize_role(membership_role)
             permissions = {"viewer": ["read"], "operator": ["read", "write"], "admin": ["read", "write", "admin"], "owner": ["read", "write", "admin", "owner"]}[normalized_role]
@@ -239,6 +292,9 @@ class SpeciesAuth:
                 is_species=False,
                 platform_role=platform_role,
                 platform_permissions=platform_permissions,
+                tenant_id=tenant_id,
+                session_id=session_claims.get("session_id"),
+                session_expires_at=session_claims.get("session_expires_at"),
             )
         except PermissionError as exc:
             logger.warning("JWT authenticated but not workspace-authorized: %s", exc)

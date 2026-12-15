@@ -95,10 +95,11 @@ def make_connection_and_registry():
     return connection, registry
 
 
-def make_factory(service=None):
+def make_factory(service=None, decision_gate=None):
     return TenantFacebookConnectorFactory(
         facebook_service=service or FakeFacebookService(),
         ledger=ExecutionLedger(allow_in_memory=True),
+        decision_gate=decision_gate,
     )
 
 
@@ -293,3 +294,15 @@ def test_factory_rejects_unbound_workspace_level_connection_for_page_account():
             binding=binding, connection=unbound_connection,
             contract=make_contract(), registry=registry,
         )
+
+def test_factory_passes_canonical_decision_gate_to_runtime_gateway():
+    gate = object()
+    gateway = make_factory(decision_gate=gate).build_gateway(
+        binding=make_binding(),
+        connection=make_connection_and_registry()[0],
+        contract=make_contract(),
+        registry=make_connection_and_registry()[1],
+    )
+
+    assert gateway.decision_gate is gate
+

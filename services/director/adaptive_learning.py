@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 
 LEARNING_SCHEMA = "kdo.adaptive-learning.v1"
@@ -252,6 +252,75 @@ class AdaptiveLearningGate:
         self._values[workspace_key] = _Value(new_value, sample_count, confidence)
         self._updates.append(update)
         return update
+
+    def restore(
+        self,
+        *,
+        state_rows: Sequence[Mapping[str, Any]] = (),
+        update_rows: Sequence[Mapping[str, Any]] = (),
+    ) -> None:
+        """Restore only previously persisted, workspace-scoped learning state."""
+        restored_values: dict[tuple[str, str], _Value] = {}
+        for row in state_rows:
+            if not isinstance(row, Mapping):
+                continue
+            workspace_id = str(row.get("workspace_id") or "").strip()
+            key = str(row.get("learning_key") or "").strip()
+            value = row.get("value")
+            sample_count = row.get("sample_count")
+            confidence = row.get("confidence")
+            if (
+                not workspace_id or not key or key in PROTECTED_KEYS
+                or isinstance(value, bool) or not isinstance(value, (int, float))
+                or not 0.0 <= float(value) <= 1.0
+                or isinstance(sample_count, bool) or not isinstance(sample_count, int)
+                or sample_count < 0
+                or isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+                or not 0.0 <= float(confidence) <= 1.0
+            ):
+                raise LearningGateError("persisted_learning_state_invalid")
+            restored_values[(workspace_id, key)] = _Value(
+                float(value), int(sample_count), float(confidence)
+            )
+        restored_updates: list[LearningUpdate] = []
+        for raw in update_rows:
+            if not isinstance(raw, Mapping):
+                continue
+            try:
+                update = LearningUpdate(
+                    update_id=str(raw.get("update_id") or ""),
+                    workspace_id=str(raw.get("workspace_id") or ""),
+                    key=str(raw.get("key") or ""),
+                    previous_value=float(raw.get("previous_value")),
+                    new_value=float(raw.get("new_value")),
+                    sample_count=int(raw.get("sample_count")),
+                    confidence=float(raw.get("confidence")),
+                    reason=str(raw.get("reason") or ""),
+                    evidence_refs=tuple(str(value) for value in (raw.get("evidence_refs") or ())),
+                    applied_at=str(raw.get("applied_at") or _now()),
+                    rolled_back=raw.get("rolled_back") is True,
+                    schema_version=str(raw.get("schema_version") or LEARNING_SCHEMA),
+                )
+            except Exception as exc:
+                raise LearningGateError("persisted_learning_update_invalid") from exc
+            restored_updates.append(update)
+        self._values.update(restored_values)
+        known = {item.update_id for item in self._updates}
+        self._updates.extend(
+            item for item in restored_updates if item.update_id not in known
+        )
+
+    def state_for(self, workspace_id: str, key: str) -> dict[str, Any] | None:
+        value = self._values.get((str(workspace_id), str(key)))
+        if value is None:
+            return None
+        return {
+            "workspace_id": str(workspace_id),
+            "learning_key": str(key),
+            "value": value.value,
+            "sample_count": value.sample_count,
+            "confidence": value.confidence,
+        }
 
     def get(self, workspace_id: str, key: str) -> float | None:
         value = self._values.get((workspace_id, key))

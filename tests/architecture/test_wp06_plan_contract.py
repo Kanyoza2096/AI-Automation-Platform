@@ -10,7 +10,9 @@ from services.director.plan_contract import (
     PlanStep,
     ReplanTrigger,
     bounded_replan,
+    build_plan_contract_for_mission,
     decision_memory_influence,
+    validate_plan_contract_for_task,
 )
 
 
@@ -144,3 +146,80 @@ def test_decision_memory_influence_distinguishes_unknown_from_reliable():
     assert reliable["used"] is True
     assert reliable["effect"] == "prior_success_rate"
     assert reliable["authority"] == "none"
+
+def test_mission_plan_contract_binds_admitted_task_assignments():
+    contract = build_plan_contract_for_mission(
+        plan_id="plan-1",
+        workspace_id="ws-1",
+        mission_id="mission-1",
+        objective="Research the customer segment.",
+        summary="A verified advisory recommendation.",
+        constraints=("Use primary sources.",),
+        limitations=("Source context may become stale.",),
+        steps=(
+            {
+                "step_id": "step-1",
+                "task_id": "task-1",
+                "capability": "research.analyze",
+                "depends_on": (),
+                "evidence_refs": ("source:crm",),
+            },
+            {
+                "step_id": "step-2",
+                "task_id": "task-2",
+                "capability": "review.analyze",
+                "depends_on": ("task-1",),
+                "evidence_refs": (),
+            },
+        ),
+    )
+    payload = contract.to_dict()
+
+    assert validate_plan_contract_for_task(
+        payload,
+        expected_fingerprint=contract.fingerprint(),
+        workspace_id="ws-1",
+        mission_id="mission-1",
+        task_id="task-2",
+        capability="review.analyze",
+        depends_on=("task-1",),
+    )
+    assert payload["execution_authority_granted"] is False
+    assert payload["forecast"]["confidence"] == 0.5
+    assert any("uncalibrated neutral placeholder" in item for item in payload["forecast"]["uncertainty"])
+
+
+@pytest.mark.parametrize(
+    "overrides,reason",
+    [
+        ({"workspace_id": "ws-other"}, "plan_contract_scope_mismatch"),
+        ({"mission_id": "mission-other"}, "plan_contract_scope_mismatch"),
+        ({"execution_authority_granted": True}, "plan_contract_authority_invalid"),
+    ],
+)
+def test_mission_plan_contract_rejects_scope_or_authority_tampering(overrides, reason):
+    contract = build_plan_contract_for_mission(
+        plan_id="plan-1",
+        workspace_id="ws-1",
+        mission_id="mission-1",
+        objective="Research the customer segment.",
+        summary="A verified advisory recommendation.",
+        steps=({
+            "step_id": "step-1",
+            "task_id": "task-1",
+            "capability": "research.analyze",
+            "depends_on": (),
+        },),
+    )
+    payload = {**contract.to_dict(), **overrides}
+    with pytest.raises(PlanContractError, match=reason):
+        validate_plan_contract_for_task(
+            payload,
+            expected_fingerprint=contract.fingerprint(),
+            workspace_id="ws-1",
+            mission_id="mission-1",
+            task_id="task-1",
+            capability="research.analyze",
+            depends_on=(),
+        )
+

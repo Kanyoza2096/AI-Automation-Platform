@@ -128,6 +128,65 @@ class DomainProfile:
         if not self.operator_confirmed and self.confirmed_by:
             raise DomainOnboardingError("profile_confirmation_state_invalid")
 
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> "DomainProfile":
+        if not isinstance(raw, Mapping):
+            raise DomainOnboardingError("domain_profile_payload_invalid")
+        provenance = raw.get("provenance")
+        if not isinstance(provenance, Mapping):
+            raise DomainOnboardingError("profile_provenance_required")
+        gaps = raw.get("capability_gaps") or []
+        if not isinstance(gaps, (list, tuple)):
+            raise DomainOnboardingError("profile_capability_gaps_invalid")
+        certification_raw = raw.get("shadow_certification")
+        certification = None
+        if certification_raw is not None:
+            if not isinstance(certification_raw, Mapping):
+                raise DomainOnboardingError("profile_shadow_certification_invalid")
+            certification = ShadowMissionCertification(
+                status=str(certification_raw.get("status") or ""),
+                certified=certification_raw.get("certified") is True,
+                mission_id=str(certification_raw.get("mission_id") or ""),
+                reasons=tuple(str(value) for value in (certification_raw.get("reasons") or ())),
+                evidence_refs=tuple(str(value) for value in (certification_raw.get("evidence_refs") or ())),
+                certified_at=str(certification_raw.get("certified_at") or _now()),
+                schema_version=str(certification_raw.get("schema_version") or CERTIFICATION_SCHEMA),
+            )
+        return cls(
+            workspace_id=str(raw.get("workspace_id") or ""),
+            domain_key=str(raw.get("domain_key") or ""),
+            industry=str(raw.get("industry") or ""),
+            business_type=str(raw.get("business_type") or ""),
+            provenance=DomainProvenance(
+                source=str(provenance.get("source") or ""),
+                observed_at=str(provenance.get("observed_at") or ""),
+                confidence=float(provenance.get("confidence", 0.0)),
+                evidence_refs=tuple(
+                    str(value) for value in (provenance.get("evidence_refs") or ())
+                ),
+            ),
+            declared_capabilities=tuple(
+                str(value) for value in (raw.get("declared_capabilities") or ())
+            ),
+            supported=raw.get("supported") is True,
+            unsupported_reason=str(raw.get("unsupported_reason") or ""),
+            capability_gaps=tuple(
+                CapabilityGap(
+                    capability=str(item.get("capability") or ""),
+                    required_by=str(item.get("required_by") or ""),
+                    reason=str(item.get("reason") or ""),
+                    supported=item.get("supported") is True,
+                )
+                for item in gaps if isinstance(item, Mapping)
+            ),
+            policy_proposal=dict(raw.get("policy_proposal") or {}),
+            operator_confirmed=raw.get("operator_confirmed") is True,
+            confirmed_by=str(raw.get("confirmed_by") or ""),
+            confirmed_at=str(raw.get("confirmed_at") or ""),
+            shadow_certification=certification,
+            schema_version=str(raw.get("schema_version") or PROFILE_SCHEMA),
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,

@@ -112,6 +112,19 @@ class MissionOrchestrationRuntime:
         self.evidence_registry = evidence_registry
         self.resource_controller = resource_controller
         self.resource_cost_estimator = resource_cost_estimator
+        from ..adaptive_learning import AdaptiveLearningGate
+        from ..ooda_learning import OODALearner
+
+        self.adaptive_learning = AdaptiveLearningGate(
+            verification_authority=self._verification_authority,
+            evidence_registry=self.evidence_registry,
+        )
+        self.ooda_learner = OODALearner(
+            verification_authority=self._verification_authority,
+            evidence_registry=self.evidence_registry,
+        )
+        self._learning_hydrated_workspaces: set[str] = set()
+        self._learning_hydration_lock = asyncio.Lock()
         self.execution_authority = execution_authority
         if self.execution_authority is None:
             build_authority = getattr(store, "authority_store", None)
@@ -2036,6 +2049,30 @@ class MissionOrchestrationRuntime:
         capability = str(assignment.get("capability") or "")
         if capability not in adapter.capabilities:
             raise MissionTransitionRejected("assigned_engine_capability_unavailable")
+        if task_payload.get("plan_contract_required") is True:
+            from ..plan_contract import (
+                PlanContractError,
+                validate_plan_contract_for_task,
+            )
+            try:
+                validate_plan_contract_for_task(
+                    task_payload.get("plan_contract"),
+                    expected_fingerprint=str(
+                        task_payload.get("plan_contract_fingerprint") or ""
+                    ),
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    capability=capability,
+                    depends_on=tuple(
+                        str(value)
+                        for value in (task_payload.get("depends_on") or [])
+                    ),
+                )
+            except PlanContractError as exc:
+                raise MissionTransitionRejected(
+                    "mission_plan_contract_invalid:" + str(exc)
+                ) from exc
         await self.workspace_authorization.require(
             boundary="execute",
             workspace_id=workspace_id,
@@ -2358,6 +2395,156 @@ class MissionOrchestrationRuntime:
             correlation_id=str(event.get("correlation_id") or ""),
         )
 
+    async def _record_verified_learning(
+        self,
+        *,
+        verification: VerificationRecord,
+        task_id: str,
+        task_result: Mapping[str, Any],
+    ) -> None:
+        """Feed WP-08/WP-11 only after the canonical signed verification commit."""
+        try:
+            if self.evidence_registry is None or self._verification_authority is None:
+                return
+            workspace_id = str(verification.workspace_id)
+            mission_id = str(verification.mission_id)
+            task_row = await self.store.get_workspace_task(
+                task_id=task_id,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+            )
+            if not isinstance(task_row, Mapping):
+                return
+            task_payload = task_row.get("payload")
+            task_payload = task_payload if isinstance(task_payload, Mapping) else {}
+            capability = str(
+                task_payload.get("capability")
+                or task_row.get("capability")
+                or task_result.get("capability")
+                or ""
+            ).strip()
+            evidence_refs = tuple(dict.fromkeys(
+                str(ref).strip() for ref in verification.evidence_refs if str(ref).strip()
+            ))
+            if not capability or not evidence_refs:
+                return
+            if (
+                verification.result != "PASS"
+                or verification.independent is not True
+                or not self._verification_authority.is_issued(verification)
+            ):
+                return
+
+            cycle_id = "ooda:" + hashlib.sha256(
+                f"{mission_id}|{task_id}|{verification.verification_id}".encode("utf-8")
+            ).hexdigest()[:40]
+            observation_id = "observation:" + hashlib.sha256(
+                f"{workspace_id}|{cycle_id}".encode("utf-8")
+            ).hexdigest()[:32]
+            observation_payload = {
+                "observation_id": observation_id,
+                "workspace_id": workspace_id,
+                "mission_id": mission_id,
+                "task_id": task_id,
+                "verification_id": verification.verification_id,
+                "capability": capability,
+                "outcome": "PASS",
+                "evidence_refs": list(evidence_refs),
+            }
+
+            async with self._learning_hydration_lock:
+                if workspace_id not in self._learning_hydrated_workspaces:
+                    list_state = getattr(self.store, "list_adaptive_learning_state", None)
+                    list_updates = getattr(self.store, "list_adaptive_learning_updates", None)
+                    list_signals = getattr(self.store, "list_ooda_learning_signals", None)
+                    state_rows = await list_state(workspace_id=workspace_id) if callable(list_state) else ()
+                    update_rows = await list_updates(workspace_id=workspace_id) if callable(list_updates) else ()
+                    signal_rows = await list_signals(workspace_id=workspace_id) if callable(list_signals) else ()
+                    self.adaptive_learning.restore(
+                        state_rows=state_rows,
+                        update_rows=update_rows,
+                    )
+                    self.ooda_learner.restore_signals(signal_rows)
+                    self._learning_hydrated_workspaces.add(workspace_id)
+
+            record_observation = getattr(
+                self.store, "record_adaptive_learning_observation", None
+            )
+            if callable(record_observation):
+                is_new = await record_observation(observation_payload)
+                if not is_new:
+                    return
+
+            from ..adaptive_learning import LearningObservation
+            from ..ooda_learning import OODACycle
+
+            observation = LearningObservation(
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                capability=capability,
+                outcome="independently_verified_pass",
+                verified=True,
+                independent=True,
+                evidence_refs=evidence_refs,
+                verification=verification,
+            )
+            learning_key = "capability_success:" + hashlib.sha256(
+                capability.encode("utf-8")
+            ).hexdigest()[:24]
+            update = self.adaptive_learning.observe(
+                observation,
+                key=learning_key,
+                target_value=1.0,
+                reason="Independent signed PASS verification.",
+            )
+            state = self.adaptive_learning.state_for(workspace_id, learning_key)
+            save_state = getattr(self.store, "save_adaptive_learning_state", None)
+            if state is not None and callable(save_state):
+                await save_state(
+                    workspace_id=workspace_id,
+                    learning_key=learning_key,
+                    value=state["value"],
+                    sample_count=state["sample_count"],
+                    confidence=state["confidence"],
+                )
+            if update is not None:
+                save_update = getattr(self.store, "save_adaptive_learning_update", None)
+                if callable(save_update):
+                    await save_update(update.to_dict())
+
+            cycle = OODACycle(
+                cycle_id=cycle_id,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                capability=capability,
+                observation=str(
+                    task_result.get("summary")
+                    or "Task result submitted for independent verification."
+                )[:1000],
+                orientation="Independent verifier returned PASS over task-scoped evidence.",
+                decision="Retain this verified outcome as advisory learning input.",
+                action="Task executed through the existing governed Director runtime.",
+                outcome="success",
+                verified=True,
+                independent=True,
+                evidence_refs=evidence_refs,
+                verification=verification,
+            )
+            signal = self.ooda_learner.ingest(cycle)
+            if signal is not None:
+                save_signal = getattr(self.store, "save_ooda_learning_signal", None)
+                if callable(save_signal):
+                    await save_signal(signal.to_dict())
+        except Exception as exc:
+            # Learning is advisory. A learning-store outage must never change
+            # the already committed verification or task execution outcome.
+            logging.getLogger(__name__).warning(
+                "Director verified learning persistence skipped: %s",
+                type(exc).__name__,
+            )
+
     async def verify_task(
         self,
         *,
@@ -2443,6 +2630,18 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected(
                 "verification_evidence_ref_not_task_scoped"
             )
+        if self.evidence_registry is None:
+            raise MissionTransitionRejected("verification_evidence_source_unavailable")
+        try:
+            self.evidence_registry.add_verification(record)
+        except EvidenceContractError as exc:
+            raise MissionTransitionRejected(
+                f"verification_evidence_invalid:{exc}"
+            ) from exc
+        except VerificationContractError as exc:
+            raise MissionTransitionRejected(
+                f"verification_registry_rejected:{exc}"
+            ) from exc
         self._validate_evidence_refs(
             record_refs,
             workspace_id=workspace_id,
@@ -2470,6 +2669,11 @@ class MissionOrchestrationRuntime:
                 "verification_independent": record.independent,
             },
             evidence_refs=commit_refs,
+        )
+        await self._record_verified_learning(
+            verification=record,
+            task_id=task_id,
+            task_result=task_result,
         )
         if auto_complete:
             return await self._derive_completion_after_verification(
@@ -2603,6 +2807,20 @@ class MissionOrchestrationRuntime:
             raise MissionTransitionRejected(
                 "advisory_verification_evidence_ref_not_task_scoped"
             )
+        if self.evidence_registry is None:
+            raise MissionTransitionRejected(
+                "advisory_verification_evidence_source_unavailable"
+            )
+        try:
+            self.evidence_registry.add_verification(verification_record)
+        except EvidenceContractError as exc:
+            raise MissionTransitionRejected(
+                f"advisory_verification_evidence_invalid:{exc}"
+            ) from exc
+        except VerificationContractError as exc:
+            raise MissionTransitionRejected(
+                f"advisory_verification_registry_rejected:{exc}"
+            ) from exc
         evidence_refs = [{"ref": ref} for ref in record_refs]
         self._validate_evidence_refs(
             record_refs,
@@ -2639,6 +2857,12 @@ class MissionOrchestrationRuntime:
             },
             evidence_refs=evidence_refs,
         )
+        if workspace_id is not None:
+            await self._record_verified_learning(
+                verification=verification_record,
+                task_id=task_id,
+                task_result=contribution,
+            )
         if auto_complete and workspace_id is not None:
             return await self._derive_completion_after_verification(
                 mission_id=mission_id,

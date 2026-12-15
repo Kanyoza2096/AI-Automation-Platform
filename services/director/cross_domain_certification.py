@@ -8,7 +8,8 @@ Action Kernel, staging evidence, rollback evidence and operator acceptance.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Sequence
+import hashlib
+from typing import Any, Mapping, Sequence
 
 
 class CertificationError(ValueError):
@@ -72,6 +73,8 @@ class CertificationRequest:
     staging_verification: Any = None
     operator_acceptance_by: str = ""
     operator_acceptance_evidence_ref: str = ""
+    rollback_evidence_ref: str = ""
+    rollback_verification: Any = None
 
     def __post_init__(self) -> None:
         _text(self.workspace_id, "certification_workspace_id")
@@ -161,6 +164,39 @@ class CrossDomainCertification:
             return False
         return True
 
+    def _case_claim_is_bound(
+        self, case: CertificationCase, verification: Any, *, workspace_id: str
+    ) -> bool:
+        if self.evidence_registry is None:
+            return False
+        if (
+            getattr(verification, "result", None) != case.verification_result
+            or getattr(verification, "independent", None) is not case.independent
+        ):
+            return False
+        expected_claim = {
+            "case_id": case.case_id,
+            "domain": case.domain,
+            "capability": case.capability,
+            "expected": case.expected,
+            "actual": case.actual,
+        }
+        for ref in case.evidence_refs:
+            evidence = self.evidence_registry.get_evidence(ref)
+            if (
+                evidence is None
+                or evidence.workspace_id != workspace_id
+                or evidence.task_id != case.case_id
+            ):
+                continue
+            provenance = getattr(evidence, "provenance", {}) or {}
+            claim = provenance.get("certification_case")
+            if isinstance(claim, Mapping) and all(
+                claim.get(key) == value for key, value in expected_claim.items()
+            ):
+                return True
+        return False
+
     def certify(self, request: CertificationRequest) -> CertificationResult:
         if not isinstance(request, CertificationRequest):
             raise CertificationError("certification_request_required")
@@ -184,6 +220,9 @@ class CrossDomainCertification:
                 workspace_id=request.workspace_id,
                 mission_id=request.mission_id,
                 task_id=case.case_id,
+            )
+            and self._case_claim_is_bound(
+                case, case.verification, workspace_id=request.workspace_id
             )
             and (
                 not case.external_action
@@ -216,15 +255,32 @@ class CrossDomainCertification:
                 request.operator_acceptance_evidence_ref
             )
             provenance = getattr(acceptance_evidence, "provenance", {}) or {}
+            acceptance_digest = "sha256:" + hashlib.sha256(
+                str(request.operator_acceptance).strip().encode("utf-8")
+            ).hexdigest()
             if (
                 acceptance_evidence is None
                 or acceptance_evidence.workspace_id != request.workspace_id
                 or acceptance_evidence.mission_id != request.mission_id
                 or provenance.get("accepted_by") != request.operator_acceptance_by
+                or provenance.get("acceptance_sha256") != acceptance_digest
             ):
                 reasons.append("operator_acceptance_unverified")
-        if request.failure_injection and not request.rollback_recorded:
-            reasons.append("rollback_evidence_missing")
+        if request.failure_injection:
+            rollback_verified = bool(
+                request.rollback_recorded
+                and request.rollback_evidence_ref
+                and request.rollback_evidence_ref in request.staging_evidence_refs
+                and self._verified_refs(
+                    request.rollback_verification,
+                    (request.rollback_evidence_ref,),
+                    workspace_id=request.workspace_id,
+                    mission_id=request.mission_id,
+                    task_id="rollback",
+                )
+            )
+            if not rollback_verified:
+                reasons.append("rollback_evidence_missing")
         return CertificationResult(
             certified=not reasons,
             reasons=tuple(reasons),

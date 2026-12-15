@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hmac
 import hashlib
 import json
@@ -137,6 +137,96 @@ class StrategicObjectiveBody(BaseModel):
     description: str = Field(..., min_length=1, max_length=4000)
     success_criteria: list[str] = Field(..., min_length=1, max_length=20)
     constraints: list[str] = Field(default_factory=list, max_length=20)
+
+
+class DomainOnboardingBody(BaseModel):
+    description: str = Field(..., min_length=1, max_length=50000)
+    business_type: Optional[str] = Field(default=None, max_length=128)
+    industry: Optional[str] = Field(default=None, max_length=128)
+    declared_capabilities: list[str] = Field(default_factory=list, max_length=64)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=20)
+
+
+class MultiOrganisationWorkspaceRegistrationBody(BaseModel):
+    policy_version: str = Field(..., min_length=1, max_length=128)
+
+
+class CrossTenantResourceBindingBody(BaseModel):
+    resource_type: str = Field(..., pattern="^mission$")
+    resource_id: str = Field(..., min_length=1, max_length=128)
+
+
+class CrossTenantGrantCreateBody(BaseModel):
+    target_tenant_id: str = Field(..., min_length=1, max_length=128)
+    target_workspace_id: str = Field(..., min_length=1, max_length=128)
+    resource_type: str = Field(..., pattern="^mission$")
+    resource_id: str = Field(..., min_length=1, max_length=128)
+    reason: str = Field(..., min_length=3, max_length=500)
+    ttl_seconds: int = Field(default=3600, ge=60, le=604800)
+    decision_id: str = Field(..., min_length=1, max_length=128)
+
+
+class CrossTenantGrantRevokeBody(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class ControlledAutonomyPolicyBody(BaseModel):
+    level: str = Field(..., pattern="^L[0-3]$")
+    risk_ceiling: str = Field(..., pattern="^(low|medium|high|critical)$")
+    policy_version: str = Field(..., min_length=1, max_length=128)
+    expires_at: str = Field(..., min_length=20, max_length=64)
+    enabled: bool = True
+    allowed_actions: list[str] = Field(..., min_length=1, max_length=100)
+    expected_revision: Optional[int] = Field(default=None, ge=1)
+
+
+class ControlledAutonomyRevokeBody(BaseModel):
+    expected_revision: int = Field(..., ge=1)
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+class CrossDomainCertificationCaseBody(BaseModel):
+    task_id: str = Field(..., min_length=1, max_length=128)
+    domain_key: str = Field(..., min_length=1, max_length=128)
+    capability: str = Field(..., min_length=1, max_length=128)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    verification_id: str = Field(..., min_length=1, max_length=128)
+    action_contract_ref: Optional[str] = Field(default=None, max_length=128)
+
+
+class CrossDomainCertificationBody(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=128)
+    cases: list[CrossDomainCertificationCaseBody] = Field(..., min_length=1, max_length=12)
+    staging_evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    staging_verification_id: str = Field(..., min_length=1, max_length=128)
+    operator_acceptance: str = Field(..., min_length=8, max_length=1000)
+    operator_acceptance_evidence_ref: str = Field(..., min_length=1, max_length=128)
+    failure_injection: bool = False
+    rollback_evidence_ref: Optional[str] = Field(default=None, max_length=128)
+    rollback_verification_id: Optional[str] = Field(default=None, max_length=128)
+
+
+class DomainShadowCertificationBody(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=128)
+    verification_id: str = Field(..., min_length=1, max_length=128)
+
+
+class OrganisationalMemoryWriteBody(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
+    kind: str = Field(..., pattern="^(context|goal|knowledge|outcome)$")
+    content: str = Field(..., min_length=1, max_length=4000)
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
+    supersedes: Optional[str] = Field(default=None, min_length=1, max_length=128)
+
+
+class OrganisationalGoalWriteBody(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
+    metric: str = Field(..., min_length=1, max_length=128)
+    target: float
+    actual: float
+    evidence_refs: list[str] = Field(..., min_length=1, max_length=20)
 
 
 class StrategicPlanRevisionBody(BaseModel):
@@ -4908,6 +4998,1549 @@ def create_app(director: Director, *, redis_client=None):
             "catalog_scope": "global_type_catalog",
             "tenant_inventory_included": False,
             "diff": diff,
+        }
+
+    def _organisational_intelligence_service():
+        runtime = _get_mission_runtime()
+        from services.supabase import supabase_service
+        from .organisational_intelligence import PersistentOrganisationalIntelligence
+        from .organisational_intelligence_store import (
+            SupabaseOrganisationalIntelligenceStore,
+        )
+
+        client = getattr(supabase_service, "service_client", None)
+        if client is None:
+            raise HTTPException(503, "Organisational intelligence storage is unavailable")
+        try:
+            store = SupabaseOrganisationalIntelligenceStore(client)
+            return PersistentOrganisationalIntelligence(
+                store=store,
+                evidence_registry=runtime.evidence_registry,
+            )
+        except Exception as exc:
+            log.warning(
+                "Organisational intelligence service unavailable: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(503, "Organisational intelligence is not ready") from exc
+
+    def _trusted_tenant_id(request, workspace_id: str) -> str:
+        context = getattr(request.state, "request_context", None)
+        tenant_id = str(getattr(context, "tenant_id", "") or "").strip()
+        if not tenant_id:
+            metadata = getattr(context, "metadata", None)
+            if isinstance(metadata, dict):
+                tenant_id = str(metadata.get("tenant_id") or "").strip()
+        # Current KDO AuthIdentity has a trusted workspace binding but does not
+        # yet carry a canonical organisation/tenant ID. Use a namespaced
+        # workspace scope, never a caller-supplied tenant, until WP-14's durable
+        # tenant identity provider is connected.
+        return tenant_id or ("workspace:" + str(workspace_id))
+
+    @app.post("/organisational-intelligence/memory")
+    async def write_organisational_memory(
+        body: OrganisationalMemoryWriteBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Persist verified organisational memory; caller booleans are never accepted."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        tenant_id = _trusted_tenant_id(request, workspace_id)
+        runtime = _get_mission_runtime()
+        try:
+            task = await runtime.store.get_workspace_task(
+                task_id=body.task_id,
+                workspace_id=workspace_id,
+                mission_id=body.mission_id,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Memory evidence task state is unavailable") from exc
+        if not isinstance(task, Mapping) or str(task.get("status") or "") not in {"completed", "verified"}:
+            raise HTTPException(409, "Organisational memory requires a completed task in this workspace")
+        service = _organisational_intelligence_service()
+        from .organisational_intelligence import build_memory_record
+        canonical = {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "mission_id": body.mission_id,
+            "task_id": body.task_id,
+            "kind": body.kind,
+            "content": body.content,
+            "evidence_refs": list(body.evidence_refs),
+            "supersedes": body.supersedes,
+        }
+        record_id = "orgmem_" + hashlib.sha256(
+            json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:32]
+        record = build_memory_record(
+            record_id=record_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            mission_id=body.mission_id,
+            task_id=body.task_id,
+            kind=body.kind,
+            content=body.content,
+            evidence_refs=tuple(body.evidence_refs),
+            verified=True,
+            supersedes=body.supersedes,
+        )
+        try:
+            saved = await service.write(record)
+        except Exception as exc:
+            code = str(exc)
+            status = 422 if "evidence" in code or "verified" in code else 503
+            log.warning(
+                "Organisational memory write rejected: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **saved.to_dict(),
+            "persistence": "confirmed",
+            "authority": "none",
+        }
+
+    @app.get("/organisational-intelligence/memory")
+    async def list_organisational_memory(
+        request: Request,
+        kind: Optional[str] = None,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        tenant_id = _trusted_tenant_id(request)
+        if limit < 1 or limit > 500:
+            raise HTTPException(422, "limit must be between 1 and 500")
+        service = _organisational_intelligence_service()
+        try:
+            records = await service.query(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                kind=kind,
+                limit=limit,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 422 if "kind_invalid" in code else 503
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            "records": [item.to_dict() for item in records],
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "count": len(records),
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/organisational-intelligence/goals")
+    async def record_organisational_goal(
+        body: OrganisationalGoalWriteBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Record a measurable goal outcome only after WP-04 evidence validation."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        _trusted_human_actor(request)
+        tenant_id = _trusted_tenant_id(request)
+        runtime = _get_mission_runtime()
+        try:
+            task = await runtime.store.get_workspace_task(
+                task_id=body.task_id,
+                workspace_id=workspace_id,
+                mission_id=body.mission_id,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Goal outcome task state is unavailable") from exc
+        if not isinstance(task, Mapping) or str(task.get("status") or "") not in {"completed", "verified"}:
+            raise HTTPException(409, "Goal outcome requires a completed task in this workspace")
+        service = _organisational_intelligence_service()
+        from .organisational_intelligence import GoalOutcome
+        canonical = {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "mission_id": body.mission_id,
+            "task_id": body.task_id,
+            "metric": body.metric,
+            "target": body.target,
+            "actual": body.actual,
+            "evidence_refs": list(body.evidence_refs),
+        }
+        goal_id = "orggoal_" + hashlib.sha256(
+            json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:32]
+        outcome = GoalOutcome(
+            goal_id=goal_id,
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            mission_id=body.mission_id,
+            task_id=body.task_id,
+            metric=body.metric,
+            target=body.target,
+            actual=body.actual,
+            evidence_refs=tuple(body.evidence_refs),
+            verified=True,
+        )
+        try:
+            saved = await service.record_goal(outcome)
+        except Exception as exc:
+            code = str(exc)
+            status = 422 if "evidence" in code or "verified" in code else 503
+            log.warning(
+                "Organisational goal write rejected: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **saved.to_dict(),
+            "persistence": "confirmed",
+            "authority": "none",
+        }
+
+    @app.get("/organisational-intelligence/goals")
+    async def list_organisational_goals(
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        tenant_id = _trusted_tenant_id(request)
+        if limit < 1 or limit > 500:
+            raise HTTPException(422, "limit must be between 1 and 500")
+        service = _organisational_intelligence_service()
+        try:
+            outcomes = await service.goals(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                limit=limit,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Organisational goal history is unavailable") from exc
+        return {
+            "goals": [item.to_dict() for item in outcomes],
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "count": len(outcomes),
+            "execution_authority_granted": False,
+        }
+
+    def _domain_profile_store():
+        from services.supabase import supabase_service
+        from .organisational_intelligence_store import (
+            SupabaseOrganisationalIntelligenceStore,
+        )
+        client = getattr(supabase_service, "service_client", None)
+        if client is None:
+            raise HTTPException(503, "Domain profile storage is unavailable")
+        try:
+            return SupabaseOrganisationalIntelligenceStore(client)
+        except Exception as exc:
+            raise HTTPException(503, "Domain profile storage is unavailable") from exc
+
+    def _domain_onboarding_service(runtime):
+        from .domain_onboarding import DomainOnboardingService
+        return DomainOnboardingService(
+            verification_authority=runtime.verification_authority,
+            evidence_registry=runtime.evidence_registry,
+        )
+
+    @app.post("/domain-onboarding/proposals")
+    async def propose_workspace_domain(
+        body: DomainOnboardingBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Persist a domain proposal; proposal never enables capabilities or execution."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        available_specialists = []
+        available_capabilities = set()
+        for engine_id, adapter in getattr(runtime.adapters, "_adapters", {}).items():
+            for capability in getattr(adapter, "capabilities", ()) or ():
+                capability_name = str(capability)
+                available_capabilities.add(capability_name)
+                available_specialists.append({
+                    "engine_id": str(engine_id),
+                    "capability": capability_name,
+                })
+        if body.evidence_refs:
+            try:
+                runtime.evidence_registry.validate_refs(
+                    tuple(body.evidence_refs), workspace_id=workspace_id
+                )
+            except Exception as exc:
+                raise HTTPException(422, "Domain provenance evidence is not independently verified") from exc
+        service = _domain_onboarding_service(runtime)
+        try:
+            profile = service.propose(
+                workspace_id=workspace_id,
+                description=body.description,
+                business_type=body.business_type or "",
+                industry=body.industry or "",
+                declared_capabilities=tuple(body.declared_capabilities),
+                available_capabilities=tuple(sorted(available_capabilities)),
+                available_specialists=tuple(available_specialists),
+                evidence_refs=tuple(body.evidence_refs),
+                source="trusted_operator_description",
+            )
+            saved = await _domain_profile_store().create_domain_profile(
+                workspace_id=workspace_id,
+                domain_key=profile.domain_key,
+                profile=profile.to_dict(),
+                updated_by=actor,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "already_exists" in code else 422
+            log.warning("Domain onboarding proposal rejected: %s", type(exc).__name__)
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **saved["profile"],
+            "profile_revision": saved["revision"],
+            "persistence": "confirmed",
+            "execution_authority_granted": False,
+        }
+
+    @app.get("/domain-onboarding/{domain_key}")
+    async def get_workspace_domain_profile(
+        domain_key: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        saved = await _domain_profile_store().get_domain_profile(
+            workspace_id=workspace_id,
+            domain_key=domain_key,
+        )
+        if saved is None:
+            raise HTTPException(404, "Domain profile not found in this workspace")
+        return {
+            **saved["profile"],
+            "profile_revision": saved["revision"],
+            "updated_by": saved["updated_by"],
+            "updated_at": saved.get("updated_at"),
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/domain-onboarding/{domain_key}/confirm")
+    async def confirm_workspace_domain_profile(
+        domain_key: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_operator(request, workspace_id)
+        store = _domain_profile_store()
+        saved = await store.get_domain_profile(
+            workspace_id=workspace_id,
+            domain_key=domain_key,
+        )
+        if saved is None:
+            raise HTTPException(404, "Domain profile not found in this workspace")
+        from .domain_onboarding import DomainOnboardingService, DomainProfile
+        try:
+            profile = DomainProfile.from_dict(saved["profile"])
+            confirmed = DomainOnboardingService().confirm(
+                profile, operator_id=actor
+            )
+            updated = await store.update_domain_profile(
+                workspace_id=workspace_id,
+                domain_key=domain_key,
+                profile=confirmed.to_dict(),
+                expected_revision=saved["revision"],
+                updated_by=actor,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "revision_conflict" in code or "already_confirmed" in code else 422
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **updated["profile"],
+            "profile_revision": updated["revision"],
+            "persistence": "confirmed",
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/domain-onboarding/{domain_key}/shadow-certify")
+    async def certify_workspace_domain_shadow_mission(
+        domain_key: str,
+        body: DomainShadowCertificationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        saved = await _domain_profile_store().get_domain_profile(
+            workspace_id=workspace_id,
+            domain_key=domain_key,
+        )
+        if saved is None:
+            raise HTTPException(404, "Domain profile not found in this workspace")
+        try:
+            mission = await runtime.store.get_mission(
+                mission_id=body.mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Mission verification state is unavailable") from exc
+        if mission is None:
+            raise HTTPException(404, "Mission not found in this workspace")
+        verification = runtime.evidence_registry.get_verification(body.verification_id)
+        if verification is None:
+            raise HTTPException(404, "Independent verification record not found")
+        from .domain_onboarding import DomainProfile
+        try:
+            profile = DomainProfile.from_dict(saved["profile"])
+            certified = _domain_onboarding_service(runtime).certify_shadow_mission(
+                profile,
+                mission_id=body.mission_id,
+                mission_status=str(mission.get("status") or ""),
+                verification=verification,
+                evidence_refs=tuple(verification.evidence_refs),
+                external_actions_authorized=False,
+            )
+            updated = await _domain_profile_store().update_domain_profile(
+                workspace_id=workspace_id,
+                domain_key=domain_key,
+                profile=certified.to_dict(),
+                expected_revision=saved["revision"],
+                updated_by=actor,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "revision_conflict" in code else 422
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **updated["profile"],
+            "profile_revision": updated["revision"],
+            "persistence": "confirmed",
+            "execution_authority_granted": False,
+            "external_action_authority_granted": False,
+        }
+
+    def _registered_action_kernel_contract_refs() -> tuple[str, ...]:
+        refs: set[str] = set()
+        for capability in getattr(director, "capabilities", {}).values():
+            handler = getattr(capability, "action_kernel_handler", None)
+            kernel = getattr(handler, "__self__", None)
+            registered = getattr(kernel, "registered_action_types", None)
+            if callable(registered):
+                refs.update(
+                    str(value).strip()
+                    for value in registered()
+                    if str(value).strip()
+                )
+        return tuple(sorted(refs))
+
+    @app.post("/cross-domain-certifications")
+    async def certify_cross_domain_mission(
+        body: CrossDomainCertificationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Certify an integrated mission from signed task, staging and acceptance evidence."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        store = _domain_profile_store()
+        try:
+            mission = await runtime.store.get_mission(
+                mission_id=body.mission_id,
+                scope_type="workspace",
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Mission certification state is unavailable") from exc
+        if mission is None:
+            raise HTTPException(404, "Mission not found in this workspace")
+        if str(mission.get("status") or "") not in {"completed", "verified"}:
+            raise HTTPException(409, "Cross-domain certification requires a completed mission")
+
+        from .cross_domain_certification import (
+            CertificationCase,
+            CertificationRequest,
+            CrossDomainCertification,
+        )
+        from .domain_onboarding import DomainProfile
+
+        cases = []
+        canonical_cases = []
+        for item in body.cases:
+            saved_profile = await store.get_domain_profile(
+                workspace_id=workspace_id,
+                domain_key=item.domain_key,
+            )
+            if saved_profile is None:
+                raise HTTPException(409, "Every case requires a persisted workspace domain profile")
+            profile = DomainProfile.from_dict(saved_profile["profile"])
+            if (
+                not profile.supported
+                or not profile.operator_confirmed
+                or profile.capability_gaps
+                or item.capability not in profile.declared_capabilities
+            ):
+                raise HTTPException(409, "Every case requires a confirmed domain with the declared capability")
+            try:
+                task = await runtime.store.get_workspace_task(
+                    task_id=item.task_id,
+                    workspace_id=workspace_id,
+                    mission_id=body.mission_id,
+                )
+            except Exception as exc:
+                raise HTTPException(503, "Mission task certification state is unavailable") from exc
+            if task is None:
+                raise HTTPException(404, "Certification task not found in this mission")
+            task_payload = task.get("payload") if isinstance(task, dict) else None
+            if (
+                str(task.get("status") or "") not in {"completed", "verified"}
+                or not isinstance(task_payload, dict)
+                or str(task_payload.get("capability") or "") != item.capability
+            ):
+                raise HTTPException(409, "Certification case must match a completed mission task and capability")
+            verification = runtime.evidence_registry.get_verification(item.verification_id)
+            if verification is None:
+                raise HTTPException(422, "Case verification record is unavailable")
+            claim = None
+            for ref in item.evidence_refs:
+                evidence = runtime.evidence_registry.get_evidence(ref)
+                provenance = getattr(evidence, "provenance", {}) or {}
+                candidate = provenance.get("certification_case")
+                if isinstance(candidate, dict):
+                    claim = candidate
+                    break
+            if (
+                not isinstance(claim, dict)
+                or str(claim.get("case_id") or "") != item.task_id
+                or str(claim.get("domain") or "") != item.domain_key
+                or str(claim.get("capability") or "") != item.capability
+            ):
+                raise HTTPException(422, "Case evidence does not contain a bound domain/capability outcome")
+            case = CertificationCase(
+                case_id=item.task_id,
+                domain=item.domain_key,
+                capability=item.capability,
+                expected=str(claim.get("expected") or ""),
+                actual=str(claim.get("actual") or ""),
+                verification_result=str(verification.result),
+                independent=bool(verification.independent),
+                evidence_refs=tuple(item.evidence_refs),
+                external_action=bool(item.action_contract_ref),
+                action_contract_ref=item.action_contract_ref,
+                verification=verification,
+            )
+            cases.append(case)
+            canonical_cases.append({
+                "task_id": item.task_id,
+                "domain_key": item.domain_key,
+                "capability": item.capability,
+                "evidence_refs": list(item.evidence_refs),
+                "verification_id": item.verification_id,
+                "action_contract_ref": item.action_contract_ref,
+            })
+
+        staging_verification = runtime.evidence_registry.get_verification(
+            body.staging_verification_id
+        )
+        if staging_verification is None:
+            raise HTTPException(422, "Staging verification record is unavailable")
+        rollback_verification = (
+            runtime.evidence_registry.get_verification(body.rollback_verification_id)
+            if body.rollback_verification_id else None
+        )
+        if body.failure_injection and (
+            not body.rollback_evidence_ref
+            or not rollback_verification
+            or body.rollback_evidence_ref not in body.staging_evidence_refs
+        ):
+            raise HTTPException(422, "Failure-injection certification requires signed rollback evidence")
+        action_contract_refs = _registered_action_kernel_contract_refs()
+        certification = CrossDomainCertification(
+            verification_authority=runtime.verification_authority,
+            evidence_registry=runtime.evidence_registry,
+            action_contract_refs=action_contract_refs,
+        )
+        certification_request = CertificationRequest(
+            workspace_id=workspace_id,
+            mission_id=body.mission_id,
+            cases=tuple(cases),
+            staging_evidence_refs=tuple(body.staging_evidence_refs),
+            operator_acceptance=body.operator_acceptance,
+            rollback_recorded=bool(body.rollback_evidence_ref and rollback_verification),
+            failure_injection=body.failure_injection,
+            staging_verification=staging_verification,
+            operator_acceptance_by=actor,
+            operator_acceptance_evidence_ref=body.operator_acceptance_evidence_ref,
+            rollback_evidence_ref=body.rollback_evidence_ref or "",
+            rollback_verification=rollback_verification,
+        )
+        result = certification.certify(certification_request)
+        canonical_request = {
+            "workspace_id": workspace_id,
+            "mission_id": body.mission_id,
+            "cases": canonical_cases,
+            "staging_evidence_refs": list(body.staging_evidence_refs),
+            "staging_verification_id": body.staging_verification_id,
+            "operator_acceptance_sha256": "sha256:" + hashlib.sha256(
+                body.operator_acceptance.strip().encode("utf-8")
+            ).hexdigest(),
+            "operator_acceptance_evidence_ref": body.operator_acceptance_evidence_ref,
+            "operator_acceptance_by": actor,
+            "failure_injection": body.failure_injection,
+            "rollback_evidence_ref": body.rollback_evidence_ref,
+            "rollback_verification_id": body.rollback_verification_id,
+        }
+        request_fingerprint = hashlib.sha256(
+            json.dumps(canonical_request, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        certification_id = "cert_" + hashlib.sha256(
+            f"{workspace_id}|{body.mission_id}|{request_fingerprint}".encode("utf-8")
+        ).hexdigest()[:32]
+        payload = {
+            **result.to_dict(),
+            "certification_id": certification_id,
+            "request_fingerprint": request_fingerprint,
+            "created_by": actor,
+            "execution_authority_granted": False,
+        }
+        try:
+            saved = await store.save_cross_domain_certification(
+                certification_id=certification_id,
+                workspace_id=workspace_id,
+                mission_id=body.mission_id,
+                request_fingerprint=request_fingerprint,
+                certified=result.certified,
+                payload=payload,
+                created_by=actor,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "already_recorded" in code else 503
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **saved["payload"],
+            "persistence": "confirmed",
+            "created_at": saved.get("created_at"),
+        }
+
+    @app.get("/cross-domain-certifications/{mission_id}")
+    async def get_cross_domain_certification(
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        saved = await _domain_profile_store().get_cross_domain_certification(
+            workspace_id=workspace_id,
+            mission_id=mission_id,
+        )
+        if saved is None:
+            raise HTTPException(404, "Cross-domain certification not found in this workspace")
+        return {
+            **saved["payload"],
+            "created_by": saved["created_by"],
+            "created_at": saved.get("created_at"),
+            "persistence": "confirmed",
+        }
+
+    def _require_human_workspace_admin(request, workspace_id: str) -> str:
+        actor = _require_human_workspace_operator(request, workspace_id)
+        context = getattr(request.state, "request_context", None)
+        role = str(getattr(context, "role", "viewer") or "viewer").strip().lower()
+        platform_role = str(
+            getattr(context, "platform_role", "") or ""
+        ).strip().lower()
+        if role not in {"admin", "owner"} and platform_role != "super_admin":
+            raise HTTPException(403, "A workspace admin or owner is required")
+        return actor
+
+    def _controlled_autonomy_policy_store():
+        from services.supabase import supabase_service
+        from .controlled_autonomy_store import SupabaseControlledAutonomyPolicyStore
+        client = getattr(supabase_service, "service_client", None)
+        if client is None:
+            raise HTTPException(503, "Controlled autonomy policy storage is unavailable")
+        try:
+            return SupabaseControlledAutonomyPolicyStore(client)
+        except Exception as exc:
+            raise HTTPException(503, "Controlled autonomy policy storage is unavailable") from exc
+
+    @app.get("/controlled-autonomy/policy")
+    async def get_controlled_autonomy_policy(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        saved = await _controlled_autonomy_policy_store().get(workspace_id)
+        if saved is None:
+            return {
+                "configured": False,
+                "workspace_id": workspace_id,
+                "execution_authority_granted": False,
+            }
+        return {
+            "configured": True,
+            **saved,
+            "execution_authority_granted": False,
+            "approval_authority": "canonical_action_kernel_decision_gate",
+        }
+
+    @app.post("/controlled-autonomy/policy")
+    async def configure_controlled_autonomy_policy(
+        body: ControlledAutonomyPolicyBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_admin(request, workspace_id)
+        actions = tuple(sorted(set(str(value).strip() for value in body.allowed_actions)))
+        if any(not value for value in actions):
+            raise HTTPException(422, "allowed_actions contains an empty action")
+        registered = set(_registered_action_kernel_contract_refs())
+        if not registered:
+            raise HTTPException(503, "Canonical Action Kernel action contracts are unavailable")
+        if not set(actions).issubset(registered):
+            raise HTTPException(422, "Policy contains an unregistered Action Kernel action")
+        try:
+            expires_at = datetime.fromisoformat(body.expires_at.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise HTTPException(422, "expires_at must be an ISO-8601 timestamp") from exc
+        now = datetime.now(timezone.utc)
+        if expires_at.tzinfo is None or not now < expires_at <= now + timedelta(days=90):
+            raise HTTPException(422, "expires_at must be in the next 90 days and include a timezone")
+        policy = {
+            "level": body.level,
+            "risk_ceiling": body.risk_ceiling,
+            "policy_version": body.policy_version,
+            "expires_at": expires_at.astimezone(timezone.utc).isoformat(),
+            "enabled": bool(body.enabled),
+            "revoked": False,
+        }
+        store = _controlled_autonomy_policy_store()
+        current = await store.get(workspace_id)
+        try:
+            if current is None:
+                if body.expected_revision is not None:
+                    raise HTTPException(409, "No existing policy matches expected_revision")
+                saved = await store.create(
+                    workspace_id=workspace_id,
+                    policy=policy,
+                    allowed_actions=list(actions),
+                    updated_by=actor,
+                )
+            else:
+                if body.expected_revision is None or body.expected_revision != current["revision"]:
+                    raise HTTPException(409, "expected_revision is required and must match the current policy")
+                if body.policy_version == current["policy"].get("policy_version"):
+                    raise HTTPException(422, "policy_version must change when updating a policy")
+                saved = await store.update(
+                    workspace_id=workspace_id,
+                    policy=policy,
+                    allowed_actions=list(actions),
+                    expected_revision=body.expected_revision,
+                    updated_by=actor,
+                )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "already_configured" in code or "revision_conflict" in code else 503
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            "configured": True,
+            **saved,
+            "execution_authority_granted": False,
+            "approval_authority": "canonical_action_kernel_decision_gate",
+        }
+
+    @app.post("/controlled-autonomy/policy/revoke")
+    async def revoke_controlled_autonomy_policy(
+        body: ControlledAutonomyRevokeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor = _require_human_workspace_admin(request, workspace_id)
+        store = _controlled_autonomy_policy_store()
+        current = await store.get(workspace_id)
+        if current is None:
+            raise HTTPException(404, "Controlled autonomy policy is not configured")
+        if current["revision"] != body.expected_revision:
+            raise HTTPException(409, "expected_revision does not match current policy")
+        policy = {
+            **current["policy"],
+            "enabled": False,
+            "revoked": True,
+            "revocation_reason": body.reason,
+        }
+        try:
+            saved = await store.update(
+                workspace_id=workspace_id,
+                policy=policy,
+                allowed_actions=current["allowed_actions"],
+                expected_revision=body.expected_revision,
+                updated_by=actor,
+            )
+        except Exception as exc:
+            raise HTTPException(409, "Controlled autonomy policy revision conflict") from exc
+        return {
+            "configured": True,
+            **saved,
+            "execution_authority_granted": False,
+            "approval_authority": "canonical_action_kernel_decision_gate",
+        }
+
+    @app.get("/command-center/truth")
+    async def get_command_center_truth(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a workspace-scoped, source-backed, read-only operations snapshot."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        from .command_center_truth import CommandCenterReadModel
+
+        observed_at = datetime.now(timezone.utc)
+        model = CommandCenterReadModel(now=lambda: observed_at)
+
+        # Director state: use the existing authoritative status projection and
+        # expose only a small operational summary, not the raw internal object.
+        try:
+            raw_status = director.status()
+            if not isinstance(raw_status, Mapping):
+                raise ValueError("director_status_payload_invalid")
+            director_payload = {
+                "running": bool(director.running),
+                "version": str(director.VERSION),
+                "status": str(raw_status.get("status") or (
+                    "running" if director.running else "stopped"
+                )),
+                "workspace_id": workspace_id,
+            }
+            model.publish(
+                workspace_id=workspace_id,
+                section="director",
+                source="Director.status",
+                payload=director_payload,
+                observed_at=observed_at,
+            )
+        except Exception as exc:
+            log.warning("Command-center Director status unavailable: %s", type(exc).__name__)
+            model.publish(
+                workspace_id=workspace_id,
+                section="director",
+                source="Director.status",
+                payload=None,
+                observed_at=observed_at,
+            )
+
+        # Capability inventory is the Director's existing catalogue. Summarise
+        # it without implying that every listed capability is runtime-bound.
+        try:
+            catalog = director.capability_catalog()
+            if not isinstance(catalog, Mapping):
+                raise ValueError("director_capability_catalog_invalid")
+            by_sector: dict[str, dict[str, int]] = {}
+            issue_counts: dict[str, int] = {}
+            ready = 0
+            runtime_bound = 0
+            for item in catalog.values():
+                if not isinstance(item, Mapping):
+                    continue
+                sector = str(item.get("sector") or "unknown")
+                sector_row = by_sector.setdefault(
+                    sector, {"total": 0, "ready": 0, "runtime_bound": 0}
+                )
+                sector_row["total"] += 1
+                is_ready = bool(item.get("ready"))
+                is_bound = bool(item.get("runtime_binding_confirmed"))
+                ready += int(is_ready)
+                runtime_bound += int(is_bound)
+                sector_row["ready"] += int(is_ready)
+                sector_row["runtime_bound"] += int(is_bound)
+                for issue in item.get("issues") or ():
+                    issue_name = str(issue)
+                    issue_counts[issue_name] = issue_counts.get(issue_name, 0) + 1
+            model.publish(
+                workspace_id=workspace_id,
+                section="capabilities",
+                source="Director.capability_catalog",
+                payload={
+                    "total": len(catalog),
+                    "ready": ready,
+                    "not_ready": max(0, len(catalog) - ready),
+                    "runtime_bound": runtime_bound,
+                    "runtime_binding_unconfirmed": max(0, len(catalog) - runtime_bound),
+                    "by_sector": by_sector,
+                    "issue_counts": issue_counts,
+                },
+                observed_at=observed_at,
+            )
+        except Exception as exc:
+            log.warning("Command-center capability inventory unavailable: %s", type(exc).__name__)
+            model.publish(
+                workspace_id=workspace_id,
+                section="capabilities",
+                source="Director.capability_catalog",
+                payload=None,
+                observed_at=observed_at,
+            )
+
+        runtime = None
+        try:
+            runtime = _get_mission_runtime()
+            mission_page = await runtime.store.list_workspace_missions(
+                workspace_id=workspace_id,
+                limit=100,
+                offset=0,
+            )
+            missions = [
+                item for item in (mission_page.get("missions") or ())
+                if isinstance(item, Mapping)
+            ]
+            by_status: dict[str, int] = {}
+            for mission in missions:
+                status_value = str(mission.get("status") or "unknown")
+                by_status[status_value] = by_status.get(status_value, 0) + 1
+            model.publish(
+                workspace_id=workspace_id,
+                section="missions",
+                source="MissionRuntimeStore.list_workspace_missions",
+                payload={
+                    "count": len(missions),
+                    "by_status": by_status,
+                    "has_more": bool(mission_page.get("has_more")),
+                    "recent": [
+                        {
+                            "mission_id": str(item.get("mission_id") or ""),
+                            "status": str(item.get("status") or "unknown"),
+                            "phase": str(item.get("phase") or "unknown"),
+                            "version": item.get("version"),
+                            "updated_at": item.get("updated_at"),
+                        }
+                        for item in missions[:10]
+                    ],
+                },
+                observed_at=observed_at,
+            )
+        except Exception as exc:
+            log.warning("Command-center mission inventory unavailable: %s", type(exc).__name__)
+            model.publish(
+                workspace_id=workspace_id,
+                section="missions",
+                source="MissionRuntimeStore.list_workspace_missions",
+                payload=None,
+                observed_at=observed_at,
+            )
+
+        if runtime is not None:
+            try:
+                state_rows = await runtime.store.list_adaptive_learning_state(
+                    workspace_id=workspace_id
+                )
+                signal_rows = await runtime.store.list_ooda_learning_signals(
+                    workspace_id=workspace_id,
+                    limit=500,
+                )
+                model.publish(
+                    workspace_id=workspace_id,
+                    section="learning",
+                    source="MissionRuntimeStore.adaptive_learning_and_ooda",
+                    payload={
+                        "adaptive_state_count": len(state_rows),
+                        "ooda_signal_count": len(signal_rows),
+                        "learning_is_advisory": True,
+                        "execution_authority_granted": False,
+                    },
+                    observed_at=observed_at,
+                )
+            except Exception as exc:
+                log.warning("Command-center learning inventory unavailable: %s", type(exc).__name__)
+                model.publish(
+                    workspace_id=workspace_id,
+                    section="learning",
+                    source="MissionRuntimeStore.adaptive_learning_and_ooda",
+                    payload=None,
+                    observed_at=observed_at,
+                )
+
+            resource_controller = getattr(runtime, "resource_controller", None)
+            if resource_controller is None:
+                model.publish(
+                    workspace_id=workspace_id,
+                    section="resources",
+                    source="MissionOrchestrationRuntime.resource_controller",
+                    payload=None,
+                    observed_at=observed_at,
+                )
+            else:
+                model.publish(
+                    workspace_id=workspace_id,
+                    section="resources",
+                    source="MissionOrchestrationRuntime.resource_controller",
+                    payload={
+                        "configured": True,
+                        "durable": bool(getattr(resource_controller, "durable", False)),
+                        "lease_ttl_seconds": int(
+                            getattr(getattr(resource_controller, "_ttl", None), "total_seconds", lambda: 0)()
+                        ),
+                        "execution_authority_granted": False,
+                    },
+                    observed_at=observed_at,
+                )
+        else:
+            for section_name, source_name in (
+                ("learning", "MissionRuntimeStore.adaptive_learning_and_ooda"),
+                ("resources", "MissionOrchestrationRuntime.resource_controller"),
+            ):
+                model.publish(
+                    workspace_id=workspace_id,
+                    section=section_name,
+                    source=source_name,
+                    payload=None,
+                    observed_at=observed_at,
+                )
+
+        # Organisational memory is read from the same durable, tenant-fenced
+        # store used by its write API. Only counts/kinds are exposed here.
+        try:
+            tenant_id = _trusted_tenant_id(request, workspace_id)
+            intelligence = _organisational_intelligence_service()
+            records = await intelligence.query(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                limit=100,
+            )
+            goals = await intelligence.goals(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                limit=100,
+            )
+            kinds: dict[str, int] = {}
+            for record in records:
+                kinds[record.kind] = kinds.get(record.kind, 0) + 1
+            model.publish(
+                workspace_id=workspace_id,
+                section="organisational_intelligence",
+                source="SupabaseOrganisationalIntelligenceStore",
+                payload={
+                    "memory_record_count": len(records),
+                    "memory_by_kind": kinds,
+                    "verified_goal_outcome_count": len(goals),
+                    "records_are_evidence_gated": True,
+                },
+                observed_at=observed_at,
+            )
+        except Exception as exc:
+            log.warning("Command-center organisational intelligence unavailable: %s", type(exc).__name__)
+            model.publish(
+                workspace_id=workspace_id,
+                section="organisational_intelligence",
+                source="SupabaseOrganisationalIntelligenceStore",
+                payload=None,
+                observed_at=observed_at,
+            )
+
+        return model.snapshot(workspace_id).to_dict()
+
+    def _multi_org_identity_scope(request, workspace_id: str):
+        context = getattr(request.state, "request_context", None)
+        tenant_id = str(getattr(context, "tenant_id", None) or "").strip()
+        raw_session_id = str(getattr(context, "session_id", None) or "").strip()
+        raw_principal_id = str(getattr(context, "principal_id", "") or "").strip()
+        session_expires_at = str(
+            getattr(context, "session_expires_at", None) or ""
+        ).strip()
+        if (
+            not tenant_id
+            or not raw_session_id
+            or not raw_principal_id
+            or not session_expires_at
+            or str(getattr(context, "workspace_id", "") or "") != workspace_id
+            or str(getattr(context, "principal_type", "") or "") != "human"
+            or str(getattr(context, "auth_method", "") or "") != "supabase_jwt"
+            or bool(getattr(context, "species_privileges", False))
+        ):
+            raise HTTPException(
+                403,
+                "A canonical Supabase tenant identity and verified session binding are required",
+            )
+        try:
+            expires_at = datetime.fromisoformat(
+                session_expires_at.replace("Z", "+00:00")
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(403, "Verified Supabase session expiry is invalid") from exc
+        if expires_at.tzinfo is None or expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(403, "Verified Supabase session is expired or invalid")
+
+        # V8.3 keys principals and sessions globally; scope the local mirror
+        # deterministically to tenant/workspace so one Supabase account can
+        # legitimately belong to several organisations without cross-binding.
+        scope = f"{tenant_id}|{workspace_id}"
+        scoped_principal = "supabase:" + hashlib.sha256(
+            f"{raw_principal_id}|{scope}".encode("utf-8")
+        ).hexdigest()[:48]
+        scoped_session = "supabase-session:" + hashlib.sha256(
+            f"{raw_session_id}|{scoped_principal}|{scope}".encode("utf-8")
+        ).hexdigest()[:48]
+
+        platform = _get_multi_organisation_platform()
+        authority = getattr(
+            getattr(platform._boundary, "identity_verifier", None),
+            "authority",
+            None,
+        )
+        if authority is None:
+            raise HTTPException(503, "Durable identity verifier is unavailable")
+        from services.v83_identity_access_hardening import IdentityAccessViolation
+
+        try:
+            authority.validate_session(
+                scoped_session,
+                tenant_id,
+                workspace_id,
+                now=datetime.now(timezone.utc).isoformat(),
+            )
+        except IdentityAccessViolation as exc:
+            # Only an absent record may be enrolled from this already-validated
+            # Supabase JWT. Expired, revoked, tampered or scope-mismatched
+            # sessions are never recreated.
+            if str(exc) != "session_unknown":
+                raise HTTPException(403, "Verified workspace session is not active") from exc
+            try:
+                existing_identity = authority.get_identity(scoped_principal)
+                if existing_identity is None:
+                    authority.register_identity(
+                        scoped_principal,
+                        tenant_id,
+                        workspace_id,
+                        assurance_level="supabase_jwt",
+                    )
+                elif (
+                    existing_identity.tenant_id != tenant_id
+                    or existing_identity.workspace_id != workspace_id
+                ):
+                    raise HTTPException(403, "Verified identity scope mismatch")
+                authority.open_session(
+                    scoped_session,
+                    scoped_principal,
+                    tenant_id,
+                    workspace_id,
+                    expires_at.astimezone(timezone.utc).isoformat(),
+                )
+                authority.validate_session(
+                    scoped_session,
+                    tenant_id,
+                    workspace_id,
+                    now=datetime.now(timezone.utc).isoformat(),
+                )
+            except HTTPException:
+                raise
+            except Exception as enroll_error:
+                raise HTTPException(
+                    503,
+                    "Verified identity could not be persisted",
+                ) from enroll_error
+        return tenant_id, scoped_principal, scoped_session
+
+    def _get_multi_organisation_platform():
+        cached = getattr(app.state, "director_multi_organisation_platform", None)
+        if cached is not None:
+            return cached
+        identity_path = str(
+            os.environ.get("KDO_DIRECTOR_MULTI_ORG_IDENTITY_DB_PATH") or ""
+        ).strip()
+        isolation_path = str(
+            os.environ.get("KDO_DIRECTOR_MULTI_ORG_ISOLATION_DB_PATH") or ""
+        ).strip()
+        resource_path = str(
+            os.environ.get("KDO_DIRECTOR_MULTI_ORG_RESOURCE_LEDGER_PATH") or ""
+        ).strip()
+        integrity_key = str(
+            os.environ.get("KDO_ISOLATION_INTEGRITY_KEY") or ""
+        ).strip()
+        if not all((identity_path, isolation_path, resource_path, integrity_key)):
+            raise HTTPException(
+                503,
+                "Multi-organisation identity, isolation, integrity-key and resource-ledger stores are not configured",
+            )
+        try:
+            from services.supabase import supabase_service
+            from .multi_organisation import MultiOrganisationPlatform
+            from .multi_organisation_store import SupabaseMultiOrganisationStore
+            from .tenant_boundary import (
+                DirectorTenantBoundary,
+                IdentityAccessVerifier,
+            )
+            from services.v82_tenant_workspace_isolation import TenantWorkspaceIsolation
+            from services.v83_identity_access_hardening import IdentityAccessHardening
+            from .resource_governor import ResourceGovernor, SqliteResourceLedger
+
+            service_client = getattr(supabase_service, "service_client", None)
+            if service_client is None:
+                raise RuntimeError("multi_organisation_service_role_client_required")
+            identity_authority = IdentityAccessHardening(identity_path)
+            isolation = TenantWorkspaceIsolation(isolation_path)
+            if isolation.integrity_mode != "hmac_sha256":
+                raise RuntimeError("multi_organisation_isolation_integrity_key_invalid")
+            boundary = DirectorTenantBoundary(
+                isolation,
+                identity_verifier=IdentityAccessVerifier(identity_authority),
+            )
+            resource_ledger = SqliteResourceLedger(resource_path)
+            governor = ResourceGovernor(resource_ledger, require_durable=True)
+            store = SupabaseMultiOrganisationStore(service_client)
+            platform = MultiOrganisationPlatform(
+                boundary=boundary,
+                governor=governor,
+                identity_authority=identity_authority,
+                require_durable=True,
+                resource_ledger=resource_ledger,
+                grant_store=store,
+            )
+            app.state.director_multi_organisation_platform = platform
+            return platform
+        except HTTPException:
+            raise
+        except Exception as exc:
+            log.warning(
+                "Multi-organisation subsystem is not ready: %s",
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                503,
+                "Multi-organisation subsystem is not ready",
+            ) from exc
+
+    def _cross_tenant_grant_payload(grant):
+        return {
+            "grant_id": grant.grant_id,
+            "source_tenant_id": grant.source_tenant_id,
+            "source_workspace_id": grant.source_workspace_id,
+            "target_tenant_id": grant.target_tenant_id,
+            "target_workspace_id": grant.target_workspace_id,
+            "resource_type": grant.resource_type,
+            "resource_id": grant.resource_id,
+            "granted_by": grant.granted_by,
+            "reason": grant.reason,
+            "expires_at": grant.expires_at.isoformat(),
+            "revoked": bool(grant.revoked),
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/multi-organisation/workspace")
+    async def register_multi_organisation_workspace(
+        body: MultiOrganisationWorkspaceRegistrationBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_admin(request, workspace_id)
+        tenant_id, principal_id, session_id = _multi_org_identity_scope(
+            request, workspace_id
+        )
+        platform = _get_multi_organisation_platform()
+        try:
+            registered = platform.register_authenticated(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                policy_version=body.policy_version,
+                actor_id=actor_id,
+                principal_id=principal_id,
+                session_id=session_id,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 409 if "already_registered" in code or "another_tenant" in code else 403
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            "tenant_id": registered.tenant_id,
+            "workspace_id": registered.workspace_id,
+            "policy_version": registered.policy_version,
+            "enabled": registered.enabled,
+            "persistence": "confirmed",
+            "authority": "none",
+        }
+
+    @app.post("/multi-organisation/resources/bind")
+    async def bind_multi_organisation_mission_resource(
+        body: CrossTenantResourceBindingBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Bind an existing workspace mission after verifying its canonical identity."""
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_admin(request, workspace_id)
+        tenant_id, principal_id, session_id = _multi_org_identity_scope(
+            request, workspace_id
+        )
+        platform = _get_multi_organisation_platform()
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=body.resource_id,
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:
+            raise HTTPException(404, "Mission resource not found in this workspace") from exc
+        if (
+            snapshot.scope_type != "workspace"
+            or snapshot.workspace_id != workspace_id
+            or snapshot.mission_id != body.resource_id
+        ):
+            raise HTTPException(403, "Mission resource workspace scope mismatch")
+        try:
+            platform.bind_resource(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                actor_id=actor_id,
+                principal_id=principal_id,
+                session_id=session_id,
+                resource_type=body.resource_type,
+                resource_id=body.resource_id,
+            )
+        except Exception as exc:
+            raise HTTPException(403, str(exc)[:180]) from exc
+        return {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "resource_type": body.resource_type,
+            "resource_id": body.resource_id,
+            "binding": "confirmed",
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/multi-organisation/cross-tenant-grants")
+    async def create_multi_organisation_cross_tenant_grant(
+        body: CrossTenantGrantCreateBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_admin(request, workspace_id)
+        tenant_id, principal_id, session_id = _multi_org_identity_scope(
+            request, workspace_id
+        )
+        platform = _get_multi_organisation_platform()
+        canonical_parameters = {
+            "source_tenant_id": tenant_id,
+            "source_workspace_id": workspace_id,
+            "target_tenant_id": body.target_tenant_id,
+            "target_workspace_id": body.target_workspace_id,
+            "resource_type": body.resource_type,
+            "resource_id": body.resource_id,
+            "reason": body.reason,
+            "ttl_seconds": body.ttl_seconds,
+        }
+        try:
+            # Granting cross-organisation access is a privilege change. Consume
+            # the existing canonical DecisionGate decision, bound to this exact
+            # workspace/action/parameter set, before writing the durable grant.
+            from core.decision_gate import decision_gate
+
+            decision_digest = hashlib.sha256(
+                json.dumps(
+                    canonical_parameters,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            decision_gate.consume_for_action(
+                decision_id=body.decision_id,
+                action_name="grant_cross_tenant",
+                workspace_id=workspace_id,
+                parameters=canonical_parameters,
+                consumption_key="cross-tenant-grant:" + decision_digest,
+            )
+            grant = platform.grant_cross_tenant(
+                source_tenant_id=tenant_id,
+                source_workspace_id=workspace_id,
+                target_tenant_id=body.target_tenant_id,
+                target_workspace_id=body.target_workspace_id,
+                resource_type=body.resource_type,
+                resource_id=body.resource_id,
+                granted_by=actor_id,
+                reason=body.reason,
+                grantor_actor_id=actor_id,
+                grantor_principal_id=principal_id,
+                grantor_session_id=session_id,
+                ttl_seconds=body.ttl_seconds,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 403 if "identity" in code or "resource_scope" in code else 409
+            if "unavailable" in code or "durable" in code:
+                status = 503
+            raise HTTPException(status, code[:180]) from exc
+        return {
+            **_cross_tenant_grant_payload(grant),
+            "persistence": "confirmed",
+        }
+
+    @app.get("/multi-organisation/cross-tenant-grants")
+    async def list_multi_organisation_cross_tenant_grants(
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        tenant_id, _, _ = _multi_org_identity_scope(request, workspace_id)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        platform = _get_multi_organisation_platform()
+        try:
+            grants = platform.list_cross_tenant_grants(
+                source_tenant_id=tenant_id,
+                source_workspace_id=workspace_id,
+                limit=limit,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Cross-tenant grant registry is unavailable") from exc
+        return {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "grants": [_cross_tenant_grant_payload(item) for item in grants],
+            "count": len(grants),
+            "execution_authority_granted": False,
+        }
+
+    @app.post("/multi-organisation/cross-tenant-grants/{grant_id}/revoke")
+    async def revoke_multi_organisation_cross_tenant_grant(
+        grant_id: str,
+        body: CrossTenantGrantRevokeBody,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_admin(request, workspace_id)
+        _, principal_id, session_id = _multi_org_identity_scope(request, workspace_id)
+        platform = _get_multi_organisation_platform()
+        try:
+            revoked = platform.revoke_cross_tenant(
+                grant_id,
+                actor_id=actor_id,
+                principal_id=principal_id,
+                session_id=session_id,
+                reason=body.reason,
+            )
+        except Exception as exc:
+            code = str(exc)
+            status = 403 if "identity" in code else 409
+            if "unavailable" in code or "failed" in code:
+                status = 503
+            raise HTTPException(status, code[:180]) from exc
+        if revoked.source_workspace_id != workspace_id:
+            raise HTTPException(403, "Grant can only be revoked by its source workspace")
+        return {
+            **_cross_tenant_grant_payload(revoked),
+            "persistence": "confirmed",
+        }
+
+    @app.get("/multi-organisation/cross-tenant-grants/{grant_id}/missions/{mission_id}")
+    async def read_cross_tenant_mission_metadata(
+        grant_id: str,
+        mission_id: str,
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Read minimal mission metadata only after durable grant + identity checks."""
+        await _require_auth(request, credentials)
+        source_workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, source_workspace_id)
+        source_tenant_id, principal_id, session_id = _multi_org_identity_scope(
+            request, source_workspace_id
+        )
+        platform = _get_multi_organisation_platform()
+        try:
+            grant = platform.authorize_cross_tenant(
+                grant_id,
+                actor_id=_trusted_actor(request),
+                principal_id=principal_id,
+                session_id=session_id,
+            )
+        except Exception as exc:
+            raise HTTPException(403, str(exc)[:180]) from exc
+        if (
+            grant.source_tenant_id != source_tenant_id
+            or grant.source_workspace_id != source_workspace_id
+            or grant.resource_type != "mission"
+            or grant.resource_id != mission_id
+        ):
+            raise HTTPException(403, "Cross-tenant grant does not cover this mission")
+        runtime = _get_mission_runtime()
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id,
+                workspace_id=grant.target_workspace_id,
+            )
+        except Exception as exc:
+            raise HTTPException(404, "Granted mission is not available") from exc
+        if (
+            snapshot.scope_type != "workspace"
+            or snapshot.workspace_id != grant.target_workspace_id
+        ):
+            raise HTTPException(403, "Granted mission workspace mismatch")
+        return {
+            "mission_id": snapshot.mission_id,
+            "workspace_id": snapshot.workspace_id,
+            "mission_status": snapshot.status,
+            "mission_phase": snapshot.phase,
+            "mission_version": snapshot.version,
+            "task_count": len(snapshot.task_ids),
+            "read_scope": "explicit_cross_tenant_grant",
+            "authority": "none",
+            "execution_authority_granted": False,
+            "read_only": True,
+        }
+
+    @app.get("/multi-organisation/audit")
+    async def get_multi_organisation_audit(
+        request: Request,
+        limit: int = 100,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        _require_human_workspace_operator(request, workspace_id)
+        tenant_id, _, _ = _multi_org_identity_scope(request, workspace_id)
+        if limit < 1 or limit > 200:
+            raise HTTPException(422, "limit must be between 1 and 200")
+        platform = _get_multi_organisation_platform()
+        try:
+            events = platform.audit_for_workspace(
+                workspace_id=workspace_id,
+                limit=limit,
+            )
+        except Exception as exc:
+            raise HTTPException(503, "Multi-organisation audit is unavailable") from exc
+        return {
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "events": [dict(item) for item in events],
+            "count": len(events),
+            "read_only": True,
+            "execution_authority_granted": False,
         }
 
     # ── Diagnostics ──────────────────────────────────────────────────

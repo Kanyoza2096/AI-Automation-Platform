@@ -28,10 +28,10 @@ def config(**overrides):
     values = dict(
         enabled=True,
         database_url="postgresql://worker:secret@localhost:5432/kdo_test",
-        worker_id="kdo-engineering-worker-test",
+        worker_id="kdo-engineering-worker-a",
         tenant_id="workspace-a",
         workspace_id="workspace-a",
-        actor_id="kdo-engineering-worker-test",
+        actor_id="kdo-engineering-worker-agent-a",
     )
     values.update(overrides)
     return ProductionWorkerConfig(**values)
