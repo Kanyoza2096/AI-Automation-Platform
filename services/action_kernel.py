@@ -1591,7 +1591,14 @@ class ActionKernel:
 
 
 def build_default_action_kernel(
-    db=None, *, allow_in_memory: bool = False, plugin=None, it_repository=None, render_adapter=None, finance_repository=None, stripe_adapter=None, crm_repository=None, twilio_adapter=None, education_repository=None, healthcare_repository=None, commerce_repository=None, github_adapter=None, manufacturing_repository=None, jira_adapter=None, government_repository=None, government_notification_repository=None, finance_statement_repository=None, energy_repository=None, marketing_repository=None, cybersecurity_repository=None, supply_chain_repository=None, agriculture_repository=None
+    db=None, *, allow_in_memory: bool = False, connector_authorizer=None,
+    plugin=None, it_repository=None, render_adapter=None, finance_repository=None,
+    stripe_adapter=None, crm_repository=None, twilio_adapter=None,
+    education_repository=None, healthcare_repository=None, commerce_repository=None,
+    github_adapter=None, manufacturing_repository=None, jira_adapter=None,
+    government_repository=None, government_notification_repository=None,
+    finance_statement_repository=None, energy_repository=None, marketing_repository=None,
+    cybersecurity_repository=None, supply_chain_repository=None, agriculture_repository=None
 ) -> ActionKernel:
     """Register the first governed business-action family (CRM)."""
     from plugins.industries.crm.plugin import CRMPlugin
@@ -1636,7 +1643,10 @@ def build_default_action_kernel(
             promoted["object_id"] = object_id
         return promoted
 
-    kernel = ActionKernel(db, allow_in_memory=allow_in_memory)
+    kernel = ActionKernel(
+        db, allow_in_memory=allow_in_memory,
+        connector_authorizer=connector_authorizer,
+    )
 
     # ── IT deployment bridge (dependency-injected; never auto-discovers credentials) ──
     if it_repository is not None and render_adapter is not None:
