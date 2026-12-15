@@ -327,9 +327,137 @@ class ConnectorGovernance:
         return tuple(self._audit)
 
 
+class DatabaseConnectorPolicyResolver:
+    """Resolve connector execution policy from the tenant-owned DB registries.
+
+    The contract catalog is server-owned static policy. Connection grants and
+    certification state are re-read from the authoritative database for every
+    invocation, so process-local registration cannot outlive revocation.
+    """
+
+    def __init__(
+        self,
+        db: Any,
+        *,
+        contract_catalog: Mapping[str, ConnectorContract],
+        approval_authority: ConnectorApprovalAuthority | None = None,
+    ) -> None:
+        if db is None:
+            raise ValueError("connector_policy_database_required")
+        self._db = db
+        self._catalog = dict(contract_catalog)
+        self._approval_authority = approval_authority
+
+    @staticmethod
+    def _one_row(query: Any) -> dict[str, Any] | None:
+        result = query.maybe_single().execute()
+        data = getattr(result, "data", None)
+        if isinstance(data, list):
+            data = data[0] if data else None
+        return data if isinstance(data, dict) else None
+
+    @staticmethod
+    def _certification_is_current(row: Mapping[str, Any], spec: ConnectorContract) -> bool:
+        from datetime import datetime, timezone
+
+        if (
+            str(row.get("registry_state") or "").lower() != "active"
+            or str(row.get("certification_status") or "").lower() != "pass"
+            or row.get("live_provider_verified") is not True
+            or str(row.get("connector_version") or "") != spec.version
+            or not str(row.get("certification_version") or "").strip()
+            or not str(row.get("evidence_ref") or "").strip()
+        ):
+            return False
+        fingerprint = str(row.get("certification_fingerprint") or "")
+        if len(fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in fingerprint):
+            return False
+        try:
+            certified_at = datetime.fromisoformat(
+                str(row.get("certified_at") or "").replace("Z", "+00:00")
+            )
+            if certified_at.tzinfo is None:
+                return False
+            expires_raw = row.get("expires_at")
+            if expires_raw:
+                expires_at = datetime.fromisoformat(str(expires_raw).replace("Z", "+00:00"))
+                if expires_at.tzinfo is None or datetime.now(timezone.utc) >= expires_at:
+                    return False
+        except (TypeError, ValueError):
+            return False
+        return True
+
+    def __call__(self, invocation: ConnectorInvocation) -> ConnectorDecision:
+        spec = self._catalog.get(invocation.connector_key)
+        if spec is None or spec.connector_key != invocation.connector_key:
+            return ConnectorDecision(False, "connector_contract_not_configured", invocation.invocation_id)
+        try:
+            connection_row = self._one_row(
+                self._db.table("integration_connections")
+                .select("*")
+                .eq("workspace_id", invocation.workspace_id)
+                .eq("connector_key", invocation.connector_key)
+            )
+            if not connection_row:
+                return ConnectorDecision(False, "connector_not_registered_for_workspace", invocation.invocation_id)
+            connection_id = str(connection_row.get("id") or "")
+            if not connection_id:
+                return ConnectorDecision(False, "connector_connection_identity_missing", invocation.invocation_id)
+            registry_row = self._one_row(
+                self._db.table("connector_certification_registry")
+                .select("*")
+                .eq("workspace_id", invocation.workspace_id)
+                .eq("connection_id", connection_id)
+                .eq("connector_key", invocation.connector_key)
+            )
+            if not registry_row:
+                return ConnectorDecision(False, "connector_certification_not_registered", invocation.invocation_id)
+
+            raw_capabilities = connection_row.get("granted_capabilities") or []
+            if not isinstance(raw_capabilities, (list, tuple)) or any(
+                not isinstance(value, str) for value in raw_capabilities
+            ):
+                return ConnectorDecision(False, "connector_capabilities_invalid", invocation.invocation_id)
+            certified = self._certification_is_current(registry_row, spec)
+            connection = IntegrationConnection(
+                workspace_id=invocation.workspace_id,
+                connector_key=invocation.connector_key,
+                state=ConnectionState(str(connection_row.get("state") or "")),
+                granted_capabilities=tuple(raw_capabilities),
+                autonomy_mode=AutonomyMode(str(connection_row.get("autonomy_mode") or "")),
+                connection_id=connection_id,
+                brand_id=connection_row.get("brand_id"),
+                social_account_id=connection_row.get("social_account_id"),
+            )
+            contract = ConnectorContract(
+                connector_key=spec.connector_key,
+                provider=spec.provider,
+                version=spec.version,
+                capabilities=spec.capabilities,
+                inbound_events=spec.inbound_events,
+                outbound_actions=spec.outbound_actions,
+                authentication_method=spec.authentication_method,
+                risk_by_action=dict(spec.risk_by_action),
+                requires_reconciliation=spec.requires_reconciliation,
+                tenant_scoped=spec.tenant_scoped,
+                certified=certified,
+            )
+            governance = ConnectorGovernance(
+                approval_authority=self._approval_authority
+            )
+            governance.register(contract, connection)
+            return governance.authorize(invocation, connection=connection)
+        except Exception:
+            # DB errors, malformed states and registry contract drift all deny.
+            return ConnectorDecision(
+                False, "connector_policy_registry_unavailable", invocation.invocation_id
+            )
+
+
 __all__ = [
     "ConnectorDecision",
     "ConnectorGovernance",
     "ConnectorGovernanceError",
     "ConnectorInvocation",
+    "DatabaseConnectorPolicyResolver",
 ]
