@@ -23,6 +23,17 @@ from tests.verification_support import issue_with_authority_key, trusted_authori
 
 
 class FakeRuntime:
+    class Store:
+        async def get_workspace_task(self, *, task_id, workspace_id, mission_id):
+            if (workspace_id, mission_id, task_id) in {
+                ("ws-a", "mission-a", "task-a"),
+                ("ws-a", "mission-a", "task-other"),
+            }:
+                return {"task_id": task_id, "workspace_id": workspace_id, "mission_id": mission_id}
+            return None
+
+    store = Store()
+
     async def load_snapshot(self, *, mission_id, workspace_id):
         return SimpleNamespace(
             state_snapshot={
