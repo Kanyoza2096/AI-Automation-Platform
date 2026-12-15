@@ -386,6 +386,7 @@ def build_workspace_mission_plan(
         "proposal_id": proposal_id,
         "request_id": request_id,
         "brand_id": brand_id,
+        "platform": _text(proposal.get("platform"), "mission_platform", 40).lower() if proposal.get("platform") else None,
         "trigger_source": trigger_source,
         **({"correlation_id": str(proposal.get("correlation_id"))} if proposal.get("correlation_id") else {}),
         **({"request_fingerprint": str(proposal.get("request_fingerprint"))} if proposal.get("request_fingerprint") else {}),
