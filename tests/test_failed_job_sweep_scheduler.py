@@ -31,6 +31,10 @@ def _patch_lifecycle_rpc_helpers(monkeypatch):
         "services.failed_job_sweep.drain_expired_unstarted_scheduled_jobs",
         fake_unstarted,
     )
+    monkeypatch.setattr(
+        "services.failed_job_sweep.drain_unrestorable_held_publish_jobs",
+        lambda **kwargs: fake_unstarted(**kwargs),
+    )
 
 
 def _patch_service_role(monkeypatch, service_client):
