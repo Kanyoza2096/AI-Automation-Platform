@@ -3115,6 +3115,14 @@ def create_app(director: Director, *, redis_client=None):
                 }
             if current.status in {"completed", "partial", "failed", "cancelled"}:
                 raise HTTPException(409, "Mission is not accepting task verification")
+            if getattr(director.store, "supabase", None) is not None:
+                await _wp13_hydrate_task_evidence(
+                    runtime,
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    verification=body.verification,
+                )
             snapshot = await runtime.verify_task(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
@@ -3856,6 +3864,14 @@ def create_app(director: Director, *, redis_client=None):
                 }
             if current.status in {"completed", "partial", "failed", "cancelled"}:
                 raise HTTPException(409, "Mission is not accepting advisory verification")
+            if getattr(director.store, "supabase", None) is not None:
+                await _wp13_hydrate_task_evidence(
+                    runtime,
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                    task_id=task_id,
+                    verification=body.verification,
+                )
             snapshot = await runtime.promote_advisory_task(
                 mission_id=mission_id,
                 workspace_id=workspace_id,
