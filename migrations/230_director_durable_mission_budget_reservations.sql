@@ -28,6 +28,7 @@ CREATE OR REPLACE FUNCTION public.reserve_director_mission_budget(
     p_workspace_id TEXT,
     p_mission_id TEXT,
     p_estimated_tokens BIGINT,
+    p_claim_token TEXT,
     p_lease_seconds INTEGER DEFAULT 300
 ) RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER
@@ -39,13 +40,13 @@ DECLARE
     v_limit BIGINT;
     v_reserved BIGINT;
     v_has_existing BOOLEAN := FALSE;
-    v_token TEXT := md5(random()::text || clock_timestamp()::text || p_workspace_id || p_mission_id);
     v_id TEXT := 'dmb_' || md5(p_workspace_id || '|' || p_mission_id);
 BEGIN
     IF p_workspace_id IS NULL OR length(btrim(p_workspace_id)) NOT BETWEEN 1 AND 128
        OR lower(btrim(p_workspace_id)) IN ('default', 'unbound', 'platform')
        OR p_mission_id IS NULL OR length(btrim(p_mission_id)) NOT BETWEEN 1 AND 128
-       OR p_estimated_tokens IS NULL OR p_estimated_tokens < 1 THEN
+       OR p_estimated_tokens IS NULL OR p_estimated_tokens < 1
+       OR p_claim_token IS NULL OR length(btrim(p_claim_token)) NOT BETWEEN 32 AND 256 THEN
         RETURN jsonb_build_object('reserved', false, 'error', 'director_mission_budget_input_invalid');
     END IF;
 
@@ -89,8 +90,8 @@ BEGIN
     IF v_has_existing THEN
         UPDATE public.director_workspace_mission_budget_reservations
            SET estimated_tokens = p_estimated_tokens, status = 'reserved',
-               claim_token = v_token,
-               lease_until = clock_timestamp() + make_interval(secs => GREATEST(p_lease_seconds, 1)),
+               claim_token = p_claim_token,
+               lease_until = clock_timestamp() + make_interval(secs => GREATEST(COALESCE(p_lease_seconds, 300), 1)),
                updated_at = clock_timestamp()
          WHERE reservation_id = v_existing.reservation_id
          RETURNING * INTO v_existing;
@@ -125,7 +126,7 @@ SET search_path = pg_catalog, public, pg_temp
 AS $function$
 DECLARE v_row public.director_workspace_mission_budget_reservations%ROWTYPE;
 BEGIN
-    IF p_outcome NOT IN ('completed', 'released') THEN
+    IF p_outcome IS NULL OR p_outcome NOT IN ('completed', 'released') THEN
         RETURN jsonb_build_object('finalized', false, 'error', 'director_mission_budget_outcome_invalid');
     END IF;
     SELECT * INTO v_row
@@ -135,7 +136,7 @@ BEGIN
     IF NOT FOUND THEN
         RETURN jsonb_build_object('finalized', false, 'error', 'director_mission_budget_reservation_not_found');
     END IF;
-    IF v_row.status <> 'reserved' OR v_row.claim_token <> p_claim_token THEN
+    IF v_row.status NOT IN ('reserved', 'uncertain') OR v_row.claim_token <> p_claim_token THEN
         RETURN jsonb_build_object('finalized', false, 'status', v_row.status,
                                   'error', 'director_mission_budget_claim_mismatch');
     END IF;
@@ -171,7 +172,7 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.reserve_director_mission_budget(TEXT, TEXT, BIGINT, INTEGER)
+REVOKE ALL ON FUNCTION public.reserve_director_mission_budget(TEXT, TEXT, BIGINT, TEXT, INTEGER)
  FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.finalize_director_mission_budget(TEXT, TEXT, TEXT, TEXT)
  FROM PUBLIC, anon, authenticated;
