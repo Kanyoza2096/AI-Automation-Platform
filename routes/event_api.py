@@ -475,8 +475,8 @@ async def sweep_failed_jobs(
 ):
     """Run the existing service-role sweep without waiting for the alert threshold.
 
-    The RPC remains the sole authority for eligibility, retry limits, archival,
-    and publication-evidence protection. This endpoint only exposes a
+    The RPC remains the sole authority for eligibility, checkpoint-resume proof,
+    archival, and publication-evidence protection. This endpoint only exposes a
     platform-authenticated operator entry point to that governed operation.
     """
     container = getattr(request.app.state, "container", None)

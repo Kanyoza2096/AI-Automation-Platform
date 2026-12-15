@@ -1,24 +1,67 @@
-"""Bounded recovery sweep for failed automation jobs."""
+"""Bounded recovery sweep for failed automation jobs.
+
+Policy enforced by the transactional RPC (see
+``migrations/20261215130000_checkpoint_safe_failed_job_sweep.sql``):
+
+* a FAILED row is never restarted from step 1 and never re-published;
+* a row is handed back to a worker only when a durable workflow checkpoint
+  proves it can continue at the exact failed step;
+* ambiguous external outcomes stay in place for reconciliation;
+* every other FAILED row is snapshotted into the recovery archive and removed.
+
+The Python layer only paginates and bounds the work. Eligibility is decided in
+one transaction per call so two sweepers cannot double-process a row.
+"""
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-async def sweep_failed_automation_jobs(*, job_service: Any, batch_size: int = 25) -> dict[str, Any]:
-    """Requeue safe failed jobs below three failed executions; archive and remove at three.
+MAX_BATCH_SIZE = 100
+DEFAULT_BATCH_SIZE = 25
+DEFAULT_MAX_BATCHES = 40
+DEFAULT_MAX_ROWS = 1000
 
-    The transactional service-role RPC locks each row and preserves uncertain
-    publication outcomes for reconciliation rather than replaying them.
+
+def _bounded_batch_size(batch_size: Any) -> int:
+    try:
+        value = int(batch_size)
+    except (TypeError, ValueError):
+        value = DEFAULT_BATCH_SIZE
+    return max(1, min(value, MAX_BATCH_SIZE))
+
+
+def _cursor_params(after: Optional[dict]) -> dict[str, Any]:
+    if not isinstance(after, dict):
+        return {}
+    updated_at = after.get("updated_at")
+    row_id = after.get("id")
+    if not updated_at or not row_id:
+        return {}
+    return {"p_after_updated_at": updated_at, "p_after_id": str(row_id)}
+
+
+async def sweep_failed_automation_jobs(
+    *,
+    job_service: Any,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    after: Optional[dict] = None,
+) -> dict[str, Any]:
+    """Run one bounded sweep batch and return the RPC result.
+
+    ``after`` is the ``next_cursor`` of a previous call. Supplying it makes the
+    scan strictly forward-only so a prefix of protected rows cannot starve
+    older archivable rows.
     """
     client = job_service._require_client()
+    params: dict[str, Any] = {"p_batch_size": _bounded_batch_size(batch_size)}
+    params.update(_cursor_params(after))
+
     response = await asyncio.to_thread(
-        lambda: client.rpc(
-            "sweep_failed_automation_jobs",
-            {"p_batch_size": max(1, min(int(batch_size), 100))},
-        ).execute()
+        lambda: client.rpc("sweep_failed_automation_jobs", params).execute()
     )
     data = getattr(response, "data", None)
     if isinstance(data, list) and data:
@@ -26,9 +69,94 @@ async def sweep_failed_automation_jobs(*, job_service: Any, batch_size: int = 25
     if not isinstance(data, dict) or data.get("status") != "completed":
         raise RuntimeError("failed_job_sweep_rpc_returned_unexpected_result")
     logger.warning(
-        "automation_job_sweep_completed requeued=%d archived=%d protected=%d",
+        "automation_job_sweep_batch_completed requeued=%d archived=%d protected=%d scanned=%d has_more=%s",
         int(data.get("requeued_count") or 0),
         int(data.get("archived_count") or 0),
         int(data.get("protected_count") or 0),
+        int(data.get("scanned_count") or 0),
+        bool(data.get("has_more")),
     )
     return data
+
+
+async def drain_failed_automation_jobs(
+    *,
+    job_service: Any,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    max_batches: int = DEFAULT_MAX_BATCHES,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    after: Optional[dict] = None,
+) -> dict[str, Any]:
+    """Drain the FAILED backlog through repeated bounded RPC calls.
+
+    Every call is its own transaction with its own bounded row lock, so no single
+    transaction grows with the backlog. The loop stops when:
+
+    * the RPC reports no further FAILED rows (``has_more`` false), or
+    * a batch scans nothing (lock contention, or nothing left past the cursor),
+      which is the no-progress guard that prevents a busy loop, or
+    * the batch/row caps are reached, so one startup drain stays bounded.
+
+    Protected rows are skipped forward, never re-examined in the same drain.
+    """
+    totals = {
+        "batches": 0,
+        "scanned": 0,
+        "requeued": 0,
+        "archived": 0,
+        "protected": 0,
+    }
+    reason_counts: dict[str, int] = {}
+    cursor = after if isinstance(after, dict) and after.get("updated_at") else None
+    max_batches = max(1, int(max_batches))
+    max_rows = max(1, int(max_rows))
+    has_more = True
+
+    while has_more and totals["batches"] < max_batches and totals["scanned"] < max_rows:
+        result = await sweep_failed_automation_jobs(
+            job_service=job_service,
+            batch_size=batch_size,
+            after=cursor,
+        )
+        totals["batches"] += 1
+        scanned = int(result.get("scanned_count") or 0)
+        totals["scanned"] += scanned
+        totals["requeued"] += int(result.get("requeued_count") or 0)
+        totals["archived"] += int(result.get("archived_count") or 0)
+        totals["protected"] += int(result.get("protected_count") or 0)
+
+        batch_reasons = result.get("reason_counts")
+        if isinstance(batch_reasons, dict):
+            for reason, count in batch_reasons.items():
+                try:
+                    reason_counts[str(reason)] = reason_counts.get(str(reason), 0) + int(count)
+                except (TypeError, ValueError):
+                    continue
+
+        has_more = bool(result.get("has_more"))
+        next_cursor = result.get("next_cursor")
+        if scanned <= 0:
+            break
+        if not isinstance(next_cursor, dict) or not next_cursor.get("updated_at"):
+            break
+        if cursor is not None and next_cursor == cursor:
+            break
+        cursor = next_cursor
+
+    drained = not has_more
+    logger.warning(
+        "automation_job_sweep_drain_completed batches=%d scanned=%d requeued=%d archived=%d protected=%d drained=%s reasons=%s",
+        totals["batches"],
+        totals["scanned"],
+        totals["requeued"],
+        totals["archived"],
+        totals["protected"],
+        drained,
+        reason_counts,
+    )
+    return {
+        **totals,
+        "reason_counts": reason_counts,
+        "cursor": None if drained else cursor,
+        "drained": drained,
+    }

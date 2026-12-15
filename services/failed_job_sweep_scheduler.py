@@ -1,9 +1,14 @@
-"""Autonomous periodic recovery for failed automation jobs.
+"""Autonomous recovery for failed automation jobs.
 
 Runs in the existing application process so it reuses the configured backend
 service-role credentials and does not require a separately provisioned worker.
 The transactional database RPC remains authoritative for row locking,
-eligibility, retry limits, archival, and publication-evidence protection.
+eligibility, archival, checkpoint-resume proof, and publication-evidence
+protection.
+
+The first drain starts as soon as the scheduler starts (no boot delay) so
+historical FAILED rows stop holding the Job service in a degraded state. Later
+drains run on the configured interval and follow the same policy.
 """
 from __future__ import annotations
 
@@ -17,8 +22,14 @@ DEFAULT_INTERVAL_SECONDS = 300
 MIN_INTERVAL_SECONDS = 60
 MAX_INTERVAL_SECONDS = 3600
 BATCH_SIZE = 25
+MAX_BATCHES_PER_DRAIN = 40
+MAX_ROWS_PER_DRAIN = 1000
 
 _scheduler_task: asyncio.Task | None = None
+# Forward-only cursor carried between drains so a prefix of protected rows cannot
+# starve older archivable rows when one drain hits its row cap. Best effort and
+# per process: a restart simply rescans from the oldest FAILED row.
+_drain_cursor: dict | None = None
 
 
 def _interval_seconds() -> int:
@@ -31,18 +42,27 @@ def _interval_seconds() -> int:
     return max(MIN_INTERVAL_SECONDS, min(value, MAX_INTERVAL_SECONDS))
 
 
-async def run_failed_job_sweep_once() -> dict:
-    """Run one bounded sweep using only the configured service-role client."""
+def _reset_drain_cursor() -> None:
+    global _drain_cursor
+    _drain_cursor = None
+
+
+def _service_role_job_service():
     from services.supabase import get_service_client_from_settings
     from services.job_service import JobService
-    from services.failed_job_sweep import sweep_failed_automation_jobs
 
     service_client = get_service_client_from_settings()
     if service_client is None:
         raise RuntimeError("failed_job_sweep_service_role_client_unavailable")
+    return JobService(supabase_client=service_client)
+
+
+async def run_failed_job_sweep_once() -> dict:
+    """Run one bounded sweep batch using only the configured service-role client."""
+    from services.failed_job_sweep import sweep_failed_automation_jobs
 
     result = await sweep_failed_automation_jobs(
-        job_service=JobService(supabase_client=service_client),
+        job_service=_service_role_job_service(),
         batch_size=BATCH_SIZE,
     )
     logger.info(
@@ -52,10 +72,45 @@ async def run_failed_job_sweep_once() -> dict:
             "requeued_count": int(result.get("requeued_count") or 0),
             "archived_count": int(result.get("archived_count") or 0),
             "protected_count": int(result.get("protected_count") or 0),
+            "scanned_count": int(result.get("scanned_count") or 0),
             "batch_size": BATCH_SIZE,
         },
     )
     return result
+
+
+async def run_failed_job_sweep_drain() -> dict:
+    """Drain the FAILED backlog through repeated bounded batches."""
+    global _drain_cursor
+    from services.failed_job_sweep import drain_failed_automation_jobs
+
+    result = await drain_failed_automation_jobs(
+        job_service=_service_role_job_service(),
+        batch_size=BATCH_SIZE,
+        max_batches=MAX_BATCHES_PER_DRAIN,
+        max_rows=MAX_ROWS_PER_DRAIN,
+        after=_drain_cursor,
+    )
+    _drain_cursor = result.get("cursor")
+    logger.info(
+        "autonomous_failed_job_sweep_drain_completed",
+        extra={
+            "event": "autonomous_failed_job_sweep_drain_completed",
+            "batches": int(result.get("batches") or 0),
+            "scanned_count": int(result.get("scanned") or 0),
+            "requeued_count": int(result.get("requeued") or 0),
+            "archived_count": int(result.get("archived") or 0),
+            "protected_count": int(result.get("protected") or 0),
+            "drained": bool(result.get("drained")),
+            "reason_counts": result.get("reason_counts") or {},
+        },
+    )
+    return result
+
+
+async def _sleep(seconds: int) -> None:
+    """Indirection so the periodic loop's delay is testable without patching asyncio."""
+    await asyncio.sleep(seconds)
 
 
 async def _periodic_failed_job_sweep() -> None:
@@ -64,11 +119,9 @@ async def _periodic_failed_job_sweep() -> None:
         "autonomous_failed_job_sweep_loop_started",
         extra={"event": "autonomous_failed_job_sweep_loop_started", "interval_seconds": interval},
     )
-    # Allow the rest of the application to finish its boot-time initialization.
-    await asyncio.sleep(10)
     while True:
         try:
-            await run_failed_job_sweep_once()
+            await run_failed_job_sweep_drain()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -76,17 +129,22 @@ async def _periodic_failed_job_sweep() -> None:
                 "autonomous_failed_job_sweep_failed",
                 extra={"event": "autonomous_failed_job_sweep_failed", "error_class": type(exc).__name__},
             )
-        await asyncio.sleep(interval)
+        await _sleep(interval)
 
 
 async def start_failed_job_sweep_scheduler() -> None:
-    """Start one recurring sweep loop; safe to call repeatedly."""
+    """Start one recurring sweep loop; safe to call repeatedly.
+
+    The loop performs its first drain immediately, so stale FAILED rows are
+    cleared as soon as the service has booted instead of after a delay.
+    """
     global _scheduler_task
     enabled = os.getenv("KDO_FAILED_JOB_SWEEP_ENABLED", "true").strip().lower()
     if enabled in {"0", "false", "no", "off"}:
         logger.info("autonomous_failed_job_sweep_disabled_by_configuration")
         return
     if _scheduler_task is None or _scheduler_task.done():
+        _reset_drain_cursor()
         _scheduler_task = asyncio.create_task(
             _periodic_failed_job_sweep(),
             name="autonomous-failed-job-sweep",
