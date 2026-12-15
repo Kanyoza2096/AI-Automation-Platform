@@ -21,7 +21,8 @@ held for reconciliation.
 `oldest_active_minutes` measures actual active states (`CREATED`, `QUEUED`,
 `RUNNING`, `GENERATING`, `VALIDATING`, `RENDERING`, `READY`, `PUBLISHING`).
 It excludes `STALE` and `RETRY_PENDING`, which have separate count thresholds.
-A `FAILED` row affects the verdict through its status count. At `>= 9` failed
+The `active_jobs` and `today.active` fields also count live worker/queue states
+only. A `FAILED` row affects the verdict through its status count. At `>= 9` failed
 rows the service also emits an advisory
 `director.automation_job_recovery.requested` event
 (`HEALTH_RECOVERY_DISPATCH_FAILED`).
