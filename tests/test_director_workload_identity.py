@@ -671,6 +671,24 @@ def test_issuer_can_mint_only_the_separately_granted_advisory_swarm_scope(
     assert "director:dispatch" not in principal.scopes
 
 
+def test_issuer_can_mint_only_the_separately_granted_publish_handoff_scope(
+    issuer, verifier, dpop_key, grant
+):
+    private, jwk = dpop_key
+    from dataclasses import replace
+
+    issuer.grant_resolver.grant = replace(
+        grant,
+        granted_scopes=frozenset({"director:read", "director:dispatch", "director:publish_handoff"}),
+    )
+    token = issue_token(
+        issuer, private, jwk, scopes={"director:read", "director:dispatch", "director:publish_handoff"}
+    )
+    principal = verifier.verify(token)
+    assert principal.scopes == frozenset({"director:read", "director:dispatch", "director:publish_handoff"})
+    assert "director:swarm" not in principal.scopes
+
+
 def test_engineering_session_renewal_nonce_is_key_bound_and_one_time(dpop_key, clock):
     private, jwk = dpop_key
     thumbprint = public_jwk_thumbprint(jwk)
