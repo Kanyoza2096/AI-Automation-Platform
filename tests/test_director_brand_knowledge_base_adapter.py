@@ -162,3 +162,75 @@ def test_runtime_uses_selected_kb_topic_as_drafting_topic():
     assert merged["topic"] == "Customer onboarding"
     assert "Customer onboarding" in merged["brief"]
     assert "KB_SOURCE_MATERIAL" in merged["source_material"]
+
+
+
+@pytest.mark.asyncio
+async def test_new_nature_uses_exact_scripture_kb_lookup_without_full_index(monkeypatch):
+    from services import new_nature_scripture_context
+
+    client = _Supabase()
+    calls = {}
+
+    class FakeRepository:
+        def __init__(self, supabase_client):
+            calls["repository_client"] = supabase_client
+
+    class FakeSelector:
+        def __init__(self, **kwargs):
+            calls["selector"] = kwargs
+
+        def pick(self):
+            return "John 3:1-3 — Bible passage study", "New Testament Bible Studies"
+
+    class FakeKnowledgeBase:
+        def __init__(self, **kwargs):
+            calls["knowledge_base"] = kwargs
+
+        async def initialize(self):
+            raise AssertionError("New Nature must not hydrate its full verse corpus")
+
+        async def search(self, *_args, **_kwargs):
+            raise AssertionError("New Nature must use exact scripture references")
+
+        async def find_scripture_entries_by_references(self, references):
+            calls["references"] = references
+            return [
+                SimpleNamespace(
+                    id=f"verse-{verse}",
+                    brand_id="brand-a",
+                    workspace_id="workspace-a",
+                    title=f"John 3:{verse}",
+                    content=f"Internal Bible corpus text for John 3:{verse}.",
+                    metadata={"scripture_reference": f"John 3:{verse}", "title": f"John 3:{verse}"},
+                )
+                for verse in range(1, 4)
+            ]
+
+    monkeypatch.setattr(adapter_module, "KnowledgeRepository", FakeRepository)
+    monkeypatch.setattr(adapter_module, "TopicSelector", FakeSelector)
+    monkeypatch.setattr(adapter_module, "KnowledgeBase", FakeKnowledgeBase)
+    monkeypatch.setattr(adapter_module, "_is_new_nature_brand", lambda _brand: True)
+    monkeypatch.setattr(
+        new_nature_scripture_context,
+        "is_lightweight_web_scripture_passage",
+        lambda _entry, **_kwargs: True,
+    )
+
+    context = MissionTaskContext(
+        task_id="task-kb-scripture",
+        mission_id="mission-a",
+        workspace_id="workspace-a",
+        capability="knowledge.retrieve_brand_material",
+        objective="Retrieve the selected Bible passage from the brand Knowledge Base.",
+        inputs={"brand_id": "brand-a"},
+        correlation_id="corr-scripture",
+    )
+    result = await BrandKnowledgeBaseMissionAdapter(client).invoke(context)
+
+    assert result.status == "completed"
+    assert calls["references"] == [
+        "John 3:1-3", "John 3:1", "John 3:2", "John 3:3"
+    ]
+    assert len(result.evidence) == 3
+    assert result.source_metadata["internet_research_used"] is False
