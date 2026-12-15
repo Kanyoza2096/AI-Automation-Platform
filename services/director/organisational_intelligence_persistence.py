@@ -15,6 +15,8 @@ from typing import Any, Mapping
 from .evidence_verification import EvidenceContractError, EvidenceRegistry
 from .orchestration.store import MissionEventWrite
 from .organisational_intelligence import (
+    GOAL_SCHEMA,
+    MEMORY_SCHEMA,
     GoalOutcome,
     MemoryAccessDenied,
     MemoryRecord,
@@ -233,12 +235,18 @@ class MissionEventOrganisationalIntelligenceStore:
                 content=str(payload["content"]),
                 content_hash=str(payload["content_hash"]),
                 evidence_refs=tuple(payload.get("evidence_refs") or ()),
-                verified=bool(payload["verified"]),
+                verified=payload["verified"],
                 created_at=str(payload["created_at"]),
                 supersedes=payload.get("supersedes"),
             )
         except Exception as exc:
             raise OrganisationalIntelligenceError("wp13_memory_event_payload_invalid") from exc
+        if (
+            payload.get("schema_version") != MEMORY_SCHEMA
+            or payload.get("verified") is not True
+            or payload.get("execution_authority_granted") is not False
+        ):
+            raise OrganisationalIntelligenceError("wp13_memory_event_contract_invalid")
         self._validate_evidence(
             record.evidence_refs, workspace_id=record.workspace_id,
             mission_id=record.mission_id, task_id=record.task_id, record_kind="memory"
@@ -257,16 +265,31 @@ class MissionEventOrganisationalIntelligenceStore:
                 target=float(payload["target"]),
                 actual=float(payload["actual"]),
                 evidence_refs=tuple(payload.get("evidence_refs") or ()),
-                verified=bool(payload["verified"]),
+                verified=payload["verified"],
                 recorded_at=str(payload["recorded_at"]),
             )
         except Exception as exc:
             raise OrganisationalIntelligenceError("wp13_goal_event_payload_invalid") from exc
+        if (
+            payload.get("schema_version") != GOAL_SCHEMA
+            or payload.get("verified") is not True
+            or payload.get("execution_authority_granted") is not False
+        ):
+            raise OrganisationalIntelligenceError("wp13_goal_event_contract_invalid")
         self._validate_evidence(
             outcome.evidence_refs, workspace_id=outcome.workspace_id,
             mission_id=outcome.mission_id, task_id=outcome.task_id, record_kind="goal"
         )
         return outcome
+
+    @staticmethod
+    def _assert_event_payload_scope(event: Mapping[str, Any], payload: Mapping[str, Any]) -> None:
+        if (
+            payload.get("workspace_id") != event.get("workspace_id")
+            or payload.get("mission_id") != event.get("mission_id")
+            or payload.get("task_id") != event.get("task_id")
+        ):
+            raise OrganisationalIntelligenceError("wp13_event_payload_scope_mismatch")
 
     async def read_memory(
         self, *, record_id: str, tenant_id: str, workspace_id: str
@@ -275,6 +298,7 @@ class MissionEventOrganisationalIntelligenceStore:
         async for event in self._workspace_events(workspace_id):
             payload = self._payload(event, MEMORY_EVENT)
             if payload and payload.get("record_id") == record_id:
+                self._assert_event_payload_scope(event, payload)
                 record = self._memory_from_payload(payload)
                 if record.tenant_id != tenant_id:
                     raise MemoryAccessDenied("memory_cross_workspace_denied")
@@ -292,6 +316,7 @@ class MissionEventOrganisationalIntelligenceStore:
         async for event in self._workspace_events(workspace_id):
             payload = self._payload(event, MEMORY_EVENT)
             if payload:
+                self._assert_event_payload_scope(event, payload)
                 record = self._memory_from_payload(payload)
                 if record.tenant_id == tenant_id and (kind is None or record.kind == kind):
                     records.append(record)
@@ -304,6 +329,7 @@ class MissionEventOrganisationalIntelligenceStore:
         async for event in self._workspace_events(workspace_id):
             payload = self._payload(event, GOAL_EVENT)
             if payload:
+                self._assert_event_payload_scope(event, payload)
                 outcome = self._goal_from_payload(payload)
                 if outcome.tenant_id == tenant_id:
                     outcomes.append(outcome)
