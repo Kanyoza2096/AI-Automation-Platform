@@ -1146,15 +1146,15 @@ def create_app(director: Director, *, redis_client=None):
 
     def _verification_configuration_status(runtime) -> dict:
         """Truthful trust-boundary status; never exposes key material."""
-        from .evidence_verification import TRUSTED_EVIDENCE_SOURCE_CONNECTED
-
         authority = getattr(runtime, "verification_authority", None)
         registry = getattr(runtime, "evidence_registry", None)
         trusted_keys = bool(
             authority is not None
             and getattr(authority, "has_trusted_verifiers", False)
         )
-        trusted_evidence_source = bool(TRUSTED_EVIDENCE_SOURCE_CONNECTED)
+        trusted_evidence_source = bool(
+            getattr(runtime, "trusted_evidence_source_connected", False)
+        )
         blocked = not (trusted_keys and trusted_evidence_source)
         return {
             "verification_blocked": blocked,
@@ -3459,6 +3459,58 @@ def create_app(director: Director, *, redis_client=None):
                 },
             )
 
+    async def _wp13_hydrate_task_evidence(
+        runtime, *, workspace_id: str, mission_id: str, task_id: str,
+        verification=None,
+    ):
+        """Load only producer-signed canonical evidence for this exact task."""
+        runtime.trusted_evidence_source_connected = False
+        supabase = getattr(director.store, "supabase", None)
+        if supabase is None:
+            return None
+        try:
+            from core.event_provenance_runtime import build_durable_event_provenance_verifier
+            from .wp13_evidence_source import FacebookMissionTaskEvidenceSource
+            verifier = build_durable_event_provenance_verifier()
+            if verifier is None:
+                return None
+            source = FacebookMissionTaskEvidenceSource(supabase, verifier)
+            result = await source.hydrate(
+                runtime,
+                registry=runtime.evidence_registry,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+                verification=verification,
+            )
+            runtime.trusted_evidence_source_connected = result.connected
+            return result
+        except Exception as exc:
+            log.warning("Director WP13 canonical evidence hydration failed: %s", type(exc).__name__)
+            return None
+
+    async def _wp13_hydrate_mission_evidence(runtime, *, workspace_id: str, mission_id: str):
+        snapshot = await runtime.load_snapshot(
+            mission_id=mission_id, workspace_id=workspace_id
+        )
+        state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, Mapping) else {}
+        task_results = state.get("task_results")
+        task_ids = set(task_results.keys()) if isinstance(task_results, Mapping) else set()
+        for item in state.get("evidence_refs") or ():
+            if isinstance(item, Mapping) and item.get("task_id"):
+                task_ids.add(str(item["task_id"]))
+        connected = False
+        for task_id in sorted(task_ids):
+            result = await _wp13_hydrate_task_evidence(
+                runtime,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+            )
+            connected = connected or bool(result and result.connected)
+        runtime.trusted_evidence_source_connected = connected
+        return snapshot
+
     def _wp13_require_content_bound_evidence(
         runtime, *, evidence_refs, workspace_id: str, mission_id: str,
         task_id: str, expected_content_hash: str,
@@ -3475,10 +3527,16 @@ def create_app(director: Director, *, redis_client=None):
             )
         except Exception as exc:
             raise HTTPException(409, "Evidence references are not independently verified") from exc
-        if not any(item.content_hash == expected_content_hash for item in verified.evidence):
+        expected_refs = set(str(item) for item in evidence_refs)
+        bound = any(
+            expected_content_hash in set(item.checked_evidence_hashes)
+            and expected_refs.issubset(set(item.evidence_refs))
+            for item in verified.verifications
+        )
+        if not bound:
             raise HTTPException(
                 409,
-                "The signed evidence does not bind the exact memory or outcome content",
+                "The independent verifier signature does not bind the exact memory or outcome content",
             )
 
     async def _wp13_assert_mission_scope(runtime, *, mission_id: str, workspace_id: str):
