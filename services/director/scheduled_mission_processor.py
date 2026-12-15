@@ -523,20 +523,43 @@ class ScheduledMissionProposalProcessor:
         if os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "").strip().lower() != "true":
             return True
         mission = str(mission_id or "").strip()
-        # Runtime dispatch is intentionally opt-in per admitted mission. A
-        # global enable without an explicit mission allowlist must never
-        # release a backlog of unrelated scheduled/admitted work.
-        allowlist = {
-            value.strip()
-            for value in os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "").split(",")
-            if value.strip()
-        }
-        if not allowlist or mission not in allowlist:
-            log.info(
-                "Director workload dispatch held by mission allowlist mission_id=%s",
-                mission or "missing",
-            )
-            return True
+        trigger_source = str(proposal.get("trigger_source") or "manual").strip().lower()
+        if trigger_source == "scheduled":
+            # Scheduled work is enabled by exact brand, not by enumerating every
+            # generated mission ID. The scheduler and Director therefore share
+            # one bounded brand rollout boundary while Director retains control
+            # of planning, specialist selection, and dispatch.
+            brand_id = str(proposal.get("brand_id") or "").strip()
+            brand_allowlist = {
+                value.strip()
+                for value in os.getenv(
+                    "KDO_SCHEDULER_DIRECTOR_MISSION_DELEGATION_BRAND_IDS", ""
+                ).split(",")
+                if value.strip()
+            }
+            if not brand_id or brand_id not in brand_allowlist:
+                log.info(
+                    "Director scheduled workload dispatch held by brand allowlist brand_id=%s mission_id=%s",
+                    brand_id or "missing",
+                    mission or "missing",
+                )
+                return True
+        else:
+            # Manual/non-scheduled missions retain the narrower exact mission
+            # allowlist; scheduled brand rollout never broadens those paths.
+            mission_allowlist = {
+                value.strip()
+                for value in os.getenv(
+                    "KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", ""
+                ).split(",")
+                if value.strip()
+            }
+            if not mission_allowlist or mission not in mission_allowlist:
+                log.info(
+                    "Director workload dispatch held by mission allowlist mission_id=%s",
+                    mission or "missing",
+                )
+                return True
         tasks = [str(value).strip() for value in task_ids if str(value).strip()]
         if not mission or not tasks:
             log.warning(
