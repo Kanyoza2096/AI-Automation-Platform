@@ -1374,7 +1374,7 @@ def create_app(director: Director, *, redis_client=None):
                 continue
             kb_contribution = kb_agents[0]["contribution"]
             kb_summary = str(kb_contribution.get("summary") or "")
-            topic_match = re.search(r"(?m)^KB_TOPIC:\\s*(.{1,300})$", kb_summary)
+            topic_match = re.search(r"(?m)^KB_TOPIC:\s*(.{1,300})$", kb_summary)
             evidence = kb_contribution.get("evidence")
             evidence = evidence if isinstance(evidence, list) else []
             trusted_evidence = [
