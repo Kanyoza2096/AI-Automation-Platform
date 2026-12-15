@@ -98,7 +98,7 @@ class MissionRuntimeStore:
             raise ValueError("workspace_id_required_for_policy_read")
         from ..workspace_admission_policy_store import WorkspaceAdmissionPolicyStore
 
-        record = await WorkspaceAdmissionPolicyStore(self._store).get(workspace_id)
+        record = await WorkspaceAdmissionPolicyStore(self._store.supabase).get(workspace_id)
         if record is None:
             return None
         return {
