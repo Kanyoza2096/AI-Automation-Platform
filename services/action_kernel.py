@@ -412,6 +412,11 @@ class ActionKernel:
             risk=contract.risk_level,
             approval_ids=tuple(dict.fromkeys(trusted_approval_ids)),
             decision_action=str(contract.decision_action or intent.action_type),
+            resource_id=str(
+                intent.parameters.get("social_account_id")
+                or intent.parameters.get("connection_resource_id")
+                or ""
+            ).strip(),
         )
         decision = self.connector_authorizer(invocation)
         allowed = (
