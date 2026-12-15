@@ -209,6 +209,54 @@ def test_plan_validator_rejects_capabilities_outside_registered_workspace_adapte
         )
 
 
+@pytest.mark.asyncio
+async def test_scheduled_planner_does_not_expose_internet_research_specialist():
+    class FakeGateway:
+        def __init__(self):
+            self.prompt = ""
+
+        async def complete_async_structured(self, prompt, **_kwargs):
+            self.prompt = prompt
+            return SimpleNamespace(
+                ok=True,
+                data=_plan(),
+                provider="test-provider",
+                model="test-model",
+                request_id="test-request",
+            )
+
+    gateway = FakeGateway()
+    processor = object.__new__(ScheduledMissionProposalProcessor)
+    processor.gateway = gateway
+    adapters = [
+        *_adapters(),
+        {
+            "engine_id": "content_intelligence",
+            "scope_type": "workspace",
+            "authority": "none",
+            "capabilities": ["research.analyze"],
+        },
+        {
+            "engine_id": "content_drafting",
+            "scope_type": "workspace",
+            "authority": "none",
+            "capabilities": ["content.draft_text"],
+        },
+    ]
+    with pytest.raises(
+        ScheduledProposalValidationError,
+        match="content_draft_task_required",
+    ):
+        await processor._create_plan(
+            request=_request(),
+            brand=_brand(),
+            workspace_adapters=adapters,
+        )
+    assert "content_intelligence" not in gateway.prompt
+    assert "research.analyze" not in gateway.prompt
+    assert "knowledge_base" in gateway.prompt
+
+
 def test_plan_validator_rejects_internet_research_even_if_registered():
     invalid = _plan()
     invalid["tasks"][0]["engine_id"] = "content_intelligence"
