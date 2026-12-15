@@ -61,8 +61,10 @@ logger = logging.getLogger("kanyoza.services.job_stats_service")
 ACTIVE_STATUS_VALUES = (
     "CREATED", "QUEUED", "RUNNING", "GENERATING",
     "VALIDATING", "RENDERING", "READY", "PUBLISHING",
-    "RETRY_PENDING", "STALE",
 )
+
+# Backlog states are counted separately and are not live worker activity.
+BACKLOG_STATUS_VALUES = ("RETRY_PENDING", "STALE")
 
 TERMINAL_STATUS_VALUES = (
     "PUBLISHED", "FAILED", "CANCELLED",
@@ -1078,6 +1080,7 @@ __all__ = [
     "init_job_stats_service",
     "get_job_stats_service",
     "ACTIVE_STATUS_VALUES",
+    "BACKLOG_STATUS_VALUES",
     "TERMINAL_STATUS_VALUES",
     "SharedSupabaseClient",
 ]
