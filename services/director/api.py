@@ -3606,6 +3606,8 @@ def create_app(director: Director, *, redis_client=None):
             raise
         except LookupError as exc:
             raise HTTPException(404, "Organisational memory record not found") from exc
+        except PermissionError as exc:
+            raise HTTPException(403, "Organisational memory access denied") from exc
         except Exception as exc:
             log.warning("Director WP13 memory detail read failed: %s", type(exc).__name__)
             raise HTTPException(503, "Organisational memory is temporarily unavailable") from exc
