@@ -845,10 +845,21 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         except HTTPException:
             raise
         except RegistryRecordConflict as exc:
+            logger.warning(
+                "director_session_renewal_contract_rejected reason_code=registry_record_conflict"
+            )
             raise HTTPException(403, "Director session renewal contract rejected") from exc
         except RegistryPersistenceUnavailable as exc:
+            logger.warning(
+                "director_session_renewal_contract_unavailable error_type=%s",
+                type(exc).__name__,
+            )
             raise HTTPException(503, "Director workload registry unavailable") from exc
         except Exception as exc:
+            logger.warning(
+                "director_session_renewal_contract_rejected reason_code=registry_validation_error error_type=%s",
+                type(exc).__name__,
+            )
             raise HTTPException(403, "Director session renewal contract rejected") from exc
 
     @router.post("/workload/session-renewal-nonce")
