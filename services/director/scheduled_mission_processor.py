@@ -593,6 +593,9 @@ class ScheduledMissionProposalProcessor:
                 "priority": int(item["priority"]),
                 "estimated_tokens": int(item["estimated_tokens"]),
             })
+        budget_store = None
+        reservation = None
+        dispatch_started = False
         try:
             # Candidate agent IDs are deterministic mission-local runtime actors,
             # not durable workforce principals. Bound their aggregate estimated
@@ -630,6 +633,7 @@ class ScheduledMissionProposalProcessor:
             # an already-expired session still recovers through the client's
             # bounded one-time renewal path.
             await asyncio.to_thread(manager.ensure_session)
+            dispatch_started = True
             dispatch = await asyncio.to_thread(
                 manager.client.dispatch_mission,
                 mission_id=mission,
@@ -678,6 +682,16 @@ class ScheduledMissionProposalProcessor:
             )
             return True
         except Exception as dispatch_exc:
+            # If no dispatch request was sent, the reservation is safe to release.
+            # Once the network handoff starts, preserve capacity for reconciliation.
+            if reservation is not None and budget_store is not None and not dispatch_started:
+                try:
+                    await budget_store.finalize(reservation, outcome="released")
+                except Exception:
+                    log.error(
+                        "Director mission budget release reconciliation required mission_id=%s",
+                        mission,
+                    )
             # Admission remains durable. Return retryable so the existing
             # inbox/event lease can retry this idempotent dispatch handoff.
             # The workload client emits deliberately sanitized, stable error
