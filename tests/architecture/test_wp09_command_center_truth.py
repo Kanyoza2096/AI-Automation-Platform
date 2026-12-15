@@ -9,6 +9,9 @@ from services.director.command_center_truth import (
     CommandCenterReadModel,
     CommandCenterTruthError,
 )
+from services.director.orchestration.mission_control_projection import (
+    summarize_workspace_objective,
+)
 
 
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
@@ -149,3 +152,35 @@ def test_snapshot_and_section_reads_are_workspace_scoped():
     assert subject.section("ws-a", "mission_progress").payload["completed"] == 1
     assert subject.section("ws-b", "mission_progress").payload["completed"] == 9
 
+
+
+
+def test_workspace_objective_projection_preserves_expected_outcome_and_task_count():
+    projection = summarize_workspace_objective(
+        {
+            "objective": "Coordinate the approved work",
+            "expected_outcome": "A verified, evidence-backed result",
+            "tasks": [
+                {"id": "task-a", "acceptance_criteria": ["Evidence attached"]},
+                {"id": "task-b", "acceptance_criteria": ["Independent review"]},
+            ],
+        },
+        plan_id="plan-a",
+    )
+
+    assert projection["summary"] == "Coordinate the approved work"
+    assert projection["expected_outcome"] == "A verified, evidence-backed result"
+    assert projection["task_count"] == 2
+    assert projection["advisory_only"] is True
+    assert projection["execution_authority_granted"] is False
+
+
+def test_workspace_objective_uses_expected_outcome_when_objective_is_missing():
+    projection = summarize_workspace_objective(
+        {"expected_outcome": "A verified result", "tasks": []},
+        plan_id="plan-b",
+    )
+
+    assert projection["summary"] == "A verified result"
+    assert projection["expected_outcome"] == "A verified result"
+    assert projection["task_count"] == 0
