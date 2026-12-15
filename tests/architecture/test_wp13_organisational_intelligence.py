@@ -181,6 +181,8 @@ def test_content_hash_is_required():
             record_id="memory-1",
             tenant_id="tenant-a",
             workspace_id="ws-a",
+            mission_id="mission-memory",
+            task_id="task-memory",
             kind="knowledge",
             content="x",
             content_hash="sha256:wrong",
