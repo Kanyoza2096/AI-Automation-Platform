@@ -1,10 +1,10 @@
 """PostgreSQL integration tests for durable Director mission-token reservations."""
 from __future__ import annotations
 
-import json
 import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import md5
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,7 +29,8 @@ def test_director_mission_budget_postgres_enforcement_and_recovery():
             DO $$ BEGIN
               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
-              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+              ALTER ROLE service_role BYPASSRLS;
             END $$;
         """)
         conn.execute("""
@@ -77,12 +78,11 @@ def test_director_mission_budget_postgres_enforcement_and_recovery():
         assert any(result.get("error") == "director_mission_budget_capacity_exceeded" for result in results)
 
         winner = next(result for result in results if result.get("reserved") is True)
-        winner_mission = (
-            "mission-concurrent-a"
-            if winner["reservation_id"] == "dmb_" + __import__("hashlib").md5(
-                f"{workspace}|mission-concurrent-a".encode()
+        winner_mission = next(
+            mission for mission in ("mission-concurrent-a", "mission-concurrent-b")
+            if winner["reservation_id"] == "dmb_" + md5(
+                f"{workspace}|{mission}".encode()
             ).hexdigest()
-            else "mission-concurrent-b"
         )
 
         # Exact replay is idempotent; changing the estimate is rejected.
