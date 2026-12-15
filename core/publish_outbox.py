@@ -23,7 +23,7 @@ import base64
 import hashlib
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 logger = logging.getLogger("kanyoza.core.publish_outbox")
 
@@ -546,6 +546,60 @@ class PublishOutbox:
 
     # ── Item processing ──────────────────────────────────────────────
 
+    def _validate_director_handoff(self, item: OutboxItem) -> None:
+        """Revalidate Director mission evidence and the exact DecisionGate digest before provider execution."""
+        handoff = (item.payload or {}).get("director_handoff")
+        if handoff is None:
+            return
+        if not isinstance(handoff, Mapping):
+            raise RuntimeError("Director outbox handoff evidence is malformed")
+        action_parameters = handoff.get("action_parameters")
+        evidence = handoff.get("knowledge_evidence")
+        if (not isinstance(action_parameters, Mapping) or not isinstance(evidence, list) or not evidence
+            or handoff.get("trigger_source") not in {"manual", "scheduled"}
+            or not re.fullmatch(r"[0-9a-f]{64}", str(handoff.get("plan_fingerprint") or ""))
+            or not str(handoff.get("mission_id") or "").strip()
+            or not str(handoff.get("draft_task_id") or "").strip()
+            or not str(handoff.get("knowledge_task_id") or "").strip()
+            or not str(handoff.get("director_agent_id") or "").strip()):
+            raise RuntimeError("Director outbox handoff evidence is incomplete")
+        try:
+            caption_digest = hashlib.sha256(str(item.caption or "").strip().encode("utf-8")).hexdigest()
+            refs = [str(row.get("ref") or "") for row in evidence if isinstance(row, Mapping)]
+            if len(refs) != len(evidence) or not refs or any(not ref.startswith("kdo-kb:") for ref in refs):
+                raise RuntimeError("Director outbox Knowledge Base evidence is not trusted")
+            if (handoff.get("caption_sha256") != caption_digest
+                or action_parameters.get("caption_sha256") != caption_digest
+                or action_parameters.get("workspace_id") != item.workspace_id
+                or action_parameters.get("mission_id") != handoff.get("mission_id")
+                or action_parameters.get("brand_id") != item.brand_id
+                or action_parameters.get("platform") != item.platform
+                or action_parameters.get("topic") != item.topic
+                or action_parameters.get("trigger_source") != handoff.get("trigger_source")
+                or action_parameters.get("idempotency_key") != item.idempotency_key
+                or action_parameters.get("knowledge_refs") != refs
+                or action_parameters.get("correlation_id") != item.correlation_id):
+                raise RuntimeError("Director outbox payload no longer matches its admitted action digest")
+            from core.decision_gate import DecisionSource, decision_gate
+            from core.publish_authorization import assert_publish_allowed
+            decision = assert_publish_allowed(item.decision_id, item.workspace_id, strict=True)
+            metadata = getattr(decision, "metadata", None)
+            metadata = metadata if isinstance(metadata, Mapping) else {}
+            expected_digest = decision_gate.canonical_parameter_digest(action_parameters)
+            if (decision.source is not DecisionSource.DIRECTOR_AUTO
+                or decision.action_name != "publish" or decision.approved is not True
+                or decision.correlation_id != item.correlation_id
+                or metadata.get("action_parameter_digest") != expected_digest
+                or metadata.get("trigger_source") != handoff.get("trigger_source")
+                or metadata.get("brand_id") != item.brand_id
+                or metadata.get("platform") != item.platform
+                or metadata.get("bounded_auto_authorization") is not True):
+                raise RuntimeError("Director outbox DecisionGate record is not bound to this exact publish intent")
+        except Exception as exc:
+            if isinstance(exc, RuntimeError):
+                raise
+            raise RuntimeError("Director outbox DecisionGate verification failed") from exc
+
     async def process_item(self, item: OutboxItem) -> bool:
         """Execute one claimed outbox item and reconcile its AutomationJob."""
         from services.publish_orchestration import execute_governed_publish
@@ -567,6 +621,7 @@ class PublishOutbox:
             from models.automation_job import JobStatus
             await job_transition(JobStatus.PUBLISHING)
             payload = dict(item.payload or {})
+            self._validate_director_handoff(item)
             media_url = payload.get("media_url")
             image_bytes = None
             encoded = payload.get("image_bytes_b64")
