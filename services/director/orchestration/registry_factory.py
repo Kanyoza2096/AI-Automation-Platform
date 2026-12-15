@@ -70,7 +70,9 @@ def build_default_adapter_registry(
     registry = AdapterRegistry()
     adapters = (
         ContentIntelligenceMissionAdapter(),
-        BrandKnowledgeBaseMissionAdapter(repository_client=getattr(director_store, "supabase", None)),
+        BrandKnowledgeBaseMissionAdapter(
+            repository_client=getattr(director_store, "supabase", None)
+        ),
         TextOnlyContentDraftingMissionAdapter(),
         MetaEngineMissionAdapter(meta_engine),
         ConditionEngineMissionAdapter(
