@@ -252,3 +252,69 @@ async def test_drain_never_requeues_without_rpc_approval():
     assert result["requeued"] == 0
     assert result["archived"] == 2
     assert all(call[0] == "sweep_failed_automation_jobs" for call in client.calls)
+
+
+@pytest.mark.asyncio
+async def test_expired_unstarted_sweep_uses_service_role_rpc_and_age_guard():
+    from services.failed_job_sweep import drain_expired_unstarted_scheduled_jobs
+
+    client = _Client([_batch(
+        archived_count=2,
+        scanned_count=2,
+        has_more=False,
+        reason_counts={"archived:unstarted_schedule_expired_no_execution_evidence": 2},
+    )])
+    result = await drain_expired_unstarted_scheduled_jobs(
+        job_service=_JobService(client),
+        batch_size=1000,
+        min_age_minutes=1,
+    )
+
+    assert client.calls == [(
+        "sweep_expired_unstarted_scheduled_jobs",
+        {"p_batch_size": 100, "p_min_age_minutes": 60},
+    )]
+    assert result["archived"] == 2
+    assert result["drained"] is True
+
+
+@pytest.mark.asyncio
+async def test_expired_unstarted_sweep_respects_batch_cap_and_stops_on_no_progress():
+    from services.failed_job_sweep import drain_expired_unstarted_scheduled_jobs
+
+    first = _batch(
+        archived_count=25,
+        scanned_count=25,
+        has_more=True,
+        reason_counts={"archived:unstarted_schedule_expired_no_execution_evidence": 25},
+    )
+    second = _batch(scanned_count=0, has_more=True)
+    client = _Client([first, second])
+
+    result = await drain_expired_unstarted_scheduled_jobs(
+        job_service=_JobService(client),
+        batch_size=25,
+        max_batches=5,
+    )
+
+    assert len(client.calls) == 2
+    assert result["archived"] == 25
+    assert result["drained"] is False
+
+
+@pytest.mark.asyncio
+async def test_expired_active_marker_uses_bounded_service_role_rpc():
+    from services.failed_job_sweep import mark_expired_active_automation_jobs_stale
+
+    client = _Client([_batch(marked_stale_count=3)])
+    result = await mark_expired_active_automation_jobs_stale(
+        job_service=_JobService(client),
+        stale_minutes=1,
+        batch_size=1000,
+    )
+
+    assert client.calls == [(
+        "mark_expired_active_automation_jobs_stale",
+        {"p_stale_minutes": 15, "p_batch_size": 100},
+    )]
+    assert result["marked_stale_count"] == 3

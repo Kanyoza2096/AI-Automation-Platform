@@ -14,6 +14,25 @@ def _reset_cursor():
     scheduler._reset_drain_cursor()
 
 
+@pytest.fixture(autouse=True)
+def _patch_lifecycle_rpc_helpers(monkeypatch):
+    async def fake_mark(*, job_service, stale_minutes, batch_size):
+        return {"status": "completed", "marked_stale_count": 0}
+
+    async def fake_unstarted(*, job_service, batch_size, min_age_minutes, max_batches):
+        return {"batches": 0, "scanned": 0, "archived": 0, "protected": 0,
+                "reason_counts": {}, "drained": True}
+
+    monkeypatch.setattr(
+        "services.failed_job_sweep.mark_expired_active_automation_jobs_stale",
+        fake_mark,
+    )
+    monkeypatch.setattr(
+        "services.failed_job_sweep.drain_expired_unstarted_scheduled_jobs",
+        fake_unstarted,
+    )
+
+
 def _patch_service_role(monkeypatch, service_client):
     calls = {}
 
@@ -196,3 +215,43 @@ async def test_scheduler_start_is_idempotent_and_disabled_by_configuration(monke
     assert scheduler._scheduler_task is first
     await scheduler.stop_failed_job_sweep_scheduler()
     assert scheduler._scheduler_task is None
+
+
+@pytest.mark.asyncio
+async def test_failure_in_one_recovery_lane_does_not_block_other_lanes(monkeypatch):
+    _patch_service_role(monkeypatch, object())
+    called = {"failed": 0, "unstarted": 0}
+
+    async def fail_stale(**_kwargs):
+        raise RuntimeError("stale detector unavailable")
+
+    async def fake_failed(**_kwargs):
+        called["failed"] += 1
+        return {
+            "batches": 1, "scanned": 1, "requeued": 0, "archived": 1,
+            "protected": 0, "reason_counts": {}, "cursor": None, "drained": True,
+        }
+
+    async def fake_unstarted(**_kwargs):
+        called["unstarted"] += 1
+        return {"batches": 1, "scanned": 0, "archived": 0, "protected": 0,
+                "reason_counts": {}, "drained": True}
+
+    monkeypatch.setattr(
+        "services.failed_job_sweep.mark_expired_active_automation_jobs_stale",
+        fail_stale,
+    )
+    monkeypatch.setattr(
+        "services.failed_job_sweep.drain_failed_automation_jobs",
+        fake_failed,
+    )
+    monkeypatch.setattr(
+        "services.failed_job_sweep.drain_expired_unstarted_scheduled_jobs",
+        fake_unstarted,
+    )
+
+    result = await scheduler.run_failed_job_sweep_drain()
+
+    assert called == {"failed": 1, "unstarted": 1}
+    assert result["archived"] == 1
+    assert result["operation_errors"] == {"mark_expired_active": "RuntimeError"}
