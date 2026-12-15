@@ -23,12 +23,12 @@ class MissionBudgetReservation:
 
 
 class WorkspaceMissionBudgetReservations:
-    def __init__(self, *, db: Any, workspace_id: str, lease_seconds: int = 300):
+    def __init__(self, *, db: Any, workspace_id: str, lease_seconds: int = 900):
         self.db = db
         self.workspace_id = str(workspace_id or "").strip()
         if not self.workspace_id:
             raise ValueError("director_mission_budget_workspace_required")
-        self.lease_seconds = max(30, int(lease_seconds))
+        self.lease_seconds = max(60, int(lease_seconds))
 
     async def reserve(self, *, mission_id: str, estimated_tokens: int) -> MissionBudgetReservation:
         mission = str(mission_id or "").strip()
