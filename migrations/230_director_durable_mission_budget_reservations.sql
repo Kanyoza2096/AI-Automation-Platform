@@ -101,7 +101,7 @@ BEGIN
             status, claim_token, lease_until
         ) VALUES (
             v_id, p_workspace_id, p_mission_id, p_estimated_tokens,
-            'reserved', v_token,
+            'reserved', p_claim_token,
             clock_timestamp() + make_interval(secs => GREATEST(p_lease_seconds, 1))
         ) RETURNING * INTO v_existing;
     END IF;
@@ -178,7 +178,7 @@ REVOKE ALL ON FUNCTION public.finalize_director_mission_budget(TEXT, TEXT, TEXT,
  FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.recover_director_mission_budget_reservations(INTEGER)
  FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.reserve_director_mission_budget(TEXT, TEXT, BIGINT, INTEGER) TO service_role;
+GRANT EXECUTE ON FUNCTION public.reserve_director_mission_budget(TEXT, TEXT, BIGINT, TEXT, INTEGER) TO service_role;
 GRANT EXECUTE ON FUNCTION public.finalize_director_mission_budget(TEXT, TEXT, TEXT, TEXT) TO service_role;
 GRANT EXECUTE ON FUNCTION public.recover_director_mission_budget_reservations(INTEGER) TO service_role;
 
