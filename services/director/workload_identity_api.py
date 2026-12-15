@@ -1177,6 +1177,71 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "next_step": "Enroll a client-held Ed25519 public key through /workload/keys.",
         }
 
+    @router.post("/workload/identities/director/publish-handoff-authority", status_code=200)
+    async def grant_director_publish_handoff_authority(body: DirectorSwarmAuthorityUpgradeBody, request: Request):
+        """Audited, one-way grant for the single Director publish-handoff route."""
+        await require_auth_context(request)
+        workspace, actor = _human_workspace_operator(request)
+        environment = os.getenv("KDO_DIRECTOR_WORKLOAD_ENVIRONMENT", "").strip()
+        if not environment:
+            raise HTTPException(503, "Director workload environment is not configured")
+        import hashlib
+        from services.v71_1_agent_identity import AgentIdentity, AgentStatus
+        from services.v71_2_agent_capability_permissions import AgentCapabilityPermission, PermissionEffect
+        agent_id = "director-" + hashlib.sha256(workspace.encode("utf-8")).hexdigest()[:20]
+        repository = _registry_for_request(request)
+        try:
+            row = repository.get_agent_identity(workspace_id=workspace, agent_id=agent_id)
+            if not isinstance(row, dict):
+                raise HTTPException(404, "Director identity not found in this workspace")
+            declared = row["declared_capabilities"]
+            if isinstance(declared, str): declared = json.loads(declared)
+            metadata = row.get("metadata") or {}
+            if isinstance(metadata, str): metadata = json.loads(metadata)
+            current = AgentIdentity(agent_id=str(row["agent_id"]), workspace_id=str(row["workspace_id"]),
+                name=str(row["name"]), purpose=str(row["purpose"]), agent_class=str(row["agent_class"]),
+                version=str(row["version"]), status=AgentStatus(str(row["status"])),
+                declared_capabilities=tuple(declared), metadata=metadata,
+                identity_fingerprint=str(row["identity_fingerprint"]))
+            base = {"director:read", "director:dispatch"}
+            current_scopes = set(current.declared_capabilities)
+            allowed_previous = (base, base | {"director:swarm"})
+            target = current_scopes | {"director:publish_handoff"}
+            if (current.workspace_id != workspace or current.agent_class != "director"
+                or current.status != AgentStatus.ACTIVE or current.identity_fingerprint != current.fingerprint()
+                or current_scopes not in allowed_previous):
+                raise HTTPException(409, "Director identity is not at an eligible least-privilege revision")
+            if "director:publish_handoff" in current_scopes:
+                return {"agent_id": agent_id, "workspace_id": workspace, "status": "already_enabled",
+                    "granted_scopes": sorted(current_scopes), "authority_added": False}
+            updated_metadata = dict(current.metadata)
+            updated_metadata["publish_handoff_authority"] = "single_mission_bound_action_kernel_handoff_only"
+            updated = AgentIdentity(agent_id=current.agent_id, workspace_id=current.workspace_id,
+                name=current.name, purpose=current.purpose, agent_class=current.agent_class,
+                version=current.version, status=current.status,
+                declared_capabilities=tuple(sorted(target)), metadata=updated_metadata)
+            updated = AgentIdentity(**{**updated.__dict__, "identity_fingerprint": updated.fingerprint()})
+            permission = AgentCapabilityPermission(permission_id="perm_" + secrets.token_urlsafe(18),
+                workspace_id=workspace, agent_id=agent_id, capability="director:publish_handoff",
+                effect=PermissionEffect.ALLOW, scope={"environment": environment}, version="1")
+            permission = AgentCapabilityPermission(**{**permission.__dict__,
+                "permission_fingerprint": permission.fingerprint()})
+            repository.grant_director_publish_handoff_authority(identity=updated,
+                expected_fingerprint=current.identity_fingerprint, permission=permission,
+                actor_id=actor, reason=body.reason, environment=environment)
+        except HTTPException:
+            raise
+        except RegistryRecordConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RegistryPersistenceUnavailable as exc:
+            raise HTTPException(503, "Director authority registry is unavailable") from exc
+        except Exception as exc:
+            raise HTTPException(503, "Director publish-handoff authority grant failed closed") from exc
+        return {"agent_id": agent_id, "workspace_id": workspace, "status": "active",
+            "granted_scopes": sorted(target), "authority_added": True,
+            "publish_handoff_route_only": True, "swarm_scope_is_not_publish_authority": True,
+            "unrestricted_execution_authority": False, "created_by": actor}
+
     @router.post("/workload/identities/director/swarm-authority", status_code=200)
     async def grant_director_swarm_authority(body: DirectorSwarmAuthorityUpgradeBody, request: Request):
         """Audited, one-way upgrade of the existing Director identity for bounded Swarm routes."""
