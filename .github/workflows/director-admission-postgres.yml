@@ -7,6 +7,10 @@ on:
       - "tests/test_director_admission_postgres.py"
       - "services/director/admission.py"
       - "services/director/api.py"
+      - "services/director/scheduled_mission_processor.py"
+      - "services/director_workload_identity_client.py"
+      - "tests/test_director_workload_identity_client.py"
+      - "tests/test_scheduled_mission_processor.py"
       - "services/director/scheduled_mission_admission.py"
       - "services/director/workload_identity_api.py"
       - "services/v71_19_agent_registry_postgres_repository.py"
@@ -104,6 +108,8 @@ jobs:
           python -m pytest -q tests/test_workspace_admission_policy_postgres.py
           python -m pytest -q tests/test_director_publish_handoff_migrations_postgres.py
           python -m pytest -q tests/test_scheduled_mission_requests.py
+          python -m pytest -q tests/test_director_workload_identity_client.py
+          python -m pytest -q tests/test_scheduled_mission_processor.py
           python -m pytest -q tests/reliability/test_publish_outbox.py -k "director_outbox"
 
   workspace-mission-schema-contract:
