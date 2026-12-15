@@ -11,7 +11,7 @@ from services.director.organisational_intelligence import (
     OrganisationalIntelligenceError,
     build_memory_record,
 )
-from services.director.organisation­al_intelligence_persistence import (
+from services.director.organisational_intelligence_persistence import (
     GOAL_EVENT,
     MEMORY_EVENT,
     MissionEventOrganisationalIntelligenceStore,
