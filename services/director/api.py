@@ -163,6 +163,7 @@ class CrossTenantGrantCreateBody(BaseModel):
     resource_id: str = Field(..., min_length=1, max_length=128)
     reason: str = Field(..., min_length=3, max_length=500)
     ttl_seconds: int = Field(default=3600, ge=60, le=604800)
+    decision_id: str = Field(..., min_length=1, max_length=128)
 
 
 class CrossTenantGrantRevokeBody(BaseModel):
@@ -6232,7 +6233,36 @@ def create_app(director: Director, *, redis_client=None):
             request, workspace_id
         )
         platform = _get_multi_organisation_platform()
+        canonical_parameters = {
+            "source_tenant_id": tenant_id,
+            "source_workspace_id": workspace_id,
+            "target_tenant_id": body.target_tenant_id,
+            "target_workspace_id": body.target_workspace_id,
+            "resource_type": body.resource_type,
+            "resource_id": body.resource_id,
+            "reason": body.reason,
+            "ttl_seconds": body.ttl_seconds,
+        }
         try:
+            # Granting cross-organisation access is a privilege change. Consume
+            # the existing canonical DecisionGate decision, bound to this exact
+            # workspace/action/parameter set, before writing the durable grant.
+            from core.decision_gate import decision_gate
+
+            decision_digest = hashlib.sha256(
+                json.dumps(
+                    canonical_parameters,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            decision_gate.consume_for_action(
+                decision_id=body.decision_id,
+                action_name="grant_cross_tenant",
+                workspace_id=workspace_id,
+                parameters=canonical_parameters,
+                consumption_key="cross-tenant-grant:" + decision_digest,
+            )
             grant = platform.grant_cross_tenant(
                 source_tenant_id=tenant_id,
                 source_workspace_id=workspace_id,
