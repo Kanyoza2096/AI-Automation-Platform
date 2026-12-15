@@ -1475,9 +1475,89 @@ def create_app(director: Director, *, redis_client=None):
             rows = list(getattr(result, "data", None) or [])
             if not rows:
                 raise HTTPException(404, "Scheduled proposal not found")
+            proposal_row = dict(rows[0])
+            proposal_payload = proposal_row.get("payload")
+            if isinstance(proposal_payload, str):
+                try:
+                    proposal_payload = json.loads(proposal_payload)
+                except (TypeError, ValueError):
+                    proposal_payload = {}
+            if not isinstance(proposal_payload, Mapping):
+                proposal_payload = {}
+            mission_id = str(proposal_payload.get("mission_id") or "").strip()
+            mission_plan = None
+            if mission_id:
+                from .orchestration.store import MissionRuntimeStore
+                mission_store = MissionRuntimeStore(store)
+                mission = await mission_store.get_mission(
+                    mission_id=mission_id,
+                    scope_type="workspace",
+                    workspace_id=workspace_id,
+                )
+                if mission is None:
+                    mission_plan = {
+                        "record_state": "mission_reference_missing",
+                        "recorded": False,
+                        "mission_id": mission_id,
+                    }
+                else:
+                    workspace_plan_id = str(mission.get("workspace_plan_id") or "").strip()
+                    if workspace_plan_id:
+                        plan = await mission_store.get_workspace_mission_plan(
+                            workspace_id=workspace_id, plan_id=workspace_plan_id
+                        )
+                        if not isinstance(plan, Mapping) or not isinstance(plan.get("plan_payload"), Mapping):
+                            raise HTTPException(
+                                409, "Persisted workspace mission plan is missing or invalid"
+                            )
+                        plan_payload = plan["plan_payload"]
+                        mission_task_ids = mission.get("task_ids") or []
+                        canonical_task_ids = plan_payload.get("canonical_task_ids")
+                        if (
+                            plan.get("plan_id") != workspace_plan_id
+                            or plan.get("schema_version") != "kdo.director.workspace-mission-plan.v1"
+                            or plan_payload.get("workspace_id") != workspace_id
+                            or plan_payload.get("mission_id") != mission_id
+                            or not isinstance(plan.get("plan_fingerprint"), str)
+                            or not isinstance(canonical_task_ids, list)
+                            or not isinstance(mission_task_ids, list)
+                            or canonical_task_ids != mission_task_ids
+                        ):
+                            raise HTTPException(409, "Persisted workspace mission plan identity is invalid")
+                        mission_plan = {
+                            "record_state": "workspace_plan_recorded",
+                            "recorded": True,
+                            "plan_kind": "workspace_native",
+                            "plan_id": workspace_plan_id,
+                            "workspace_plan_id": workspace_plan_id,
+                            "schema_version": plan.get("schema_version"),
+                            "plan_fingerprint": plan.get("plan_fingerprint"),
+                            "objective": plan_payload.get("objective") or plan.get("objective"),
+                            "task_ids": [str(item) for item in canonical_task_ids],
+                            "task_count": len(canonical_task_ids),
+                            "execution_started": plan_payload.get("execution_started"),
+                            "agents_spawned": plan_payload.get("agents_spawned"),
+                            "external_actions_authorized": plan_payload.get("external_actions_authorized"),
+                        }
+                    elif mission.get("plan_id"):
+                        mission_plan = {
+                            "record_state": "legacy_strategic_plan_reference",
+                            "recorded": True,
+                            "plan_kind": "legacy_strategic_plan",
+                            "plan_id": mission.get("plan_id"),
+                        }
+                    else:
+                        mission_plan = {
+                            "record_state": "plan_reference_missing",
+                            "recorded": False,
+                        }
+                proposal_payload["mission_plan"] = mission_plan
+                proposal_row["payload"] = proposal_payload
+                proposal_row["mission_plan"] = mission_plan
             return {
                 "workspace_id": workspace_id,
-                "proposal": rows[0],
+                "proposal": proposal_row,
+                "mission_plan": mission_plan,
                 "admission_required": True,
                 "external_action_authority_granted": False,
             }
