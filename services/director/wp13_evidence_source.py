@@ -159,26 +159,34 @@ class FacebookMissionTaskEvidenceSource:
         if candidate is None:
             candidate = task_result.get("verification_record")
         if candidate is not None:
-            record = (
-                candidate
-                if isinstance(candidate, VerificationRecord)
-                else VerificationRecord.from_mapping(candidate)
-            )
-            if (
-                record.workspace_id != workspace
-                or record.mission_id != mission
-                or record.task_id != task
-            ):
-                raise ValueError("wp13_verification_scope_mismatch")
-            checked_hashes = set(record.checked_evidence_hashes)
-            for ref in record.evidence_refs:
-                evidence_record = registry.get_evidence(ref)
+            try:
+                record = (
+                    candidate
+                    if isinstance(candidate, VerificationRecord)
+                    else VerificationRecord.from_mapping(candidate)
+                )
                 if (
-                    evidence_record is None
-                    or evidence_record.content_hash not in checked_hashes
+                    record.workspace_id != workspace
+                    or record.mission_id != mission
+                    or record.task_id != task
                 ):
-                    raise ValueError("wp13_verification_did_not_check_canonical_evidence_hash")
-            registry.add_verification(record)
+                    diagnostics.append("verification_record_scope_mismatch")
+                else:
+                    checked_hashes = set(record.checked_evidence_hashes)
+                    hashes_valid = all(
+                        (evidence_record := registry.get_evidence(ref)) is not None
+                        and evidence_record.content_hash in checked_hashes
+                        for ref in record.evidence_refs
+                    )
+                    if not hashes_valid:
+                        diagnostics.append("verification_did_not_check_canonical_evidence_hash")
+                    else:
+                        try:
+                            registry.add_verification(record)
+                        except Exception:
+                            diagnostics.append("verification_record_not_accepted")
+            except Exception:
+                diagnostics.append("verification_record_invalid")
 
         return EvidenceHydrationResult(
             connected=True,
