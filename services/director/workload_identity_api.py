@@ -770,7 +770,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
         """Validate the exact registered Director key contract without requiring a live session."""
         runtime = _runtime_for_request(request)
         environment = runtime["environment"]
-        required_scopes = {"director:read", "director:dispatch", "director:swarm"}
+        required_scopes = None  # Derived from the fingerprint-verified registry identity.
         try:
             thumbprint = public_jwk_thumbprint(body.public_jwk.model_dump())
             records = _registry_for_request(request).get_workload_grant_records(
@@ -808,6 +808,15 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                     permission.get("capability"), permission.get("effect"),
                     json.dumps(scope, sort_keys=True),
                 ))
+            required_scopes = set(identity_model.declared_capabilities)
+            allowed_scope_sets = (
+                {"director:read", "director:dispatch"},
+                {"director:read", "director:dispatch", "director:swarm"},
+                {"director:read", "director:dispatch", "director:publish_handoff"},
+                {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+            )
+            if required_scopes not in allowed_scope_sets:
+                raise ValueError("Director identity scopes are outside the approved least-privilege contract")
             expected_grants = {
                 (capability, "allow", json.dumps({"environment": environment}, sort_keys=True))
                 for capability in required_scopes
@@ -945,7 +954,7 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
             "expires_at": result["expires_at"].isoformat(),
             "key_expires_at": None,
             "session_reused": result["reused"],
-            "granted_scopes": ["director:read", "director:dispatch", "director:swarm"],
+            "granted_scopes": result.get("granted_scopes") or ["director:read", "director:dispatch", "director:swarm"],
             "authority_added": False,
             "renewal_source": "director_workload_self_renewal",
         }
@@ -1451,17 +1460,19 @@ def install_director_workload_identity(app, *, redis_client=None) -> None:
                 metadata=metadata,
                 identity_fingerprint=str(row.get("identity_fingerprint", "")),
             )
-            allowed_director_scopes = {"director:read", "director:dispatch", "director:swarm"}
+            allowed_director_scope_sets = (
+                {"director:read", "director:dispatch"},
+                {"director:read", "director:dispatch", "director:swarm"},
+                {"director:read", "director:dispatch", "director:publish_handoff"},
+                {"director:read", "director:dispatch", "director:swarm", "director:publish_handoff"},
+            )
             if (
                 identity.workspace_id != workspace
                 or identity.status != AgentStatus.ACTIVE
                 or identity.agent_class != "director"
                 or identity.identity_fingerprint != identity.fingerprint()
-                or set(identity.declared_capabilities) not in (
-                    {"director:read", "director:dispatch"},
-                    {"director:read", "director:dispatch", "director:swarm"},
-                )
-                or len(identity.declared_capabilities) not in (2, 3)
+                or set(identity.declared_capabilities) not in allowed_director_scope_sets
+                or len(identity.declared_capabilities) not in (2, 3, 4)
             ):
                 raise HTTPException(409, "Existing Director identity is outside the approved workload contract")
 
