@@ -512,6 +512,14 @@ def create_app(director: Director, *, redis_client=None):
 
     app = FastAPI(title="Kanyoza Director", version=director.VERSION)
     security = HTTPBearer(auto_error=False)
+    # Share the same Redis-backed draft namespace as /api/v1/posts so a
+    # human-staged Director draft appears in the existing editorial inbox.
+    # No in-memory fallback is accepted for this handoff.
+    if redis_client is not None:
+        from api.v1_stores import DraftStore
+        app.state.director_editorial_draft_store = DraftStore(redis_client=redis_client)
+    else:
+        app.state.director_editorial_draft_store = None
 
     workload_authenticator = None
     workload_replay_store = None
@@ -1220,6 +1228,237 @@ def create_app(director: Director, *, redis_client=None):
         if not isinstance(payload, dict):
             raise HTTPException(404, "Mission task not found")
         return payload
+
+    @app.post("/missions/{mission_id}/editorial-draft")
+    async def stage_workspace_mission_editorial_draft(
+        mission_id: str,
+        request: Request,
+        task_id: Optional[str] = None,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Stage a completed Director text contribution in the existing post-draft inbox.
+
+        This is an explicit human operator action. It never approves a task,
+        creates a DecisionGate decision, schedules a post, or invokes publishing.
+        """
+        await _require_auth(request, credentials, write=True)
+        workspace_id = await _require_workspace_mission(request)
+        actor_id = _require_human_workspace_operator(request, workspace_id)
+        runtime = _get_mission_runtime()
+        draft_store = getattr(app.state, "director_editorial_draft_store", None)
+        if draft_store is None:
+            raise HTTPException(503, "Durable editorial draft storage is unavailable")
+
+        try:
+            snapshot = await runtime.load_snapshot(
+                mission_id=mission_id, workspace_id=workspace_id
+            )
+        except Exception as exc:
+            log.warning("Director editorial draft mission read failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Mission review data is temporarily unavailable") from exc
+
+        if snapshot.status != "partial" or snapshot.phase != "review":
+            raise HTTPException(409, "Only a finalized advisory mission in review can be staged")
+        state = snapshot.state_snapshot if isinstance(snapshot.state_snapshot, dict) else {}
+        if (
+            state.get("authority") != "none"
+            or state.get("advisory_only") is not True
+            or state.get("external_actions_authorized") is not False
+        ):
+            raise HTTPException(409, "Mission authority state is not eligible for editorial staging")
+
+        task_ids = state.get("task_ids")
+        if not isinstance(task_ids, list) or not task_ids or len(task_ids) > 50:
+            raise HTTPException(409, "Mission task manifest is unavailable or exceeds the review bound")
+
+        draft_tasks = []
+        task_rows = {}
+        for canonical_task_id in task_ids:
+            row = await runtime.store.get_workspace_task(
+                task_id=str(canonical_task_id),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+            )
+            if not isinstance(row, Mapping):
+                continue
+            payload = row.get("payload")
+            if not isinstance(payload, Mapping):
+                continue
+            task_rows[str(canonical_task_id)] = row
+            if (
+                payload.get("engine_id") == "content_drafting"
+                and payload.get("capability") == "content.draft_text"
+            ):
+                draft_tasks.append((str(canonical_task_id), row, payload))
+
+        if task_id:
+            draft_tasks = [item for item in draft_tasks if item[0] == task_id]
+        if len(draft_tasks) != 1:
+            raise HTTPException(409, "Exactly one eligible content-drafting task is required")
+        canonical_task_id, draft_row, draft_payload = draft_tasks[0]
+        if (
+            draft_row.get("status") not in {"planned", "approval_required"}
+            or draft_payload.get("workspace_id") != workspace_id
+            or draft_payload.get("mission_id") != mission_id
+            or draft_payload.get("scope_type") != "workspace"
+            or draft_payload.get("authority") != "none"
+            or draft_payload.get("advisory_only") is not True
+            or draft_payload.get("execution_authority_granted") is not False
+            or draft_payload.get("external_actions_authorized") is not False
+        ):
+            raise HTTPException(409, "Canonical draft task is not in an unapproved advisory state")
+
+        agents = state.get("agents") if isinstance(state.get("agents"), Mapping) else {}
+        draft_agents = [
+            (str(agent_id), agent)
+            for agent_id, agent in agents.items()
+            if isinstance(agent, Mapping)
+            and agent.get("task_id") == canonical_task_id
+            and agent.get("engine_id") == "content_drafting"
+            and agent.get("capability") == "content.draft_text"
+            and agent.get("status") == "completed"
+            and isinstance(agent.get("contribution"), Mapping)
+            and agent["contribution"].get("status") == "completed"
+            and agent["contribution"].get("authority") == "none"
+            and agent["contribution"].get("side_effect_class") == "advisory_only"
+        ]
+        if len(draft_agents) != 1:
+            raise HTTPException(409, "A single completed advisory text contribution is required")
+        draft_agent_id, draft_agent = draft_agents[0]
+        contribution = draft_agent["contribution"]
+        caption = contribution.get("summary")
+        if (
+            not isinstance(caption, str)
+            or not caption.strip()
+            or len(caption.strip()) > 3000
+            or caption.strip().endswith("?")
+        ):
+            raise HTTPException(409, "The advisory contribution is not a valid reviewable caption")
+
+        dependency_ids = draft_payload.get("depends_on")
+        if not isinstance(dependency_ids, list) or not dependency_ids:
+            raise HTTPException(409, "A completed Knowledge Base dependency is required")
+        knowledge_sources = []
+        for dependency_id in dependency_ids:
+            dependency_id = str(dependency_id)
+            dependency_row = task_rows.get(dependency_id)
+            if dependency_row is None:
+                dependency_row = await runtime.store.get_workspace_task(
+                    task_id=dependency_id,
+                    workspace_id=workspace_id,
+                    mission_id=mission_id,
+                )
+            dependency_payload = dependency_row.get("payload") if isinstance(dependency_row, Mapping) else None
+            if (
+                not isinstance(dependency_payload, Mapping)
+                or dependency_payload.get("engine_id") != "knowledge_base"
+                or dependency_payload.get("capability") != "knowledge.retrieve_brand_material"
+                or dependency_payload.get("workspace_id") != workspace_id
+                or dependency_payload.get("mission_id") != mission_id
+                or dependency_payload.get("brand_id") != draft_payload.get("brand_id")
+            ):
+                continue
+            kb_agents = [
+                agent for agent in agents.values()
+                if isinstance(agent, Mapping)
+                and agent.get("task_id") == dependency_id
+                and agent.get("engine_id") == "knowledge_base"
+                and agent.get("capability") == "knowledge.retrieve_brand_material"
+                and agent.get("status") == "completed"
+                and isinstance(agent.get("contribution"), Mapping)
+                and agent["contribution"].get("status") == "completed"
+                and agent["contribution"].get("authority") == "none"
+                and agent["contribution"].get("side_effect_class") == "advisory_only"
+            ]
+            if len(kb_agents) != 1:
+                continue
+            kb_contribution = kb_agents[0]["contribution"]
+            kb_summary = str(kb_contribution.get("summary") or "")
+            topic_match = re.search(r"(?m)^KB_TOPIC:\s*(.{1,300})$", kb_summary)
+            evidence = kb_contribution.get("evidence")
+            evidence = evidence if isinstance(evidence, list) else []
+            trusted_evidence = [
+                {
+                    "ref": str(item.get("ref"))[:256],
+                    "title": str(item.get("title") or "")[:300],
+                }
+                for item in evidence
+                if isinstance(item, Mapping)
+                and str(item.get("ref") or "").startswith("kdo-kb:")
+            ]
+            if topic_match and "KB_SOURCE_MATERIAL:" in kb_summary and trusted_evidence:
+                knowledge_sources.append({
+                    "task_id": dependency_id,
+                    "topic": topic_match.group(1).strip(),
+                    "evidence": trusted_evidence[:20],
+                })
+
+        if len(knowledge_sources) != 1:
+            raise HTTPException(409, "Exactly one completed brand-scoped Knowledge Base source is required")
+        brand_id = str(draft_payload.get("brand_id") or "").strip()
+        if not brand_id:
+            raise HTTPException(409, "Canonical draft task has no brand binding")
+
+        topic = knowledge_sources[0]["topic"]
+        rationale = contribution.get("findings")
+        rationale = rationale[0][:1000] if isinstance(rationale, list) and rationale and isinstance(rationale[0], str) else ""
+        draft_id = "director-" + hashlib.sha256(
+            f"{workspace_id}|{mission_id}|{canonical_task_id}".encode("utf-8")
+        ).hexdigest()[:32]
+        created_at = str(contribution.get("recorded_at") or datetime.now(timezone.utc).isoformat())
+        # The drafting adapter defaults to Facebook when no channel is supplied.
+        try:
+            draft = await draft_store.set(draft_id, {
+                "draft_id": draft_id,
+                "title": caption.strip(),
+                "content": caption.strip(),
+                "text": caption.strip(),
+                "caption": caption.strip(),
+                "topic": topic,
+                "channel": "facebook",
+                "platform": "facebook",
+                "platforms": ["facebook"],
+                "category": "facebook",
+                "brand_id": brand_id,
+                "workspace_id": workspace_id,
+                "state": "draft",
+                "status": "draft",
+                "created_at": created_at,
+                "source": "director_advisory_mission",
+                "source_metadata": {
+                    "mission_id": mission_id,
+                    "task_id": canonical_task_id,
+                    "agent_id": draft_agent_id,
+                    "knowledge_task_id": knowledge_sources[0]["task_id"],
+                    "knowledge_evidence": knowledge_sources[0]["evidence"],
+                    "rationale": rationale,
+                    "staged_by": actor_id,
+                },
+                "editorial_review": {
+                    "status": "pending",
+                    "required": True,
+                    "approval_granted": False,
+                    "publish_authorized": False,
+                },
+                "approval_granted": False,
+                "publish_authorized": False,
+            })
+        except Exception as exc:
+            log.warning("Director editorial draft persistence failed: %s", type(exc).__name__)
+            raise HTTPException(503, "Editorial draft storage is temporarily unavailable") from exc
+        return {
+            "status": "review_required",
+            "draft_id": draft_id,
+            "draft": draft,
+            "workspace_id": workspace_id,
+            "mission_id": mission_id,
+            "canonical_task_status": draft_row.get("status"),
+            "task_approved": False,
+            "execution_authority_granted": False,
+            "publish_authorized": False,
+            "idempotent_key": draft_id,
+            "editorial_inbox": "/posts?state=draft",
+        }
 
     @app.get("/platform/incidents")
     async def list_platform_incident_missions(
