@@ -1718,7 +1718,7 @@ def create_app(director: Director, *, redis_client=None):
             or brand.metadata.get("publication_enabled") is not True):
             raise HTTPException(409, "Brand is inactive or publication is disabled")
         schedule = getattr(brand, "posting_schedule", None)
-        if not isinstance(schedule, Mapping) or schedule.get("enabled") is not True:
+        if not isinstance(schedule, Mapping) or schedule.get("enabled", True) is False:
             raise HTTPException(409, "Brand posting schedule is disabled or invalid")
         timezone_name = str(schedule.get("timezone") or "").strip()
         try:
@@ -1757,6 +1757,9 @@ def create_app(director: Director, *, redis_client=None):
 
         max_posts = schedule.get("max_posts_per_day")
         min_interval = schedule.get("min_interval_minutes")
+        if min_interval is None:
+            interval_hours = schedule.get("post_interval_hours")
+            min_interval = int(interval_hours * 60) if isinstance(interval_hours, (int, float)) and not isinstance(interval_hours, bool) and interval_hours >= 0 else 0
         if (isinstance(max_posts, bool) or not isinstance(max_posts, int) or max_posts < 1
             or isinstance(min_interval, bool) or not isinstance(min_interval, int) or min_interval < 0):
             raise HTTPException(503, "Brand publishing limits are not configured safely")
