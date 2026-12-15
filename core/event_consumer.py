@@ -732,8 +732,24 @@ class EventConsumer:
         try:
             from services.director.incident_response import (
                 dispatch_engine_alert_investigation,
+                normalize_engine_alert,
             )
+            normalize_engine_alert(
+                payload=payload,
+                event_id=event_id,
+                source=source,
+                created_at=created_at,
+            )
+        except ValueError as exc:
+            # Malformed/untrusted event: reject and acknowledge rather than
+            # allowing a poison event to block the durable inbox forever.
+            logger.warning("Rejecting malformed critical engine alert: %s", exc)
+            return True
+        except Exception:
+            logger.exception("Critical engine alert validation failed")
+            return False
 
+        try:
             result = asyncio.run(
                 dispatch_engine_alert_investigation(
                     payload=payload,
@@ -742,11 +758,6 @@ class EventConsumer:
                     created_at=created_at,
                 )
             )
-        except ValueError as exc:
-            # Malformed/untrusted event: reject and acknowledge rather than
-            # allowing a poison event to block the durable inbox forever.
-            logger.warning("Rejecting malformed critical engine alert: %s", exc)
-            return True
         except Exception:
             logger.exception("Director incident investigation intake failed")
             return False
