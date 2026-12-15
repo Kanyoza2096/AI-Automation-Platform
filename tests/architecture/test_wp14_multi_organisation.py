@@ -13,7 +13,7 @@ from services.director.multi_organisation import (
     SQLiteMultiOrganisationStore,
     TenantWorkspace,
 )
-from services.director.resource_governor import ResourceGovernor, ResourceLimits, ResourceRequest
+from services.director.resource_governor import ResourceGovernor, ResourceLimits, ResourceRequest, SqliteResourceLedger
 from services.director.tenant_boundary import DirectorTenantBoundary, IdentityAccessVerifier
 from services.v82_tenant_workspace_isolation import TenantWorkspaceIsolation
 from services.v83_identity_access_hardening import IdentityAccessHardening
@@ -377,6 +377,7 @@ def test_durable_cross_tenant_grant_survives_restart_and_revocation(tmp_path, mo
     identity_path = str(tmp_path / "identity.sqlite")
     isolation_path = str(tmp_path / "isolation.sqlite")
     organisation_path = str(tmp_path / "organisation.sqlite")
+    resource_path = str(tmp_path / "resource.sqlite")
 
     authority = IdentityAccessHardening(identity_path)
     for principal_id, tenant_id, workspace_id in (
@@ -396,7 +397,9 @@ def test_durable_cross_tenant_grant_survives_restart_and_revocation(tmp_path, mo
     store = SQLiteMultiOrganisationStore(organisation_path, integrity_key)
     subject = MultiOrganisationPlatform(
         boundary=boundary, identity_authority=authority, now=lambda: NOW,
-        require_durable=True, governor=ResourceGovernor(), organisation_store=store,
+        require_durable=True,
+        governor=ResourceGovernor(SqliteResourceLedger(resource_path), require_durable=True),
+        organisation_store=store,
     )
     subject.register(tenant_id="tenant-a", workspace_id="ws-a", policy_version="v1")
     subject.register(tenant_id="tenant-b", workspace_id="ws-b", policy_version="v1")
@@ -418,6 +421,7 @@ def test_durable_cross_tenant_grant_survives_restart_and_revocation(tmp_path, mo
     store.close()
     isolation.close()
     authority.close()
+    subject._governor.ledger.close()
 
     authority2 = IdentityAccessHardening(identity_path)
     isolation2 = TenantWorkspaceIsolation(isolation_path)
@@ -427,7 +431,9 @@ def test_durable_cross_tenant_grant_survives_restart_and_revocation(tmp_path, mo
     store2 = SQLiteMultiOrganisationStore(organisation_path, integrity_key)
     restarted = MultiOrganisationPlatform(
         boundary=boundary2, identity_authority=authority2, now=lambda: NOW,
-        require_durable=True, governor=ResourceGovernor(), organisation_store=store2,
+        require_durable=True,
+        governor=ResourceGovernor(SqliteResourceLedger(resource_path), require_durable=True),
+        organisation_store=store2,
     )
     assert restarted.authorize_cross_tenant(
         grant.grant_id, actor_id="actor-a", principal_id="principal-a",
@@ -444,6 +450,7 @@ def test_durable_cross_tenant_grant_survives_restart_and_revocation(tmp_path, mo
     store3.close()
     isolation2.close()
     authority2.close()
+    restarted._governor.ledger.close()
 
 
 def test_durable_organisation_store_detects_tenant_tampering(tmp_path):
@@ -489,4 +496,25 @@ def test_durable_organisation_store_detects_grant_tampering(tmp_path):
     with pytest.raises(MultiOrganisationError, match="durable_organisation_record_integrity_failed"):
         store.get_grant(grant.grant_id)
     store.close()
+
+
+
+def test_durable_mode_rejects_in_memory_resource_governor(tmp_path, monkeypatch):
+    integrity_key = "test-integrity-key-that-is-at-least-32-bytes"
+    monkeypatch.setenv("KDO_ISOLATION_INTEGRITY_KEY", integrity_key)
+    authority = IdentityAccessHardening(str(tmp_path / "identity.sqlite"))
+    isolation = TenantWorkspaceIsolation(str(tmp_path / "isolation.sqlite"))
+    boundary = DirectorTenantBoundary(
+        isolation, identity_verifier=IdentityAccessVerifier(authority)
+    )
+    store = SQLiteMultiOrganisationStore(str(tmp_path / "organisation.sqlite"), integrity_key)
+    with pytest.raises(MultiOrganisationError, match="durable_resource_ledger_required"):
+        MultiOrganisationPlatform(
+            boundary=boundary, identity_authority=authority,
+            require_durable=True, governor=ResourceGovernor(),
+            organisation_store=store,
+        )
+    store.close()
+    isolation.close()
+    authority.close()
 
