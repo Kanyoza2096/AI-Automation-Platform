@@ -1115,7 +1115,7 @@ class PostgresAgentRegistryRepository:
                     return {
                         "session_id": live_session_id, "key_id": key_id,
                         "expires_at": live_expiry, "environment": env,
-                        "key_expires_at": None, "reused": True,
+                        "key_expires_at": None, "reused": True, "granted_scopes": sorted(required_capabilities),
                     }
 
                 extension_reason = (
@@ -1158,7 +1158,7 @@ class PostgresAgentRegistryRepository:
                 return {
                     "session_id": live_session_id, "key_id": key_id,
                     "expires_at": target_expiry, "environment": env,
-                    "key_expires_at": None, "reused": False,
+                    "key_expires_at": None, "reused": False, "granted_scopes": sorted(required_capabilities),
                 }
 
             cursor.execute(
@@ -1223,7 +1223,7 @@ class PostgresAgentRegistryRepository:
             )
             return {
                 "session_id": sid, "key_id": key_id, "expires_at": expires_at,
-                "environment": env, "key_expires_at": None, "reused": False,
+                "environment": env, "key_expires_at": None, "reused": False, "granted_scopes": sorted(required_capabilities),
             }
 
     def create_workload_session(
