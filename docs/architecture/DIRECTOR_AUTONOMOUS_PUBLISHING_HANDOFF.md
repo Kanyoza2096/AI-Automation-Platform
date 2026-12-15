@@ -48,6 +48,8 @@ A failed check creates no publish decision and no external side effect. It produ
 
 ## Durable handoff and idempotency
 
+The Director workload client now invokes the handoff immediately after successful advisory finalization for eligible manual and scheduled KB-grounded content missions. It requests the additional `director:publish_handoff` scope in a separate DPoP token; the existing swarm token is not widened. If that grant is absent, the client records a held handoff and does not block mission dispatch or mint publishing authority.
+
 The backend handoff uses an ordered DecisionGate-plus-durable-outbox protocol to persist:
 - mission and verified trigger receipt identifiers;
 - workspace, brand, platform, and canonical task/evidence references;
