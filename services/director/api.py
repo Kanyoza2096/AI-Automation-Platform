@@ -3459,6 +3459,37 @@ def create_app(director: Director, *, redis_client=None):
                 },
             )
 
+    def _wp13_require_content_bound_evidence(
+        runtime, *, evidence_refs, workspace_id: str, mission_id: str,
+        task_id: str, expected_content_hash: str,
+    ):
+        registry = getattr(runtime, "evidence_registry", None)
+        if registry is None:
+            raise HTTPException(503, "Trusted evidence registry is unavailable")
+        try:
+            verified = registry.validate_refs(
+                tuple(evidence_refs),
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=task_id,
+            )
+        except Exception as exc:
+            raise HTTPException(409, "Evidence references are not independently verified") from exc
+        if not any(item.content_hash == expected_content_hash for item in verified.evidence):
+            raise HTTPException(
+                409,
+                "The signed evidence does not bind the exact memory or outcome content",
+            )
+
+    async def _wp13_assert_mission_scope(runtime, *, mission_id: str, workspace_id: str):
+        try:
+            await runtime.load_snapshot(mission_id=mission_id, workspace_id=workspace_id)
+        except Exception as exc:
+            from .orchestration.runtime import MissionRuntimeNotFound
+            if isinstance(exc, MissionRuntimeNotFound):
+                raise HTTPException(404, "Mission not found") from exc
+            raise HTTPException(503, "Mission scope could not be verified") from exc
+
     @app.post("/missions/{mission_id}/organisational-memory")
     async def write_organisational_memory(
         mission_id: str,
@@ -3474,6 +3505,15 @@ def create_app(director: Director, *, redis_client=None):
         _wp13_require_trusted_source(runtime)
         from .organisational_intelligence import build_memory_record
         try:
+            expected_hash = "sha256:" + hashlib.sha256(body.content.encode("utf-8")).hexdigest()
+            _wp13_require_content_bound_evidence(
+                runtime,
+                evidence_refs=body.evidence_refs,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=body.task_id,
+                expected_content_hash=expected_hash,
+            )
             record = build_memory_record(
                 record_id=body.record_id,
                 tenant_id=_wp13_tenant_id(request, workspace_id),
@@ -3513,6 +3553,7 @@ def create_app(director: Director, *, redis_client=None):
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
         _wp13_require_trusted_source(runtime)
+        await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
         if kind is not None and kind not in {"context", "goal", "knowledge", "outcome"}:
             raise HTTPException(422, "Invalid organisational memory kind")
         try:
@@ -3547,6 +3588,7 @@ def create_app(director: Director, *, redis_client=None):
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
         _wp13_require_trusted_source(runtime)
+        await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
         try:
             record = await _wp13_store(runtime).read_memory(
                 record_id=record_id,
@@ -3583,6 +3625,32 @@ def create_app(director: Director, *, redis_client=None):
         _wp13_require_trusted_source(runtime)
         from .organisational_intelligence import GoalOutcome
         try:
+            canonical_outcome = json.dumps(
+                {
+                    "goal_id": body.goal_id,
+                    "workspace_id": workspace_id,
+                    "mission_id": mission_id,
+                    "task_id": body.task_id,
+                    "metric": body.metric,
+                    "target": body.target,
+                    "actual": body.actual,
+                    "achieved": body.actual >= body.target,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
+            expected_hash = "sha256:" + hashlib.sha256(
+                canonical_outcome.encode("utf-8")
+            ).hexdigest()
+            _wp13_require_content_bound_evidence(
+                runtime,
+                evidence_refs=body.evidence_refs,
+                workspace_id=workspace_id,
+                mission_id=mission_id,
+                task_id=body.task_id,
+                expected_content_hash=expected_hash,
+            )
             outcome = GoalOutcome(
                 goal_id=body.goal_id,
                 tenant_id=_wp13_tenant_id(request, workspace_id),
@@ -3620,6 +3688,7 @@ def create_app(director: Director, *, redis_client=None):
         workspace_id = await _require_workspace_mission(request)
         runtime = _get_mission_runtime()
         _wp13_require_trusted_source(runtime)
+        await _wp13_assert_mission_scope(runtime, mission_id=mission_id, workspace_id=workspace_id)
         try:
             outcomes = await _wp13_store(runtime).list_goals(
                 tenant_id=_wp13_tenant_id(request, workspace_id),
