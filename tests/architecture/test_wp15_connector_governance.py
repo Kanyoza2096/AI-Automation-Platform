@@ -11,7 +11,6 @@ from services.business_integration_platform import (
     ConnectorContract,
     IntegrationConnection,
 )
-from services.director.admission import AdmissionAuthority
 from services.director.connector_governance import (
     ConnectorGovernance,
     ConnectorGovernanceError,
@@ -61,23 +60,10 @@ def _invocation(**overrides):
     return ConnectorInvocation(**values)
 
 
-def _governance(*, authority=None):
-    governance = ConnectorGovernance(approval_authority=authority)
+def _governance():
+    governance = ConnectorGovernance()
     governance.register(_contract(), _connection())
     return governance
-
-
-def _approval(authority, invocation, **overrides):
-    values = {
-        "scope": "sensitive_action",
-        "workspace_id": invocation.workspace_id,
-        "subject_id": invocation.invocation_id,
-        "requested_by": invocation.requested_by,
-        "approved_by": "approver-1",
-        "reason": "high-risk action reviewed",
-    }
-    values.update(overrides)
-    return authority.approve(**values)
 
 
 def test_unknown_connector_is_denied():
@@ -118,90 +104,45 @@ def test_undeclared_action_and_ungranted_capability_are_denied():
     assert ungranted.reason == "connector_capability_not_granted"
 
 
-def test_high_risk_action_requires_approval():
-    authority = AdmissionAuthority()
-    governance = _governance(authority=authority)
-    denied = governance.authorize(_invocation(action="delete"))
-    request = _invocation(
-        invocation_id="inv-2",
-        action="delete",
-        idempotency_key="idem-2",
-    )
-    approval = _approval(authority, request)
-    allowed = governance.authorize(
-        _invocation(
-            invocation_id="inv-2",
-            action="delete",
-            idempotency_key="idem-2",
-            approval_ids=(approval.approval_id,),
-        )
-    )
-
-    assert denied.allowed is False
-    assert denied.requires_approval is True
-    assert allowed.allowed is True
-    assert allowed.authorization_granted is True
-    assert allowed.to_dict()["execution_authority_granted"] is False
-
-
-def test_high_risk_action_rejects_forged_approval():
-    governance = _governance(authority=AdmissionAuthority())
-
-    decision = governance.authorize(
-        _invocation(
-            invocation_id="inv-2",
-            action="delete",
-            idempotency_key="idem-2",
-            approval_ids=("forged-approval",),
-        )
-    )
-
-    assert decision.allowed is False
-    assert decision.reason == "connector_approval_invalid"
-
-
-def test_high_risk_action_fails_closed_without_approval_authority():
+def test_high_risk_action_is_deferred_to_canonical_decision_gate():
     governance = _governance()
 
-    decision = governance.authorize(
-        _invocation(
-            invocation_id="inv-2",
-            action="delete",
-            idempotency_key="idem-2",
-            approval_ids=("approval-1",),
-        )
-    )
+    decision = governance.authorize(_invocation(action="delete"))
 
     assert decision.allowed is False
-    assert decision.reason == "connector_approval_authority_unavailable"
+    assert decision.reason == "connector_action_requires_canonical_decision_gate"
+    assert decision.requires_approval is True
+    assert decision.authorization_granted is False
+    assert decision.execution_authority_granted is False
 
 
-def test_revoked_or_expired_approval_is_rejected():
-    authority = AdmissionAuthority()
-    governance = _governance(authority=authority)
-    request = _invocation(
-        invocation_id="inv-2",
-        action="delete",
-        idempotency_key="idem-2",
-    )
-    approval = _approval(authority, request, ttl_seconds=60)
-    authority.revoke(
-        approval_id=approval.approval_id,
-        revoked_by="security",
-        reason="policy change",
-    )
-
-    revoked = governance.authorize(
+def test_caller_supplied_approval_ids_are_not_a_connector_authority():
+    # ConnectorInvocation deliberately has no approval_ids field. WP-15 checks
+    # connection, capability and risk; the canonical Action Kernel DecisionGate
+    # consumes the actual workspace/action/parameter-bound decision.
+    with pytest.raises(TypeError):
         _invocation(
-            invocation_id="inv-2",
             action="delete",
-            idempotency_key="idem-2",
-            approval_ids=(approval.approval_id,),
+            approval_ids=("caller-asserted-approval",),
         )
-    )
 
-    assert revoked.allowed is False
-    assert revoked.reason == "connector_approval_invalid"
+
+def test_action_risk_is_taken_only_from_the_registered_connector_contract():
+    governance = ConnectorGovernance()
+    contract = _contract(
+        risk_by_action={"publish": "medium", "delete": "critical"}
+    )
+    governance.register(contract, _connection())
+
+    assert ConnectorGovernance.classify_action_risk(contract, "delete") == "critical"
+    with pytest.raises(
+        ConnectorGovernanceError,
+        match="connector_action_risk_not_declared",
+    ):
+        ConnectorGovernance.classify_action_risk(
+            _contract(risk_by_action={}),
+            "delete",
+        )
 
 
 def test_uncertified_execution_is_denied():
