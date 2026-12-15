@@ -105,7 +105,7 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
                 "spawned_agents": ["agent-draft", "agent-research"],
                 "agents": {
                     "agent-draft": {"task_id": "task-draft"},
-                    "agent-research": {"task_id": "task-a"},
+                    "agent-research": {"task_id": "task-research"},
                 },
             }
         return {"status": "completed", "results": [{"status": "completed"}]}
@@ -114,7 +114,7 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
     persisted_roster = [
         {
             "agent_id": "agent-research",
-            "task_id": "task-a",
+            "task_id": "task-research",
             "engine_id": "content_intelligence",
             "capability": "research.analyze",
             "role": "Researcher",
