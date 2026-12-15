@@ -3013,6 +3013,11 @@ def create_app(director: Director, *, redis_client=None):
                         value = raw_preview.get(key)
                         if isinstance(value, str) and len(value.strip()) <= limit:
                             safe_preview[key] = value.strip()
+                # Brand identity comes from the canonical persisted task, never
+                # from model-authored preview inputs or the worker request.
+                task_brand_id = str(task_payload.get("brand_id") or "").strip()
+                if task_brand_id:
+                    safe_preview["brand_id"] = task_brand_id[:128]
                 derived_inputs[agent_id] = {
                     "task_id": str(task_row.get("id") or task_id),
                     "capability": capability,
