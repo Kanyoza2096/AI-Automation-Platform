@@ -197,6 +197,7 @@ def test_scheduled_plan_persists_exact_source_job_correlation():
     proposal["trigger_source"] = "scheduled"
     proposal["correlation_id"] = "correlation-123"
     proposal["request_fingerprint"] = "a" * 64
+    proposal["scheduled_slot"] = {"date": "2026-12-15", "hour": 9, "timezone": "Africa/Blantyre"}
     proposal["source_job"] = {
         "source_type": "scheduled_automation_job",
         "workspace_id": "workspace-a",
@@ -283,6 +284,7 @@ def test_scheduled_plan_rejects_source_job_scope_or_idempotency_mismatch():
     proposal["trigger_source"] = "scheduled"
     proposal["correlation_id"] = "correlation-123"
     proposal["request_fingerprint"] = "b" * 64
+    proposal["scheduled_slot"] = {"date": "2026-12-15", "hour": 9, "timezone": "Africa/Blantyre"}
     proposal["source_job"] = {
         "source_type": "scheduled_automation_job",
         "workspace_id": "workspace-other",
