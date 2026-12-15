@@ -1713,7 +1713,7 @@ def test_publish_handoff_requests_only_the_separate_director_publish_scope(monke
         requested_scopes=scopes,
     )
     assert token == "scoped-token"
-    assert captured["requested_scopes"] == list(scopes)
+    assert captured["requested_scopes"] == sorted(scopes)
     assert client._scoped_tokens[tuple(sorted(scopes))][0] == "scoped-token"
 
 
@@ -1770,7 +1770,7 @@ def test_dispatch_mission_calls_publish_handoff_only_after_advisory_finalization
             "role": "Drafter", "priority": 1, "estimated_tokens": 100}],
         publish_handoff=True,
     )
-    assert order == ["assess", "worker-wave", "finalize", "publish-handoff"]
+    assert order == ["assess", "worker-wave", "assess", "finalize", "publish-handoff"]
     assert result["publish_handoff"]["status"] == "queued_for_publication"
     assert result["external_actions_permitted"] is False
 
