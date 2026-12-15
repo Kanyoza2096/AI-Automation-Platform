@@ -271,27 +271,47 @@
       "id": "REG-001",
       "test_id": "tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale",
       "area_id": "C",
-      "status": "FAILING",
+      "status": "RESOLVED",
       "owner_team": "Director swarm-planning maintainers",
       "observed": "Expected deferred_per_task_cap:1 is absent from the planner rationale.",
       "evidence_runs": [
         "local planner suite: 33 passed, 2 failed",
         "GitHub Actions run 49123725183: 2 failed, 75 passed in aggregate acceptance step",
         "GitHub Actions run 49124260540: same two planner tests failed in WP4-WP15 acceptance step"
-      ]
+      ],
+      "resolution_evidence": {
+        "assessed_on": "2026-12-15",
+        "branch": "fix/udo-phase1-runtime-acceptance",
+        "base_commit": "a63fdbb12a144dca6fb75fd0c8ae87480b81ea53",
+        "runs": [
+          "python -m pytest -q tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate -> 2 passed",
+          "python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py -> passed (inside the 451-test swarm-focused file set)"
+        ],
+        "scope": "local repository tests on the named branch; not staging or runtime evidence"
+      }
     },
     {
       "id": "REG-002",
       "test_id": "tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate",
       "area_id": "C",
-      "status": "FAILING",
+      "status": "RESOLVED",
       "owner_team": "Director swarm-planning maintainers",
       "observed": "Expected deterministic selection order a1 before a2; planner selected a2.",
       "evidence_runs": [
         "local planner suite: 33 passed, 2 failed",
         "GitHub Actions run 49123725183: 2 failed, 75 passed in aggregate acceptance step",
         "GitHub Actions run 49124260540: same two planner tests failed in WP4-WP15 acceptance step"
-      ]
+      ],
+      "resolution_evidence": {
+        "assessed_on": "2026-12-15",
+        "branch": "fix/udo-phase1-runtime-acceptance",
+        "base_commit": "a63fdbb12a144dca6fb75fd0c8ae87480b81ea53",
+        "runs": [
+          "python -m pytest -q tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate -> 2 passed",
+          "python -m pytest -q tests/test_director_swarm_planning.py tests/test_director_swarm_assessment.py -> passed (inside the 451-test swarm-focused file set)"
+        ],
+        "scope": "local repository tests on the named branch; not staging or runtime evidence"
+      }
     },
     {
       "id": "REG-003",
@@ -376,6 +396,25 @@
       "failing_step": "WP4-WP15 acceptance scripts (deterministic local fakes)",
       "detail": "The workflow log identifies REG-001 and REG-002 as the two failing planner tests. The focused governance/tenant/worker/Director step was skipped after the aggregate step failed.",
       "scope": "GitHub Actions"
+    },
+    {
+      "id": "LOCAL-PHASE1-BRANCH-01",
+      "command": "python -m pytest -q -p no:warnings tests/director tests/test_director_*.py",
+      "result": "1499 passed, 20 skipped, 6 subtests passed",
+      "scope": "local repository tests on branch fix/udo-phase1-runtime-acceptance at a63fdbb12a144dca6fb75fd0c8ae87480b81ea53 plus the Phase 1 fixes",
+      "skips": "PostgreSQL-DSN-gated Director suites (engine capacity, task dependency atomicity, worker-wave concurrency, admission, strategic-plan revision, supervisory integration)"
+    },
+    {
+      "id": "LOCAL-PHASE1-SWARM-01",
+      "command": "python -m pytest -q [CI-shaped director-swarm-focused-tests file set, including tests/director/test_workspace_scoped_hydration_contract.py]",
+      "result": "451 passed, 6 subtests passed",
+      "scope": "local repository tests; not staging or runtime proof"
+    },
+    {
+      "id": "LOCAL-PHASE1-PLANNER-01",
+      "command": "python -m pytest -q tests/test_director_swarm_planning.py::test_plan_records_binding_caps_in_rationale tests/test_director_swarm_planning.py::test_swarm_plan_selects_one_candidate_per_task_before_second_candidate",
+      "result": "2 passed",
+      "scope": "local repository tests; retires REG-001 and REG-002 at repository level"
     }
   ],
   "evidence_policy": {
@@ -387,5 +426,90 @@
       "UNVERIFIED means the required evidence was not obtained.",
       "Area roll-up counts and sub-capability counts are distinct."
     ]
+  },
+  "phase1_evidence_checkpoint": {
+    "assessed_on": "2026-12-15",
+    "branch": "fix/udo-phase1-runtime-acceptance",
+    "base_commit": "a63fdbb12a144dca6fb75fd0c8ae87480b81ea53",
+    "roadmap_checklist_source": "docs/architecture/KDO_SWARM_MISSION_ROADMAP.md \u00a73 (Phase 1 \u2014 Swarm Runtime foundation)",
+    "method": "Every Phase 1 checklist bullet re-verified against current branch source and tests; historical verdicts treated as claims, not evidence.",
+    "fixed_gaps": [
+      {
+        "id": "P1-GAP-HEALTH-AGENT-UNKNOWN",
+        "type": "source",
+        "checklist_items": [
+          "Agent and mission lifecycle state machines",
+          "Prevent duplicate execution and reconcile leases/worker restarts",
+          "Derive mission state from task outcomes, not optimistic assumptions"
+        ],
+        "file": "services/director/orchestration/mission_health.py",
+        "defect": "The durable mission-agent state outcome_unknown was reported as canonical_mission_agent_identity_or_status_invalid instead of unknown evidence.",
+        "fix": "outcome_unknown is a recognised mission-agent state that yields UNESTABLISHED with reason mission_agent_execution_outcome_unknown; unrecognised states still fail closed.",
+        "tests": [
+          "tests/test_director_mission_health.py::test_agent_outcome_unknown_is_unknown_evidence_not_a_corrupt_snapshot",
+          "tests/test_director_mission_health.py::test_unrecognized_mission_agent_status_is_still_unestablished",
+          "tests/test_director_mission_runtime.py::test_agent_adapter_failure_persists_outcome_unknown_and_health_reports_unknown"
+        ]
+      },
+      {
+        "id": "P1-GAP-HYDRATION-CONTRACT",
+        "type": "test",
+        "checklist_items": [
+          "Persist state across process restarts"
+        ],
+        "file": "tests/director/test_workspace_scoped_hydration_contract.py",
+        "defect": "The contract test asserted a superseded AST shape, failed on staging, and no workflow executed it.",
+        "fix": "The test asserts the current fail-closed hydration contract with behavioural refusal-path coverage and runs in .github/workflows/director-swarm-focused-tests.yml.",
+        "tests": [
+          "tests/director/test_workspace_scoped_hydration_contract.py (18 tests)"
+        ]
+      }
+    ],
+    "criteria_status_on_branch": {
+      "canonical_mission_and_task_models_with_stable_identifiers": "source_and_tests_present",
+      "agent_and_mission_lifecycle_state_machines": "source_and_tests_present",
+      "dependencies_assignment_ownership_bounded_concurrency": "source_and_tests_present; cross-process leases are CI-PostgreSQL-only",
+      "native_engine_contracts": "source_and_tests_present",
+      "persist_state_across_process_restarts": "source_and_tests_present; PostgreSQL replay test is CI-only",
+      "prevent_duplicate_execution_and_reconcile_leases_or_worker_restarts": "source_and_tests_present; PostgreSQL concurrency test is CI-only",
+      "derive_mission_state_from_task_outcomes": "source_and_tests_present; derived completion remains opt-in"
+    },
+    "blocked_runtime_evidence": [
+      {
+        "id": "P1-BLOCKED-FLAGS",
+        "status": "BLOCKED",
+        "item": "Effective values of KDO_DIRECTOR_MISSION_RUNTIME_ENABLED, KDO_DIRECTOR_MISSION_RUNTIME_V2, KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED and KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED in the deployed service.",
+        "evidence_required": "Read-only capture of the deployed service environment values with deployment SHA and timestamp; no value may be changed."
+      },
+      {
+        "id": "P1-BLOCKED-LIVE-MISSION",
+        "status": "BLOCKED",
+        "item": "One authorised bounded read-only workspace mission: admit, assign, approve, execute, verify, complete, with timeline and health captured.",
+        "evidence_required": "Named operator and workspace, deployment SHA, captured mission ID, timeline events with correlation IDs and monotonic sequence numbers, and the /missions/{id}/health response."
+      },
+      {
+        "id": "P1-BLOCKED-RESTART",
+        "status": "BLOCKED",
+        "item": "Post-restart graph and task hydration against the live backend, plus expired reserved-wave reconciliation without adapter retry.",
+        "evidence_required": "Restart or second-instance event log, GET /missions/graph response for the persisted mission, hydrated task response, and reconciliation response showing no adapter invocation."
+      },
+      {
+        "id": "P1-BLOCKED-POSTGRES-LOCAL",
+        "status": "UNVERIFIED",
+        "item": "Local execution of the PostgreSQL persistence/restart, engine-capacity, task-dependency and worker-wave concurrency suites.",
+        "evidence_required": "CI run identifiers for the PostgreSQL jobs on the PR head, or a disposable local PostgreSQL DSN with captured pass counts."
+      },
+      {
+        "id": "P1-BLOCKED-SIGN-OFF",
+        "status": "BLOCKED",
+        "item": "Owner acceptance and rollback review.",
+        "evidence_required": "Recorded owner attestation naming the deployment SHA, mission evidence and rollback target."
+      }
+    ],
+    "gate": {
+      "phase1": "NOT PASSED",
+      "owner_sign_off": "PENDING",
+      "note": "Code and test progress on this branch is not runtime acceptance."
+    }
   }
 }
