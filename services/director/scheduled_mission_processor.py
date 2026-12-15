@@ -653,7 +653,13 @@ class ScheduledMissionProposalProcessor:
             and any(isinstance(item, Mapping) and item.get("engine_id") == "content_drafting"
                 and item.get("capability") == "content.draft_text" for item in proposal_tasks)
         )
-        publish_handoff = str(proposal.get("trigger_source") or "").strip().lower() in {"manual", "scheduled"} and has_kb_content_path
+        has_no_internet_research = not any(
+            isinstance(item, Mapping) and (item.get("engine_id") == "content_intelligence"
+                or str(item.get("capability") or "").startswith("research."))
+            for item in proposal_tasks
+        )
+        publish_handoff = (str(proposal.get("trigger_source") or "").strip().lower() in {"manual", "scheduled"}
+            and has_kb_content_path and has_no_internet_research)
         try:
             from services.director_workload_identity_client import (
                 get_director_workload_session_manager,
