@@ -101,3 +101,117 @@ def test_job_diagnostics_are_selected_only_for_allowlisted_job_incidents():
         "failure_category": "provider_availability",
         "job_ids": ["job-1"] * 21,
     }, "job_service") is None
+
+
+@pytest.mark.asyncio
+async def test_platform_incident_admission_uses_its_own_rpc_and_contract():
+    from services.director.orchestration.store import MissionRuntimeStore
+
+    class Response:
+        data = [{
+            "mission_id": "mission-incident-1",
+            "task_ids": ["task-incident-1"],
+            "replayed": False,
+        }]
+
+    class Query:
+        def __init__(self, owner, name, params):
+            self.owner = owner
+            self.name = name
+            self.params = params
+
+        def execute(self):
+            self.owner.calls.append((self.name, self.params))
+            return Response()
+
+    class Supabase:
+        def __init__(self):
+            self.calls = []
+
+        def rpc(self, name, params):
+            return Query(self, name, params)
+
+    class Store:
+        def __init__(self):
+            self.supabase = Supabase()
+
+        async def _execute_with_retry(self, operation, fn):
+            return fn()
+
+    store = Store()
+    runtime_store = MissionRuntimeStore(store)
+    result = await runtime_store.admit_platform_incident_mission(
+        idempotency_key="platform-incident:test",
+        mission_id="mission-incident-1",
+        request_fingerprint="a" * 64,
+        correlation_id="incident-test",
+        incident={
+            "incident_id": "incident-1",
+            "engine": "synthetic_probe",
+            "source": "test",
+            "message": "controlled smoke test",
+        },
+        tasks=[{
+            "id": "task-incident-1",
+            "workspace_id": None,
+            "scope_type": "platform",
+            "status": "approval_required",
+            "payload": {
+                "id": "task-incident-1",
+                "mission_id": "mission-incident-1",
+                "scope_type": "platform",
+                "workspace_id": None,
+                "status": "approval_required",
+            },
+        }],
+    )
+    assert result["mission_id"] == "mission-incident-1"
+    assert store.supabase.calls[0][0] == "stage_director_platform_incident_mission"
+    assert store.supabase.calls[0][1]["p_incident"]["incident_id"] == "incident-1"
+
+
+@pytest.mark.asyncio
+async def test_job_diagnostics_adapter_is_read_only_and_filters_to_requested_jobs():
+    from services.director.orchestration.automation_job_diagnostics_adapter import (
+        AutomationJobDiagnosticsMissionAdapter,
+    )
+    from services.director.orchestration.contracts import MissionTaskContext
+
+    class ReadOnlyStats:
+        def get_failure_intelligence(self, *, limit):
+            assert limit == 500
+            return {
+                "status": "available",
+                "categories": {
+                    "provider_availability": {
+                        "count": 2,
+                        "job_ids": ["job-safe-1", "job-other"],
+                        "failure_samples": [
+                            {"job_id": "job-safe-1", "last_error_code": "provider_timeout"}
+                        ],
+                        "recovery_proposals": [{"job_id": "job-safe-1"}],
+                    }
+                },
+            }
+
+    adapter = AutomationJobDiagnosticsMissionAdapter(job_stats_service=ReadOnlyStats())
+    context = MissionTaskContext(
+        task_id="task-job-diagnostic",
+        mission_id="mission-job-diagnostic",
+        workspace_id=None,
+        capability="automation.jobs.diagnose",
+        objective="Diagnose a bounded synthetic provider failure cohort.",
+        inputs={
+            "failure_category": "provider_availability",
+            "job_ids": ["job-safe-1"],
+        },
+        correlation_id="incident-job-diagnostic",
+        scope_type="platform",
+    )
+    contribution = await adapter.invoke(context)
+    assert contribution.status == "completed"
+    assert contribution.authority == "none"
+    assert contribution.side_effect_class == "read_only"
+    assert contribution.source_metadata["inspected_job_ids"] == ["job-safe-1"]
+    assert contribution.source_metadata["automatic_retry"] is False
+    assert contribution.source_metadata["publication_replay_allowed"] is False

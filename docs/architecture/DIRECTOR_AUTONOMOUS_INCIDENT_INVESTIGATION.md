@@ -3,8 +3,10 @@
 ## Lifecycle
 
 A critical `engine_alert` in the canonical events inbox is validated by
-`EventConsumer`, normalized into a platform incident, and admitted through
-the existing durable Director platform-mission RPC. The incident fingerprint
+`EventConsumer`, normalized into a platform incident, and admitted through a dedicated durable platform-incident admission RPC and
+ledger. Incident investigations use the `platform_incident_investigation`
+mission type and the decomposition lifecycle; they do not reuse the
+automation-job recovery admission record or recovery phase. The incident fingerprint
 creates stable mission and task identifiers so duplicate event rows and event
 redelivery converge on one mission.
 
@@ -46,3 +48,13 @@ executors with explicit authority contracts, idempotency, precondition checks,
 bounded retries, rollback/compensation where applicable, and independent
 post-action verification. Do not widen specialist workload identity to generic
 administrative permissions.
+
+
+## Durable mission classification
+
+Incident intake persists an explicit `mission_type=platform_incident_investigation`
+and an incident record in the mission snapshot. The dedicated admission ledger
+makes event replay idempotent without conflating incident investigations with
+the separate automation-job failure-sweep recovery workflow. Investigation
+tasks remain platform-scoped and `approval_required`; the initial mission phase
+is `decomposition`, not `recovery`.
