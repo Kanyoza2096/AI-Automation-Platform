@@ -4155,7 +4155,13 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
             return SimpleNamespace(data=[{
                 "workspace_id": "ws-owned",
                 "plan_id": "wplan-owned",
-                "plan_payload": {"objective": "Research only"},
+                "schema_version": "kdo.director.workspace-mission-plan.v1",
+                "plan_fingerprint": "sha256:plan-fingerprint-1",
+                "plan_payload": {
+                    "workspace_id": "ws-owned",
+                    "plan_fingerprint": "sha256:plan-fingerprint-1",
+                    "objective": "Research only",
+                },
             }])
 
     class Supabase:
@@ -4185,7 +4191,7 @@ async def test_workspace_native_plan_read_is_exactly_tenant_and_plan_scoped():
         ("workspace_id", "ws-owned"), ("plan_id", "wplan-owned")
     ]
 
-    with pytest.raises(ValueError, match="workspace_mission_plan_scope_required"):
+    with pytest.raises(ValueError, match="workspace_mission_plan_identity_required"):
         await store.get_workspace_mission_plan(workspace_id="", plan_id="wplan-owned")
 
 
