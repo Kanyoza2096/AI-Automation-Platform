@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS public.director_platform_incident_admissions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE public.director_platform_incident_admissions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.director_platform_incident_admissions FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.stage_director_platform_incident_mission(
     p_idempotency_key TEXT,
     p_mission_id TEXT,
