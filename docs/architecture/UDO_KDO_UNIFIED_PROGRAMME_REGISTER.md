@@ -16,7 +16,9 @@ Two programme taxonomies exist in this repository and describe overlapping work:
 1. **UDO work packages** — `docs/architecture/UNIVERSAL_DIGITAL_ORGANISM_ROADMAP.md` defines `WP-01` … `WP-10`.
 2. **KDO engineering programme** — `docs/KDO_WP6_WP15_ENGINEERING_PROGRAMME.md` and `docs/kdo_programme_manifest.json` define `WP1` … `WP15`.
 
-They are not separate programmes. This register consolidates both into the canonical nine-phase roadmap (`Phase 1` … `Phase 9`) and gives every retained work package one ID.
+They are not separate programmes. This register consolidates both into the canonical roadmap, which has **ten numbered sections**: **Phase 0** is the foundation, and **Phases 1–9** are the **nine programme phases** (`Phase 0` … `Phase 9`). Every retained work package gets one ID.
+
+Phase counting is fixed by that convention for the whole document. "Nine phases" always means Phases 1–9 and never includes the Phase 0 foundation. Consequently the phase table in §1 has ten rows, the gate matrix in §6 has nine gate rows (`P1-GATE` … `P9-GATE`), and the register totals in §5 count nine blocked phase gates. Any count language elsewhere in this file is read against this convention.
 
 Precedence, so that no competing tracker exists:
 
@@ -32,7 +34,7 @@ Precedence, so that no competing tracker exists:
 
 ## 1. Canonical phase definitions
 
-These are the roadmap's own definitions, not labels invented for this register.
+These are the roadmap's own definitions, not labels invented for this register. The table has ten numbered rows: **Phase 0 is the foundation** and **Phases 1–9 are the nine programme phases**. Phase 0 has no `P0-GATE` row in §6 because it is owner-declared, not gated by this register.
 
 | Phase | Canonical name | Gate requirement (summary) | Admission state at snapshot |
 |---|---|---|---|
@@ -121,7 +123,7 @@ Evidence classes are distinct and must not be substituted for one another:
 | D-08 | `evidence_verification.py` is the only evidence/verification record contract. Do not add another evidence store. |
 | D-09 | `adaptive_learning.py` / `ooda_learning.py` are the only learning paths. Learning stays advisory. |
 | D-10 | The command center UI is in the sibling `KDO-Control-plane` repository. Do not create a second read model or a backend UI. |
-| D-11 | Migration numeric IDs are global. PR #771 adds `migrations/230_director_durable_mission_budget_reservations.sql`, but `migrations/230_kdo_system_testing_schedules.sql` already exists on `staging`. The PR must renumber to the next free ID before merge. |
+| D-11 | **Migration prefix collision — recorded, not prescribed.** PR #771 adds `migrations/230_director_durable_mission_budget_reservations.sql`; `migrations/230_kdo_system_testing_schedules.sql` already exists on `staging` (verified in this checkout). Two files would share prefix `230`. This register deliberately does not name a replacement number: the directory mixes zero-padded three-digit prefixes with fourteen-digit timestamp prefixes (9 files), already contains many repeated short prefixes, and the highest three-digit prefix observed here (`231`) is itself used twice. The PR author must choose a prefix verified unused against the complete `migrations/` directory at rebase/merge time, confirm apply ordering, and record the chosen number here. |
 | D-12 | Four duplicate test artifacts remain in the tree: `tests/test_v72_5_business_intelligence_decision_surface(0).py`, `tests/test_v72_6_recommendation_lifecycle(0).py`, `tests/test_v72_7_decision_intelligence_attribution(0).py`, `tests/test_v72_8_business_outcome_closed_loop_learning(0).py`. Do not add more; deletion/merge is a separate bounded cleanup. |
 
 ---
@@ -284,7 +286,8 @@ Implementation sequencing inside a phase follows the work-package order in §5. 
 | PARTIAL | 30 |
 | MISSING | 1 |
 | ALREADY IN FLIGHT | 1 |
-| BLOCKED phase gates | 9 |
+| BLOCKED phase gates | 9 (`P1-GATE` … `P9-GATE`; Phase 0 has no gate row because it is owner-declared, not gated here) |
+| Numbered phase sections | 10 (Phase 0 foundation + Phases 1–9) |
 | **Canonical entries** | **54** (1 foundation + 44 implementation + 9 gates) |
 | Legacy aliases consolidated | 26 |
 
@@ -294,7 +297,7 @@ Implementation sequencing inside a phase follows the work-package order in §5. 
 
 | Phase | Gate criteria | Evidence required before PASS | Current verdict | Rollback strategy |
 |---|---|---|---|---|
-| 1 | Task identity/status/owner/evidence; dependencies enforced; restart persistence; duplicate execution controlled; mission state from outcomes | Effective flag values read (not changed); authorised staging workspace/session; one bounded live mission with correlated timeline and `/missions/{id}/health`; post-restart graph/task hydration on the live backend; expired reserved-wave reconciliation with no adapter call; rollback review; owner sign-off | **NOT PASSED** | Revert to preceding Render deployment only after artifact/config compatibility review; preserve mission/evidence records; disable enforcement flags for new missions only. No rollback performed in this audit. |
+| 1 | Task identity/status/owner/evidence; dependencies enforced; restart persistence; duplicate execution controlled; mission state from outcomes | Two separate evidence sources, both required. Source A, read-only flag observation on the deployed service configuration (environment label unresolved, see §7.4): `KDO_DIRECTOR_*` values read and recorded, never changed. Source B, staging execution in an owner-named staging environment: authorised staging workspace and authenticated session; one bounded live mission with correlated timeline and `/missions/{id}/health`; post-restart graph/task hydration; expired reserved-wave reconciliation with no adapter call. Plus the rollback review in §7.3 item 7 and owner sign-off. No production mutation is authorised for any of this. | **NOT PASSED** | Revert to a verified preceding Render deployment or artifact only after the §7.3 item 7 criteria are met: named preceding deploy and commit, exact rollback mechanism plus named operator authority, config/schema compatibility, and mission/evidence record preservation. No rollback, deploy, restart or flag change occurs as part of evidence collection. |
 | 2 | Simple tasks simple; justified expansion; distinct roles; duplication detected; bounds/rationale visible | Live mission showing conditional spawn, cap rationale, duplicate rejection and marginal-value stop; owner admission | **BLOCKED** | Disable adaptive sizing for new missions; keep persisted plans/rationale. |
 | 3 | Traceable exchanges/follow-ups; evidence-gap questions; controlled duplication; contradictions surfaced; workspace isolation | Live collaboration run with message provenance, follow-up, contradiction and isolation evidence; owner acceptance | **BLOCKED** | Disable new collaboration runs; retain journals and evidence. |
 | 4 | Bounded retries; explicit exhaustion; successful evidence survives; gaps disclosed; critical gaps block readiness | Live failure injection (timeout, uncertain, provider, worker crash) with bounded retry/exhaustion and health blocking; operator acceptance | **BLOCKED** | Revert retry enforcement; keep `outcome_unknown` holds; never auto-retry an uncertain outcome. |
@@ -325,16 +328,48 @@ All seven roadmap bullets have source and focused-test coverage. The two previou
 
 ### 7.3 What remains — runtime and sign-off (not code)
 
-1. **Effective production flag values.** `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED`, `KDO_DIRECTOR_MISSION_RUNTIME_V2` and `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED` are owner-reported `true`; `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED` is owner-reported `false`. `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` is still **UNKNOWN**. No value may be changed during evidence collection.
-2. **Authorised staging workspace and authenticated session.** None has been established for this audit.
-3. **One bounded live mission** through admission → assignment → approval → execution → verification → completion, with a mission ID and correlated timeline (correlation ID, sequence, actor/recipient).
-4. **Live `GET /missions/{mission_id}/health`** response matching the persisted journal.
-5. **Post-restart graph/task hydration** on the deployed backend, using a real workspace-scoped task.
-6. **Expired reserved-wave reconciliation** with proof that no adapter is invoked and no provider work is retried.
-7. **Rollback review** against the preceding deployment, including artifact retention and configuration compatibility.
+Evidence is split into two sources, and neither may be substituted for the other.
+
+**Source A — read-only flag observation on the deployed service configuration.** The `KDO_DIRECTOR_*` values are read from the deployed Render service configuration, including linked environment groups. Owner-reported values are not independent verification: `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED`, `KDO_DIRECTOR_MISSION_RUNTIME_V2` and `KDO_DIRECTOR_WORKER_WAVE_OBSERVABILITY_ENABLED` are owner-reported `true`; `KDO_DIRECTOR_PERSISTENT_SUPERVISION_ENABLED` is owner-reported `false`; `KDO_DIRECTOR_WORKER_WAVE_RECONCILIATION_ENABLED` is **UNKNOWN**. The environment label for the observed service is **UNRESOLVED** (see §7.4).
+
+**Source B — staging execution evidence in an owner-named staging environment.** Every behavioural claim below must be captured in a staging environment that the owner names explicitly, with an authorised staging workspace and an authenticated session. None has been established for this audit.
+
+Remaining items:
+
+1. **[Source A] Flag values recorded, not changed.** Read and record the five `KDO_DIRECTOR_*` values named above. This is observation only: no value may be created, changed or deleted in any environment during evidence collection, and the reading does not by itself verify runtime behaviour.
+2. **[Source B] Authorised staging workspace and authenticated session.** None has been established for this audit, and the target environment is unresolved (§7.4).
+3. **[Source B] One bounded live mission** through admission → assignment → approval → execution → verification → completion, with a mission ID and correlated timeline (correlation ID, sequence, actor/recipient).
+4. **[Source B] Live `GET /missions/{mission_id}/health`** response matching the persisted journal.
+5. **[Source B] Post-restart graph/task hydration** on the staging backend, using a real workspace-scoped task.
+6. **[Source B] Expired reserved-wave reconciliation** with proof that no adapter is invoked and no provider work is retried.
+7. **[Source B, review only] Rollback review.** The review must produce all five of the following before any rollback could be considered:
+   - (a) **Verified preceding deployment or artifact.** The deployment ID, its commit SHA, and the retained build/artifact that a rollback would restore, each verified against the platform rather than assumed.
+   - (b) **Exact rollback mechanism and operator authority.** Whether rollback means redeploying a named prior deployment or promoting a retained artifact, who holds the authority to execute it, and what approval that action requires.
+   - (c) **Config/schema compatibility.** Whether the preceding artifact can run against the currently applied migrations and configuration, and which `KDO_DIRECTOR_*` values it expects.
+   - (d) **Data and mission safety.** The disposition of in-flight and `outcome_unknown` missions, tasks and waves, and the guarantee that mission, evidence, journal and audit records are preserved rather than deleted.
+   - (e) **Explicit rollback decision and owner.** Whether rollback is adopted or rejected, who decided, and the recorded rationale.
+
+   This register does not invent flag names, controls or mechanisms beyond what the repository already records. Where a required fact is not recorded, it is a gap to capture, not a value to assume. The review is documentation and verification only: **no rollback, deploy, restart or flag change occurs as part of evidence collection.**
 8. **Owner sign-off** accepting operator-initiated completion semantics and the gate evidence.
 
-### 7.4 Verdict
+### 7.4 Environment resolution for Phase 1 evidence
+
+**Status: UNRESOLVED.** Repository evidence does not establish whether Phase 1 runtime evidence must be captured on a staging environment separate from production, or on the production service itself. The documents conflict:
+
+- `KDO_ACTIVE_WORK_REGISTER.md` WS-4 describes the deployed backend's database inspection as production ("Production read-only SQL found 25 platform missions", "The production database inspection was read-only") and names the service as `AI-Automation-Platform` under Render account `KDO temporarily`.
+- `KDO_PHASE1_READINESS_20261204.md` requires "a single authorised staging workspace" for the bounded mission.
+- The repository baseline is the git branch `staging`, which names a branch, not a deployed environment.
+
+No repository document records a staging Render service distinct from production, nor a staging URL, service ID or workspace ID. This register therefore records the label as unresolved instead of guessing it.
+
+Until the owner resolves it, these consequences hold:
+
+1. **No production mutation of any kind is authorised** by this register: no flag, deploy, restart, migration, data, mission, dispatch or budget change.
+2. Source B evidence must **not** be collected against production under this register's authority, even if production is the only deployed environment.
+3. Source B stays unstarted. To start it, the owner must either name the staging environment (service, URL or service ID, and workspace) or separately authorise a different scope through a reviewed change.
+4. Source A stays a read-only observation whatever the label turns out to be.
+
+### 7.5 Verdict
 
 **Phase 1 remains NOT PASSED.** Code/test evidence is not runtime evidence, and owner sign-off is PENDING.
 
@@ -344,6 +379,7 @@ All seven roadmap bullets have source and focused-test coverage. The two previou
 
 | PR / branch | Scope | Canonical package | State at snapshot | Handling rule |
 |---|---|---|---|---|
+| #774 `docs/udo-kdo-unified-programme-register` | This register, plus the phase-status authority line in `KDO_ACTIVE_WORK_REGISTER.md` (documentation only) | register itself, no package | Draft, open, base `staging`, head `790f61c`, CI reconciled in §12.2 | Documentation only. Never gate evidence for any phase. Do not mark ready, merge or deploy from inside the register. |
 | #773 `fix/udo-phase1-runtime-acceptance` | Phase 1 health truth + workspace hydration contract + evidence docs | `P1-05`, `P1-07`, `P1-GATE` | Draft, open, rebased on `7d7369e`, head `97361e2`, 13/13 checks success (settled 12:14 UTC) | **Do not duplicate, modify, cherry-pick or conflict.** Rebased/updated by a separate task; inventory reflects its settled head. |
 | #771 `fix/director-durable-mission-budget-dispatch` | Durable workspace token reservation before specialist dispatch | `P5-02` | Draft, open, base `a63fdbb`, head `4a56a49`, 16/16 checks success, 28 commits, 7 files | Separate Phase 5 work. **Do not merge or duplicate.** Renumber migration 230 before any merge (D-11). |
 | #538 `automation/roadmap-20261205-0506` | Operator-mediated durable task handoff | `P3-02` | Merged 2026-12-06 | Historical. Do not reimplement. |
@@ -354,7 +390,19 @@ All seven roadmap bullets have source and focused-test coverage. The two previou
 
 ### Migration-ID audit
 
-`staging` already contains `migrations/230_kdo_system_testing_schedules.sql`. PR #771 adds a second `230_` file. Numeric migration prefixes must be unique. PR #771 must be renumbered to the next free prefix (currently `232_`) before merge. CI green does not prove uniqueness.
+Facts verified in this checkout:
+
+- `migrations/230_kdo_system_testing_schedules.sql` exists on `staging`.
+- PR #771 adds `migrations/230_director_durable_mission_budget_reservations.sql` (confirmed from the PR's own file list).
+- Two files would therefore share prefix `230`.
+
+This register records the collision and stops there. It does **not** prescribe a next migration number, because no next number can be verified from this snapshot:
+
+- the highest three-digit prefix observed here is `231`, and `231` is already used twice (`231_automation_job_director_delegation_state.sql`, `231_workflow_checkpoints.sql`);
+- the directory also holds 9 fourteen-digit timestamp prefixes (`2026…`), so the prefix space is mixed;
+- `scripts/verify_migrations.py` treats filename order as authoritative and only prints a warning for duplicate prefixes, so green CI does not prove uniqueness. In this checkout that script prints the duplicate-prefix warning and then does not terminate within 30 seconds, because its gap scan ranges from the lowest three-digit prefix to the highest timestamp prefix; it was terminated.
+
+Requirement: the PR #771 author chooses a prefix verified unused against the complete `migrations/` directory at rebase/merge time, confirms apply ordering, and records the chosen number in D-11. A reviewer verifies that number against the directory rather than trusting this register.
 
 ### Duplicate artifact audit
 
@@ -440,3 +488,46 @@ This sequencing is a queue, not an authorization. No Phase 2–9 implementation 
 - Update this register only through a reviewed documentation change. Do not fork it into a second tracker.
 
 **Current programme verdict:** Phase 0 owner-declared passed; **Phase 1 NOT PASSED**; Phases 2–9 defined, mapped and queued behind gates and owner acceptance.
+
+---
+
+## 12. Review response — independent review findings (2026-12-15)
+
+This section records the corrections applied to this register after independent review of PR #774. It adds no authority and changes no verdict.
+
+### 12.1 Corrections applied
+
+| # | Review finding | Correction in this revision |
+|---|---|---|
+| 1 | Phase-count language was ambiguous: "nine-phase roadmap" read against a table that also has a Phase 0 row | §0 and §1 now state that Phase 0 is the foundation and Phases 1–9 are the nine programme phases, ten numbered sections in total. §5 totals name the 9 gate rows and the 10 phase sections. |
+| 2 | The Phase 1 gate mixed "effective production flag values" with a required authorised staging workspace and bounded live mission | §6 and §7.3 split Source A (read-only flag observation) from Source B (staging execution evidence), name the environment for each, and state that no production mutation is authorised. §7.4 records the target environment as UNRESOLVED from repository evidence. |
+| 3 | Rollback review criteria were too thin to review against | §7.3 item 7 now requires a verified preceding deployment/artifact, the exact rollback mechanism plus operator authority, config/schema compatibility, data/mission safety, and an explicit decision plus named owner. No flag names or controls were invented. |
+| 4 | PR #774 CI evidence was not reconciled against GitHub's actual checks and statuses | §12.2 records the exact check-run, workflow and commit-status counts with names, run IDs and timings. |
+| 5 | The migration finding prescribed a next migration number | §3 D-11 and the §8 migration audit record the `230` collision as fact, state that no next number is verifiable from this snapshot, and require the author to choose a verified unused prefix at rebase/merge time. |
+
+Unchanged by this revision: the Phase 1 NOT PASSED verdict, the Phase 0 owner-declared status, every authority and safety boundary in §11, the phase sequencing in §10, and the prohibition on new implementation. Owner-reported flag values remain owner-reported, and Phase 0 remains owner attestation; neither is promoted to independently verified evidence.
+
+### 12.2 PR #774 CI evidence reconciliation
+
+Read from GitHub on 2026-12-15 for head `790f61c5656f788c6202d19477e4c86fb9e010a5`:
+
+| Surface | Observation |
+|---|---|
+| Check runs (`/commits/{sha}/check-runs`) | `total_count` 3, all `status: completed`, all `conclusion: success` |
+| `github-connector-contract` | workflow `Backend GitHub Connector Contract CI` (`.github/workflows/github-connector-contract.yml`), run `49538350636`, event `push`, job `152520577457`, 12:19:14–12:19:24 UTC, success |
+| `github-connector-contract` | same workflow, run `49538364208`, event `pull_request`, job `152520625935`, 12:19:18–12:19:26 UTC, success |
+| `offline-verification` | workflow `architect-remediation` (`.github/workflows/architect-remediation.yml`), run `49538364640`, event `pull_request`, job `152520625477`, 12:19:19–12:20:39 UTC, success |
+| Commit statuses (`/commits/{sha}/status`) | `total_count` 0; combined `state` reported as `pending` |
+
+The three check runs resolve to two distinct check names. The repeated `github-connector-contract` entry is the same workflow on two events (`push` and `pull_request`), not a third distinct check. The combined status surface reports `pending` only because zero legacy commit statuses exist; it is not a third check, not a failure and not a missing check. `3/3` is therefore accurate only with this breakdown attached, and no third distinct check name is claimed. No unreconciled status remains: every reported check run is named and successful, and the status surface is empty by construction.
+
+The counts above describe head `790f61c` only. Later doc-only commits on this branch are verified on their own heads, and those counts are recorded in the PR conversation rather than rewritten here, so this section never asserts a head that was not observed.
+
+### 12.3 Focused documentation checks run for this revision
+
+| Check | Command | Result |
+|---|---|---|
+| Markdown table column consistency, both changed files | ad-hoc `python3` scan (the repository ships no markdown linter) | 0 mismatches |
+| Relative links and in-document anchors, both changed files | ad-hoc `python3` scan | 34 links checked, 0 unresolved |
+| Migration collision facts | `ls migrations` filtered for prefixes `230_`, `231_` and for fourteen-digit prefixes | `230_kdo_system_testing_schedules.sql` only; `231_` used twice; 9 timestamp prefixes |
+| Migration structure gate | `python3 scripts/verify_migrations.py --structure-only` | duplicate-prefix warning printed, then a non-terminating gap scan; terminated after 30s. Not usable as a uniqueness gate. |
