@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import pytest
 
 from services.business_integration_platform import AutonomyMode, ConnectionState, ConnectorContract, IntegrationConnection
+from core.decision_gate import DecisionGate, DecisionSource
 from services.connectors.governed_connector import GovernedConnector
 from services.execution_ledger import ExecutionLedger
 from services.v69_connector_activation_registry import RegistryState, register_certification, transition_registry
@@ -44,14 +45,23 @@ class FakeConnector:
     def fetch_messages(self, limit=50): return []
 
 
-def setup(state=ConnectionState.EXECUTION_ENABLED, autonomy=AutonomyMode.EXECUTE, granted=("publish", "lookup", "edit", "delete", "comments")):
+def setup(
+    state=ConnectionState.EXECUTION_ENABLED,
+    autonomy=AutonomyMode.EXECUTE,
+    granted=("publish", "lookup", "edit", "delete", "comments"),
+    decision_gate=None,
+    connector_contract=None,
+):
     c = IntegrationConnection("tenant-a", "facebook", state, granted, autonomy, connection_id="c1")
     result = certify_facebook_reference(workspace_id="tenant-a").result
     r = register_certification(c, result, now=NOW)
     r = transition_registry(r, RegistryState.ACTIVE, connection=c, now=NOW)
     fake = FakeConnector()
     governed = GovernedConnector(fake, workspace_id="tenant-a", ledger=ExecutionLedger(allow_in_memory=True))
-    return c, r, fake, RuntimeConnectorGateway("tenant-a", c, contract(), r, governed)
+    return c, r, fake, RuntimeConnectorGateway(
+        "tenant-a", c, connector_contract or contract(), r, governed,
+        decision_gate=decision_gate,
+    )
 
 
 def test_execute_requires_all_runtime_gates():
@@ -226,3 +236,114 @@ def test_tenant_gateway_rejects_invalid_health_result_without_persisting():
 
     assert store.calls == []
     assert connector.health_calls == 1
+
+def _memory_decision_gate(monkeypatch, *, action, workspace_id, parameters):
+    gate = DecisionGate()
+    monkeypatch.setattr(gate, "_get_db", lambda: None)
+    monkeypatch.setattr(gate, "_is_production", lambda: False)
+    decision = gate.issue(
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id=workspace_id,
+        action_name=action,
+        approved=True,
+        correlation_id=f"connector-test:{action}",
+        risk_level="high",
+        reason="test approval",
+        parameter_digest=gate.canonical_parameter_digest(parameters),
+    )
+    return gate, decision
+
+
+def test_high_risk_connector_action_requires_canonical_decision():
+    c, r, fake, gateway = setup()
+    with pytest.raises(ConnectorRuntimeBlocked) as exc:
+        asyncio.run(gateway.delete("post-1"))
+    assert RuntimeBlock.ACTION_REQUIRES_APPROVAL.value in exc.value.authorization.reasons
+    assert fake.calls == []
+
+
+def test_high_risk_connector_action_fails_closed_without_decision_gate():
+    c, r, fake, gateway = setup()
+    with pytest.raises(ConnectorRuntimeBlocked) as exc:
+        asyncio.run(
+            gateway.delete("post-1", decision_id="dec-not-real")
+        )
+    assert RuntimeBlock.DECISION_GATE_UNAVAILABLE.value in exc.value.authorization.reasons
+    assert fake.calls == []
+
+
+def test_high_risk_connector_action_consumes_exact_canonical_decision_once(monkeypatch):
+    parameters = {"post_id": "post-1"}
+    gate, decision = _memory_decision_gate(
+        monkeypatch,
+        action="delete",
+        workspace_id="tenant-a",
+        parameters=parameters,
+    )
+    c, r, fake, gateway = setup(decision_gate=gate)
+
+    first = asyncio.run(
+        gateway.delete(
+            "post-1",
+            decision_id=decision.decision_id,
+            idempotency_key="delete-exact-1",
+        )
+    )
+    second = asyncio.run(
+        gateway.delete(
+            "post-1",
+            decision_id=decision.decision_id,
+            idempotency_key="delete-exact-1",
+        )
+    )
+
+    assert first["status"] == "succeeded"
+    assert second["status"] == "succeeded"
+    assert len(fake.calls) == 1
+    consumed = gate.get(decision.decision_id)
+    assert consumed.metadata["consumed"] is True
+    assert consumed.metadata["consumed_action"] == "delete"
+
+
+def test_high_risk_connector_action_rejects_decision_bound_to_other_payload(monkeypatch):
+    gate, decision = _memory_decision_gate(
+        monkeypatch,
+        action="delete",
+        workspace_id="tenant-a",
+        parameters={"post_id": "another-post"},
+    )
+    c, r, fake, gateway = setup(decision_gate=gate)
+
+    with pytest.raises(ConnectorRuntimeBlocked) as exc:
+        asyncio.run(
+            gateway.delete(
+                "post-1",
+                decision_id=decision.decision_id,
+                idempotency_key="delete-wrong-payload",
+            )
+        )
+
+    assert RuntimeBlock.DECISION_AUTHORIZATION_INVALID.value in exc.value.authorization.reasons
+    assert fake.calls == []
+
+
+def test_connector_runtime_rejects_missing_authoritative_action_risk():
+    bad_contract = ConnectorContract(
+        "facebook", "facebook", "1.0.0",
+        capabilities=contract().capabilities,
+        inbound_events=contract().inbound_events,
+        outbound_actions=contract().outbound_actions,
+        authentication_method="oauth2",
+        risk_by_action={"publish": "medium", "edit": "medium"},
+        requires_reconciliation=True,
+        tenant_scoped=True,
+        certified=True,
+    )
+    c, r, fake, gateway = setup(connector_contract=bad_contract)
+
+    with pytest.raises(ConnectorRuntimeBlocked) as exc:
+        asyncio.run(gateway.delete("post-1"))
+
+    assert "connector_action_risk_not_declared" in exc.value.authorization.reasons
+    assert fake.calls == []
+
