@@ -294,7 +294,7 @@ async def assess_swarm_roster(
         )
         for item in (existing_agents or {}).values()
         if isinstance(item, Mapping)
-        and item.get("status") in {"spawned", "running", "completed"}
+        and item.get("status") in {"spawned", "running", "completed", "outcome_unknown"}
     }
     seen: set[tuple[str, str, str]] = set()
     candidates: list[SwarmCandidate] = []
