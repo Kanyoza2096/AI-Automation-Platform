@@ -4,7 +4,14 @@ on:
   pull_request:
     paths:
       - "services/publish_worker.py"
+      - "core/director_workload_identity.py"
+      - "services/director/workload_identity_api.py"
+      - "services/director/api.py"
+      - "services/v71_19_agent_registry_postgres_repository.py"
       - "tests/test_staging_e2e_publish.py"
+      - "tests/test_director_workload_identity.py"
+      - "tests/test_director_workload_identity_api.py"
+      - "tests/test_director_auth_boundary.py"
       - ".github/workflows/publish-worker-authorization-regression.yml"
   workflow_dispatch:
 
@@ -33,7 +40,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install "pytest>=8,<9" "pytest-asyncio>=0.23,<1"
-      - name: Compile publish worker
-        run: python -m py_compile services/publish_worker.py
-      - name: Run publish worker authorization regressions
-        run: python -m pytest -q tests/test_staging_e2e_publish.py -k "publish_worker"
+      - name: Compile authorization and workload identity modules
+        run: |
+          python -m py_compile core/director_workload_identity.py
+          python -m py_compile services/director/workload_identity_api.py
+          python -m py_compile services/director/api.py
+          python -m py_compile services/v71_19_agent_registry_postgres_repository.py
+          python -m py_compile services/publish_worker.py
+      - name: Run Director identity and publish authorization regressions
+        run: |
+          python -m pytest -q tests/test_director_workload_identity.py
+          python -m pytest -q tests/test_director_workload_identity_api.py
+          python -m pytest -q tests/test_director_auth_boundary.py
+          python -m pytest -q tests/test_staging_e2e_publish.py -k "publish_worker"
