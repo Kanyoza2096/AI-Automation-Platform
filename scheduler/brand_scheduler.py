@@ -1449,11 +1449,13 @@ class BrandScheduler:
                         job_id=f"dlq_check_{entry.get('id')}",
                         source="dead_letter_retry",
                     )
-                    if slot_signal == "SLOT_TERMINAL":
+                    if slot_signal in {"SLOT_TERMINAL", "SLOT_DELEGATED"}:
                         self._dead_letter_queue.ack(entry)
                         logger.info(
-                            "[%s] Dead letter entry %s resolved by terminal slot; acked",
-                            self.brand.name, entry.get("id"),
+                            "[%s] Dead letter entry %s resolved by %s slot; acked",
+                            self.brand.name,
+                            entry.get("id"),
+                            "Director handoff" if slot_signal == "SLOT_DELEGATED" else "terminal",
                         )
                         continue
                     if slot_signal == "STALE_HELD":
@@ -1897,6 +1899,13 @@ class BrandScheduler:
                 )
                 return None, "QUEUED_HELD"
 
+            if existing.status == JobStatus.DELEGATED:
+                logger.info(
+                    "[%s] job=%s — slot already handed to Director as job %s",
+                    self.brand.name, job_id, existing.id,
+                )
+                return None, "SLOT_DELEGATED"
+
             if existing.status == JobStatus.CREATED:
                 archive_created = getattr(
                     self._job_service,
@@ -2302,7 +2311,7 @@ class BrandScheduler:
                     if automation_job is None and idempotency_key is None:
                         return False
                     if automation_job is None and idempotency_key in {
-                        "SLOT_TERMINAL", "STALE_HELD", "CREATED_HELD",
+                        "SLOT_TERMINAL", "SLOT_DELEGATED", "STALE_HELD", "CREATED_HELD",
                         "QUEUED_HELD",
                     }:
                         return False
@@ -2353,6 +2362,35 @@ class BrandScheduler:
                             logger.error(
                                 "[%s] Scheduled Director request was not durably acknowledged; slot remains retryable",
                                 self.brand.name,
+                            )
+                            return False
+
+                        # The durable event is the handoff receipt. Move the
+                        # source job out of QUEUED only after that receipt exists,
+                        # so the one-minute queue sweeper cannot emit it forever.
+                        # The inbox's workspace/idempotency uniqueness remains the
+                        # retry/crash-window defence if this state write fails.
+                        try:
+                            job_result = dict(getattr(automation_job, "result", None) or {})
+                            job_result["director_delegation"] = {
+                                "status": "received",
+                                "request_id": request["request_id"],
+                                "correlation_id": request["correlation_id"],
+                                "idempotency_key": request["idempotency_key"],
+                            }
+                            automation_job.result = job_result
+                            automation_job = _job_call(
+                                self._job_service,
+                                "transition",
+                                automation_job,
+                                JobStatus.DELEGATED,
+                            )
+                        except Exception as transition_error:
+                            logger.error(
+                                "[%s] Director request %s was persisted but job handoff state could not be saved: %s",
+                                self.brand.name,
+                                request["request_id"],
+                                transition_error,
                             )
                             return False
 

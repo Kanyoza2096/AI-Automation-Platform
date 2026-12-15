@@ -29,6 +29,14 @@ from .state_machine import (
     MissionTransitionRejected,
 )
 from .swarm_planning import SwarmCandidate, SwarmLimits, SwarmPlan, plan_swarm
+from .workspace_authorization import (
+    StoreWorkspacePolicyProvider,
+    WorkspaceAuthorizationDecision,
+    WorkspaceAuthorizationDenied,
+    WorkspaceAuthorizationGate,
+    WorkspacePolicyProvider,
+    WorkspacePolicyUnavailable,
+)
 
 __all__ = [
     "AdapterInvocationTimeout",
@@ -61,4 +69,10 @@ __all__ = [
     "SwarmLimits",
     "SwarmPlan",
     "plan_swarm",
+    "StoreWorkspacePolicyProvider",
+    "WorkspaceAuthorizationDecision",
+    "WorkspaceAuthorizationDenied",
+    "WorkspaceAuthorizationGate",
+    "WorkspacePolicyProvider",
+    "WorkspacePolicyUnavailable",
 ]

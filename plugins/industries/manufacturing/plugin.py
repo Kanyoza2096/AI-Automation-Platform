@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class ManufacturingPlugin(IndustryPlugin):
+    owner = "kdo.sector.manufacturing"
     pack_id = "manufacturing"
     pack_version = "1.1"
     display_name = "Manufacturing & Industrial Operations"

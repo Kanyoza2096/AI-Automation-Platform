@@ -9,6 +9,7 @@ logger = logging.getLogger("kanyoza.plugins.hospital")
 
 
 class HospitalMISPlugin(IndustryPlugin):
+    owner = "kdo.sector.hospital_mis"
     pack_id = "hospital_mis"
     pack_version = "1.0"
     display_name = "Hospital Management Information System"

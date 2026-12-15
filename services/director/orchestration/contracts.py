@@ -13,6 +13,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
+from ..specialist_manifest import (
+    SpecialistManifest,
+    transition_manifest as transition_specialist_manifest,
+    validate_specialist_manifest,
+)
 
 
 logger = logging.getLogger("kdo.director.engine_capacity")
@@ -195,8 +200,14 @@ class AdapterRegistry:
     def __init__(self) -> None:
         self._adapters: dict[str, NativeEngineAdapter] = {}
         self._semaphores: dict[str, asyncio.Semaphore] = {}
+        # Manifest metadata is attached to this invocation registry; it is not
+        # a second registry and never grants workspace or mission authority.
+        self._manifests: dict[str, SpecialistManifest] = {}
         self._capacity_store: Any | None = None
         self._execution_guard: Callable[[MissionTaskContext], Awaitable[Any]] | None = None
+        self._workspace_authorization: (
+            Callable[[str, MissionTaskContext], Awaitable[Any]] | None
+        ) = None
 
     def set_capacity_store(self, store: Any) -> None:
         """Attach the durable store used for cross-process engine leases."""
@@ -207,6 +218,13 @@ class AdapterRegistry:
     ) -> None:
         """Install the mission execution authority checked before every invoke."""
         self._execution_guard = guard
+
+    def set_workspace_authorization(
+        self,
+        guard: Callable[[str, MissionTaskContext], Awaitable[Any]] | None,
+    ) -> None:
+        """Install the workspace policy gate checked before every adapter invoke."""
+        self._workspace_authorization = guard
 
     async def _reserve_capacity(
         self,
@@ -276,7 +294,13 @@ class AdapterRegistry:
             # that is conservative and cannot create excess concurrency.
             logger.warning("director_engine_capacity_release_failed", exc_info=True)
 
-    def register(self, adapter: NativeEngineAdapter) -> None:
+    def register(
+        self,
+        adapter: NativeEngineAdapter,
+        *,
+        manifest: SpecialistManifest | None = None,
+        action_contracts: Mapping[str, Any] | set[str] | frozenset[str] = {},
+    ) -> None:
         engine_id = str(getattr(adapter, "engine_id", "") or "").strip()
         capabilities = frozenset(getattr(adapter, "capabilities", ()) or ())
         max_concurrency = getattr(adapter, "max_concurrency", 0)
@@ -293,10 +317,49 @@ class AdapterRegistry:
         if any(not isinstance(item, str) or not item.strip() for item in capabilities):
             raise ValueError("adapter_capabilities_must_be_nonempty_strings")
 
+        registered_manifest = None
+        if manifest is not None:
+            if manifest.engine_id != engine_id or manifest.specialist_id != engine_id:
+                raise ValueError("specialist_manifest_adapter_identity_mismatch")
+            if frozenset(manifest.capabilities) != capabilities:
+                raise ValueError("specialist_manifest_adapter_capability_mismatch")
+            validated = validate_specialist_manifest(
+                manifest,
+                action_contracts=action_contracts,
+            )
+            for existing_id, existing in self._manifests.items():
+                if existing.lifecycle not in {"DEPRECATED", "RETIRED"}:
+                    duplicates = capabilities.intersection(existing.capabilities)
+                    if duplicates:
+                        raise ValueError(
+                            "duplicate_registered_capability:"
+                            + ",".join(sorted(duplicates))
+                        )
+            registered_manifest = transition_specialist_manifest(
+                validated, "REGISTERED"
+            )
+
         self._adapters[engine_id] = adapter
         self._semaphores[engine_id] = asyncio.Semaphore(max_concurrency)
+        if registered_manifest is not None:
+            self._manifests[engine_id] = registered_manifest
+
+    def manifest_for(self, engine_id: str) -> SpecialistManifest:
+        try:
+            return self._manifests[engine_id]
+        except KeyError as exc:
+            raise KeyError(f"specialist_manifest_unavailable:{engine_id}") from exc
+
+    def transition_manifest(self, engine_id: str, target_state: str) -> SpecialistManifest:
+        manifest = self.manifest_for(engine_id)
+        transitioned = transition_specialist_manifest(manifest, target_state)
+        self._manifests[engine_id] = transitioned
+        return transitioned
 
     def get(self, engine_id: str) -> NativeEngineAdapter:
+        manifest = self._manifests.get(engine_id)
+        if manifest is not None and manifest.lifecycle in {"DEPRECATED", "RETIRED"}:
+            raise KeyError(f"specialist_manifest_not_selectable:{engine_id}")
         try:
             return self._adapters[engine_id]
         except KeyError as exc:
@@ -384,6 +447,10 @@ class AdapterRegistry:
             # Final execution boundary: no adapter invocation may bypass the
             # mission admission/ownership authority, including future callers.
             await self._execution_guard(context)
+        if self._workspace_authorization is not None:
+            # Workspace policy is authoritative at the final invocation
+            # boundary, including callers that do not use Mission Runtime.
+            await self._workspace_authorization(engine_id, context)
 
         timeout = min(
             float(adapter.timeout_seconds),

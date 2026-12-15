@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class SupplyChainPlugin(IndustryPlugin):
+    owner = "kdo.sector.supply_chain"
     pack_id = "supply_chain"
     pack_version = "1.1"
     display_name = "Supply Chain & Logistics"

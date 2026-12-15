@@ -406,6 +406,27 @@ class MemoryMissionRuntimeStore:
         }
         self.events: list[dict[str, Any]] = []
         self._idempotency: dict[str, str] = {}
+        self.workspace_admission_policy = {
+            "schema_version": "kdo.director.mission-admission-policy.v1",
+            "enabled": True,
+            "auto_admit_actions": [],
+            "approval_modes": {},
+            "max_estimated_tokens": 12000,
+            "max_tasks": 6,
+            "allowed_specialists": [
+                {"engine_id": engine_id, "capability": capability},
+            ],
+        }
+
+    async def get_workspace_admission_policy_record(self, workspace_id: str):
+        if workspace_id != self.workspace_id:
+            return None
+        return {
+            "workspace_id": workspace_id,
+            "policy": copy.deepcopy(self.workspace_admission_policy),
+            "revision": 1,
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
 
     async def get_mission(
         self, *, mission_id: str, scope_type: str, workspace_id: str | None = None

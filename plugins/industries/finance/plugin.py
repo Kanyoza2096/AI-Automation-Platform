@@ -3,6 +3,7 @@ from plugins.industries.base import IndustryPlugin
 
 
 class FinancePlugin(IndustryPlugin):
+    owner = "kdo.sector.finance"
     pack_id = "finance"
     pack_version = "1.1"
     display_name = "Finance & Financial Operations"

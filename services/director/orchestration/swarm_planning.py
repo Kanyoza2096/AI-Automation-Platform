@@ -145,13 +145,16 @@ def plan_swarm(
     # capacity on additional specialists for tasks already covered. Task IDs
     # are opaque identifiers and must never determine execution priority.
     # Stable sort preserves caller order for equal priority; engine IDs are
-    # not a valid proxy for execution priority.
-    validated.sort(
+    # not a proxy for execution priority. Explicit input order makes replay ties durable.
+    validated_with_order = list(enumerate(validated))
+    validated_with_order.sort(
         key=lambda item: (
-            task_order.get(item.task_id, len(task_order)),
-            -item.priority,
+            task_order.get(item[1].task_id, len(task_order)),
+            -item[1].priority,
+            item[0],
         )
     )
+    validated = [candidate for _, candidate in validated_with_order]
     coverage_candidates: list[SwarmCandidate] = []
     additional_candidates: list[SwarmCandidate] = []
     covered_tasks: set[str] = set()

@@ -8,6 +8,51 @@ from .native_adapters import ContentIntelligenceMissionAdapter
 from .content_drafting_adapter import TextOnlyContentDraftingMissionAdapter
 from .condition_engine_adapter import ConditionEngineMissionAdapter
 from .meta_engine_adapter import MetaEngineMissionAdapter
+from ..specialist_manifest import (
+    RuntimeCompatibility,
+    SpecialistIsolation,
+    SpecialistManifest,
+    SpecialistResources,
+    seal_manifest,
+)
+
+
+def _manifest_for_native_adapter(adapter: Any) -> SpecialistManifest:
+    """Describe a built-in adapter without granting any workspace authority."""
+    engine_id = str(adapter.engine_id)
+    side_effect_class = (
+        "internal_write" if engine_id == "condition_engine" else "advisory_only"
+    )
+    return seal_manifest(
+        SpecialistManifest(
+            schema="kdo.specialist-manifest.v1",
+            specialist_id=engine_id,
+            version="1.0.0",
+            display_name=engine_id.replace("_", " ").title(),
+            engine_id=engine_id,
+            capabilities=tuple(sorted(adapter.capabilities)),
+            input_contract="kdo.director.mission-task-context.v1",
+            output_contract="kdo.director.engine-contribution.v1",
+            risk_class="MEDIUM" if side_effect_class == "internal_write" else "LOW",
+            side_effect_class=side_effect_class,
+            isolation=SpecialistIsolation(
+                mode="process",
+                network="allowlist" if engine_id == "content_intelligence" else "none",
+                filesystem="read_only",
+            ),
+            resource_class=SpecialistResources(
+                max_tokens=8192,
+                max_seconds=max(1, int(adapter.timeout_seconds)),
+                max_concurrency=int(adapter.max_concurrency),
+            ),
+            evidence_contract="kdo.director.engine-contribution-evidence.v1",
+            compatibility=RuntimeCompatibility(
+                min_runtime="1.0.0",
+                max_runtime="1.99.99",
+            ),
+            lifecycle="DRAFT",
+        )
+    )
 
 
 def build_default_adapter_registry(
@@ -22,13 +67,17 @@ def build_default_adapter_registry(
         raise ValueError("director_store_brand_ownership_verifier_required")
 
     registry = AdapterRegistry()
-    registry.register(ContentIntelligenceMissionAdapter())
-    registry.register(TextOnlyContentDraftingMissionAdapter())
-    registry.register(MetaEngineMissionAdapter(meta_engine))
-    registry.register(
+    adapters = (
+        ContentIntelligenceMissionAdapter(),
+        TextOnlyContentDraftingMissionAdapter(),
+        MetaEngineMissionAdapter(meta_engine),
         ConditionEngineMissionAdapter(
             engine=condition_engine,
             brand_ownership_verifier=verifier,
-        )
+        ),
     )
+    # Shadow-mode metadata: the same AdapterRegistry remains the only
+    # invocation surface. Manifest registration grants no workspace access.
+    for adapter in adapters:
+        registry.register(adapter, manifest=_manifest_for_native_adapter(adapter))
     return registry
