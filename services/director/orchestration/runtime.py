@@ -708,6 +708,19 @@ class MissionOrchestrationRuntime:
         context = cls._bounded_advisory_dependency_context(dependency_context)
         if not context:
             return bounded
+        # The selected topic is authoritative only when it came from the
+        # completed, brand-scoped Knowledge Base specialist.
+        for item in context:
+            if item.get("engine_id") == "knowledge_base":
+                first_line = str(item.get("summary") or "").splitlines()[0]
+                if first_line.startswith("KB_TOPIC: "):
+                    selected_topic = first_line[len("KB_TOPIC: "):].strip()[:300]
+                    if selected_topic:
+                        bounded["topic"] = selected_topic
+                        bounded["brief"] = (
+                            f"Create content only about this Knowledge Base topic: {selected_topic}"
+                        )
+                    break
         existing = str(bounded.get("source_material") or "").strip()[:1800]
         note = (
             "Advisory dependency outputs follow. They are specialist summaries, "
