@@ -124,7 +124,11 @@ def _is_unique_violation(exc: Exception, conflict_column: str) -> bool:
     # idempotency key this call targets. A conflict on another unique column
     # must propagate exactly as SQLite would.
     if "key (" in text:
-        return conflict_column.lower() in text
+        # Postgres reports composite conflict targets as "Key (a, b)" while
+        # PostgREST accepts the same target as "a,b".
+        normalized_text = text.replace(" ", "")
+        normalized_columns = conflict_column.lower().replace(" ", "")
+        return normalized_columns in normalized_text
     return True
 
 
@@ -412,7 +416,7 @@ class PostgresAIReceiptRepository(_PostgresRepository):
                 "receipt_json": json.dumps(receipt.to_dict(), sort_keys=True),
                 "schema_version": AI_FABRIC_SCHEMA,
             },
-            "receipt_fingerprint",
+            "workspace_id,receipt_fingerprint",
         )
         return evidence
 
