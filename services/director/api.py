@@ -5747,6 +5747,259 @@ def create_app(director: Director, *, redis_client=None):
             "approval_authority": "canonical_action_kernel_decision_gate",
         }
 
+    @app.get("/command-center/truth")
+    async def get_command_center_truth(
+        request: Request,
+        credentials: Optional[HTTPAuthorizationCredentials] = None,
+    ):
+        """Return a workspace-scoped, source-backed, read-only operations snapshot."""
+        await _require_auth(request, credentials)
+        workspace_id = await _require_workspace_mission(request)
+        from .command_center_truth import CommandCenterReadModel
+
+        observed_at = datetime.now(timezone.utc)
+        model = CommandCenterReadModel(now=lambda: observed_at)
+
+        # Director state: use the existing authoritative status projection and
+        # expose only a small operational summary, not the raw internal object.
+        try:
+            raw_status = director.status()
+            if not isinstance(raw_status, Mapping):
+                raise ValueError("director_status_payload_invalid")
+            director_payload = {
+                "running": bool(director.running),
+                "version": str(director.VERSION),
+                "status": str(raw_status.get("status") or (
+                    "running" if director.running else "stopped"
+                )),
+                "workspace_id": workspace_id,
+            }
+            model.publish(
+                workspace_id=workspace_id,
+                section="director",
+                source="Director.status",
+                payload=director_payload,
+                observed_at=observed_at,
+            )
+        except Exception as exc:
+            log.warning("Command-center Director status unavailable: %s", type(exc).__name__)
+            model.publish(
+                workspace_id=workspace_id,
+                section="director",
+                source="Director.status",
+                payload=None,
+                observed_at=observed_at,
+            )
+
+        # Capability inventory is the Director's existing catalogue. Summarise
+        # it without implying that every listed capability is runtime-bound.
+        try:
+            catalog = director.capability_catalog()
+            if not isinstance(catalog, Mapping):
+                raise ValueError("director_capability_catalog_invalid")
+            by_sector: dict[str, dict[str, int]] = {}
+            issue_counts: dict[str, int] = {}
+            ready = 0
+            runtime_bound = 0
+            for item in catalog.values():
+                if not isinstance(item, Mapping):
+                    continue
+                sector = str(item.get("sector") or "unknown")
+                sector_row = by_sector.setdefault(
+                    sector, {"total": 0, "ready": 0, "runtime_bound": 0}
+                )
+                sector_row["total"] += 1
+                is_ready = bool(item.get("ready"))
+                is_bound = bool(item.get("runtime_binding_confirmed"))
+                ready += int(is_ready)
+                runtime_bound += int(is_bound)
+                sector_row["ready"] += int(is_ready)
+                sector_row["runtime_bound"] += int(is_bound)
+                for issue in item.get("issues") or ():
+                    issue_name = str(issue)
+                    issue_counts[issue_name] = issue_counts.get(issue_name, 0) + 1
+            model.publish(
+                workspace_id=workspace_id,
+                section="capabilities",
+                source="Director.capability_catalog",
+                payload={
+                    "total": len(catalog),
+                    "ready": ready,
+                    "not_ready": max(0, len(catalog) - ready),
+                    "runtime_bound": runtime_bound,
+                    "runtime_binding_unconfirmed": max(0, len(catalog) - runtime_bound),
+                    "by_sector": by_sector,
+                    "issue_counts": issue_counts,
+                },
+                observed_at=observed_at,
+            )
+        except Exception as exc:
+            log.warning("Command-center capability inventory unavailable: %s", type(exc).__name__)
+            model.publish(
+                workspace_id=workspace_id,
+                section="capabilities",
+                source="Director.capability_catalog",
+                payload=None,
+                observed_at=observed_at,
+            )
+
+        runtime = None
+        try:
+            runtime = _get_mission_runtime()
+            mission_page = await runtime.store.list_workspace_missions(
+                workspace_id=workspace_id,
+                limit=100,
+                offset=0,
+            )
+            missions = [
+                item for item in (mission_page.get("missions") or ())
+                if isinstance(item, Mapping)
+            ]
+            by_status: dict[str, int] = {}
+            for mission in missions:
+                status_value = str(mission.get("status") or "unknown")
+                by_status[status_value] = by_status.get(status_value, 0) + 1
+            model.publish(
+                workspace_id=workspace_id,
+                section="missions",
+                source="MissionRuntimeStore.list_workspace_missions",
+                payload={
+                    "count": len(missions),
+                    "by_status": by_status,
+                    "has_more": bool(mission_page.get("has_more")),
+                    "recent": [
+                        {
+                            "mission_id": str(item.get("mission_id") or ""),
+                            "status": str(item.get("status") or "unknown"),
+                            "phase": str(item.get("phase") or "unknown"),
+                            "version": item.get("version"),
+                            "updated_at": item.get("updated_at"),
+                        }
+                        for item in missions[:10]
+                    ],
+                },
+                observed_at=observed_at,
+            )
+        except Exception as exc:
+            log.warning("Command-center mission inventory unavailable: %s", type(exc).__name__)
+            model.publish(
+                workspace_id=workspace_id,
+                section="missions",
+                source="MissionRuntimeStore.list_workspace_missions",
+                payload=None,
+                observed_at=observed_at,
+            )
+
+        if runtime is not None:
+            try:
+                state_rows = await runtime.store.list_adaptive_learning_state(
+                    workspace_id=workspace_id
+                )
+                signal_rows = await runtime.store.list_ooda_learning_signals(
+                    workspace_id=workspace_id,
+                    limit=500,
+                )
+                model.publish(
+                    workspace_id=workspace_id,
+                    section="learning",
+                    source="MissionRuntimeStore.adaptive_learning_and_ooda",
+                    payload={
+                        "adaptive_state_count": len(state_rows),
+                        "ooda_signal_count": len(signal_rows),
+                        "learning_is_advisory": True,
+                        "execution_authority_granted": False,
+                    },
+                    observed_at=observed_at,
+                )
+            except Exception as exc:
+                log.warning("Command-center learning inventory unavailable: %s", type(exc).__name__)
+                model.publish(
+                    workspace_id=workspace_id,
+                    section="learning",
+                    source="MissionRuntimeStore.adaptive_learning_and_ooda",
+                    payload=None,
+                    observed_at=observed_at,
+                )
+
+            resource_controller = getattr(runtime, "resource_controller", None)
+            if resource_controller is None:
+                model.publish(
+                    workspace_id=workspace_id,
+                    section="resources",
+                    source="MissionOrchestrationRuntime.resource_controller",
+                    payload=None,
+                    observed_at=observed_at,
+                )
+            else:
+                model.publish(
+                    workspace_id=workspace_id,
+                    section="resources",
+                    source="MissionOrchestrationRuntime.resource_controller",
+                    payload={
+                        "configured": True,
+                        "durable": bool(getattr(resource_controller, "durable", False)),
+                        "lease_ttl_seconds": int(
+                            getattr(getattr(resource_controller, "_ttl", None), "total_seconds", lambda: 0)()
+                        ),
+                        "execution_authority_granted": False,
+                    },
+                    observed_at=observed_at,
+                )
+        else:
+            for section_name, source_name in (
+                ("learning", "MissionRuntimeStore.adaptive_learning_and_ooda"),
+                ("resources", "MissionOrchestrationRuntime.resource_controller"),
+            ):
+                model.publish(
+                    workspace_id=workspace_id,
+                    section=section_name,
+                    source=source_name,
+                    payload=None,
+                    observed_at=observed_at,
+                )
+
+        # Organisational memory is read from the same durable, tenant-fenced
+        # store used by its write API. Only counts/kinds are exposed here.
+        try:
+            tenant_id = _trusted_tenant_id(request, workspace_id)
+            intelligence = _organisational_intelligence_service()
+            records = await intelligence.query(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                limit=100,
+            )
+            goals = await intelligence.goals(
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                limit=100,
+            )
+            kinds: dict[str, int] = {}
+            for record in records:
+                kinds[record.kind] = kinds.get(record.kind, 0) + 1
+            model.publish(
+                workspace_id=workspace_id,
+                section="organisational_intelligence",
+                source="SupabaseOrganisationalIntelligenceStore",
+                payload={
+                    "memory_record_count": len(records),
+                    "memory_by_kind": kinds,
+                    "verified_goal_outcome_count": len(goals),
+                    "records_are_evidence_gated": True,
+                },
+                observed_at=observed_at,
+            )
+        except Exception as exc:
+            log.warning("Command-center organisational intelligence unavailable: %s", type(exc).__name__)
+            model.publish(
+                workspace_id=workspace_id,
+                section="organisational_intelligence",
+                source="SupabaseOrganisationalIntelligenceStore",
+                payload=None,
+                observed_at=observed_at,
+            )
+
+        return model.snapshot(workspace_id).to_dict()
+
     # ── Diagnostics ──────────────────────────────────────────────────
 
     @app.get("/diagnostics")
