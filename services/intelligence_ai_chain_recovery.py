@@ -217,5 +217,54 @@ class IntelligenceAIChainRecoveryRepository:
         )
         return RecoveredAIChain(manifest=manifest, graph=graph, decision_replay=replayed)
 
+    # ── read-only projections (Brain read model) ──────────────────────────
+
+    def list_chains(
+        self,
+        workspace_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[AIChainManifest]:
+        """Return workspace-scoped chain manifests, newest insert first."""
+        if not workspace_id.strip():
+            raise ValueError("workspace_id is required")
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be >= 1 and offset must be >= 0")
+        rows = self._conn.execute(
+            "SELECT * FROM intelligence_ai_chain_manifests WHERE workspace_id=? "
+            "ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (workspace_id, limit, offset),
+        ).fetchall()
+        return [
+            AIChainManifest(
+                chain_id=row["chain_id"],
+                workspace_id=row["workspace_id"],
+                signal_node_id=row["signal_node_id"],
+                interpretation_node_id=row["interpretation_node_id"],
+                decision_node_id=row["decision_node_id"],
+                recommendation_node_id=row["recommendation_node_id"],
+                signal_fingerprint=row["signal_fingerprint"],
+                interpretation_fingerprint=row["interpretation_fingerprint"],
+                decision_fingerprint=row["decision_fingerprint"],
+                recommendation_fingerprint=row["recommendation_fingerprint"],
+                ai_receipt_fingerprint=row["ai_receipt_fingerprint"],
+                interpretation_semantic_fingerprint=row["interpretation_semantic_fingerprint"],
+                decision_replay_id=row["decision_replay_id"],
+                manifest_fingerprint=row["manifest_fingerprint"],
+                schema_version=row["schema_version"],
+            )
+            for row in rows
+        ]
+
+    def count_chains(self, workspace_id: str) -> int:
+        if not workspace_id.strip():
+            raise ValueError("workspace_id is required")
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM intelligence_ai_chain_manifests WHERE workspace_id=?",
+            (workspace_id,),
+        ).fetchone()
+        return int(row["n"])
+
 
 __all__ = ["SCHEMA", "AIChainManifest", "RecoveredAIChain", "IntelligenceAIChainRecoveryRepository"]

@@ -911,6 +911,7 @@ def _mount_routes(app: FastAPI) -> None:
         ("Business Onboarding", "routes.business_onboarding_routes", "router"),
         ("Website Integrations", "api.website_integrations", "router"),
         ("AI Control Plane", "routes.ai_control_plane_routes", "router"),
+        ("Intelligence Brain", "routes.intelligence_brain_routes", "router"),
         ("Species Control Plane", "routes.species_routes", "router"),
     ]
     for name, module_path, attr in control_plane_routes:

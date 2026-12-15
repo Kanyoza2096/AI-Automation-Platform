@@ -79,6 +79,11 @@ def test_requested_backend_contract_is_present_in_authoritative_or_existing_rout
         ("GET", "/api/v1/decisions/{decision_id}/risk"),
         ("GET", "/api/v1/decisions/{decision_id}/dissent"),
         ("GET", "/api/v1/organism/body"), ("GET", "/api/v1/organism/mind"),
+        ("GET", "/api/v1/intelligence/brain/overview"),
+        ("GET", "/api/v1/intelligence/brain/activity"),
+        ("GET", "/api/v1/intelligence/brain/decisions"),
+        ("GET", "/api/v1/intelligence/brain/cognition"),
+        ("GET", "/api/v1/intelligence/brain/receipts"),
         ("GET", "/api/v1/organism/vitals"), ("GET", "/api/v1/slo/platform"),
         ("POST", "/api/v1/tenant-health/facebook/connections/{connection_id}/observe"),
         ("GET", "/api/v1/monitoring/stats"), ("GET", "/api/v1/metabolism/status"),
@@ -115,7 +120,7 @@ def test_all_router_modules_are_accounted_for_by_main_bootstrap():
         "routes.legacy_runtime_fencing_routes", "routes.workforce_execution_routes", "routes.business_onboarding_routes", "routes.command_center_routes", "routes.operational_attention_routes", "routes.sector_pack_routes",
         "api.website_integrations", "routes.connector_fabric_routes", "routes.failure_recovery_routes",
         "routes.tenant_health_observation_routes",
-        "routes.ai_control_plane_routes", "routes.kdo_engineering_console", "routes.kdo_system_testing_routes", "routes.growthbridge_article_console", "routes.species_routes",
+        "routes.ai_control_plane_routes", "routes.intelligence_brain_routes", "routes.kdo_engineering_console", "routes.kdo_system_testing_routes", "routes.growthbridge_article_console", "routes.species_routes",
     ):
         if m in source:
             mounts.add(m)
