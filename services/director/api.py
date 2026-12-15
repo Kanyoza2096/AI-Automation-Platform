@@ -3619,7 +3619,9 @@ def create_app(director: Director, *, redis_client=None):
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except PermissionError as exc:
+            raise HTTPException(403, "Organisational memory access denied") from exc
+        except (ValueError, LookupError) as exc:
             raise HTTPException(409, str(exc)[:240]) from exc
         except Exception as exc:
             log.warning("Director WP13 memory write failed: %s", type(exc).__name__)
@@ -3765,7 +3767,9 @@ def create_app(director: Director, *, redis_client=None):
             }
         except HTTPException:
             raise
-        except (ValueError, LookupError, PermissionError) as exc:
+        except PermissionError as exc:
+            raise HTTPException(403, "Organisational goal outcome access denied") from exc
+        except (ValueError, LookupError) as exc:
             raise HTTPException(409, str(exc)[:240]) from exc
         except Exception as exc:
             log.warning("Director WP13 goal write failed: %s", type(exc).__name__)
