@@ -34,6 +34,9 @@ class RequestContext:
     brand_id: Optional[str] = None
     user_email: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # Tenant and session are copied only from the server-validated auth identity.
+    tenant_id: Optional[str] = None
+    session_id: Optional[str] = None
 
     def has_permission(self, permission: str) -> bool:
         # Platform permissions are separate from workspace RBAC and human-only.
@@ -171,6 +174,8 @@ def bind_from_auth_identity(identity: Any, *, correlation_id: str = "", brand_id
         correlation_id=correlation_id or "",
         brand_id=brand_id,
         user_email=getattr(identity, "user_email", None),
+        tenant_id=getattr(identity, "tenant_id", None),
+        session_id=getattr(identity, "session_id", None),
     )
     set_request_context(ctx)
     return ctx
