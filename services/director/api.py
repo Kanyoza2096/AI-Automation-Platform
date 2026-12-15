@@ -1757,6 +1757,29 @@ def create_app(director: Director, *, redis_client=None):
                 events, plan_id=plan_id
             )
             workspace_plan_id = admission_projection.get("workspace_plan_id")
+            # The admission event is useful evidence, but the canonical mission
+            # aggregate is the durable owner of its plan reference. Older
+            # admitted missions may have a correct workspace_plan_id on the
+            # aggregate while their event payload lacks plan_id. Resolve that
+            # exact workspace+mission row before declaring the plan missing.
+            if not workspace_plan_id:
+                try:
+                    mission_record = await runtime.store.get_mission(
+                        mission_id=mission_id,
+                        scope_type="workspace",
+                        workspace_id=workspace_id,
+                    )
+                    if isinstance(mission_record, Mapping):
+                        workspace_plan_id = str(
+                            mission_record.get("workspace_plan_id") or ""
+                        ).strip() or None
+                        if not plan_id:
+                            plan_id = str(mission_record.get("plan_id") or "").strip() or None
+                except Exception as exc:
+                    log.warning(
+                        "Mission control canonical mission reference read failed: %s",
+                        type(exc).__name__,
+                    )
             if workspace_plan_id:
                 try:
                     workspace_plan = await runtime.store.get_workspace_mission_plan(
