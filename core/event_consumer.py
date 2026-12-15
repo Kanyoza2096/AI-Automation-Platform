@@ -745,13 +745,20 @@ class EventConsumer:
             return False
         now = datetime.now(timezone.utc)
         try:
-            cutoff = (now - timedelta(minutes=30)).isoformat()
+            try:
+                event_time = datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) if created_at else now
+                if event_time.tzinfo is None:
+                    event_time = event_time.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                event_time = now
+            cutoff = (event_time - timedelta(minutes=30)).isoformat()
             result = (
                 self.supabase.table("events")
                 .select("id,payload,created_at")
                 .eq("event_type", "engine_alert")
                 .eq("source", source)
                 .gte("created_at", cutoff)
+                .lte("created_at", event_time.isoformat())
                 .order("created_at", desc=True)
                 .limit(100)
                 .execute()
@@ -784,13 +791,7 @@ class EventConsumer:
             )
             return True
 
-        try:
-            parsed = datetime.fromisoformat(str(created_at).replace("Z", "+00:00")) if created_at else now
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-        except (TypeError, ValueError):
-            parsed = now
-        bucket = int(parsed.timestamp()) // 1800
+        bucket = int(event_time.timestamp()) // 1800
         qualified = dict(payload)
         qualified["message"] = "Repeated warning-level degradation observed across at least three events within 30 minutes."
         qualified["incident_id"] = f"sustained-warning:{engine.strip().lower()}:{str(source).strip().lower()}:{bucket}"
