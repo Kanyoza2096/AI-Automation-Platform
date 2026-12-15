@@ -554,7 +554,7 @@ class ActionKernel:
         return {
             str(key): value
             for key, value in parameters.items()
-            if str(key) not in {"container", "container_ref"}
+            if str(key) not in {"container", "container_ref", "_kdo_connector_requester"}
         }
 
     @staticmethod
@@ -1207,7 +1207,11 @@ class ActionKernel:
         # Re-writing it here would be an unfenced write: a stale owner could
         # resurrect a row finalized by a newer owner (and strand it with a NULL
         # lease). Keep the lease as the only writer of the processing state.
-        operation = lambda: contract.handler(intent.parameters, intent)
+        handler_parameters = {
+            key: value for key, value in intent.parameters.items()
+            if key != "_kdo_connector_requester"
+        }
+        operation = lambda: contract.handler(handler_parameters, intent)
         result = await self.executor.execute(
             workspace_id=intent.workspace_id,
             action=f"action.{intent.action_type}",
