@@ -818,6 +818,7 @@ class ScheduledMissionProposalProcessor:
             "schema_version": PROPOSAL_SCHEMA,
             "proposal_id": proposal_id,
             "request_id": request["request_id"],
+            "request_fingerprint": request["request_fingerprint"],
             "workspace_id": request["workspace_id"],
             "brand_id": request["brand_id"],
             "correlation_id": request["correlation_id"],
