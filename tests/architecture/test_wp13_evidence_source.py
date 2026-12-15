@@ -111,7 +111,7 @@ async def test_wp13_hydrates_only_signed_task_scoped_facebook_evidence(monkeypat
     )
 
     assert result.connected is True
-    assert result.registered_refs == ("event:1", "evidence:fb", "obs:1")
+    assert result.registered_refs == ("evidence:fb",)
     validated = registry.validate_refs(
         ("evidence:fb",),
         workspace_id="ws-a",
