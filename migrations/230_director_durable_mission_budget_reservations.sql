@@ -108,7 +108,7 @@ BEGIN
         ) VALUES (
             v_id, p_workspace_id, p_mission_id, p_estimated_tokens,
             'reserved', p_claim_token,
-            clock_timestamp() + make_interval(secs => GREATEST(p_lease_seconds, 1))
+            clock_timestamp() + make_interval(secs => GREATEST(COALESCE(p_lease_seconds, 300), 1))
         ) RETURNING * INTO v_existing;
     END IF;
 
@@ -166,8 +166,8 @@ BEGIN
           FROM public.director_workspace_mission_budget_reservations
          WHERE status = 'reserved' AND lease_until < clock_timestamp()
          ORDER BY lease_until
+         LIMIT GREATEST(COALESCE(p_limit, 100), 1)
          FOR UPDATE SKIP LOCKED
-         LIMIT GREATEST(p_limit, 1)
     )
     UPDATE public.director_workspace_mission_budget_reservations r
        SET status = 'uncertain', updated_at = clock_timestamp()
