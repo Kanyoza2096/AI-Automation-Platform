@@ -75,7 +75,10 @@ class TextOnlyContentDraftingMissionAdapter:
         # has received a completed, brand-scoped Knowledge Base contribution.
         # This adapter-level gate prevents generic drafting if task wiring is
         # incomplete or a dependency was omitted.
-        if (
+        brand_scoped_mission = bool(
+            str(context.inputs.get("brand_id") or "").strip()
+        )
+        if brand_scoped_mission and (
             '"engine_id":"knowledge_base"' not in source_material
             or "KB_TOPIC: " not in source_material
             or "KB_SOURCE_MATERIAL:" not in source_material
