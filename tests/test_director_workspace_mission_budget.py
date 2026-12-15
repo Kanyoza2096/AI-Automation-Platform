@@ -47,7 +47,7 @@ async def test_reserve_uses_workspace_mission_estimated_token_envelope():
     assert params["p_workspace_id"] == "workspace-a"
     assert params["p_mission_id"] == "mission-a"
     assert params["p_estimated_tokens"] == 1200
-    assert params["p_lease_seconds"] == 300
+    assert params["p_lease_seconds"] == 900
     assert len(params["p_claim_token"]) >= 32
 
 
@@ -92,3 +92,20 @@ async def test_finalize_requires_positive_database_receipt():
     )
 
     assert await store.finalize(reservation, outcome="completed") is True
+
+
+def test_mission_budget_migration_is_workspace_scoped_and_fail_closed():
+    from pathlib import Path
+
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "230_director_durable_mission_budget_reservations.sql"
+    ).read_text(encoding="utf-8")
+    assert "FOR UPDATE" in migration
+    assert "status IN ('reserved', 'uncertain')" in migration
+    assert "director_mission_budget_replay_mismatch" in migration
+    assert "REVOKE ALL ON FUNCTION public.reserve_director_mission_budget" in migration
+    assert "TO service_role" in migration
+    assert "estimated_tokens" in migration
+    assert "financial" not in migration.lower()
