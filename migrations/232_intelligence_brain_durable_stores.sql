@@ -71,7 +71,7 @@ CREATE INDEX IF NOT EXISTS idx_ieg_edges_target
 -- ── append-only AI receipt journal ───────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS public.ai_receipts (
-    receipt_fingerprint  TEXT PRIMARY KEY,
+    receipt_fingerprint  TEXT NOT NULL,
     workspace_id         TEXT NOT NULL CHECK (workspace_id <> ''),
     provider             TEXT NOT NULL,
     model                TEXT NOT NULL,
@@ -84,6 +84,8 @@ CREATE TABLE IF NOT EXISTS public.ai_receipts (
     schema_version       TEXT NOT NULL,
     position             BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE,
     inserted_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT ai_receipts_workspace_fingerprint_pk
+        PRIMARY KEY (workspace_id, receipt_fingerprint),
     CONSTRAINT ai_receipts_payload_bound
         CHECK (octet_length(receipt_json) <= 1048576)
 );
@@ -317,7 +319,7 @@ COMMENT ON TABLE public.intelligence_evidence_nodes IS
 COMMENT ON TABLE public.intelligence_evidence_edges IS
 'Append-only Phase 5 evidence graph edges. Composite foreign keys bind both endpoints to the edge workspace.';
 COMMENT ON TABLE public.ai_receipts IS
-'Append-only Phase 5.7 AI receipt journal. receipt_json is exact serialized JSON so fingerprints replay identically.';
+'Append-only Phase 5.7 AI receipt journal. Fingerprints retain their historical workspace-independent semantics; the composite key permits identical provider receipts in separate workspaces.';
 COMMENT ON TABLE public.intelligence_decision_replays IS
 'Durable Phase 5.6 decision snapshots with deterministic replay verification. Append-only.';
 COMMENT ON TABLE public.intelligence_ai_chain_manifests IS
