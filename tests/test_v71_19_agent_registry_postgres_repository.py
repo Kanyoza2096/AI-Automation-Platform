@@ -773,7 +773,16 @@ def test_engineering_worker_session_renewal_preserves_key_and_build_only_grant(h
     assert connection.committed is True
     sql = "\n".join(query for query, _ in connection.cursor_instance.calls)
     assert "UPDATE public.agent_workload_key_bindings" not in sql
-    assert any("engineering:execute_build" in str(params) for _, params in connection.cursor_instance.calls)
+    assert any(
+        "SELECT capability, effect, scope_json" in query
+        and "FROM public.agent_capability_permissions" in query
+        for query, _ in connection.cursor_instance.calls
+    )
+    assert not any(
+        "INSERT INTO public.agent_capability_permissions" in query
+        or "UPDATE public.agent_capability_permissions" in query
+        for query, _ in connection.cursor_instance.calls
+    )
     assert "engineering_worker_workload_session_renewed" in sql
     if has_expired_session:
         assert "engineering_worker_workload_session_expired" in sql
