@@ -34,7 +34,9 @@ on:
       - staging
     paths:
       - "migrations/205_director_durable_admission_authority.sql"
+      - "migrations/230_director_durable_mission_budget_reservations.sql"
       - "tests/test_director_admission_postgres.py"
+      - "tests/test_director_mission_budget_postgres.py"
       - ".github/workflows/director-admission-postgres.yml"
 
 permissions:
