@@ -55,6 +55,7 @@ on:
       - "tests/test_event_consumer_lifecycle_boot.py"
       - "services/job_stats_service.py"
       - "tests/test_event_consumer_platform_recovery.py"
+      - "tests/test_sustained_warning_intake.py"
       - "tests/test_platform_automation_job_diagnostics_adapter.py"
       - "tests/test_job_stats_failure_samples.py"
       - "migrations/182_platform_director_recovery_mission_admission.sql"
@@ -208,6 +209,7 @@ jobs:
         run: python -m pytest -q tests/test_director_v2_http_admission.py
       - name: Verify Director event lifecycle and architecture contracts
         run: |
+          python -m pytest -q tests/test_sustained_warning_intake.py
           python -m pytest -q \
             tests/security/test_shared_event_bus_safety.py \
             tests/services/test_director_event_delivery.py \
