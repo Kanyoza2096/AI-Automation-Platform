@@ -576,8 +576,10 @@ def test_director_workload_wave_idempotency_is_stable_per_task_and_agent_batch()
                 "spawned_agents": [agent_id],
                 "agents": {agent_id: {"task_id": "task-a", "status": "spawned"}},
             }
-        wave_prefixes.append(body["idempotency_prefix"])
-        return {"status": "completed"}
+        if path.endswith("/worker-wave"):
+            wave_prefixes.append(body["idempotency_prefix"])
+            return {"status": "completed"}
+        return {"status": "partial"}
 
     client._authorized_post = fake_authorized_post
     args = {
@@ -698,6 +700,8 @@ def test_director_workload_dispatch_acknowledges_all_completed_mission_tasks():
     )
 
     def fake_authorized_post(path, body):
+        if path.endswith("/advisory/finalize"):
+            return {"status": "partial", "phase": "review"}
         assert path.endswith("/swarm/assess")
         return {
             "spawned_agents": [],
