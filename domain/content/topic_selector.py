@@ -394,6 +394,7 @@ class TopicSelector:
         brand=None,
         categories: Optional[dict[str, list[str]]] = None,
         knowledge_repo=None,
+        knowledge_base_only: bool = False,
     ) -> None:
         import threading
 
@@ -412,6 +413,16 @@ class TopicSelector:
             # generic brand/platform fallbacks into its posting direction.
             self._categories = (
                 _build_new_nature_bible_study_categories(brand, knowledge_repo)
+                or {UNCONFIGURED_CATEGORY: list(_UNCONFIGURED_TOPICS)}
+            )
+            return
+
+        if knowledge_base_only:
+            # Director scheduled missions explicitly require KB provenance.
+            # Never substitute custom topics, editorial presets, brand_config,
+            # platform defaults, or model-generated topics when the KB is empty.
+            self._categories = (
+                _build_categories_from_knowledge_base(brand, knowledge_repo)
                 or {UNCONFIGURED_CATEGORY: list(_UNCONFIGURED_TOPICS)}
             )
             return
