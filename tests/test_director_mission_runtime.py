@@ -3166,6 +3166,9 @@ async def test_workspace_advisory_mission_finalizes_partial_without_approving_ta
         "kb-agent": {"agent_id": "kb-agent", "task_id": store.task_id, "status": "completed"},
         "draft-agent": {"agent_id": "draft-agent", "task_id": store.task_id, "status": "completed"},
     }
+    # Scheduled auto-admitted proposals preserve their planned, unapproved task state.
+    store.row["state_snapshot"]["task_status"][store.task_id] = "planned"
+    store.task["status"] = "planned"
     runtime = MissionOrchestrationRuntime(store=store, adapters=object())
     result = await runtime.finalize_advisory_mission(
         mission_id=store.mission_id, workspace_id=store.workspace_id,
@@ -3174,8 +3177,8 @@ async def test_workspace_advisory_mission_finalizes_partial_without_approving_ta
     )
     assert result.status == "partial"
     assert result.phase == "review"
-    assert result.state_snapshot["task_status"][store.task_id] == "approval_required"
-    assert store.task["status"] == "approval_required"
+    assert result.state_snapshot["task_status"][store.task_id] == "planned"
+    assert store.task["status"] == "planned"
     assert [event.event_type for event in store.events] == ["mission.partial"]
     assert "separate governed human review" in store.events[0].payload["reason"]
 @pytest.mark.asyncio
