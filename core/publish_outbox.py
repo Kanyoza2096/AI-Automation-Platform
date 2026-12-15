@@ -588,7 +588,8 @@ class PublishOutbox:
             metadata = getattr(decision, "metadata", None)
             metadata = metadata if isinstance(metadata, Mapping) else {}
             expected_digest = decision_gate.canonical_parameter_digest(action_parameters)
-            if (decision.source is not DecisionSource.DIRECTOR_AUTO
+            decision_source = getattr(getattr(decision, "source", None), "value", getattr(decision, "source", None))
+            if (decision_source != DecisionSource.DIRECTOR_AUTO.value
                 or decision.action_name != "publish" or decision.approved is not True
                 or decision.correlation_id != item.correlation_id
                 or metadata.get("action_parameter_digest") != expected_digest
