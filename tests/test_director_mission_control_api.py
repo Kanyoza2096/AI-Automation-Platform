@@ -238,7 +238,7 @@ def test_mission_control_returns_503_when_snapshot_unavailable(monkeypatch):
     assert response.json()["detail"] == "Mission control is temporarily unavailable"
 
 
-def test_platform_incident_index_requires_platform_authority_and_uses_admission_ledger(monkeypatch):
+def test_platform_incident_index_requires_platform_authority(monkeypatch):
     app, runtime = _build_app(monkeypatch)
     class Store:
         async def list_platform_incident_missions(self, *, limit, offset):
