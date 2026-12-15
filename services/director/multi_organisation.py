@@ -496,7 +496,7 @@ class MultiOrganisationPlatform:
                 }
             )
             raise CrossTenantAccessDenied(str(exc)) from exc
-        self._audit.append(
+        self._record_audit(
             {
                 "event": "organisation.cross_tenant_access",
                 "grant_id": grant.grant_id,
@@ -509,12 +509,18 @@ class MultiOrganisationPlatform:
         return grant
 
     def revoke_cross_tenant(self, grant_id: str) -> CrossTenantGrant:
-        grant = self._grants.get(str(grant_id))
+        grant = (
+            self._organisation_store.revoke_grant(str(grant_id))
+            if self._organisation_store is not None
+            else self._grants.get(str(grant_id))
+        )
         if grant is None:
             raise MultiOrganisationError("cross_tenant_grant_not_found")
-        revoked = CrossTenantGrant(**{**grant.__dict__, "revoked": True})
-        self._grants[grant_id] = revoked
-        self._audit.append(
+        if self._organisation_store is None:
+            grant = CrossTenantGrant(**{**grant.__dict__, "revoked": True})
+            self._grants[grant_id] = grant
+        revoked = grant
+        self._record_audit(
             {
                 "event": "organisation.cross_tenant_revoked",
                 "grant_id": grant_id,
