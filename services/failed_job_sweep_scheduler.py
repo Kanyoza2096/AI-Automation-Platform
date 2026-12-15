@@ -82,16 +82,35 @@ async def run_failed_job_sweep_once() -> dict:
 async def run_failed_job_sweep_drain() -> dict:
     """Drain the FAILED backlog through repeated bounded batches."""
     global _drain_cursor
-    from services.failed_job_sweep import drain_failed_automation_jobs
+    from services.failed_job_sweep import (
+        drain_failed_automation_jobs,
+        drain_expired_unstarted_scheduled_jobs,
+        mark_expired_active_automation_jobs_stale,
+    )
 
+    job_service = _service_role_job_service()
+    stale_result = await mark_expired_active_automation_jobs_stale(
+        job_service=job_service, stale_minutes=15, batch_size=BATCH_SIZE,
+    )
     result = await drain_failed_automation_jobs(
-        job_service=_service_role_job_service(),
+        job_service=job_service,
         batch_size=BATCH_SIZE,
         max_batches=MAX_BATCHES_PER_DRAIN,
         max_rows=MAX_ROWS_PER_DRAIN,
         after=_drain_cursor,
     )
     _drain_cursor = result.get("cursor")
+    unstarted_result = await drain_expired_unstarted_scheduled_jobs(
+        job_service=job_service,
+        batch_size=BATCH_SIZE,
+        min_age_minutes=360,
+        max_batches=MAX_BATCHES_PER_DRAIN,
+    )
+    result["active_jobs_marked_stale"] = int(stale_result.get("marked_stale_count") or 0)
+    result["unstarted_archived"] = int(unstarted_result.get("archived") or 0)
+    result["unstarted_protected"] = int(unstarted_result.get("protected") or 0)
+    result["unstarted_drained"] = bool(unstarted_result.get("drained"))
+    result["lifecycle_reason_counts"] = unstarted_result.get("reason_counts") or {}
     logger.info(
         "autonomous_failed_job_sweep_drain_completed",
         extra={
@@ -103,6 +122,11 @@ async def run_failed_job_sweep_drain() -> dict:
             "protected_count": int(result.get("protected") or 0),
             "drained": bool(result.get("drained")),
             "reason_counts": result.get("reason_counts") or {},
+            "active_jobs_marked_stale": int(result.get("active_jobs_marked_stale") or 0),
+            "unstarted_archived": int(result.get("unstarted_archived") or 0),
+            "unstarted_protected": int(result.get("unstarted_protected") or 0),
+            "unstarted_drained": bool(result.get("unstarted_drained")),
+            "lifecycle_reason_counts": result.get("lifecycle_reason_counts") or {},
         },
     )
     return result
