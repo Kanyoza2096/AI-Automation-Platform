@@ -165,7 +165,7 @@ def test_memory_read_enforces_tenant_and_workspace_scope():
 
 
 def test_memory_id_cannot_be_reused_for_different_content():
-    store = SupabaseOrganisationalIntelligenceStore(FakeDatabase())
+    store = SupabaseOrganisationalIntelligenceStore(FakeDatabase(), evidence_registry=evidence_registry())
     store.write_memory(memory())
     with pytest.raises(OrganisationalIntelligenceError, match="wp13_memory_id_conflict"):
         store.write_memory(memory(content="Different content"))
@@ -173,11 +173,11 @@ def test_memory_id_cannot_be_reused_for_different_content():
 
 def test_goal_outcomes_survive_store_reconstruction():
     db = FakeDatabase()
-    first_store = SupabaseOrganisationalIntelligenceStore(db)
+    first_store = SupabaseOrganisationalIntelligenceStore(db, evidence_registry=evidence_registry())
     expected = goal()
     assert first_store.record_goal(expected) == expected
 
-    restarted_store = SupabaseOrganisationalIntelligenceStore(db)
+    restarted_store = SupabaseOrganisationalIntelligenceStore(db, evidence_registry=evidence_registry())
     assert restarted_store.list_goals(
         tenant_id="tenant-a", workspace_id="workspace-a"
     ) == (expected,)
@@ -187,7 +187,7 @@ def test_goal_outcomes_survive_store_reconstruction():
 
 def test_goal_outcomes_are_tenant_scoped():
     db = FakeDatabase()
-    store = SupabaseOrganisationalIntelligenceStore(db)
+    store = SupabaseOrganisationalIntelligenceStore(db, evidence_registry=evidence_registry())
     store.record_goal(goal())
     assert store.list_goals(
         tenant_id="tenant-b", workspace_id="workspace-a"
@@ -196,7 +196,7 @@ def test_goal_outcomes_are_tenant_scoped():
 
 def test_durable_memory_fingerprint_tampering_fails_closed():
     db = FakeDatabase()
-    store = SupabaseOrganisationalIntelligenceStore(db)
+    store = SupabaseOrganisationalIntelligenceStore(db, evidence_registry=evidence_registry())
     expected = memory()
     store.write_memory(expected)
     db.rows["agent_memories"][0]["content"] = "tampered"
