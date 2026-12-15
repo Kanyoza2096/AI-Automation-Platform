@@ -1247,7 +1247,17 @@ class ActionKernel:
             key: value for key, value in intent.parameters.items()
             if key != "_kdo_connector_requester"
         }
-        operation = lambda: contract.handler(handler_parameters, intent)
+        handler_intent = ActionIntent(
+            workspace_id=intent.workspace_id,
+            action_type=intent.action_type,
+            parameters=handler_parameters,
+            risk_level=intent.risk_level,
+            decision_id=intent.decision_id,
+            correlation_id=intent.correlation_id,
+            idempotency_key=intent.idempotency_key,
+            source=intent.source,
+        )
+        operation = lambda: contract.handler(handler_parameters, handler_intent)
         result = await self.executor.execute(
             workspace_id=intent.workspace_id,
             action=f"action.{intent.action_type}",
@@ -1530,11 +1540,21 @@ class ActionKernel:
                 output={"code": "connector_governance_denied", "reason": str(exc)},
             ).to_dict()
 
-        operation = lambda: contract.handler(
-            {key: value for key, value in intent.parameters.items()
-             if key != "_kdo_connector_requester"},
-            intent,
+        handler_parameters = {
+            key: value for key, value in intent.parameters.items()
+            if key != "_kdo_connector_requester"
+        }
+        handler_intent = ActionIntent(
+            workspace_id=intent.workspace_id,
+            action_type=intent.action_type,
+            parameters=handler_parameters,
+            risk_level=intent.risk_level,
+            decision_id=intent.decision_id,
+            correlation_id=intent.correlation_id,
+            idempotency_key=intent.idempotency_key,
+            source=intent.source,
         )
+        operation = lambda: contract.handler(handler_parameters, handler_intent)
         try:
             result = await self.executor.execute(
                 workspace_id=intent.workspace_id,
