@@ -756,7 +756,7 @@ class EventConsumer:
                 self.supabase.table("events")
                 .select("id,payload,created_at")
                 .eq("event_type", "engine_alert")
-                .eq("source", source)
+                .eq("source_service", source)
                 .gte("created_at", cutoff)
                 .lte("created_at", event_time.isoformat())
                 .order("created_at", desc=True)
