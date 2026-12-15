@@ -18,6 +18,7 @@ class AutomationJobDiagnosticsMissionAdapter:
     """Inspect one failure category using the existing read-only stats service."""
 
     engine_id = "automation_job_diagnostics"
+    scope_type = "platform"
     capabilities = frozenset({"automation.jobs.diagnose"})
     max_concurrency = 1
     timeout_seconds = 20.0
