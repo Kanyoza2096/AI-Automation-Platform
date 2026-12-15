@@ -3436,6 +3436,7 @@ class MissionOrchestrationRuntime:
         workspace_id: str | None,
         idempotency_key: str,
         correlation_id: str,
+        reason: str | None = None,
     ) -> MissionRuntimeSnapshot:
         """Close a read-only advisory mission without approving its canonical tasks.
 
@@ -3477,8 +3478,12 @@ class MissionOrchestrationRuntime:
             correlation_id=correlation_id,
             payload={
                 "reason": (
-                    "Read-only diagnosis completed. Canonical recovery tasks remain "
-                    "approval_required for separate governed human review."
+                    str(reason).strip()[:1000]
+                    if isinstance(reason, str) and reason.strip()
+                    else (
+                        "Read-only diagnosis completed. Canonical recovery tasks remain "
+                        "approval_required for separate governed human review."
+                    )
                 )
             },
         )
