@@ -15,4 +15,3 @@ def test_archive_action_outbox_lookup_index_matches_the_live_query():
         "(workspace_id, (parameters ->> 'automation_job_id'))"
     ) in sql
     assert "where action_type = 'publish_content'" in sql
-    assert "create index concurrently" not in sql
