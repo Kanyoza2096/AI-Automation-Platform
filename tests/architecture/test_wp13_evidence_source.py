@@ -104,7 +104,10 @@ async def test_wp13_hydrates_only_signed_task_scoped_facebook_evidence(monkeypat
         method="independent_review",
         independent=True,
         evidence_refs=("evidence:fb",),
-        checked_evidence_hashes=evidence_hashes_for_refs(("evidence:fb",)),
+        checked_evidence_hashes=(
+            *evidence_hashes_for_refs(("evidence:fb",)),
+            "sha256:" + "a" * 64,
+        ),
         result="PASS",
         reason="signed receipt and evidence hash independently checked",
     )
