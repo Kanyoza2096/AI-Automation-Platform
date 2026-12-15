@@ -1826,7 +1826,10 @@ def create_app(director: Director, *, redis_client=None):
             "caption_sha256": hashlib.sha256(caption.strip().encode("utf-8")).hexdigest(),
             "knowledge_refs": [item["ref"] for item in knowledge_sources[0]["evidence"]],
             "trigger_source": trigger_source, "idempotency_key": idempotency_key,
+            "correlation_id": str(plan.get("correlation_id") or mission_id),
         }
+        handoff_evidence["caption_sha256"] = action_parameters["caption_sha256"]
+        handoff_evidence["action_parameters"] = action_parameters
         try:
             from core.publish_authorization import issue_internal_publish_decision
             decision = issue_internal_publish_decision(
