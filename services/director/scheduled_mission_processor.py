@@ -4,8 +4,10 @@ A processed inbox request becomes a reviewable advisory proposal. The processor
 may atomically admit it only when the current workspace policy explicitly
 pre-authorises routine research with approval mode none. That conversion
 creates planned task rows. When the separate workload-dispatch flag is enabled,
-the registered Director workload may spawn and run bounded advisory specialists;
-it never grants external-action authority or invokes content publication.
+the registered Director workload may spawn and run bounded advisory specialists
+only if the durable admission receipt, current policy revision, canonical
+planned tasks and a live director:swarm grant all agree. It never grants
+external-action authority or invokes content publication.
 """
 from __future__ import annotations
 
@@ -402,197 +404,209 @@ class ScheduledMissionProposalProcessor:
         if row.get("status") == "admitted" and isinstance(row.get("payload"), Mapping):
             payload = dict(row["payload"])
             mission_id = str(payload.get("mission_id") or "").strip()
-            proposal_tasks = payload.get("tasks") or []
-            if not mission_id or not isinstance(proposal_tasks, list) or not proposal_tasks:
+            if not mission_id:
                 log.error(
-                    "Admitted Director proposal lacks mission/task receipt proposal_id=%s",
+                    "Admitted Director proposal lacks mission receipt proposal_id=%s",
                     row.get("proposal_id"),
-                )
-                return False
-
-            # Admission persists canonical Director task IDs in the mission
-            # snapshot. Proposal IDs (smtask_*) are stable proposal references,
-            # not runtime mission task IDs. Resolve and map them before swarm
-            # assessment so the runtime can only operate on persisted tasks.
-            mission_response = await asyncio.to_thread(
-                lambda: self.supabase.table("director_missions")
-                .select("mission_id,workspace_id,status,task_ids")
-                .eq("workspace_id", workspace_id)
-                .eq("mission_id", mission_id)
-                .limit(1)
-                .execute()
-            )
-            mission_rows = list(getattr(mission_response, "data", None) or [])
-            mission_row = mission_rows[0] if mission_rows else None
-            canonical_task_ids = (
-                mission_row.get("task_ids")
-                if isinstance(mission_row, Mapping) else None
-            )
-            proposal_task_ids = [
-                str(item.get("task_id") or "").strip()
-                for item in proposal_tasks
-                if isinstance(item, Mapping)
-            ]
-            mission_status = (
-                str(mission_row.get("status") or "")
-                if isinstance(mission_row, Mapping) else ""
-            )
-            if mission_status in {"completed", "partial", "failed", "cancelled"}:
-                log.info(
-                    "Admitted Director replay found terminal mission; dispatch skipped mission_id=%s status=%s",
-                    mission_id,
-                    mission_status,
                 )
                 return True
-            if (
-                not isinstance(mission_row, Mapping)
-                or mission_status not in {"admitted", "running"}
-                or not isinstance(canonical_task_ids, list)
-                or len(canonical_task_ids) != len(proposal_task_ids)
-                or len(proposal_task_ids) != len(proposal_tasks)
-                or len(set(proposal_task_ids)) != len(proposal_task_ids)
-                or len(set(canonical_task_ids)) != len(canonical_task_ids)
-                or any(not str(value or "").strip() for value in canonical_task_ids)
-            ):
-                log.error(
-                    "Admitted Director mission task receipt mismatch mission_id=%s proposal_id=%s status=%s proposal_task_count=%s canonical_task_count=%s",
-                    mission_id,
-                    row.get("proposal_id"),
-                    mission_status or "missing",
-                    len(proposal_task_ids),
-                    len(canonical_task_ids) if isinstance(canonical_task_ids, list) else "invalid",
-                )
-                return False
-
-            task_id_map = {
-                proposal_id: str(mission_task_id).strip()
-                for proposal_id, mission_task_id in zip(proposal_task_ids, canonical_task_ids)
-            }
-            mapped_tasks = []
-            for item in proposal_tasks:
-                dependencies = item.get("depends_on") or []
-                if not isinstance(dependencies, list) or any(value not in task_id_map for value in dependencies):
-                    log.error(
-                        "Admitted Director proposal dependency mapping invalid mission_id=%s",
-                        mission_id,
-                    )
-                    return False
-                mapped_tasks.append({
-                    **dict(item),
-                    "task_id": task_id_map[str(item["task_id"]).strip()],
-                    "depends_on": [task_id_map[value] for value in dependencies],
-                })
-            payload["tasks"] = mapped_tasks
-            preview = payload.get("swarm_preview")
-            if isinstance(preview, Mapping):
-                mapped_preview = dict(preview)
-                raw_candidates = preview.get("candidates")
-                if isinstance(raw_candidates, list):
-                    mapped_candidates = []
-                    for candidate in raw_candidates:
-                        if not isinstance(candidate, Mapping):
-                            return False
-                        mapped_candidate_task = task_id_map.get(
-                            str(candidate.get("task_id") or "").strip()
-                        )
-                        if not mapped_candidate_task:
-                            log.error(
-                                "Admitted Director proposal specialist task mapping invalid mission_id=%s",
-                                mission_id,
-                            )
-                            return False
-                        mapped_candidates.append({
-                            **dict(candidate),
-                            "task_id": mapped_candidate_task,
-                        })
-                    mapped_preview["candidates"] = mapped_candidates
-                payload["swarm_preview"] = mapped_preview
+            action_type = (
+                "manual_content_research"
+                if payload.get("trigger_source") == "manual"
+                else "scheduled_content_research"
+            )
             return await self._dispatch_admitted_mission(
                 workspace_id=workspace_id,
                 mission_id=mission_id,
-                task_ids=[task_id_map[value] for value in proposal_task_ids],
                 proposal=payload,
+                action_type=action_type,
             )
         return True
 
+    async def _read_dispatch_row(
+        self, *, table: str, columns: str, filters: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        if self.supabase is None:
+            raise ScheduledProposalRetryableError("scheduled_proposal_database_unavailable")
+        query = self.supabase.table(table).select(columns)
+        for key, value in filters.items():
+            query = query.eq(key, value)
+        response = await asyncio.to_thread(lambda: query.limit(1).execute())
+        rows = list(getattr(response, "data", None) or [])
+        return dict(rows[0]) if rows else None
+
+    async def _load_dispatch_context(
+        self, *, workspace_id: str, mission_id: str, proposal_id: str,
+    ) -> dict[str, Any]:
+        """Read the durable receipts that authorise one dispatch, or raise."""
+        proposal = await self._read_dispatch_row(
+            table="director_scheduled_mission_proposals",
+            columns="proposal_id,request_id,request_fingerprint,status,payload",
+            filters={"workspace_id": workspace_id, "proposal_id": proposal_id},
+        )
+        mission = await self._read_dispatch_row(
+            table="director_missions",
+            columns=(
+                "mission_id,scope_type,workspace_id,status,task_ids,"
+                "workspace_plan_id,workspace_admission_idempotency_key,state_snapshot"
+            ),
+            filters={"workspace_id": workspace_id, "mission_id": mission_id},
+        )
+        admission = None
+        plan = None
+        policy_record = None
+        policy_invalid = False
+        task_rows: list[dict[str, Any]] = []
+        if isinstance(mission, Mapping):
+            status = str(mission.get("status") or "").strip().lower()
+            if status in {"completed", "partial", "failed", "cancelled"}:
+                return {
+                    "proposal": proposal, "mission": mission, "admission": None,
+                    "plan": None, "policy_record": None, "policy_invalid": False,
+                    "task_rows": [],
+                }
+            admission_key = str(
+                mission.get("workspace_admission_idempotency_key") or ""
+            ).strip()
+            plan_id = str(mission.get("workspace_plan_id") or "").strip()
+            if admission_key:
+                admission = await self._read_dispatch_row(
+                    table="director_workspace_mission_admissions",
+                    columns=(
+                        "workspace_id,idempotency_key,plan_id,mission_id,proposal_id,"
+                        "request_fingerprint,policy_revision,decision,approval_mode,"
+                        "provenance,task_ids"
+                    ),
+                    filters={"workspace_id": workspace_id, "idempotency_key": admission_key},
+                )
+            if plan_id:
+                plan = await self._read_dispatch_row(
+                    table="director_workspace_mission_plans",
+                    columns=(
+                        "workspace_id,plan_id,proposal_id,request_id,brand_id,"
+                        "schema_version,plan_fingerprint,plan_payload"
+                    ),
+                    filters={"workspace_id": workspace_id, "plan_id": plan_id},
+                )
+            try:
+                from .workspace_admission_policy_store import WorkspaceAdmissionPolicyStore
+                policy_record = await WorkspaceAdmissionPolicyStore(self.supabase).get(workspace_id)
+            except ValueError:
+                policy_invalid = True
+            raw_task_ids = mission.get("task_ids")
+            if isinstance(raw_task_ids, list):
+                for value in raw_task_ids[:12]:
+                    task_id = str(value or "").strip()
+                    if not task_id:
+                        continue
+                    row = await self._read_dispatch_row(
+                        table="director_tasks",
+                        columns="id,workspace_id,scope_type,status,payload",
+                        filters={"workspace_id": workspace_id, "id": task_id},
+                    )
+                    if row:
+                        task_rows.append(row)
+        return {
+            "proposal": proposal,
+            "mission": mission,
+            "admission": admission,
+            "plan": plan,
+            "policy_record": policy_record,
+            "policy_invalid": policy_invalid,
+            "task_rows": task_rows,
+        }
+
     async def _dispatch_admitted_mission(
         self, *, workspace_id: str, mission_id: str,
-        task_ids: Sequence[str], proposal: Mapping[str, Any],
+        proposal: Mapping[str, Any], action_type: str,
     ) -> bool:
-        """Dispatch only an already-admitted mission through the registered Director workload."""
+        """Dispatch only a receipt-verified scheduled advisory mission.
+
+        Admission is not execution authority. The durable admission receipt,
+        the current workspace policy revision, the canonical plan/task rows,
+        the advisory-only contract and a live director:swarm grant must all
+        agree. Anything else is held; ambiguous handoffs are never retried
+        blindly.
+        """
         if os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED", "").strip().lower() != "true":
             return True
         mission = str(mission_id or "").strip()
-        # Runtime dispatch is intentionally opt-in per admitted mission. A
-        # global enable without an explicit mission allowlist must never
-        # release a backlog of unrelated scheduled/admitted work.
-        allowlist = {
-            value.strip()
-            for value in os.getenv("KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST", "").split(",")
-            if value.strip()
-        }
-        if not allowlist or mission not in allowlist:
-            log.info(
-                "Director workload dispatch held by mission allowlist mission_id=%s",
+        proposal_id = str((proposal or {}).get("proposal_id") or "").strip()
+        if not mission or not proposal_id:
+            log.warning(
+                "Director workload dispatch held: mission/proposal receipt missing mission_id=%s proposal_id=%s",
                 mission or "missing",
+                proposal_id or "missing",
             )
             return True
-        tasks = [str(value).strip() for value in task_ids if str(value).strip()]
-        if not mission or not tasks:
+        try:
+            context = await self._load_dispatch_context(
+                workspace_id=workspace_id,
+                mission_id=mission,
+                proposal_id=proposal_id,
+            )
+        except ScheduledProposalRetryableError as exc:
             log.warning(
-                "Director admitted mission has no dispatchable task receipt proposal_id=%s",
-                proposal.get("proposal_id"),
+                "Director workload dispatch deferred: authority receipts unavailable mission_id=%s reason=%s",
+                mission, str(exc)[:120],
             )
             return False
-        task_dependencies = {}
-        proposal_tasks = [
-            item for item in (proposal.get("tasks") or [])
-            if isinstance(item, Mapping) and str(item.get("task_id") or "").strip()
-        ]
-        if len(proposal_tasks) != len(tasks):
-            log.error("Director workload proposal task receipt mismatch mission_id=%s", mission)
+        except Exception as exc:
+            log.warning(
+                "Director workload dispatch deferred: authority receipt read failed mission_id=%s error_type=%s",
+                mission, type(exc).__name__,
+            )
             return False
-        proposal_to_runtime = {
-            str(item["task_id"]).strip(): task_id
-            for item, task_id in zip(proposal_tasks, tasks)
-        }
-        for item, runtime_task_id in zip(proposal_tasks, tasks):
-            raw_dependencies = item.get("depends_on") or []
-            if not isinstance(raw_dependencies, (list, tuple)):
-                log.error("Director workload proposal dependencies invalid mission_id=%s", mission)
-                return False
-            mapped_dependencies = []
-            for value in raw_dependencies:
-                mapped = proposal_to_runtime.get(str(value))
-                if not mapped:
-                    log.error("Director workload proposal dependency is outside mission mission_id=%s", mission)
-                    return False
-                mapped_dependencies.append(mapped)
-            task_dependencies[runtime_task_id] = mapped_dependencies
 
-        preview = proposal.get("swarm_preview")
-        raw_candidates = preview.get("candidates") if isinstance(preview, Mapping) else None
-        if not isinstance(raw_candidates, list) or not raw_candidates:
-            log.error("Director workload dispatch held: persisted specialist roster missing mission_id=%s", mission)
+        stored_proposal = context.get("proposal")
+        payload = (
+            stored_proposal.get("payload")
+            if isinstance(stored_proposal, Mapping) else None
+        )
+        try:
+            from .scheduled_mission_dispatch_authority import (
+                evaluate_scheduled_dispatch_authority,
+            )
+            decision = await evaluate_scheduled_dispatch_authority(
+                workspace_id=workspace_id,
+                mission_id=mission,
+                proposal=payload if isinstance(payload, Mapping) else None,
+                mission=context.get("mission"),
+                admission=context.get("admission"),
+                plan=context.get("plan"),
+                policy_record=context.get("policy_record"),
+                policy_invalid=bool(context.get("policy_invalid")),
+                task_rows=context.get("task_rows") or [],
+                action_type=action_type,
+            )
+        except Exception as exc:
+            log.warning(
+                "Director workload dispatch deferred: authority evaluation failed mission_id=%s error_type=%s",
+                mission, type(exc).__name__,
+            )
             return False
-        candidate_assignments = []
-        for item in raw_candidates:
-            if not isinstance(item, Mapping):
-                return False
-            candidate_task_id = proposal_to_runtime.get(str(item.get("task_id") or "").strip())
-            required_fields = ("agent_id", "engine_id", "capability", "role", "priority", "estimated_tokens")
-            if not candidate_task_id or any(item.get(field) is None for field in required_fields):
-                log.error("Director workload persisted specialist roster invalid mission_id=%s", mission)
-                return False
-            candidate_assignments.append({
-                "agent_id": str(item["agent_id"]),
-                "task_id": candidate_task_id,
-                "engine_id": str(item["engine_id"]),
-                "capability": str(item["capability"]),
-                "role": str(item["role"]),
-                "priority": int(item["priority"]),
-                "estimated_tokens": int(item["estimated_tokens"]),
-            })
+
+        if decision.get("decision") == "skip":
+            log.info(
+                "Director workload dispatch skipped mission_id=%s reason=%s status=%s",
+                mission, decision.get("reason"), decision.get("mission_status") or "terminal",
+            )
+            return True
+        if decision.get("decision") != "allow":
+            log.info(
+                "Director workload dispatch held mission_id=%s reason=%s",
+                mission, decision.get("reason") or "authority_not_proven",
+            )
+            return True
+
+        dispatch_plan = decision.get("dispatch")
+        if not isinstance(dispatch_plan, Mapping):
+            log.warning(
+                "Director workload dispatch held mission_id=%s reason=dispatch_plan_missing",
+                mission,
+            )
+            return True
+
         try:
             from services.director_workload_identity_client import (
                 get_director_workload_session_manager,
@@ -603,39 +617,54 @@ class ScheduledMissionProposalProcessor:
             # an already-expired session still recovers through the client's
             # bounded one-time renewal path.
             await asyncio.to_thread(manager.ensure_session)
+            verify_identity = getattr(manager.client, "verify_dispatch_authority", None)
+            if not callable(verify_identity):
+                log.warning(
+                    "Director workload dispatch held mission_id=%s reason=workload_identity_verification_unavailable",
+                    mission,
+                )
+                return False
+            identity = await asyncio.to_thread(verify_identity)
+        except Exception as exc:
+            raw_reason = str(exc).strip()
+            safe_reason = (
+                raw_reason[:180]
+                if raw_reason and re.fullmatch(r"[A-Za-z0-9_:./-]{1,180}", raw_reason)
+                else type(exc).__name__
+            )
+            log.warning(
+                "Director workload dispatch held mission_id=%s reason=workload_identity_or_grant_unavailable error_type=%s reason_code=%s",
+                mission, type(exc).__name__, safe_reason,
+            )
+            return False
+        if (
+            not isinstance(identity, Mapping)
+            or identity.get("identity_verified") is not True
+            or str(identity.get("workspace_id") or "") != workspace_id
+            or not str(identity.get("agent_id") or "").strip()
+            or identity.get("verified_scope") != "director:swarm"
+        ):
+            log.warning(
+                "Director workload dispatch held mission_id=%s reason=workload_identity_receipt_invalid",
+                mission,
+            )
+            return False
+
+        try:
             dispatch = await asyncio.to_thread(
                 manager.client.dispatch_mission,
-                mission_id=mission,
-                task_ids=tasks,
-                correlation_id=str(proposal.get("correlation_id") or ""),
-                request_id=str(proposal.get("request_id") or ""),
-                task_dependencies=task_dependencies,
-                candidate_assignments=candidate_assignments,
-                complexity_score=(
-                    float(preview.get("complexity_score"))
-                    if isinstance(preview, Mapping)
-                    and isinstance(preview.get("complexity_score"), (int, float))
-                    and not isinstance(preview.get("complexity_score"), bool)
-                    else None
-                ),
+                mission_id=str(dispatch_plan["mission_id"]),
+                task_ids=list(dispatch_plan["task_ids"]),
+                correlation_id=str(dispatch_plan["correlation_id"]),
+                request_id=str(dispatch_plan["request_id"]),
+                task_dependencies=dict(dispatch_plan["task_dependencies"]),
+                candidate_assignments=list(dispatch_plan["candidate_assignments"]),
+                complexity_score=dispatch_plan.get("complexity_score"),
             )
-            if not isinstance(dispatch, Mapping) or not dispatch.get("worker_waves"):
-                raise RuntimeError("director_workload_dispatch_receipt_missing_worker_wave")
-            log.info(
-                "Director workload dispatch receipt mission_id=%s status=%s waves=%s",
-                mission,
-                str(dispatch.get("status") or "unknown"),
-                len(dispatch.get("worker_waves") or []),
-            )
-            return True
         except Exception as dispatch_exc:
-            # Admission remains durable. Return retryable so the existing
-            # inbox/event lease can retry this idempotent dispatch handoff.
-            # The workload client emits deliberately sanitized, stable error
-            # codes (HTTP status + allowlisted rejection reason, never response
-            # bodies, credentials, tokens, or proof material). Preserve that
-            # diagnostic so route/auth failures can be fixed without leaking
-            # sensitive request data into application logs.
+            # The workload route may already have assessed the mission or
+            # created a wave before the failure surfaced. Do not retry blindly;
+            # hold for reconciliation. The client emits sanitized codes only.
             raw_reason = str(dispatch_exc).strip()
             safe_reason = (
                 raw_reason[:180]
@@ -643,12 +672,42 @@ class ScheduledMissionProposalProcessor:
                 else type(dispatch_exc).__name__
             )
             log.warning(
-                "Director workload dispatch deferred mission_id=%s error_type=%s reason_code=%s",
-                mission,
-                type(dispatch_exc).__name__,
-                safe_reason,
+                "Director workload dispatch outcome ambiguous; held for reconciliation mission_id=%s error_type=%s reason_code=%s",
+                mission, type(dispatch_exc).__name__, safe_reason,
             )
-            return False
+            return True
+
+        if not isinstance(dispatch, Mapping):
+            log.warning(
+                "Director workload dispatch receipt invalid; held for reconciliation mission_id=%s",
+                mission,
+            )
+            return True
+        status = str(dispatch.get("status") or "").strip()
+        waves = dispatch.get("worker_waves")
+        if not isinstance(waves, list):
+            log.warning(
+                "Director workload dispatch receipt missing worker_waves; held for reconciliation mission_id=%s",
+                mission,
+            )
+            return True
+        if status == "already_completed" and not waves:
+            log.info(
+                "Director workload dispatch reused completed mission receipt mission_id=%s status=%s",
+                mission, status,
+            )
+            return True
+        if waves and all(isinstance(wave, Mapping) for wave in waves):
+            log.info(
+                "Director workload dispatch receipt mission_id=%s status=%s waves=%s",
+                mission, status or "unknown", len(waves),
+            )
+            return True
+        log.warning(
+            "Director workload dispatch receipt has no reusable wave; held for reconciliation mission_id=%s status=%s",
+            mission, status or "unknown",
+        )
+        return True
 
     async def _try_auto_admit_proposal(
         self, *, workspace_id: str, proposal: Mapping[str, Any],
@@ -672,8 +731,8 @@ class ScheduledMissionProposalProcessor:
                 return await self._dispatch_admitted_mission(
                     workspace_id=workspace_id,
                     mission_id=str(result.get("mission_id") or ""),
-                    task_ids=result.get("task_ids") or [],
                     proposal=proposal,
+                    action_type=action_type,
                 )
             return True
         except RuntimeError as exc:

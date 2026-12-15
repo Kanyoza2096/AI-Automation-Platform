@@ -77,6 +77,53 @@ The Director agent's DPoP proof key is distinct from the Vault-held token-issuer
 
 The in-process `DirectorWorkloadClient` uses the existing backend's HTTPS origin, obtains a short-lived DPoP token, and calls only the existing advisory swarm assessment and worker-wave routes. Its workspace and agent identifiers are explicit runtime configuration. Automatic handoff from the admitted-mission processor is disabled unless `KDO_DIRECTOR_WORKLOAD_DISPATCH_ENABLED=true`; enabling this flag does not expand the Agent Registry grant or add publishing authority.
 
+### Scheduled advisory dispatch authorization
+
+Mission admission is not execution authority. When the global dispatch flag is
+enabled, the processor authorizes one dispatch only by re-reading the canonical
+durable records and proving all of the following at dispatch time:
+
+- The admitted proposal is a `scheduled_content_research` proposal with a valid
+  scheduled source-job correlation and `authority: none`, `advisory_only: true`,
+  `external_actions_authorized: false`, and `publishing_route:
+  existing_action_kernel_only`.
+- The mission is `admitted`, `queued`, or `running`; terminal missions skip.
+  There is no prior handoff evidence (agents, task assignments, engine progress,
+  non-planned task status, or execution flags) that would make a retry
+  ambiguous.
+- The workspace-native admission receipt is `auto_admit`, `approval_mode: none`,
+  sourced from `workspace_policy`, action `scheduled_content_research`, and its
+  recorded policy revision equals the current workspace policy revision.
+- The current policy is enabled, pre-authorises `scheduled_content_research`
+  with approval mode `none`, contains every task specialist pair in
+  `allowed_specialists`, and keeps the task count and token budget within its
+  bounds.
+- The canonical plan mission ID and fingerprint bind the admitted proposal to
+  the persisted plan, and the mission/receipt canonical task IDs match the
+  deterministic admission IDs.
+- Every hydrated task is workspace-scoped, advisory-only, has
+  `authority: none`, `execution_authority_granted: false`, and
+  `external_actions_authorized: false`.
+- A fresh DPoP token proves the registered Director workload still has a live
+  `director:swarm` grant.
+- The persisted specialist roster is bounded, covers every task, uses only
+  policy-approved advisory pairs, and excludes the Engineering Worker and
+  publishing/external-action capabilities.
+
+If any record is missing, inconsistent, or cannot be read, dispatch is held and
+no workload route is called. A policy revision change makes previously admitted
+missions stale until they are re-admitted under the current revision. Manual
+requests, other workspaces, content publishing, task approval/completion,
+deployment, external actions, and the Engineering Worker are never dispatched.
+Terminal missions skip, an `already_completed` receipt is reused without a new
+wave, and an ambiguous dispatch outcome is held for reconciliation instead of
+being retried blindly.
+
+`KDO_DIRECTOR_WORKLOAD_DISPATCH_MISSION_ALLOWLIST` is no longer read. Mission IDs
+are derived per scheduled request, so a static per-mission list cannot authorise
+recurring slots. Remove the variable from any deployment environment; the
+receipt- and policy-based checks above replace it.
+
 The two advisory swarm routes accept either a verified human operator or a fully verified Director workload principal. For workload calls, the middleware must establish the agent request context only after validating the DPoP-bound token, live workspace grant, exact `director:swarm` scope, and one-time replay-protected proof. No human identity is fabricated. The worker-wave route continues to hydrate task objectives and inputs from canonical persisted workspace/mission task records.
 
 The runtime proof key remains inside the same KDO backend deployment; this is application-level isolation within the existing service, not a claim of separate-process isolation. Compromise of that backend process could access the proof key and invoke its narrowly granted advisory routes.

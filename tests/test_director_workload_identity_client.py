@@ -1479,3 +1479,51 @@ def test_session_manager_next_wakeup_does_not_busy_loop_during_min_interval():
     # wait for the interval instead of polling every second.
     delay = manager.next_wakeup_delay(now=now + 1)
     assert delay >= 30
+
+
+def test_verify_dispatch_authority_forces_fresh_token_and_returns_sanitized_receipt():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+    client._token = "cached-token"
+    client._token_expires_at = 10**12
+    issued = []
+
+    def _issue():
+        issued.append("issued")
+        return "fresh-token"
+
+    client._access_token = _issue
+    receipt = client.verify_dispatch_authority()
+
+    assert issued == ["issued"]
+    assert client._token is None
+    assert receipt["identity_verified"] is True
+    assert receipt["workspace_id"] == "workspace-a"
+    assert receipt["agent_id"] == "director-agent-a"
+    assert receipt["verified_scope"] == "director:swarm"
+    encoded = json.dumps(receipt)
+    assert "fresh-token" not in encoded
+    assert "cached-token" not in encoded
+
+
+def test_verify_dispatch_authority_propagates_missing_live_grant():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example",
+        workspace_id="workspace-a",
+        agent_id="director-agent-a",
+        private_key_b64=_seed_b64(),
+    )
+
+    def _denied():
+        raise DirectorWorkloadDispatchError(
+            "director_workload_http_rejected:/director/workload/token:"
+            "403:no_active_registered_workload_grant"
+        )
+
+    client._access_token = _denied
+    with pytest.raises(DirectorWorkloadDispatchError, match="no_active_registered_workload_grant"):
+        client.verify_dispatch_authority()
