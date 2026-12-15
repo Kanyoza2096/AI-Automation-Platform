@@ -154,7 +154,9 @@ receipts, replays and chains.
 
 No production environment variable is required beyond the existing Supabase
 service-role configuration. SQLite remains supported for tests and local
-backward compatibility only.
+backward compatibility only; its repository upgrades the legacy global receipt
+fingerprint primary key to the same workspace-scoped composite key while
+preserving existing rows.
 
 ## 7. Advisory boundary
 
