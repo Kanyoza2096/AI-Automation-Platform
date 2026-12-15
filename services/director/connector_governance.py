@@ -225,6 +225,7 @@ class ConnectorGovernance:
                 invocation.requested_by,
                 invocation.payload_hash,
                 invocation.risk,
+                ",".join(sorted(invocation.approval_ids)),
             )
         )
 
