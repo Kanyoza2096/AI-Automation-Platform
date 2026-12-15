@@ -125,6 +125,7 @@ def test_high_risk_action_requires_approval():
     request = _invocation(
         invocation_id="inv-2",
         action="delete",
+            risk="high",
         idempotency_key="idem-2",
     )
     approval = _approval(authority, request)
@@ -132,6 +133,7 @@ def test_high_risk_action_requires_approval():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=(approval.approval_id,),
         )
@@ -151,6 +153,7 @@ def test_high_risk_action_rejects_forged_approval():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=("forged-approval",),
         )
@@ -167,6 +170,7 @@ def test_high_risk_action_fails_closed_without_approval_authority():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=("approval-1",),
         )
@@ -182,6 +186,7 @@ def test_revoked_or_expired_approval_is_rejected():
     request = _invocation(
         invocation_id="inv-2",
         action="delete",
+            risk="high",
         idempotency_key="idem-2",
     )
     approval = _approval(authority, request, ttl_seconds=60)
@@ -195,6 +200,7 @@ def test_revoked_or_expired_approval_is_rejected():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=(approval.approval_id,),
         )
@@ -315,6 +321,7 @@ def test_high_risk_action_rejects_approval_without_explicit_scope():
         _invocation(
             invocation_id="inv-2",
             action="delete",
+            risk="high",
             idempotency_key="idem-2",
             approval_ids=("approval-1",),
         )
