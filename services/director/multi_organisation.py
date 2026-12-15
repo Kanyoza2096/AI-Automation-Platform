@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from .resource_governor import (
     ResourceDecision,
@@ -103,6 +103,7 @@ class MultiOrganisationPlatform:
         identity_authority: IdentityAccessHardening | None = None,
         require_durable: bool = True,
         resource_ledger: Any = None,
+        grant_store: Any = None,
     ) -> None:
         self._now = now or _now
         if boundary is None:
@@ -114,6 +115,7 @@ class MultiOrganisationPlatform:
             )
         self._boundary = boundary
         self._require_durable = bool(require_durable)
+        self._grant_store = grant_store
         if self._require_durable:
             isolation = getattr(self._boundary, "isolation", None)
             if (
@@ -125,12 +127,108 @@ class MultiOrganisationPlatform:
                 raise MultiOrganisationError(
                     "durable_identity_and_isolation_authorities_required"
                 )
+            if self._grant_store is None:
+                raise MultiOrganisationError(
+                    "durable_cross_tenant_grant_store_required"
+                )
         self._governor = governor or ResourceGovernor(
             resource_ledger, require_durable=require_durable
         )
+        if self._require_durable and not bool(getattr(self._governor, "durable", False)):
+            raise MultiOrganisationError("durable_workspace_resource_ledger_required")
         self._tenants: dict[tuple[str, str], TenantWorkspace] = {}
         self._grants: dict[str, CrossTenantGrant] = {}
         self._audit: list[dict[str, Any]] = []
+        if self._grant_store is not None:
+            try:
+                for row in self._grant_store.list_workspaces():
+                    entry = TenantWorkspace(
+                        tenant_id=str(row.get("tenant_id") or ""),
+                        workspace_id=str(row.get("workspace_id") or ""),
+                        policy_version=str(row.get("policy_version") or ""),
+                        enabled=row.get("enabled") is True,
+                    )
+                    self._tenants[(entry.tenant_id, entry.workspace_id)] = entry
+            except Exception as exc:
+                if self._require_durable:
+                    raise MultiOrganisationError(
+                        "durable_tenant_workspace_registry_unavailable"
+                    ) from exc
+
+    @staticmethod
+    def _grant_from_store(row: Mapping[str, Any]) -> CrossTenantGrant:
+        try:
+            expires_at = row.get("expires_at")
+            if isinstance(expires_at, str):
+                expires_at = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            if not isinstance(expires_at, datetime) or expires_at.tzinfo is None:
+                raise ValueError("grant_expiry_invalid")
+            revoked_at = row.get("revoked_at")
+            return CrossTenantGrant(
+                grant_id=str(row["grant_id"]),
+                source_tenant_id=str(row["source_tenant_id"]),
+                source_workspace_id=str(row["source_workspace_id"]),
+                target_tenant_id=str(row["target_tenant_id"]),
+                target_workspace_id=str(row["target_workspace_id"]),
+                resource_type=str(row["resource_type"]),
+                resource_id=str(row["resource_id"]),
+                granted_by=str(row["granted_by"]),
+                reason=str(row["reason"]),
+                expires_at=expires_at.astimezone(timezone.utc),
+                revoked=revoked_at is not None,
+            )
+        except Exception as exc:
+            raise MultiOrganisationError("durable_cross_tenant_grant_record_invalid") from exc
+
+    def _record_audit(self, event: Mapping[str, Any]) -> None:
+        value = dict(event)
+        if self._grant_store is not None:
+            try:
+                self._grant_store.record_audit(value)
+            except Exception as exc:
+                if self._require_durable:
+                    raise MultiOrganisationError("cross_tenant_audit_unavailable") from exc
+        self._audit.append(value)
+
+    def register_authenticated(
+        self,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        policy_version: str,
+        actor_id: str,
+        principal_id: str,
+        session_id: str,
+        limits: ResourceLimits | None = None,
+    ) -> TenantWorkspace:
+        context = TenantContext(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            principal_id=principal_id,
+            session_id=session_id,
+        )
+        try:
+            proof = self._boundary.verify_context(context)
+        except TenantBoundaryError as exc:
+            raise CrossTenantAccessDenied(str(exc)) from exc
+        if proof.workspace_id != workspace_id or proof.tenant_id != tenant_id:
+            raise CrossTenantAccessDenied("tenant_identity_scope_mismatch")
+        entry = self.register(
+            tenant_id=tenant_id,
+            workspace_id=workspace_id,
+            policy_version=policy_version,
+            limits=limits,
+        )
+        self._record_audit({
+            "event": "organisation.registered_by_verified_identity",
+            "tenant_id": tenant_id,
+            "workspace_id": workspace_id,
+            "granted_by": actor_id,
+            "principal_id": principal_id,
+            "reason": "workspace registration by verified identity",
+        })
+        return entry
 
     def register(
         self,
@@ -153,17 +251,31 @@ class MultiOrganisationPlatform:
             for existing in self._tenants.values()
         ):
             raise MultiOrganisationError("workspace_already_bound_to_another_tenant")
+        if self._grant_store is not None:
+            try:
+                self._grant_store.register_workspace(
+                    tenant_id=entry.tenant_id,
+                    workspace_id=entry.workspace_id,
+                    policy_version=entry.policy_version,
+                    registered_by="system_registration",
+                )
+            except Exception as exc:
+                raise MultiOrganisationError(
+                    "tenant_workspace_durable_registration_failed"
+                ) from exc
         self._tenants[key] = entry
         self._governor.configure(
             limits
             or ResourceLimits(workspace_id=entry.workspace_id)
         )
-        self._audit.append(
+        self._record_audit(
             {
                 "event": "organisation.registered",
                 "tenant_id": entry.tenant_id,
                 "workspace_id": entry.workspace_id,
                 "policy_version": entry.policy_version,
+                "granted_by": "system_registration",
+                "reason": "workspace registered",
             }
         )
         return entry
@@ -237,10 +349,8 @@ class MultiOrganisationPlatform:
         grantor_session_id: str,
         ttl_seconds: int = 3600,
     ) -> CrossTenantGrant:
-        if self._require_durable:
-            raise MultiOrganisationError(
-                "durable_cross_tenant_grant_store_unavailable"
-            )
+        if self._require_durable and self._grant_store is None:
+            raise MultiOrganisationError("durable_cross_tenant_grant_store_required")
         if isinstance(ttl_seconds, bool) or not 60 <= ttl_seconds <= 7 * 24 * 3600:
             raise MultiOrganisationError("cross_tenant_grant_ttl_invalid")
         if (source_tenant_id, source_workspace_id) == (target_tenant_id, target_workspace_id):
@@ -285,15 +395,36 @@ class MultiOrganisationPlatform:
             reason=reason,
             expires_at=current + timedelta(seconds=ttl_seconds),
         )
+        if self._grant_store is not None:
+            try:
+                self._grant_store.create_grant({
+                    "grant_id": grant.grant_id,
+                    "source_tenant_id": grant.source_tenant_id,
+                    "source_workspace_id": grant.source_workspace_id,
+                    "target_tenant_id": grant.target_tenant_id,
+                    "target_workspace_id": grant.target_workspace_id,
+                    "resource_type": grant.resource_type,
+                    "resource_id": grant.resource_id,
+                    "granted_by": grant.granted_by,
+                    "reason": grant.reason,
+                    "expires_at": grant.expires_at.isoformat(),
+                })
+            except Exception as exc:
+                raise MultiOrganisationError(
+                    "cross_tenant_grant_durable_write_failed"
+                ) from exc
         self._grants[grant.grant_id] = grant
-        self._audit.append(
+        self._record_audit(
             {
                 "event": "organisation.cross_tenant_granted",
                 "grant_id": grant.grant_id,
                 "source_tenant_id": source_tenant_id,
+                "source_workspace_id": source_workspace_id,
                 "target_tenant_id": target_tenant_id,
+                "target_workspace_id": target_workspace_id,
                 "resource_id": resource_id,
                 "granted_by": grant.granted_by,
+                "reason": grant.reason,
             }
         )
         return grant
@@ -307,6 +438,14 @@ class MultiOrganisationPlatform:
         session_id: str,
     ) -> CrossTenantGrant:
         grant = self._grants.get(str(grant_id))
+        if self._grant_store is not None:
+            try:
+                stored = self._grant_store.get_grant(str(grant_id))
+                grant = self._grant_from_store(stored) if stored is not None else None
+            except Exception as exc:
+                raise CrossTenantAccessDenied(
+                    "durable_cross_tenant_grant_lookup_unavailable"
+                ) from exc
         if grant is None:
             raise CrossTenantAccessDenied("cross_tenant_grant_not_found")
         if not grant.active(self._now()):
@@ -336,14 +475,17 @@ class MultiOrganisationPlatform:
                 }
             )
             raise CrossTenantAccessDenied(str(exc)) from exc
-        self._audit.append(
+        self._record_audit(
             {
                 "event": "organisation.cross_tenant_access",
                 "grant_id": grant.grant_id,
                 "source_tenant_id": grant.source_tenant_id,
+                "source_workspace_id": grant.source_workspace_id,
                 "target_tenant_id": grant.target_tenant_id,
+                "target_workspace_id": grant.target_workspace_id,
                 "resource_id": grant.resource_id,
                 "principal_id": principal_id,
+                "reason": "verified cross-tenant resource access",
             }
         )
         return grant
@@ -352,14 +494,29 @@ class MultiOrganisationPlatform:
         grant = self._grants.get(str(grant_id))
         if grant is None:
             raise MultiOrganisationError("cross_tenant_grant_not_found")
-        revoked = CrossTenantGrant(**{**grant.__dict__, "revoked": True})
+        if self._grant_store is not None:
+            try:
+                stored = self._grant_store.revoke_grant(
+                    grant_id=grant_id,
+                    revoked_by=grant.granted_by,
+                    reason="grant revoked by issuing workspace",
+                )
+                revoked = self._grant_from_store(stored)
+            except Exception as exc:
+                raise MultiOrganisationError("cross_tenant_grant_revocation_failed") from exc
+        else:
+            revoked = CrossTenantGrant(**{**grant.__dict__, "revoked": True})
         self._grants[grant_id] = revoked
-        self._audit.append(
-            {
-                "event": "organisation.cross_tenant_revoked",
-                "grant_id": grant_id,
-            }
-        )
+        self._record_audit({
+            "event": "organisation.cross_tenant_revoked",
+            "grant_id": grant_id,
+            "source_tenant_id": grant.source_tenant_id,
+            "source_workspace_id": grant.source_workspace_id,
+            "target_tenant_id": grant.target_tenant_id,
+            "target_workspace_id": grant.target_workspace_id,
+            "revoked_by": grant.granted_by,
+            "reason": "grant revoked by issuing workspace",
+        })
         return revoked
 
     def reserve(
