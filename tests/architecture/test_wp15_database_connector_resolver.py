@@ -12,6 +12,7 @@ from services.business_integration_platform import (
 from services.director.connector_governance import (
     ConnectorInvocation,
     DatabaseConnectorPolicyResolver,
+    DecisionGateConnectorApprovalAuthority,
 )
 
 
@@ -140,3 +141,84 @@ def test_database_resolver_rejects_unknown_contract_without_database_lookup():
 
     assert decision.allowed is False
     assert decision.reason == "connector_contract_not_configured"
+
+
+
+def test_connector_high_risk_approval_is_revalidated_from_consumed_decision_gate_record():
+    from core.decision_gate import DecisionSource
+
+    decision = SimpleNamespace(
+        approved=True,
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="workspace-wp15",
+        action_name="facebook_delete",
+        metadata={
+            "consumption_key": "act-wp15",
+            "consumed_workspace_id": "workspace-wp15",
+            "consumed_action": "facebook_delete",
+            "decision_binding": {"approved_by": "verified-owner"},
+        },
+    )
+
+    class Gate:
+        def get(self, decision_id, *, fresh=False):
+            assert fresh is True
+            return decision if decision_id == "decision-wp15" else None
+
+    invocation = ConnectorInvocation(
+        invocation_id="act-wp15",
+        workspace_id="workspace-wp15",
+        connector_key="facebook",
+        action="delete",
+        requested_by="authenticated-operator",
+        idempotency_key="wp15-delete",
+        payload_hash="sha256:" + ("b" * 64),
+        risk="high",
+        approval_ids=("decision-wp15",),
+        decision_action="facebook_delete",
+    )
+    authority = DecisionGateConnectorApprovalAuthority(Gate(), invocation)
+
+    approval = authority.get("decision-wp15")
+
+    assert approval is not None
+    assert approval.workspace_id == invocation.workspace_id
+    assert approval.subject_id == invocation.invocation_id
+    assert approval.approved_by == "verified-owner"
+    assert approval.decision_gate_verified is True
+
+
+def test_connector_high_risk_approval_rejects_decision_consumed_for_another_intent():
+    from core.decision_gate import DecisionSource
+
+    decision = SimpleNamespace(
+        approved=True,
+        source=DecisionSource.DIRECTOR_AUTO,
+        workspace_id="workspace-wp15",
+        action_name="facebook_delete",
+        metadata={
+            "consumption_key": "another-intent",
+            "consumed_workspace_id": "workspace-wp15",
+            "consumed_action": "facebook_delete",
+            "decision_binding": {"approved_by": "verified-owner"},
+        },
+    )
+
+    class Gate:
+        def get(self, _decision_id, *, fresh=False):
+            return decision
+
+    invocation = ConnectorInvocation(
+        invocation_id="act-wp15",
+        workspace_id="workspace-wp15",
+        connector_key="facebook",
+        action="delete",
+        requested_by="authenticated-operator",
+        idempotency_key="wp15-delete",
+        payload_hash="sha256:" + ("b" * 64),
+        risk="high",
+        approval_ids=("decision-wp15",),
+        decision_action="facebook_delete",
+    )
+
+    assert DecisionGateConnectorApprovalAuthority(Gate(), invocation).get("decision-wp15") is None
