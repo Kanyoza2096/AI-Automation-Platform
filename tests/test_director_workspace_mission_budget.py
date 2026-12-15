@@ -41,15 +41,14 @@ async def test_reserve_uses_workspace_mission_estimated_token_envelope():
 
     assert reservation.status == "reserved"
     assert reservation.estimated_tokens == 1200
-    assert db.calls == [(
-        "reserve_director_mission_budget",
-        {
-            "p_workspace_id": "workspace-a",
-            "p_mission_id": "mission-a",
-            "p_estimated_tokens": 1200,
-            "p_lease_seconds": 300,
-        },
-    )]
+    assert len(db.calls) == 1
+    name, params = db.calls[0]
+    assert name == "reserve_director_mission_budget"
+    assert params["p_workspace_id"] == "workspace-a"
+    assert params["p_mission_id"] == "mission-a"
+    assert params["p_estimated_tokens"] == 1200
+    assert params["p_lease_seconds"] == 300
+    assert len(params["p_claim_token"]) >= 32
 
 
 @pytest.mark.asyncio
