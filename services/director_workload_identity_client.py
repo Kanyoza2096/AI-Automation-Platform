@@ -524,16 +524,21 @@ class DirectorWorkloadClient:
         mission = str(mission_id or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", mission):
             return {"status": "held", "reason": "mission_id_invalid", "external_actions_permitted": False}
-        try:
-            return self._authorized_post(
-                self._endpoint(f"/missions/{mission}/orchestration/publish/handoff"),
-                {},
-                requested_scopes=("director:read", "director:dispatch", "director:swarm", "director:publish_handoff"),
-            )
-        except DirectorWorkloadDispatchError as exc:
-            reason = _safe_outcome(exc)
-            logger.warning("Director autonomous publish handoff held mission_id=%s reason=%s", mission, reason)
-            return {"status": "held", "reason": reason, "external_actions_permitted": False}
+        path = self._endpoint(f"/missions/{mission}/orchestration/publish/handoff")
+        for attempt in range(2):
+            try:
+                return self._authorized_post(
+                    path, {},
+                    requested_scopes=("director:read", "director:dispatch", "director:swarm", "director:publish_handoff"),
+                )
+            except DirectorWorkloadDispatchError as exc:
+                reason = _safe_outcome(exc)
+                error_text = str(exc)
+                retryable = bool(re.search(r":(?:500|502|503|504):", error_text)) or "director_workload_endpoint_unavailable" in error_text
+                if attempt == 0 and retryable:
+                    continue
+                logger.warning("Director autonomous publish handoff held mission_id=%s reason=%s", mission, reason)
+                return {"status": "held", "reason": reason, "external_actions_permitted": False}
 
 
     MAX_FOLLOW_UP_ASSESSMENTS = 2
