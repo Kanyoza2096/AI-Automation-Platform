@@ -687,6 +687,15 @@ class DirectorWorkloadClient:
             )
             assessments.append(assessment)
 
+        finalization = None
+        if stop_reason != "uncertain_worker_wave_requires_reconciliation":
+            # Close only after all bounded Director follow-up assessments.
+            # This records an advisory partial outcome; it never approves tasks.
+            finalization = self._authorized_post(
+                self._endpoint(f"/missions/{mission}/orchestration/advisory/finalize"),
+                {},
+            )
+
         return {
             "mission_id": mission,
             "assessment": assessments[0],
@@ -695,6 +704,7 @@ class DirectorWorkloadClient:
             "worker_waves": waves,
             "status": "dispatched" if waves else "already_completed",
             "stop_reason": stop_reason,
+            "mission_finalization": finalization,
             "external_actions_permitted": False,
             "canonical_task_state_changed": False,
         }
