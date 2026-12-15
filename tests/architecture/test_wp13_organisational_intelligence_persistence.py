@@ -237,3 +237,11 @@ async def test_cross_mission_and_cross_task_evidence_are_rejected():
         await store.write_memory(memory(mission_id="other-mission"))
     with pytest.raises(OrganisationalIntelligenceError, match="task_mismatch"):
         await store.record_goal(goal(task_id="other-task"))
+
+
+
+def test_goal_outcome_rejects_non_finite_metrics_and_non_boolean_verification():
+    with pytest.raises(OrganisationalIntelligenceError, match="goal_actual_invalid"):
+        goal(actual=float("nan"))
+    with pytest.raises(OrganisationalIntelligenceError, match="goal_verified_flag_invalid"):
+        goal(verified=1)
