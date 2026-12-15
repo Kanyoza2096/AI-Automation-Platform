@@ -224,6 +224,95 @@ class AIReceiptRepository:
             status=receipt.status, workspace_id=workspace_id, schema_version=SCHEMA_VERSION,
         )
 
+    # ── read-only projections (Brain read model) ──────────────────────────
+    # Insertion order is the only durable ordering available: the v1 schema
+    # has no created_at column, and adding one would change stored rows.
+    # `position` is SQLite's rowid and is exposed so a caller can page
+    # deterministically without inventing a timestamp.
+
+    _LIST_COLUMNS = (
+        "rowid AS position, receipt_fingerprint, provider, model, correlation_id, "
+        "request_fingerprint, status, receipt_json"
+    )
+
+    @staticmethod
+    def _list_filters(
+        workspace_id: str,
+        status: str | None,
+        provider: str | None,
+        model: str | None,
+    ) -> tuple[list[str], list[Any]]:
+        if not workspace_id.strip():
+            raise ValueError("workspace_id is required")
+        clauses = ["workspace_id=?"]
+        params: list[Any] = [workspace_id]
+        if status:
+            clauses.append("status=?")
+            params.append(status)
+        if provider:
+            clauses.append("provider=?")
+            params.append(provider)
+        if model:
+            clauses.append("model=?")
+            params.append(model)
+        return clauses, params
+
+    def list_receipts(
+        self,
+        *,
+        workspace_id: str,
+        status: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Return workspace-scoped receipt projections in newest-insert-first order."""
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be >= 1 and offset must be >= 0")
+        clauses, params = self._list_filters(workspace_id, status, provider, model)
+        rows = self._conn.execute(
+            f"SELECT {self._LIST_COLUMNS} FROM ai_receipts "
+            f"WHERE {' AND '.join(clauses)} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        ).fetchall()
+        projected: list[dict[str, Any]] = []
+        for row in rows:
+            value = json.loads(row["receipt_json"])
+            raw_output = value.get("raw_output") or ""
+            projected.append(
+                {
+                    "position": row["position"],
+                    "receipt_fingerprint": row["receipt_fingerprint"],
+                    "provider": row["provider"],
+                    "model": row["model"],
+                    "correlation_id": row["correlation_id"],
+                    "request_fingerprint": row["request_fingerprint"],
+                    "status": row["status"],
+                    "finish_reason": value.get("finish_reason"),
+                    "usage": value.get("usage"),
+                    "error": value.get("error"),
+                    "structured_output": value.get("structured_output"),
+                    "raw_output_chars": len(raw_output),
+                }
+            )
+        return projected
+
+    def count_receipts(
+        self,
+        *,
+        workspace_id: str,
+        status: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> int:
+        clauses, params = self._list_filters(workspace_id, status, provider, model)
+        row = self._conn.execute(
+            f"SELECT COUNT(*) AS n FROM ai_receipts WHERE {' AND '.join(clauses)}",
+            tuple(params),
+        ).fetchone()
+        return int(row["n"])
+
 
 class AIReceiptReplayVerifier:
     """Validate historical interpretation provenance against the durable AI receipt."""

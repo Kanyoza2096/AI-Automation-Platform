@@ -209,5 +209,58 @@ class IntelligenceDecisionReplayRepository:
             interpretation=interpretation,
         )
 
+    # ── read-only projections (Brain read model) ──────────────────────────
+
+    def list_replays(
+        self,
+        workspace_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Return workspace-scoped decision replay snapshots, newest insert first."""
+        if not workspace_id.strip():
+            raise ValueError("workspace_id is required")
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be >= 1 and offset must be >= 0")
+        rows = self._conn.execute(
+            "SELECT rowid AS position, replay_id, workspace_id, decision_fingerprint, "
+            "learning_context_id, ai_receipt_fingerprint, ai_provider, ai_model, "
+            "ai_correlation_id, ai_request_fingerprint, ai_status, "
+            "ai_interpretation_semantic_fingerprint, decision_json, recommendation_json, "
+            "interpretation_json FROM intelligence_decision_replays "
+            "WHERE workspace_id=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
+            (workspace_id, limit, offset),
+        ).fetchall()
+        return [
+            {
+                "position": row["position"],
+                "replay_id": row["replay_id"],
+                "workspace_id": row["workspace_id"],
+                "decision_fingerprint": row["decision_fingerprint"],
+                "learning_context_id": row["learning_context_id"],
+                "ai_receipt_fingerprint": row["ai_receipt_fingerprint"],
+                "ai_provider": row["ai_provider"],
+                "ai_model": row["ai_model"],
+                "ai_correlation_id": row["ai_correlation_id"],
+                "ai_request_fingerprint": row["ai_request_fingerprint"],
+                "ai_status": row["ai_status"],
+                "ai_interpretation_semantic_fingerprint": row["ai_interpretation_semantic_fingerprint"],
+                "decision": json.loads(row["decision_json"]),
+                "recommendation": json.loads(row["recommendation_json"]),
+                "interpretation": json.loads(row["interpretation_json"]) if row["interpretation_json"] else {},
+            }
+            for row in rows
+        ]
+
+    def count_replays(self, workspace_id: str) -> int:
+        if not workspace_id.strip():
+            raise ValueError("workspace_id is required")
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM intelligence_decision_replays WHERE workspace_id=?",
+            (workspace_id,),
+        ).fetchone()
+        return int(row["n"])
+
 
 __all__ = ["SCHEMA", "DecisionReplaySnapshot", "IntelligenceDecisionReplayRepository"]

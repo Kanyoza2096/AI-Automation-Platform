@@ -334,6 +334,57 @@ def _require_auth_dep():
     return require_auth
 
 
+def _mind_sort_key(row: Dict[str, Any]) -> tuple:
+    for key in ("occurred_at", "created_at", "published_at", "timestamp", "at", "time"):
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            try:
+                from datetime import datetime as _dt
+
+                text = value.strip()
+                if text.endswith("Z"):
+                    text = text[:-1] + "+00:00"
+                return (0, -_dt.fromisoformat(text).timestamp())
+            except Exception:
+                return (0, 0.0)
+    return (1, 0.0)
+
+
+def _merge_mind_rows(existing: List[Dict[str, Any]], added: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+    """Merge durable intelligence rows with bus events without inventing order."""
+    merged: Dict[str, Dict[str, Any]] = {}
+    for row in list(existing) + list(added):
+        if not isinstance(row, dict):
+            continue
+        key = row.get("id") or row.get("event_id") or row.get("decision_id") or row.get("proposal_id") or row.get("condition_id")
+        if key is None:
+            key = f"anon:{len(merged)}"
+        merged[str(key)] = row
+    ordered = sorted(merged.values(), key=_mind_sort_key)
+    return ordered[: max(1, limit)]
+
+
+def _intelligence_mind(workspace_id: str, limit: int) -> Dict[str, Any]:
+    """Read the canonical intelligence projection; absence stays explicit."""
+    try:
+        from services.intelligence_brain_read_model import MAX_LIMIT, build_default_brain_model
+
+        return build_default_brain_model(workspace_id).mind_projection(limit=min(max(1, limit), MAX_LIMIT))
+    except Exception as exc:
+        return {
+            "decisions": [],
+            "proposals": [],
+            "conditions": [],
+            "events": [],
+            "sources": {},
+            "unknowns": [f"intelligence_brain_unavailable:{type(exc).__name__}"],
+            "provenance": {
+                "advisory_only": True,
+                "execution_authority": "none",
+            },
+        }
+
+
 # ── Routes ────────────────────────────────────────────────────────────────
 
 @router.get("/organism/vitals")
@@ -377,13 +428,26 @@ async def organism_mind(
     limit: int = Query(40, ge=1, le=200),
     _auth: bool = Depends(lambda: __import__("api.v1", fromlist=["require_auth"]).require_auth),
 ):
-    """Director proposals, council decisions, condition changes."""
+    """Director proposals, council decisions, condition changes.
+
+    The response keeps its existing bus-event keys. Durable intelligence
+    records (council and Director decisions, workforce events, Director
+    observations, and evidence-graph nodes) are merged into the same
+    collections when their canonical stores are available; their
+    availability, provenance and unknowns are disclosed under ``intelligence``.
+    """
     ws = _resolve_workspace(request, workspace_id)
     bus = _get_bus()
     events = _filter_events(bus, MIND_EVENTS, ws, limit=limit)
     decisions = [e for e in events if e["event_name"] in ("council.decided", "intelligent_decision")]
     proposals = [e for e in events if e["event_name"] in ("director.proposal", "director.briefing", "action.proposed")]
     conditions = [e for e in events if e["event_name"] in ("condition.changed", "brand_health_updated", "engagement_data")]
+
+    intelligence = _intelligence_mind(ws, limit)
+    decisions = _merge_mind_rows(decisions, intelligence.get("decisions") or [], limit)
+    proposals = _merge_mind_rows(proposals, intelligence.get("proposals") or [], limit)
+    conditions = _merge_mind_rows(conditions, intelligence.get("conditions") or [], limit)
+
     return {
         "section": "mind",
         "workspace_id": ws,
@@ -397,6 +461,7 @@ async def organism_mind(
         "recent_proposals": proposals[:20],
         "recent_conditions": conditions[:20],
         "recent_events": events,
+        "intelligence": intelligence,
     }
 
 

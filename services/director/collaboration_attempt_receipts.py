@@ -40,6 +40,8 @@ async def _rpc(db: Any, name: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _serialize_result(result: Any) -> dict[str, Any]:
+    receipt = getattr(result, "ai_receipt", None)
+    usage = getattr(receipt, "usage", None)
     payload = {
         "ok": bool(getattr(result, "ok", False)),
         "text": str(getattr(result, "text", "") or "")[:16000],
@@ -50,6 +52,10 @@ def _serialize_result(result: Any) -> dict[str, Any]:
         "reason": getattr(result, "reason", None),
         "finish_reason": getattr(result, "finish_reason", None),
         "attempted": list(getattr(result, "attempted", None) or [])[:8],
+        # Provider-reported measurements only. Absent values stay None rather
+        # than being estimated; historical receipts keep their original shape.
+        "latency_ms": getattr(result, "latency_ms", None),
+        "usage": usage.__dict__ if usage is not None else None,
     }
     # Validate JSON serializability before making the database write.
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
