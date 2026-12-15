@@ -57,7 +57,7 @@ class SupabaseOrganisationalIntelligenceStore:
 
     async def save_memory(self, record: Mapping[str, Any]) -> dict[str, Any]:
         payload = dict(record)
-        required = ("record_id", "tenant_id", "workspace_id", "kind", "content_hash")
+        required = ("record_id", "tenant_id", "workspace_id", "mission_id", "task_id", "kind", "content_hash")
         if any(not str(payload.get(key) or "").strip() for key in required):
             raise OrganisationalIntelligenceStoreError("organisational_memory_scope_invalid")
         if payload.get("verified") is not True:
@@ -66,6 +66,8 @@ class SupabaseOrganisationalIntelligenceStore:
             "record_id": str(payload["record_id"]),
             "tenant_id": str(payload["tenant_id"]),
             "workspace_id": str(payload["workspace_id"]),
+            "mission_id": str(payload["mission_id"]),
+            "task_id": str(payload["task_id"]),
             "kind": str(payload["kind"]),
             "content_hash": str(payload["content_hash"]),
             "evidence_refs": list(payload.get("evidence_refs") or []),
@@ -146,7 +148,7 @@ class SupabaseOrganisationalIntelligenceStore:
 
     async def save_goal(self, goal: Mapping[str, Any]) -> dict[str, Any]:
         payload = dict(goal)
-        required = ("goal_id", "tenant_id", "workspace_id", "metric")
+        required = ("goal_id", "tenant_id", "workspace_id", "mission_id", "task_id", "metric")
         if any(not str(payload.get(key) or "").strip() for key in required):
             raise OrganisationalIntelligenceStoreError("organisational_goal_scope_invalid")
         if payload.get("verified") is not True:
@@ -155,6 +157,8 @@ class SupabaseOrganisationalIntelligenceStore:
             "goal_id": str(payload["goal_id"]),
             "tenant_id": str(payload["tenant_id"]),
             "workspace_id": str(payload["workspace_id"]),
+            "mission_id": str(payload["mission_id"]),
+            "task_id": str(payload["task_id"]),
             "metric": str(payload["metric"]),
             "evidence_refs": list(payload.get("evidence_refs") or []),
             "verified": True,
