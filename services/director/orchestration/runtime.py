@@ -1886,6 +1886,83 @@ class MissionOrchestrationRuntime:
         )
         return replace(contribution, evidence=refs) if refs else contribution
 
+    async def _validate_workspace_plan_binding(
+        self,
+        *,
+        mission_id: str,
+        workspace_id: str,
+        task_id: str,
+        engine_id: str,
+        capability: str,
+        task_payload: Mapping[str, Any],
+    ) -> None:
+        """Bind a workspace-native admitted task to its immutable persisted plan.
+
+        Legacy strategic-plan missions retain their separate admission contract.
+        A workspace-native admission receipt, however, may never execute without
+        its exact persisted plan and matching canonical task identity.
+        """
+        mission_row = await self.store.get_mission(
+            mission_id=mission_id, scope_type="workspace", workspace_id=workspace_id
+        )
+        if not mission_row:
+            raise MissionRuntimeNotFound("workspace_mission_not_found")
+        plan_id = mission_row.get("workspace_plan_id")
+        admission_key = mission_row.get("workspace_admission_idempotency_key")
+        if not plan_id:
+            if admission_key:
+                raise MissionTaskNotReady("workspace_mission_plan_reference_missing")
+            return
+        reader = getattr(self.store, "get_workspace_mission_plan", None)
+        if not callable(reader):
+            raise MissionTaskNotReady("workspace_mission_plan_store_unavailable")
+        plan_row = await reader(workspace_id=workspace_id, plan_id=str(plan_id))
+        if not isinstance(plan_row, Mapping):
+            raise MissionTaskNotReady("workspace_mission_plan_not_found")
+        plan = plan_row.get("plan_payload")
+        if not isinstance(plan, Mapping):
+            raise MissionTaskNotReady("workspace_mission_plan_payload_invalid")
+        if (
+            plan_row.get("workspace_id") != workspace_id
+            or plan_row.get("plan_id") != plan_id
+            or plan.get("workspace_id") != workspace_id
+            or plan.get("mission_id") != mission_id
+            or plan.get("plan_fingerprint") != plan_row.get("plan_fingerprint")
+            or plan.get("execution_started") is not False
+            or plan.get("agents_spawned") is not False
+            or plan.get("external_actions_authorized") is not False
+        ):
+            raise MissionTaskNotReady("workspace_mission_plan_identity_or_authority_invalid")
+        tasks = plan.get("tasks")
+        canonical_ids = plan.get("canonical_task_ids")
+        if not isinstance(tasks, list) or not isinstance(canonical_ids, list):
+            raise MissionTaskNotReady("workspace_mission_plan_task_contract_invalid")
+        expected_ids: set[str] = set()
+        matching_task = False
+        for item in tasks:
+            if not isinstance(item, Mapping):
+                raise MissionTaskNotReady("workspace_mission_plan_task_contract_invalid")
+            original_id = str(item.get("task_id") or "").strip()
+            if not original_id:
+                raise MissionTaskNotReady("workspace_mission_plan_task_identity_invalid")
+            canonical_id = "task_" + hashlib.md5(
+                f"{workspace_id}|{mission_id}|{original_id}".encode("utf-8")
+            ).hexdigest()
+            expected_ids.add(canonical_id)
+            if canonical_id == task_id:
+                matching_task = (
+                    str(item.get("engine_id") or "") == engine_id
+                    and str(item.get("capability") or "") == capability
+                    and str(task_payload.get("engine_id") or "") == engine_id
+                    and str(task_payload.get("capability") or "") == capability
+                )
+        if (
+            set(str(value) for value in canonical_ids) != expected_ids
+            or task_id not in expected_ids
+            or not matching_task
+        ):
+            raise MissionTaskNotReady("workspace_mission_task_plan_binding_mismatch")
+
     async def execute_approved_task(
         self,
         *,
@@ -1936,6 +2013,14 @@ class MissionOrchestrationRuntime:
                 mode="advisory",
             )
         task_payload = task_row.get("payload") if isinstance(task_row.get("payload"), Mapping) else {}
+        await self._validate_workspace_plan_binding(
+            mission_id=mission_id,
+            workspace_id=workspace_id,
+            task_id=task_id,
+            engine_id=engine_id,
+            capability=str(task_payload.get("capability") or ""),
+            task_payload=task_payload,
+        )
         await self.ensure_task_dependencies_ready(
             mission_id=mission_id, workspace_id=workspace_id, task_id=task_id
         )
