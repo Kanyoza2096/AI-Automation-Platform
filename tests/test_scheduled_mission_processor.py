@@ -253,7 +253,7 @@ async def test_scheduled_planner_does_not_expose_internet_research_specialist():
             brand=_brand(),
             workspace_adapters=adapters,
         )
-    prompt_payload = json.loads(gateway.prompt.split("INPUT JSON:\\n", 1)[1])
+    prompt_payload = json.loads(gateway.prompt.split("INPUT JSON:\n", 1)[1])
     registered = prompt_payload["registered_workspace_advisory_adapters"]
     assert all(item["engine_id"] != "content_intelligence" for item in registered)
     assert all("research.analyze" not in item["capabilities"] for item in registered)
