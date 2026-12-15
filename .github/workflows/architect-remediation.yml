@@ -64,6 +64,12 @@ jobs:
             tests/architecture/test_wp09_command_center_truth.py \
             tests/architecture/test_wp09_observability.py \
             tests/architecture/test_wp09_scheduled_missions.py
+      - name: Validate scheduled job to Director mission correlation
+        run: |
+          python -m pytest -q \
+            tests/test_scheduled_mission_admission_policy.py \
+            tests/test_scheduled_mission_processor.py \
+            tests/test_workspace_mission_admission_store.py
       - name: Validate cross-domain certification
         run: python -m pytest -q tests/architecture/test_wp10_cross_domain_certification.py
       - name: Validate OODA learning
