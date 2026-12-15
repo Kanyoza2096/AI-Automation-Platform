@@ -2287,3 +2287,161 @@ def test_advisory_swarm_workload_rejects_cross_workspace_and_missing_scope():
                 agent_context, identity, workload, "ws-a"
             )
         assert exc.value.status_code == 403
+
+
+def _editorial_draft_test_runtime(*, include_kb_evidence=True):
+    mission_id = "mission-editorial-a"
+    workspace_id = "ws-a"
+    kb_task_id = "task-kb-a"
+    draft_task_id = "task-draft-a"
+    kb_evidence = ([{
+        "ref": "kdo-kb:brand.reliability.v1",
+        "title": "Reliability objectives",
+    }] if include_kb_evidence else [])
+    state = {
+        "authority": "none",
+        "advisory_only": True,
+        "external_actions_authorized": False,
+        "task_ids": [kb_task_id, draft_task_id],
+        "agents": {
+            "agent-kb": {
+                "task_id": kb_task_id,
+                "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
+                "status": "completed",
+                "contribution": {
+                    "status": "completed",
+                    "authority": "none",
+                    "side_effect_class": "advisory_only",
+                    "summary": (
+                        "KB_TOPIC: Reliability objectives\\n"
+                        "KB_SOURCE_MATERIAL:\\nInternal knowledge material"
+                    ),
+                    "evidence": kb_evidence,
+                },
+            },
+            "agent-draft": {
+                "task_id": draft_task_id,
+                "engine_id": "content_drafting",
+                "capability": "content.draft_text",
+                "status": "completed",
+                "contribution": {
+                    "status": "completed",
+                    "authority": "none",
+                    "side_effect_class": "advisory_only",
+                    "summary": "Measure the user journey, not only individual services.",
+                    "findings": ["Caption is grounded in the retrieved knowledge."],
+                    "recorded_at": "2026-12-15T16:28:21+00:00",
+                },
+            },
+        },
+    }
+    rows = {
+        kb_task_id: {
+            "status": "planned",
+            "payload": {
+                "id": kb_task_id, "mission_id": mission_id,
+                "workspace_id": workspace_id, "scope_type": "workspace",
+                "brand_id": "brand-a", "engine_id": "knowledge_base",
+                "capability": "knowledge.retrieve_brand_material",
+            },
+        },
+        draft_task_id: {
+            "status": "planned",
+            "payload": {
+                "id": draft_task_id, "mission_id": mission_id,
+                "workspace_id": workspace_id, "scope_type": "workspace",
+                "brand_id": "brand-a", "engine_id": "content_drafting",
+                "capability": "content.draft_text", "depends_on": [kb_task_id],
+                "authority": "none", "advisory_only": True,
+                "execution_authority_granted": False,
+                "external_actions_authorized": False,
+            },
+        },
+    }
+
+    class FakeStore:
+        async def get_workspace_task(self, *, task_id, workspace_id, mission_id):
+            if workspace_id != "ws-a" or mission_id != "mission-editorial-a":
+                return None
+            return rows.get(task_id)
+
+    class FakeRuntime:
+        store = FakeStore()
+
+        async def load_snapshot(self, *, mission_id, workspace_id):
+            assert mission_id == mission_id_value
+            assert workspace_id == "ws-a"
+            return SimpleNamespace(status="partial", phase="review", state_snapshot=state)
+
+    mission_id_value = mission_id
+    return FakeRuntime()
+
+
+def test_director_mission_editorial_draft_staging_is_human_scoped_and_idempotent(monkeypatch):
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    app = _workspace_context_app(monkeypatch, workspace_id="ws-a", role="owner")
+    app.state.director_mission_runtime = _editorial_draft_test_runtime()
+
+    class FakeDraftStore:
+        def __init__(self):
+            self.items = {}
+
+        async def set(self, draft_id, data):
+            self.items[draft_id] = {"id": draft_id, **data}
+            return self.items[draft_id]
+
+    draft_store = FakeDraftStore()
+    app.state.director_editorial_draft_store = draft_store
+    client = TestClient(app)
+    headers = {"Authorization": "Bearer valid-user-session"}
+
+    first = client.post(
+        "/missions/mission-editorial-a/editorial-draft", headers=headers
+    )
+    second = client.post(
+        "/missions/mission-editorial-a/editorial-draft", headers=headers
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    body = first.json()
+    assert body["status"] == "review_required"
+    assert body["draft_id"] == second.json()["draft_id"]
+    assert body["draft"]["workspace_id"] == "ws-a"
+    assert body["draft"]["brand_id"] == "brand-a"
+    assert body["draft"]["topic"] == "Reliability objectives"
+    assert body["draft"]["editorial_review"]["status"] == "pending"
+    assert body["draft"]["approval_granted"] is False
+    assert body["draft"]["publish_authorized"] is False
+    assert body["task_approved"] is False
+    assert body["execution_authority_granted"] is False
+    assert body["publish_authorized"] is False
+    assert len(draft_store.items) == 1
+
+
+def test_director_mission_editorial_draft_requires_completed_kb_evidence(monkeypatch):
+    from services.director.api import HTTPException
+
+    monkeypatch.setenv("KDO_DIRECTOR_MISSION_RUNTIME_ENABLED", "true")
+    app = _workspace_context_app(monkeypatch, workspace_id="ws-a", role="owner")
+    app.state.director_mission_runtime = _editorial_draft_test_runtime(
+        include_kb_evidence=False
+    )
+
+    class FakeDraftStore:
+        def __init__(self):
+            self.items = {}
+
+        async def set(self, draft_id, data):
+            self.items[draft_id] = data
+            return data
+
+    draft_store = FakeDraftStore()
+    app.state.director_editorial_draft_store = draft_store
+    response = TestClient(app).post(
+        "/missions/mission-editorial-a/editorial-draft",
+        headers={"Authorization": "Bearer valid-user-session"},
+    )
+    assert response.status_code == 409
+    assert draft_store.items == {}
