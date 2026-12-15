@@ -1573,7 +1573,8 @@ def create_app(director: Director, *, redis_client=None):
             except Exception as exc:
                 raise HTTPException(503, "Scheduled source-job receipt is temporarily unavailable") from exc
             if (not isinstance(source_record, Mapping) or source_record.get("status") != "DELEGATED"
-                or str(source_record.get("job_id") or "") != source_job["automation_job_id"]):
+                or str(source_record.get("id") or "") != source_job["automation_job_id"]
+                or str(source_record.get("job_id") or "") != source_job["scheduler_job_id"]):
                 raise HTTPException(409, "Scheduled source job is not durably delegated to this mission")
             automation_job_id = source_job["automation_job_id"]
         elif trigger_source == "manual":
@@ -1685,7 +1686,7 @@ def create_app(director: Director, *, redis_client=None):
                 continue
             kb_contribution = kb_agents[0]["contribution"]
             kb_summary = str(kb_contribution.get("summary") or "")
-            topic_match = re.search(r"(?m)^KB_TOPIC:\\s*(.{1,300})$", kb_summary)
+            topic_match = re.search(r"(?m)^KB_TOPIC:\s*(.{1,300})$", kb_summary)
             evidence = kb_contribution.get("evidence")
             trusted_evidence = [{"ref": str(item.get("ref"))[:256], "title": str(item.get("title") or "")[:300]}
                 for item in evidence if isinstance(item, Mapping) and str(item.get("ref") or "").startswith("kdo-kb:")] if isinstance(evidence, list) else []
@@ -1694,7 +1695,7 @@ def create_app(director: Director, *, redis_client=None):
         if len(knowledge_sources) != 1:
             raise HTTPException(409, "Exactly one completed brand-scoped Knowledge Base source is required")
         brand_id = str(plan.get("brand_id") or "").strip()
-        platform = str(plan.get("platform") or manual_receipt.get("platform") if isinstance(manual_receipt, Mapping) else plan.get("platform") or "").strip().lower()
+        platform = str(plan.get("platform") or (manual_receipt.get("platform") if isinstance(manual_receipt, Mapping) else "")).strip().lower()
         if not brand_id or not platform:
             raise HTTPException(409, "Mission plan has no valid brand/platform binding")
 
@@ -1738,6 +1739,26 @@ def create_app(director: Director, *, redis_client=None):
             if (slot_day != now_local.date() or slot_at > now_local or slot_hour not in content_hours):
                 raise HTTPException(409, "Scheduled mission is not due in the brand posting window")
 
+        idempotency_key = "director-mission-publish:" + mission_id
+        outbox_id = "obx_" + hashlib.sha256(f"{workspace_id}|{idempotency_key}".encode("utf-8")).hexdigest()[:24]
+        from core.publish_outbox import publish_outbox
+        existing_outbox = await asyncio.to_thread(publish_outbox.get, outbox_id, workspace_id)
+        if existing_outbox is not None:
+            return {"status": existing_outbox.status, "outbox_id": existing_outbox.id,
+                "decision_id": existing_outbox.decision_id, "workspace_id": workspace_id,
+                "mission_id": mission_id, "idempotent_replay": True,
+                "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
+        if redis_client is None:
+            raise HTTPException(503, "Brand publish handoff lock is unavailable")
+        lock_key = "kdo:director:publish-handoff:" + hashlib.sha256(f"{workspace_id}|{brand_id}".encode("utf-8")).hexdigest()
+        try:
+            lock_result = redis_client.set(lock_key, mission_id, nx=True, ex=60)
+            if asyncio.iscoroutine(lock_result): lock_result = await lock_result
+        except Exception as exc:
+            raise HTTPException(503, "Brand publish handoff lock could not be acquired") from exc
+        if not lock_result:
+            raise HTTPException(409, "Another publish handoff for this brand is already being admitted")
+
         max_posts = schedule.get("max_posts_per_day")
         min_interval = schedule.get("min_interval_minutes")
         if (isinstance(max_posts, bool) or not isinstance(max_posts, int) or max_posts < 1
@@ -1772,25 +1793,7 @@ def create_app(director: Director, *, redis_client=None):
             if elapsed_minutes < min_interval:
                 raise HTTPException(409, "Brand minimum publishing interval has not elapsed")
 
-        idempotency_key = "director-mission-publish:" + mission_id
-        outbox_id = "obx_" + hashlib.sha256(f"{workspace_id}|{idempotency_key}".encode("utf-8")).hexdigest()[:24]
-        existing_outbox = await asyncio.to_thread(publish_outbox.get, outbox_id, workspace_id)
-        if existing_outbox is not None:
-            return {"status": existing_outbox.status, "outbox_id": existing_outbox.id,
-                "decision_id": existing_outbox.decision_id, "workspace_id": workspace_id,
-                "mission_id": mission_id, "idempotent_replay": True,
-                "human_approval_required": False, "publication_started": existing_outbox.status in {"pending", "processing", "uncertain", "published"}}
 
-        if redis_client is None:
-            raise HTTPException(503, "Brand publish handoff lock is unavailable")
-        lock_key = "kdo:director:publish-handoff:" + hashlib.sha256(f"{workspace_id}|{brand_id}".encode("utf-8")).hexdigest()
-        try:
-            lock_result = redis_client.set(lock_key, mission_id, nx=True, ex=60)
-            if asyncio.iscoroutine(lock_result): lock_result = await lock_result
-        except Exception as exc:
-            raise HTTPException(503, "Brand publish handoff lock could not be acquired") from exc
-        if not lock_result:
-            raise HTTPException(409, "Another publish handoff for this brand is already being admitted")
 
         topic = knowledge_sources[0]["topic"]
         handoff_evidence = {
