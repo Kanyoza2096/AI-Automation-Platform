@@ -67,6 +67,7 @@ class ConnectorInvocation:
     risk: str = "low"
     approval_ids: tuple[str, ...] = ()
     decision_action: str = ""
+    resource_id: str = ""
 
     def __post_init__(self) -> None:
         for name in (
@@ -170,6 +171,10 @@ class ConnectorGovernance:
             return ConnectorDecision(False, "connector_not_registered_for_workspace", invocation.invocation_id), ""
         if connection is not None and connection.connection_id != registered.connection_id:
             return ConnectorDecision(False, "connector_connection_mismatch", invocation.invocation_id), ""
+        if invocation.resource_id and (
+            str(registered.social_account_id or "") != invocation.resource_id
+        ):
+            return ConnectorDecision(False, "connector_resource_binding_mismatch", invocation.invocation_id), ""
         if contract.connector_key != invocation.connector_key:
             return ConnectorDecision(False, "connector_contract_mismatch", invocation.invocation_id), ""
         if registered.state in {
@@ -229,6 +234,7 @@ class ConnectorGovernance:
                 invocation.payload_hash,
                 invocation.risk,
                 invocation.decision_action,
+                invocation.resource_id,
                 ",".join(sorted(invocation.approval_ids)),
             )
         )
@@ -466,6 +472,10 @@ class DatabaseConnectorPolicyResolver:
             connection_id = str(connection_row.get("id") or "")
             if not connection_id:
                 return ConnectorDecision(False, "connector_connection_identity_missing", invocation.invocation_id)
+            if invocation.resource_id and (
+                str(connection_row.get("social_account_id") or "") != invocation.resource_id
+            ):
+                return ConnectorDecision(False, "connector_resource_binding_mismatch", invocation.invocation_id)
             registry_row = self._one_row(
                 self._db.table("connector_certification_registry")
                 .select("*")
