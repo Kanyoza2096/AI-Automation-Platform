@@ -7,6 +7,7 @@ import pytest
 
 from services.director.multi_organisation import (
     CrossTenantAccessDenied,
+    CrossTenantGrant,
     MultiOrganisationError,
     MultiOrganisationPlatform,
     SQLiteMultiOrganisationStore,
@@ -445,7 +446,7 @@ def test_durable_cross_tenant_grant_survives_restart_and_revocation(tmp_path, mo
     authority2.close()
 
 
-def test_durable_organisation_store_detects_grant_tampering(tmp_path):
+def test_durable_organisation_store_detects_tenant_tampering(tmp_path):
     import sqlite3
 
     store_path = str(tmp_path / "tamper.sqlite")
@@ -461,5 +462,31 @@ def test_durable_organisation_store_detects_grant_tampering(tmp_path):
         db.commit()
     with pytest.raises(MultiOrganisationError, match="durable_organisation_record_integrity_failed"):
         store.list_tenants()
+    store.close()
+
+
+
+def test_durable_organisation_store_detects_grant_tampering(tmp_path):
+    import sqlite3
+
+    store_path = str(tmp_path / "grant-tamper.sqlite")
+    key = "test-integrity-key-that-is-at-least-32-bytes"
+    store = SQLiteMultiOrganisationStore(store_path, key)
+    grant = CrossTenantGrant(
+        grant_id="grant:tamper",
+        source_tenant_id="tenant-a", source_workspace_id="ws-a",
+        target_tenant_id="tenant-b", target_workspace_id="ws-b",
+        resource_type="mission", resource_id="mission-1",
+        granted_by="actor-a", reason="audit", expires_at=NOW + timedelta(hours=1),
+    )
+    store.put_grant(grant)
+    with sqlite3.connect(store_path) as db:
+        db.execute(
+            "UPDATE organisation_grants SET payload=? WHERE grant_id=?",
+            ('{"grant_id":"grant:tamper","source_tenant_id":"tenant-x"}', "grant:tamper"),
+        )
+        db.commit()
+    with pytest.raises(MultiOrganisationError, match="durable_organisation_record_integrity_failed"):
+        store.get_grant(grant.grant_id)
     store.close()
 
