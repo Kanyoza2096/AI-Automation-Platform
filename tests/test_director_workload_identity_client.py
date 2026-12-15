@@ -1774,3 +1774,26 @@ def test_dispatch_mission_calls_publish_handoff_only_after_advisory_finalization
     assert result["publish_handoff"]["status"] == "queued_for_publication"
     assert result["external_actions_permitted"] is False
 
+def test_director_workload_client_renews_with_separately_granted_publish_scope():
+    client = DirectorWorkloadClient(
+        origin="https://kdo.example", workspace_id="workspace-a",
+        agent_id="director-agent-a", private_key_b64=_seed_b64(),
+    )
+    client._scoped_tokens[("director:publish_handoff",)] = ("stale-token", 1)
+
+    def fake_post(path, body, *, authorization=None, proof=None):
+        if path == "/director/workload/session-renewal-nonce":
+            return _renewal_challenge()
+        if path == "/director/workload/session-renewal":
+            receipt = _renewal_receipt()
+            receipt["granted_scopes"] = [
+                "director:read", "director:dispatch", "director:swarm", "director:publish_handoff"
+            ]
+            return receipt
+        raise AssertionError(path)
+
+    client._post = fake_post
+    client.renew_session()
+    assert client.last_renewal_receipt["session_id"] == "wds-new"
+    assert client._scoped_tokens == {}
+
