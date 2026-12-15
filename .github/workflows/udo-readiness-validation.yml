@@ -1,0 +1,29 @@
+name: UDO Readiness Baseline
+
+on:
+  pull_request:
+    branches: [staging, main]
+    paths:
+      - "docs/architecture/udo_readiness_baseline.json"
+      - "docs/architecture/UNIVERSAL_DIGITAL_ORGANISM_*.md"
+      - "scripts/validate_udo_readiness_baseline.py"
+      - "tests/architecture/test_udo_readiness_baseline.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-readiness-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test runner
+        run: python -m pip install pytest
+      - name: Validate machine-readable baseline and evidence links
+        run: |
+          python scripts/validate_udo_readiness_baseline.py
+          python -m pytest -q tests/architecture/test_udo_readiness_baseline.py
