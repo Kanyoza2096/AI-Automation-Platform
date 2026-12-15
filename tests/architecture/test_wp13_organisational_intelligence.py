@@ -71,6 +71,8 @@ def record(**overrides):
         "record_id": "memory-1",
         "tenant_id": "tenant-a",
         "workspace_id": "ws-a",
+        "mission_id": "mission-memory",
+        "task_id": "task-memory",
         "kind": "knowledge",
         "content": "orders above 50 need a second reviewer",
         "evidence_refs": ("evidence:1",),
@@ -85,6 +87,8 @@ def goal(**overrides):
         "goal_id": "goal-1",
         "tenant_id": "tenant-a",
         "workspace_id": "ws-a",
+        "mission_id": "mission-memory",
+        "task_id": "task-memory",
         "metric": "orders_fulfilled",
         "target": 10.0,
         "actual": 12.0,
@@ -429,4 +433,32 @@ async def test_persistent_goal_outcomes_require_signed_evidence_and_survive_recr
         match="goal_write_requires_verified_evidence",
     ):
         await second_process.record_goal(goal(verified=False))
+
+def test_verified_memory_rejects_evidence_from_another_mission():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid",
+    ):
+        _subject().write(record(mission_id="mission-other"))
+
+
+def test_verified_memory_rejects_evidence_from_another_task():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="memory_evidence_invalid",
+    ):
+        _subject().write(record(task_id="task-other"))
+
+
+def test_verified_goal_rejects_evidence_from_another_mission_or_task():
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="goal_evidence_invalid",
+    ):
+        _subject().record_goal(goal(mission_id="mission-other"))
+    with pytest.raises(
+        OrganisationalIntelligenceError,
+        match="goal_evidence_invalid",
+    ):
+        _subject().record_goal(goal(task_id="task-other"))
 
