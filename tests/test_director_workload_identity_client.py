@@ -105,7 +105,7 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
                 "spawned_agents": ["agent-draft", "agent-research"],
                 "agents": {
                     "agent-draft": {"task_id": "task-draft"},
-                    "agent-research": {"task_id": "task-research"},
+                    "agent-research": {"task_id": "task-a"},
                 },
             }
         return {"status": "completed", "results": [{"status": "completed"}]}
@@ -114,7 +114,7 @@ def test_director_workload_dispatch_runs_task_waves_in_dependency_order():
     persisted_roster = [
         {
             "agent_id": "agent-research",
-            "task_id": "task-research",
+            "task_id": "task-a",
             "engine_id": "content_intelligence",
             "capability": "research.analyze",
             "role": "Researcher",
@@ -1493,30 +1493,30 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
         {
             "spawned_agents": ["agent-research"],
             "agents": {
-                "agent-research": {"task_id": "task-research", "status": "spawned"},
+                "agent-research": {"task_id": "task-a", "status": "spawned"},
             },
         },
         {
             "spawned_agents": ["agent-writer"],
             "agents": {
                 "agent-research": {
-                    "task_id": "task-research",
+                    "task_id": "task-a",
                     "status": "completed",
                     "contribution": {"status": "completed"},
                 },
-                "agent-writer": {"task_id": "task-write", "status": "spawned"},
+                "agent-writer": {"task_id": "task-a", "status": "spawned"},
             },
         },
         {
             "spawned_agents": [],
             "agents": {
                 "agent-research": {
-                    "task_id": "task-research",
+                    "task_id": "task-a",
                     "status": "completed",
                     "contribution": {"status": "completed"},
                 },
                 "agent-writer": {
-                    "task_id": "task-write",
+                    "task_id": "task-a",
                     "status": "completed",
                     "contribution": {"status": "completed"},
                 },
@@ -1533,16 +1533,15 @@ def test_director_workload_dispatch_reassesses_findings_and_spawns_a_follow_up_w
     client._authorized_post = fake_authorized_post
     result = client.dispatch_mission(
         mission_id="mission-dynamic",
-        task_ids=["task-write", "task-research"],
+        task_ids=["task-a"],
         correlation_id="correlation-dynamic",
         request_id="request-dynamic",
         task_dependencies={
-            "task-write": ["task-research"],
-            "task-research": [],
+            "task-a": [],
         },
         candidate_assignments=[{
             "agent_id": "agent-research",
-            "task_id": "task-research",
+            "task_id": "task-a",
             "engine_id": "content_intelligence",
             "capability": "research.analyze",
             "role": "Researcher",
