@@ -347,6 +347,12 @@ class ActionKernel:
         connector_key = str(contract.connector_key or "").strip()
         connector_action = str(contract.connector_action or "").strip()
         if not connector_key and not connector_action:
+            # The reserved signed requester marker proves the row was admitted
+            # through a connector-enabled API. If this process did not load the
+            # matching connector contract (e.g. mismatched feature flags), it
+            # must not silently fall back to an ungoverned provider handler.
+            if "_kdo_connector_requester" in intent.parameters:
+                raise PermissionError("connector_governance_configuration_mismatch")
             return
         if not connector_key or not connector_action:
             raise PermissionError("connector_contract_binding_incomplete")
