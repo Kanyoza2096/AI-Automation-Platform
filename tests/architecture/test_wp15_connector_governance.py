@@ -367,3 +367,11 @@ def test_missing_action_risk_classification_cannot_fall_back_to_caller_risk():
     assert decision.allowed is False
     assert decision.reason == "connector_action_risk_not_declared"
 
+
+
+def test_caller_risk_must_match_registered_connector_policy():
+    governance = _governance()
+    decision = governance.authorize(_invocation(risk="critical"))
+    assert decision.allowed is False
+    assert decision.reason == "connector_risk_mismatch"
+
