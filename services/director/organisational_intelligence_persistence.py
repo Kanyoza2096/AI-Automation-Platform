@@ -175,7 +175,11 @@ class MissionEventOrganisationalIntelligenceStore:
 
     async def _workspace_events(self, workspace_id: str):
         offset = 0
+        mission_count = 0
+        event_count = 0
         while True:
+            if mission_count >= 10_000:
+                raise OrganisationalIntelligenceError("wp13_workspace_mission_scan_limit_exceeded")
             page = await self.mission_store.list_workspace_missions(
                 workspace_id=workspace_id, limit=100, offset=offset
             )
@@ -183,6 +187,9 @@ class MissionEventOrganisationalIntelligenceStore:
             if not isinstance(missions, list):
                 raise OrganisationalIntelligenceError("wp13_workspace_mission_list_unavailable")
             for mission in missions:
+                mission_count += 1
+                if mission_count > 10_000:
+                    raise OrganisationalIntelligenceError("wp13_workspace_mission_scan_limit_exceeded")
                 mission_id = str(mission.get("mission_id") or "")
                 if not mission_id or mission.get("workspace_id") != workspace_id:
                     continue
@@ -197,6 +204,9 @@ class MissionEventOrganisationalIntelligenceStore:
                     )
                     if not isinstance(events, list):
                         raise OrganisationalIntelligenceError("wp13_mission_event_read_unavailable")
+                    event_count += len(events)
+                    if event_count > 5_000:
+                        raise OrganisationalIntelligenceError("wp13_event_scan_limit_exceeded")
                     for event in events:
                         if (
                             event.get("workspace_id") == workspace_id
