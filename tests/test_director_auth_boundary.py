@@ -555,6 +555,7 @@ def test_workspace_mission_plan_projection_reads_the_persisted_workspace_plan(mo
                 "objective": "Prepare the scheduled content research",
                 "plan_payload": {
                     "workspace_id": "ws-a",
+                    "mission_id": "mission-owned",
                     "objective": "Prepare the scheduled content research",
                     "expected_outcome": "Verified research brief",
                     "canonical_task_ids": ["task-canonical"],
