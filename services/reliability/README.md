@@ -1,30 +1,14 @@
-# Reliability Engine
+# Reliability Engine — Disabled
 
-Governed self-healing for the Kanyoza organism.
+The standalone Reliability Engine is retired and must remain unmounted.
 
-## Flow
+- It is not initialized during application startup.
+- The Autonomous Loop does not import or lazily initialize it for engine alerts.
+- The Circulation Monitor does not hand incidents to it.
+- No reliability escalation, recommendation, or outcome events should be emitted.
 
-Pulse → Diagnostician → Repair Planner → Guardian/Policy → Executor → Validate → Memory
+KDO's normal health registry, unified health reporting, Autonomous Loop intelligence,
+Director-mediated bounded actions, and circulation monitoring remain independent and active.
 
-## Autonomy levels (env `RELIABILITY_AUTONOMY_LEVEL`)
-
-| Value | Behavior |
-|-------|----------|
-| `0_observe` | Collect only |
-| `1_recommend` | Diagnose + plan, no execute |
-| `2_reversible` | **Default** — restart, retry, requeue, clear stale, reconcile |
-| `3_playbook` | Approved playbooks (disable connector, rollback) need human |
-| `4_patch` | Propose patches only — human approval |
-| `5_deploy` | Restricted deploy (off by default) |
-
-## What it does NOT do
-
-- Does not auto-write and deploy arbitrary Python
-- Does not mutate customer data across workspaces
-- Does not bypass Guardian/policy
-
-## Integration
-
-- Boot: `init_reliability_engine(container)` from `main.py`
-- Signals: Autonomous Loop `engine_alert` → `handle_engine_alert`
-- Events: `reliability.recommendation`, `reliability.escalation`, `reliability.outcome` (platform scope)
+Do not re-enable this subsystem without a separately reviewed architecture decision,
+explicit operator approval, and integration tests proving its authority boundaries.
