@@ -1878,21 +1878,8 @@ class AutonomousLoop:
         self.intelligence.record_metric(f"alert:{engine}", 1.0)
         self.intelligence.observe_causality(engine, status)
 
-        try:
-            from services.reliability import get_reliability_engine, init_reliability_engine
-            rel = get_reliability_engine()
-            if rel is None:
-                try:
-                    rel = await init_reliability_engine(container=self.container)
-                except Exception:
-                    rel = None
-            if rel is not None:
-                await rel.handle_engine_alert(payload if isinstance(payload, dict) else {
-                    "engine": engine, "status": status, "message": message,
-                })
-        except Exception as rel_exc:
-            logger.debug("Reliability engine handle failed: %s", rel_exc)
-
+        # Reliability Engine is intentionally disabled and must never be
+        # imported, mounted, or lazily initialized from the Autonomous Loop.
         event_context = {"event_type": "engine_alert", "payload": payload, "engine": engine, "status": status}
         try:
             async with asyncio.timeout(12.0):
