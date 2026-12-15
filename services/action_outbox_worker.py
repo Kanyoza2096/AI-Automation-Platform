@@ -62,6 +62,7 @@ class ActionOutboxWorker:
         max_concurrency: int = 1,
         poll_interval: float = 2.0,
         error_backoff_seconds: float = 5.0,
+        connector_authorizer=None,
     ):
         self.db = db
         self.batch_size = max(1, min(int(batch_size), 100))
@@ -71,6 +72,9 @@ class ActionOutboxWorker:
         self.max_concurrency = max(1, min(int(max_concurrency), 16))
         self.poll_interval = max(0.1, float(poll_interval))
         self.error_backoff_seconds = max(0.0, float(error_backoff_seconds))
+        # Optional authoritative connector-policy resolver. Connector actions
+        # fail closed when the worker is not configured with one.
+        self.connector_authorizer = connector_authorizer
         self.worker_id = f"action-worker:{os.getpid()}:{uuid.uuid4().hex[:12]}"
         self._stop_event: asyncio.Event | None = None
 
@@ -130,7 +134,10 @@ class ActionOutboxWorker:
     async def process_row(self, row: dict[str, Any]) -> dict[str, Any]:
         from services.action_kernel import build_default_action_kernel
         db = self._db_client()
-        kernel = build_default_action_kernel(db, allow_in_memory=False)
+        kernel = build_default_action_kernel(
+            db, allow_in_memory=False,
+            connector_authorizer=self.connector_authorizer,
+        )
         heartbeat_stop = asyncio.Event()
 
         heartbeat_task = asyncio.create_task(self._heartbeat(row, heartbeat_stop)) if row.get("lease_token") else None
