@@ -17,7 +17,6 @@ from .organisational_intelligence import (
     MemoryAccessDenied,
     MemoryRecord,
     OrganisationalIntelligenceError,
-    build_memory_record,
 )
 
 DIRECTOR_MEMORY_AGENT_ID = "kdo-director-organisational-intelligence"
@@ -196,7 +195,7 @@ class SupabaseOrganisationalIntelligenceStore:
         kind = next((key for key, value in _KIND_MAP.items() if value == obj.kind.value), None)
         if kind is None:
             raise OrganisationalIntelligenceError("wp13_memory_kind_invalid")
-        return build_memory_record(
+        return MemoryRecord(
             record_id=obj.memory_id,
             tenant_id=str(metadata["tenant_id"]),
             workspace_id=obj.workspace_id,
@@ -204,8 +203,10 @@ class SupabaseOrganisationalIntelligenceStore:
             task_id=str(metadata.get("task_id") or ""),
             kind=kind,
             content=obj.content,
+            content_hash=content_hash,
             evidence_refs=tuple(metadata.get("evidence_refs") or ()),
             verified=True,
+            created_at=obj.created_at,
             supersedes=obj.supersedes_memory_id,
         )
 
