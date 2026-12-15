@@ -247,6 +247,13 @@ class MultiOrganisationPlatform:
         )
         key = (entry.tenant_id, entry.workspace_id)
         if key in self._tenants:
+            existing = self._tenants[key]
+            if (
+                self._grant_store is not None
+                and existing.enabled
+                and existing.policy_version == entry.policy_version
+            ):
+                return existing
             raise MultiOrganisationError("tenant_workspace_already_registered")
         if any(
             existing.workspace_id == entry.workspace_id
